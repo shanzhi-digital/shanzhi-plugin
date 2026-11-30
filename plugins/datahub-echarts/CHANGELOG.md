@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.10.3
+
+- 优化多表格来源选择体验：同一回合有多个可展示表格来源、且调用 `query_result_chart` 未传或传错 `sourceCallId` 时，改为返回结构化无损 JSON 候选清单（`kind: "query-result-chart-candidates"`、`rendered: false`），不再以 `Error` 报错飘红。
+- 候选清单附带每次查询的顺序编号、调用 ID、工具名、查询参数摘要、已加载行数（分页时含总行数）、前 8 个列名、首行预览及是否已渲染标记，多次调用同一工具（如多次 `sales_query_projects`）也能准确区分目标表。
+- 同步强化 `query_result_chart` / `datahub_chart` 的无损 JSON 防护：归一化 `-0` 为 `0` 并校验可选 `datasourceId` 类型，避免特殊数值触发宿主「value is not lossless JSON」。
+
 ## 0.10.2
 
 - 修复：来源不是 DataHub 问数的查询结果（例如履约无忧的合同查询、销售管理的项目和看板）展示表格时报「value is not lossless JSON」。结果里原来固定写了数据源 ID 字段，这类结果没有数据源 ID，值为空，宿主拒收；现在只有 DataHub 结果才写这个字段。

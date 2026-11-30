@@ -42,12 +42,23 @@ test('a source replaced before its chart finishes cannot reappear in a late resu
   assert.equal(reduce([call(), replacement, untouched]).charts.length, 1);
 });
 
-test('unrelated, failed, replaced and malformed results do not render cards', () => {
+test('unrelated, failed, replaced, candidate-picker and malformed results do not render cards', () => {
   assert.equal(reduce([call('other_tool'), result()]).charts.length, 0);
   assert.equal(reduce([result()]).charts.length, 0);
   const failed = result(); failed.data.message.isError = true;
   const replaced = result(); replaced.surfaceOp = 'replace';
   const malformed = result(); malformed.data.message.content[0].text = 'not json';
   const other = result(); other.data.message.source.callId = 'other';
-  assert.equal(reduce([call(), failed, replaced, malformed, other]).charts.length, 0);
+  const pickerCall = { type: 'tool/call', data: { turn: 3, callId: 'c_pick', name: 'query_result_chart' } };
+  const pickerResult = {
+    type: 'tool/result', seq: 6, surfaceOp: 'append',
+    data: { turn: 3, message: { source: { callId: 'c_pick' }, content: [{ type: 'text', text: JSON.stringify({
+      kind: 'query-result-chart-candidates', rendered: false, message: '请选择 sourceCallId',
+      candidates: [{ index: 1, callId: 'q1', toolName: 'sales_query_projects', rowCount: 2, columns: ['项目名称'] }],
+    }) }] } },
+  };
+  assert.equal(reduce([call(), failed, replaced, malformed, other, pickerCall, pickerResult]).charts.length, 0);
+  const afterPick = reduce([pickerCall, pickerResult, call(), result()]);
+  assert.equal(afterPick.charts.length, 1);
+  assert.deepEqual(afterPick.charts[0].value, value);
 });

@@ -9,7 +9,7 @@ const text = (value) => [{type:'text', text: JSON.stringify(value)}];
 export function apply(ctx) {
   ctx.systemPrompt.section({name:'datahub-echarts', order: 950,
     text:[
-      '每次问数取得用于回答用户的最终业务表格结果后，都应调用 query_result_chart 展示真实结果，默认生成表格，无需用户额外要求问表、表格或图表。列数据源、读取模型和字段等准备操作不生成卡片；用户明确只要文字、不用表格时尊重其要求。唯一表格来源可省略 sourceCallId，多个来源选择本次最终业务查询调用 ID；不要复制或编造数据行，不要为展示重复查询。支持 DataHub、其他数据库 MCP、API 或已解析成 JSON 行列的 CSV 工具结果。',
+      '每次问数取得用于回答用户的最终业务表格结果后，都应调用 query_result_chart 展示真实结果，默认生成表格，无需用户额外要求问表、表格或图表。列数据源、读取模型和字段等准备操作不生成卡片；用户明确只要文字、不用表格时尊重其要求。唯一表格来源可省略 sourceCallId；本轮有多个表格来源时优先直接传入目标查询的真实 sourceCallId，若不确定可先省略 sourceCallId 获取含查询条件、行数、列名和首行预览的候选清单（返回 rendered: false 表示尚未渲染），再立即带选中的 callId 重新调用 query_result_chart 完成展示；不要复制或编造数据行，不要为展示重复查询。支持 DataHub、其他数据库 MCP、API 或已解析成 JSON 行列的 CSV 工具结果。',
       'query_result_chart 不执行 SQL；SQL 只作为来源说明，图表使用来源工具返回的真实行列值。嵌套结果用 resultPath（JSON Pointer，例如 /result）选择唯一表格；来源须在当前会话当前回合内成功完成。',
       '需要查询 DataHub 时先按数据源技能核实公开视图、字段和统计口径；已有结果用 query_result_chart，尚未查询时也可用兼容入口 datahub_chart 执行最终语义 SQL 并渲染。',
       '交付时的呈现规则：',
@@ -24,9 +24,9 @@ export function apply(ctx) {
     ].join('\n')});
   ctx.tools.register({
     name: 'query_result_chart',
-    description: '问数取得最终业务表格结果后调用，默认生成表格卡片并提供图表切换和跟问，无需用户明确要求表格。只读取当前会话当前回合已成功完成的查询结果，不执行 SQL，不接收模型自填数据；不用于列数据源、读模型和字段等准备操作。',
+    description: '问数取得最终业务表格结果后调用，默认生成表格卡片并提供图表切换和跟问，无需用户明确要求表格。只读取当前会话当前回合已成功完成的查询结果，不执行 SQL，不接收模型自填数据；本轮有多个表格来源且未指定 sourceCallId 时返回非报错候选清单（rendered: false），须立即带选中的 callId 重新调用完成展示；不用于列数据源、读模型和字段等准备操作。',
     parameters: { type: 'object', additionalProperties: false, properties: {
-      sourceCallId: { type: 'string', description: '当前回合已完成查询工具的真实调用 ID。只有一个可识别表格来源时可省略；有多个时按错误返回的候选 ID 指定。' },
+      sourceCallId: { type: 'string', description: '当前回合已完成查询工具的真实调用 ID。只有一个可识别表格来源时可省略；有多个时优先直接传入目标查询的调用 ID，若不确定可先省略以获取带查询条件、行数和首行预览的候选清单，再带选中的 callId 重新调用。' },
       resultPath: { type: 'string', description: '可选 JSON Pointer，在工具返回 JSON 中选择表格对象或对象数组，如 /result；默认使用根结果。' },
       title: { type: 'string', description: '用业务语言概括结果的标题。' },
       dimension: { type: 'string', description: '类别或时间列名；选择文字或时间列，不能选择编号等标识列。' },

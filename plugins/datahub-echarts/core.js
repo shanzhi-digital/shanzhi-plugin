@@ -160,9 +160,16 @@ export function buildResultChart(args, result, question = '') {
 
   const view = requestedView(question);
   const showChart = view === 'chart' || (view === undefined && ['bar', 'line', 'pie'].includes(args.chartType));
-  // 只有 DataHub 结果带数据源 ID；其他来源不写这个字段，宿主不接受值为 undefined 的输出。
-  return {title: args.title, ...(result.datasourceId !== undefined ? { datasourceId: result.datasourceId } : {}), columns, data: result.data,
-    rowCount: result.rowCount ?? result.data.length, truncated: result.truncated === true, offset: result.offset ?? 0, limit: result.limit ?? result.data.length,
+  const cleanZero = (value) => (Object.is(value, -0) ? 0 : value);
+  const hasDatasourceId = result.datasourceId !== undefined &&
+    (result.datasourceId === null || typeof result.datasourceId === 'string' ||
+      (typeof result.datasourceId === 'number' && Number.isFinite(result.datasourceId)));
+  const cleanData = result.data.some((row) => row && typeof row === 'object' && Object.values(row).some((value) => Object.is(value, -0)))
+    ? result.data.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, cleanZero(value)])))
+    : result.data;
+  // 只有 DataHub 结果带数据源 ID；其他来源不写这个字段，宿主不接受值为 undefined 或 -0 的输出。
+  return {title: typeof args.title === 'string' ? args.title : '', ...(hasDatasourceId ? { datasourceId: cleanZero(result.datasourceId) } : {}), columns, data: cleanData,
+    rowCount: cleanZero(result.rowCount ?? result.data.length), truncated: result.truncated === true, offset: cleanZero(result.offset ?? 0), limit: cleanZero(result.limit ?? result.data.length),
     dimension: switchable ? dimension : null, measures: switchable ? plottedMeasures : [], chartType,
     defaultView: canChart && showChart ? chartType : 'table', reason, followUps};
 }

@@ -127,26 +127,110 @@ test('model-visible OpenAI call ID resolves to the unique internal combined ID',
   assert.equal(chartFromEvents({ ...args, sourceCallId: 'call_123' }, combined).source.callId, 'call_123|fc_456');
 });
 
-test('automatic source selection is unique; ambiguity returns real candidate IDs', () => {
+test('automatic source selection is unique; ambiguity returns non-error candidates with query metadata', () => {
   const auto = { ...args }; delete auto.sourceCallId;
   assert.equal(chartFromEvents(auto, events()).source.callId, 'q1');
+  assert.equal(chartFromEvents({ ...args, sourceCallId: '  q1  ' }, events()).source.callId, 'q1');
   const second = events().slice(2).map(event => ({ ...event, seq: event.seq + 4,
-    data: event.type === 'tool/call' ? { ...event.data, callId: 'q2' } : { message: { ...event.data.message, source: { callId: 'q2' } } } }));
-  assert.throws(() => chartFromEvents(auto, [...events(), ...second]), /q1.*q2/);
+    data: event.type === 'tool/call'
+      ? { ...event.data, callId: 'q2', arguments: JSON.stringify({ sql: 'select region, enroll from q2_view' }) }
+      : { message: { ...event.data.message, source: { callId: 'q2' },
+          content: [{ type: 'text', text: JSON.stringify({ rows: [{ region: '北区', enroll: 3 }], total: 15 }) }] } } }));
+  const multi = [...events(), ...second];
+  const picker = chartFromEvents(auto, multi);
+  assertHostJson(picker);
+  assert.equal(picker.kind, 'query-result-chart-candidates');
+  assert.equal(picker.rendered, false);
+  assert.equal(Object.hasOwn(picker, 'invalidSourceCallId'), false);
+  assert.equal(picker.candidates.length, 2);
+  assert.deepEqual(picker.candidates.map(item => item.callId), ['q1', 'q2']);
+  assert.equal(picker.candidates[0].index, 1);
+  assert.equal(picker.candidates[0].rowCount, 2);
+  assert.equal(Object.hasOwn(picker.candidates[0], 'totalRowCount'), false);
+  assert.match(picker.candidates[0].arguments, /from registrations/);
+  assert.match(picker.candidates[0].firstRow, /region=东区 \| enroll=12/);
+  assert.equal(picker.candidates[1].index, 2);
+  assert.equal(picker.candidates[1].rowCount, 1);
+  assert.equal(picker.candidates[1].totalRowCount, 15);
+  assert.match(picker.candidates[1].arguments, /from q2_view/);
+  assert.match(picker.candidates[1].firstRow, /region=北区 \| enroll=3/);
+
+  // 没有可识别的表格来源时仍然报错。
   assert.throws(() => chartFromEvents(auto, events().slice(0, 2)), /没有唯一/);
-  // 给错的 ID 且有多个来源：报错里列出真实候选；本轮没有来源：仍然拒绝。
-  assert.throws(() => chartFromEvents({ ...args, sourceCallId: 'call_made_up' }, [...events(), ...second]), /call_made_up.*q1.*q2/);
+  // 给错的 ID 且有多个来源：同样返回非报错候选清单并带出无效 ID；本轮没有来源：仍然拒绝。
+  const invalidPicker = chartFromEvents({ ...args, sourceCallId: 'call_made_up' }, multi);
+  assertHostJson(invalidPicker);
+  assert.equal(invalidPicker.kind, 'query-result-chart-candidates');
+  assert.equal(invalidPicker.rendered, false);
+  assert.equal(invalidPicker.invalidSourceCallId, 'call_made_up');
+  assert.deepEqual(invalidPicker.candidates.map(item => item.callId), ['q1', 'q2']);
   assert.throws(() => chartFromEvents({ ...args, sourceCallId: 'call_made_up' }, events().slice(0, 2)), /sourceCallId 必须引用/);
 });
 
-test('results from non-DataHub tools are valid host JSON and carry no datasourceId', () => {
-  // 例如履约的 contract_query、销售管理的 sales_dashboard：结果里没有数据源 ID。
+test('multiple calls to the same tool are distinguishable by args, counts, first row and rendered status', () => {
+  const turn = [
+    { type: 'turn/start', seq: 1, data: { turn: 5 } },
+    { type: 'user/message', seq: 2, data: { content: [{ type: 'text', text: '看看今年剩余时间预计签约项目和已签约项目' }] } },
+    // 非表格汇总结果，不应进入候选清单。
+    { type: 'tool/call', seq: 3, data: { callId: 'c_sum', name: 'sales_query_projects', arguments: JSON.stringify({ mode: 'summary' }) } },
+    { type: 'tool/result', seq: 4, surfaceOp: 'append', data: { message: { source: { callId: 'c_sum' }, content: [{ type: 'text', text: JSON.stringify({ mode: 'summary', summary: { 项目数: 29 } }) }] } } },
+    // 同名工具第 1 次查表格：剩余 32 天预计签约
+    { type: 'tool/call', seq: 5, data: { callId: 'c_dec', name: 'sales_query_projects', arguments: JSON.stringify({ mode: 'list', expectedSignFrom: '2026-11-29', expectedSignTo: '2026-12-31' }) } },
+    { type: 'tool/result', seq: 6, surfaceOp: 'append', data: { message: { source: { callId: 'c_dec' }, content: [{ type: 'text', text: JSON.stringify({
+      columns: [{ name: '项目名称', title: '项目名称' }, { name: '预计金额（万元）', title: '预计金额（万元）' }, { name: '预计签约日期', title: '预计签约日期' }],
+      rows: [{ 项目名称: '金普区 AI 网格员', '预计金额（万元）': 120, 预计签约日期: '2026-12-24' }, { 项目名称: '某政法平台', '预计金额（万元）': 134, 预计签约日期: '2026-12-28' }]
+    }) }] } } },
+    // 同名工具第 2 次查表格：已签约项目
+    { type: 'tool/call', seq: 7, data: { callId: 'c_signed', name: 'sales_query_projects', arguments: JSON.stringify({ mode: 'list', projectStatus: '项目签约', includeArchived: true }) } },
+    { type: 'tool/result', seq: 8, surfaceOp: 'append', data: { message: { source: { callId: 'c_signed' }, content: [{ type: 'text', text: JSON.stringify({
+      columns: [{ name: '项目名称', title: '项目名称' }, { name: '预计金额（万元）', title: '预计金额（万元）' }, { name: '预计签约日期', title: '预计签约日期' }],
+      rows: [{ 项目名称: '宁蒗县工信局', '预计金额（万元）': 39, 预计签约日期: '2023-11-23' }]
+    }) }] } } },
+  ];
+  const firstPick = chartFromEvents({ title: '2026 年剩余 32 天预计签约项目' }, turn);
+  assertHostJson(firstPick);
+  assert.equal(firstPick.kind, 'query-result-chart-candidates');
+  assert.equal(firstPick.rendered, false);
+  assert.deepEqual(firstPick.candidates.map(c => c.callId), ['c_dec', 'c_signed']);
+  assert.match(firstPick.candidates[0].arguments, /expectedSignFrom="2026-11-29"/);
+  assert.match(firstPick.candidates[0].firstRow, /金普区 AI 网格员/);
+  assert.equal(firstPick.candidates[0].rowCount, 2);
+  assert.match(firstPick.candidates[1].arguments, /projectStatus="项目签约"/);
+  assert.match(firstPick.candidates[1].firstRow, /宁蒗县工信局/);
+  assert.equal(firstPick.candidates[1].rowCount, 1);
+
+  // 选中 c_dec 渲染后，把候选调用和渲染结果都写进事件流，再省略 sourceCallId 应标记 c_dec 已渲染且不会把候选调用当表格来源。
+  const rendered = chartFromEvents({ title: '2026 年剩余 32 天预计签约项目', sourceCallId: 'c_dec' }, turn);
+  assertHostJson(rendered);
+  assert.equal(rendered.source.callId, 'c_dec');
+  assert.equal(rendered.data.length, 2);
+  const afterRender = [
+    ...turn,
+    { type: 'tool/call', seq: 9, data: { callId: 'chart_probe', name: 'query_result_chart', arguments: '{}' } },
+    { type: 'tool/result', seq: 10, surfaceOp: 'append', data: { message: { source: { callId: 'chart_probe' }, content: [{ type: 'text', text: JSON.stringify(firstPick) }] } } },
+    { type: 'tool/call', seq: 11, data: { callId: 'chart_1', name: 'query_result_chart', arguments: JSON.stringify({ title: '2026 年剩余 32 天预计签约项目', sourceCallId: 'c_dec' }) } },
+    { type: 'tool/result', seq: 12, surfaceOp: 'append', data: { message: { source: { callId: 'chart_1' }, content: [{ type: 'text', text: JSON.stringify(rendered) }] } } },
+  ];
+  const secondPick = chartFromEvents({ title: '已签约项目' }, afterRender);
+  assertHostJson(secondPick);
+  assert.equal(secondPick.candidates.length, 2);
+  assert.equal(secondPick.candidates[0].alreadyRendered, true);
+  assert.equal(Object.hasOwn(secondPick.candidates[1], 'alreadyRendered'), false);
+});
+
+test('results from non-DataHub tools are valid host JSON, normalize -0 and carry no datasourceId', () => {
+  // 例如履约的 contract_query、销售管理的 sales_dashboard：结果里没有数据源 ID；-0 也须归一化为 0。
   const contracts = { columns: [{ name: '合同编号', title: '合同编号' }, { name: '完成率（%）', title: '完成率（%）' }, { name: '备注', title: '备注' }],
-    rows: [{ 合同编号: 'HT-001', '完成率（%）': 0, 备注: '' }, { 合同编号: 'HT-002', '完成率（%）': 2.05, 备注: null }] };
+    rows: [{ 合同编号: 'HT-001', '完成率（%）': -0, 备注: '' }, { 合同编号: 'HT-002', '完成率（%）': 2.05, 备注: null }],
+    offset: -0 };
   const result = chartFromEvents(args, events(contracts));
   assert.equal(Object.hasOwn(result, 'datasourceId'), false);
+  assert.equal(Object.is(result.data[0]['完成率（%）'], 0), true);
   assertHostJson(result);
   assertHostJson(chartFromEvents(args, events()));
+  const normalizedZero = normalizeTable({ columns: ['a', 'b'], rows: [['x', -0]], offset: -0 });
+  assertHostJson(normalizedZero);
+  assert.equal(Object.is(normalizedZero.data[0].b, 0), true);
 });
 
 test('follow-ups may be omitted; explicitly supplied suggestions must clean to three valid questions', () => {

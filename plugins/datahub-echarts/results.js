@@ -3,7 +3,70 @@ import { buildResultChart, canPresentResults, currentTurnText, numericMeasure, c
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const scalar = (value) => value === null || ['string', 'number', 'boolean'].includes(typeof value);
+const cleanNumber = (value) => (Object.is(value, -0) ? 0 : value);
 const TABLE_KEYS = ['data', 'rows'];
+const CHART_TOOLS = new Set(['query_result_chart', 'datahub_chart']);
+
+function compactText(value, limit) {
+  const text = String(value).replace(/\s+/gu, ' ').trim();
+  const chars = Array.from(text);
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : text;
+}
+
+function summarizeArguments(raw) {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return '';
+    try { parsed = JSON.parse(raw); } catch { return compactText(raw, 160); }
+  }
+  if (!object(parsed)) return '';
+  const entries = Object.entries(parsed).filter(([, value]) => value !== undefined);
+  if (!entries.length) return '';
+  const parts = [];
+  for (const [key, value] of entries.slice(0, 8)) {
+    let formatted = '';
+    if (typeof value === 'string') formatted = `"${compactText(value, 60)}"`;
+    else if (scalar(value)) formatted = String(cleanNumber(value));
+    else {
+      try { formatted = compactText(JSON.stringify(value) ?? '', 60); } catch { formatted = '[…]'; }
+    }
+    parts.push(`${key}=${formatted}`);
+  }
+  const suffix = entries.length > parts.length ? ', …' : '';
+  return compactText(`${parts.join(', ')}${suffix}`, 240);
+}
+
+function summarizeFirstRow(table) {
+  if (!table.data.length) return '';
+  const row = table.data[0];
+  const parts = [];
+  for (const column of table.columns) {
+    const value = row[column.name];
+    if (value === null || value === undefined || value === '') continue;
+    parts.push(`${column.title || column.name}=${compactText(value, 30)}`);
+    if (parts.length === 4) break;
+  }
+  return compactText(parts.join(' | '), 160);
+}
+
+function presentedCallIds(active) {
+  const chartCalls = new Set(active
+    .filter(event => event.type === 'tool/call' && CHART_TOOLS.has(event.data?.name))
+    .map(event => event.data.callId));
+  const rendered = new Set();
+  for (const event of active) {
+    if (event.type !== 'tool/result' || event.surfaceOp !== 'append' || event.data?.error || event.data?.message?.isError) continue;
+    const callId = event.data?.message?.source?.callId ?? event.data?.message?.toolCallId;
+    if (!chartCalls.has(callId)) continue;
+    for (const root of candidates(event.data.message)) {
+      if (object(root) && Array.isArray(root.data) && Array.isArray(root.columns) && Array.isArray(root.measures) &&
+        typeof root.source?.callId === 'string') {
+        rendered.add(root.source.callId);
+      }
+    }
+  }
+  return rendered;
+}
 
 function assertSuccess(value) {
   if (object(value) && (value.isError === true || value.error || value.success === false || value.status === 'error')) {
@@ -62,17 +125,19 @@ export function normalizeTable(value) {
     const entries = columns.map((column, i) => {
       const cell = Array.isArray(row) ? row[i] : own(row, column.name) ? row[column.name] : null;
       if (!scalar(cell) || (typeof cell === 'number' && !Number.isFinite(cell))) throw new Error('单元格必须是文字、数值、布尔或 null。');
-      return [column.name, cell];
+      return [column.name, cleanNumber(cell)];
     });
     return Object.fromEntries(entries);
   });
   columns = columns.map(column => ({ ...column, type: column.type || inferType(data.map(row => row[column.name])) }));
   const count = value?.rowCount ?? value?.total ?? data.length;
-  return { columns, data, rowCount: Number.isSafeInteger(count) && count >= data.length ? count : data.length,
+  const hasDatasourceId = value?.datasourceId !== undefined &&
+    scalar(value.datasourceId) && !(typeof value.datasourceId === 'number' && !Number.isFinite(value.datasourceId));
+  return { columns, data, rowCount: Number.isSafeInteger(count) && count >= data.length ? cleanNumber(count) : data.length,
     truncated: value?.truncated === true || count > data.length,
-    offset: Number.isSafeInteger(value?.offset) && value.offset >= 0 ? value.offset : 0,
-    limit: Number.isSafeInteger(value?.limit) && value.limit > 0 ? value.limit : data.length,
-    ...(value?.datasourceId !== undefined ? { datasourceId: value.datasourceId } : {}) };
+    offset: Number.isSafeInteger(value?.offset) && value.offset >= 0 ? cleanNumber(value.offset) : 0,
+    limit: Number.isSafeInteger(value?.limit) && value.limit > 0 ? cleanNumber(value.limit) : data.length,
+    ...(hasDatasourceId ? { datasourceId: cleanNumber(value.datasourceId) } : {}) };
 }
 
 function candidates(message) {
@@ -88,6 +153,52 @@ function candidates(message) {
   return [...new Map(roots.map(value => [JSON.stringify(value), value])).values()];
 }
 
+function extractUniqueTable(message, resultPath) {
+  const roots = candidates(message);
+  const tables = [];
+  for (const root of roots) {
+    // Never salvage rows from an error envelope.
+    assertSuccess(root);
+    const selected = select(root, resultPath);
+    try { tables.push({ root, raw: selected, table: normalizeTable(selected) }); } catch (error) {
+      if (roots.length === 1) throw error;
+    }
+  }
+  if (tables.length !== 1) throw new Error('未找到唯一的表格结果，请用 resultPath 指定实际数据路径。');
+  return tables[0];
+}
+
+function buildCandidatesResult(eligible, active, givenId) {
+  const rendered = presentedCallIds(active);
+  const list = eligible.map(({ call, table }, index) => {
+    const argsSummary = summarizeArguments(call.data.arguments);
+    const firstRow = summarizeFirstRow(table);
+    const columns = table.columns.slice(0, 8).map(column => column.title || column.name);
+    return {
+      index: index + 1,
+      callId: call.data.callId,
+      toolName: call.data.name,
+      ...(argsSummary ? { arguments: argsSummary } : {}),
+      rowCount: table.data.length,
+      ...(table.rowCount > table.data.length ? { totalRowCount: table.rowCount } : {}),
+      columns,
+      ...(table.columns.length > columns.length ? { columnCount: table.columns.length } : {}),
+      ...(firstRow ? { firstRow } : {}),
+      ...(rendered.has(call.data.callId) ? { alreadyRendered: true } : {}),
+    };
+  });
+  const prefix = givenId
+    ? `sourceCallId「${givenId}」不是本轮的查询工具调用，`
+    : `本轮有 ${list.length} 个可展示的表格来源，`;
+  return {
+    kind: 'query-result-chart-candidates',
+    rendered: false,
+    ...(givenId ? { invalidSourceCallId: givenId } : {}),
+    message: `${prefix}尚未生成卡片。请根据下方候选的查询条件、行数、列名和首行预览，将目标结果的 callId 填入 sourceCallId 后立即重新调用 query_result_chart 完成展示（不要重复查询，未渲染成功前不要当作已展示）。`,
+    candidates: list,
+  };
+}
+
 /** Source must be a completed call committed in this session's active turn. */
 export function chartFromEvents(args, events) {
   const replacements = events.filter(event => event.surfaceOp?.op === 'replace');
@@ -101,28 +212,32 @@ export function chartFromEvents(args, events) {
     (event.data?.callId === id || event.data?.callId?.split('|')[0] === id));
   const realCall = id => {
     const found = callsFor(id);
-    return found.length === 1 && !['query_result_chart', 'datahub_chart'].includes(found[0].data.name);
+    return found.length === 1 && !CHART_TOOLS.has(found[0].data.name);
   };
-  // 没给 sourceCallId，或给的 ID 对不上本轮的查询调用：本轮只有一个可出表的来源就用它，否则列出候选让模型重选。
-  if (!args.sourceCallId || !realCall(args.sourceCallId)) {
-    const eligible = active.filter(event => event.type === 'tool/call' && !['query_result_chart', 'datahub_chart'].includes(event.data?.name))
-      .filter(call => {
-        const results = active.filter(event => event.type === 'tool/result' && event.seq > call.seq && event.surfaceOp === 'append' &&
-          (event.data?.message?.source?.callId ?? event.data?.message?.toolCallId) === call.data.callId);
-        if (results.length !== 1 || results[0].data.error || results[0].data.message?.isError) return false;
-        return candidates(results[0].data.message).some(root => {
-          try { assertSuccess(root); normalizeTable(select(root, args.resultPath)); return true; } catch { return false; }
-        });
-      });
-    const given = args.sourceCallId ? `sourceCallId「${args.sourceCallId}」不是本轮的查询工具调用。` : '';
-    if (eligible.length !== 1) throw new Error(eligible.length
-      ? `${given || '本轮有多个表格来源，'}请指定 sourceCallId：${eligible.map(call => `${call.data.name}: ${call.data.callId}`).join('；')}`
-      : given ? `sourceCallId 必须引用当前回合的一个真实查询工具调用；本轮也没有可识别的已完成表格结果。`
-        : '本轮没有唯一可识别的已完成表格结果，请先查询或指定 sourceCallId 与 resultPath。');
-    args = { ...args, sourceCallId: eligible[0].data.callId };
+  const givenId = typeof args.sourceCallId === 'string' ? args.sourceCallId.trim() : '';
+  // 没给 sourceCallId，或给的 ID 对不上本轮的查询调用：唯一来源自动选用；多个来源返回非报错候选清单供模型立即选定重试。
+  if (!givenId || !realCall(givenId)) {
+    const eligible = [];
+    for (const call of active) {
+      if (call.type !== 'tool/call' || CHART_TOOLS.has(call.data?.name)) continue;
+      const callResults = active.filter(event => event.type === 'tool/result' && event.seq > call.seq && event.surfaceOp === 'append' &&
+        (event.data?.message?.source?.callId ?? event.data?.message?.toolCallId) === call.data.callId);
+      if (callResults.length !== 1 || callResults[0].data.error || callResults[0].data.message?.isError) continue;
+      try {
+        const extracted = extractUniqueTable(callResults[0].data.message, args.resultPath);
+        eligible.push({ call, result: callResults[0], table: extracted.table });
+      } catch { /* Not a valid single table source. */ }
+    }
+    if (eligible.length > 1) return buildCandidatesResult(eligible, active, givenId);
+    if (eligible.length !== 1) throw new Error(givenId
+      ? 'sourceCallId 必须引用当前回合的一个真实查询工具调用；本轮也没有可识别的已完成表格结果。'
+      : '本轮没有唯一可识别的已完成表格结果，请先查询或指定 sourceCallId 与 resultPath。');
+    args = { ...args, sourceCallId: eligible[0].call.data.callId };
+  } else if (givenId !== args.sourceCallId) {
+    args = { ...args, sourceCallId: givenId };
   }
   const calls = callsFor(args.sourceCallId);
-  if (calls.length !== 1 || ['query_result_chart', 'datahub_chart'].includes(calls[0].data.name)) {
+  if (calls.length !== 1 || CHART_TOOLS.has(calls[0].data.name)) {
     throw new Error('sourceCallId 必须引用当前回合的一个真实查询工具调用。');
   }
   const call = calls[0];
@@ -133,18 +248,8 @@ export function chartFromEvents(args, events) {
   const result = results[0];
   const message = result.data.message;
   if (message.isError || result.data.error) throw new Error('来源工具执行失败，未生成图表。');
-  const roots = candidates(message);
-  const tables = [];
-  for (const root of roots) {
-    // Never salvage rows from an error envelope.
-    assertSuccess(root);
-    const selected = select(root, args.resultPath);
-    try { tables.push({ root, raw: selected, table: normalizeTable(selected) }); } catch (error) {
-      if (roots.length === 1) throw error;
-    }
-  }
-  if (tables.length !== 1) throw new Error('未找到唯一的表格结果，请用 resultPath 指定实际数据路径。');
-  const table = tables[0].table;
+  const extracted = extractUniqueTable(message, args.resultPath);
+  const table = extracted.table;
   const byName = new Map(table.columns.map(column => [column.name, column]));
   if (args.dimension !== undefined && (!byName.has(args.dimension) || !categoryDimension(byName.get(args.dimension)))) {
     throw new Error('dimension 必须是存在的文字或时间列，不能是编号等标识列。');
@@ -158,12 +263,12 @@ export function chartFromEvents(args, events) {
   let input;
   try { input = typeof call.data.arguments === 'string' ? JSON.parse(call.data.arguments) : call.data.arguments; } catch { input = {}; }
   if (call.data.name === 'mcp__datahub-ask-data__execute_semantic_sql') {
-    const semantic = extractSqlResult({ value: tables[0].root });
+    const semantic = extractSqlResult({ value: extracted.root });
     if (typeof input?.sql !== 'string' || String(semantic.datasourceId) !== String(input?.datasourceId) || semantic.semanticSql !== input.sql) {
       throw new Error('返回数据源或 SQL 与 DataHub 查询请求不一致，未生成图表。');
     }
   }
-  const sql = input?.sql ?? input?.query ?? tables[0].raw?.semanticSql ?? tables[0].raw?.sql;
+  const sql = input?.sql ?? input?.query ?? extracted.raw?.semanticSql ?? extracted.raw?.sql;
   const source = { toolName: call.data.name, callId: args.sourceCallId, resultSeq: result.seq,
     ...(typeof sql === 'string' ? { sql } : {}) };
   return { ...chart, source };
