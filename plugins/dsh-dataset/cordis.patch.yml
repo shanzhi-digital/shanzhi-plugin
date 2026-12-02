@@ -1,3 +1,8 @@
+# Shared Web PostgreSQL: DSH_DATASET_PG_HOST, DSH_DATASET_PG_PORT,
+# DSH_DATASET_PG_DATABASE, DSH_DATASET_PG_USER, DSH_DATASET_PG_PASSWORD.
+# Datasource service: DSH_DATASET_SOURCE_URL and DSH_DATASET_SOURCE_TOKEN.
+# Optional AI-only loopback HTTP: set internalApi.enabled=true below and supply
+# DSH_DATASET_API_TOKEN (at least 32 bytes). It does not expose dataset CRUD.
 - insert:
     - id: question-set
       name: 'dsh-question-set'

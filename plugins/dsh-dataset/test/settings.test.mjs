@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createSettings } from '../settings.js';
 import { DEFAULT_PROMPT, TOOL_PROTOCOL, questionPrompt } from '../task-prompts.js';
 import { createRoutes } from '../routes.js';
-import { apply } from '../index.js';
+import { applyWithServices } from '../index.js';
 import { QuestionFlow } from '../flow.js';
 import { AiTasks } from '../ai-tasks.js';
 
@@ -66,7 +66,10 @@ test('配置API在管理库不可用时仍能读取、保存、恢复默认和�
     connection: { fetch: { register(route) { routes.push(route); } } },
     tools: { register() {} }, on(event, handler) { handlers[event] = handler; },
   };
-  await apply(ctx, { profileDir });
+  await applyWithServices(ctx, { profileDir }, { async createServices() {
+    databaseReads++;
+    throw new Error('管理库不可用');
+  } });
   t.after(() => handlers.dispose());
   const endpoint = routes.find(route => route.path === '/api/question-set/prompt-settings');
   assert.equal((await (await endpoint.fetch(request('prompt-settings'))).json()).prompt, DEFAULT_PROMPT);
@@ -93,11 +96,11 @@ test('配置API在管理库不可用时仍能读取、保存、恢复默认和�
 test('createRoutes构造不调用空mock，旧调用方普通任务使用默认提示词', async () => {
   assert.ok(createRoutes({ store: {}, query: {}, flow: {}, tasks: {} }).length);
   let snapshot;
-  const routes = createRoutes({ store: {}, query: {}, flow: { prune() {} }, tasks: {
+  const routes = createRoutes({ store: {}, query: {}, flow: { prune() {}, drafts: new Map() }, tasks: {
     tasks: new Map(), _prune() {}, start(input) { snapshot = input; return { taskId: 'task' }; },
   } });
   const endpoint = routes.find(route => route.path.endsWith('/ai-tasks'));
-  assert.equal((await endpoint.fetch(request('ai-tasks', { sourceId: 'source', questions: [{ id: 'q1', version: 1 }] }))).status, 202);
+  assert.equal((await endpoint.fetch(request('ai-tasks', { revision: 1, questionIds: ['q1'] }))).status, 202);
   assert.equal(snapshot.prompt, DEFAULT_PROMPT);
 });
 
@@ -105,8 +108,8 @@ test('普通任务读取服务端配置形成快照，重试沿用原输入且�
   const settings = createSettings({ profileDir: await profile(t) });
   const original = '原任务业务要求：仅关注床位', changed = '新任务业务要求：关注趋势';
   await settings.save({ prompt: original });
-  const table = { tableId: 't1', name: 'beds', fields: [{ name: 'count', type: 'INTEGER' }] };
-  const questions = [{ id: 'q1', version: 1, text: '床位总数？', answer: '', origin: 'original', links: [] }];
+  const table = { tableId: 't1', name: 'beds', schema: 'main', fields: [{ name: 'count', type: 'INTEGER', nullable: false }], structureHash: 'hash' };
+  const questions = [{ id: 'q1', question: '床位总数？', answer: '', origin: 'user', selected: false, sourceId: 'source', tableIds: [], queried: false }];
   let flow, stage = 0, reads = 0;
   const messages = [], snapshots = [];
   const bridge = {
@@ -129,17 +132,17 @@ test('普通任务读取服务端配置形成快照，重试沿用原输入且�
     },
     async cancel() {},
   };
-  const store = { async list() { return structuredClone(questions); } };
+  const store = { async load() { return { revision: 1, questions: structuredClone(questions) }; } };
   const query = {
     async schema() { return { sourceId: 'source', name: '数据源', engine: 'sqlite', tables: [table], connectionVersion: 'v1' }; },
     async query() { return { columns: ['total'], rows: [[12]], rowCount: 1, truncated: false, tables: [table], connectionVersion: 'v1' }; },
   };
   flow = new QuestionFlow({ store, query, bridge, cwd: process.cwd(), timeoutMs: 2000 });
-  const tasks = new AiTasks({ validate: input => flow.validate(input), identify: input => ({ sourceId: input.sourceId, kind: 'generalize' }), execute(input, ...args) { snapshots.push(structuredClone(input)); return flow.run(input, ...args); } });
+  const tasks = new AiTasks({ validate: input => flow.validate(input), identify: input => ({ questionIds: input.questionIds, kind: input.kind }), execute(input, ...args) { snapshots.push(structuredClone(input)); return flow.run(input, ...args); } });
   t.after(() => tasks.close());
   const routes = createRoutes({ store, query, flow, tasks, settings: { async get() { reads++; return settings.get(); } } });
   const endpoint = routes.find(route => route.path.endsWith('/ai-tasks'));
-  const input = { sourceId: 'source', questions: [{ id: 'q1', version: 1 }] };
+  const input = { revision: 1, questionIds: ['q1'] };
   for (const extra of [{ seed: {} }, { prompt: '客户端覆盖' }]) assert.equal((await endpoint.fetch(request('ai-tasks', { ...input, ...extra }))).status, 400);
   const firstResponse = await endpoint.fetch(request('ai-tasks', input));
   assert.equal(firstResponse.status, 202);
@@ -149,7 +152,8 @@ test('普通任务读取服务端配置形成快照，重试沿用原输入且�
   assert.equal(snapshots[0].prompt, original);
   assert.equal(flow.retry(first.taskId).prompt, original);
   await settings.save({ prompt: changed });
-  const retryResponse = await endpoint.fetch(request('ai-tasks', { taskId: first.taskId, retryFailed: true }));
+  const retryEndpoint = routes.find(route => route.path.endsWith('/ai-tasks/retry'));
+  const retryResponse = await retryEndpoint.fetch(request('ai-tasks/retry', { taskId: first.taskId }));
   assert.equal(retryResponse.status, 202);
   const retried = (await retryResponse.json()).task;
   await tasks.tasks.get(retried.taskId).done;
@@ -185,11 +189,11 @@ test('可编辑业务提示词与固定工具协议组合，首次和重试都�
 
 test('独立答题提示词与泛化配置隔离，配置读取失败也不影响查询任务', async () => {
   let snapshot, reads = 0;
-  const routes = createRoutes({ store: {}, query: {}, flow: { prune() {} }, tasks: {
+  const routes = createRoutes({ store: {}, query: {}, flow: { prune() {}, drafts: new Map() }, tasks: {
     tasks: new Map(), _prune() {}, start(input) { snapshot = input; return { taskId: 'answer-task', kind: input.kind }; },
   }, settings: { async get() { reads++; throw new Error('泛化配置损坏'); } } });
   const endpoint = routes.find(route => route.path.endsWith('/ai-tasks'));
-  const response = await endpoint.fetch(request('ai-tasks', { kind: 'answer', sourceId: 'source', questions: [{ id: 'q1', version: 1 }] }));
+  const response = await endpoint.fetch(request('ai-tasks', { kind: 'answer', revision: 1, questionIds: ['q1'] }));
   assert.equal(response.status, 202);
   assert.equal(reads, 0);
   assert.equal(snapshot.kind, 'answer');

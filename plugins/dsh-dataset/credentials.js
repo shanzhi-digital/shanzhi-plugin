@@ -1,39 +1,38 @@
-import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
-import { homedir } from 'node:os';
 import { openManagementDb } from './management-db.js';
 
 const fail = message => { throw Object.assign(new Error(message), { publicMessage: message, status: 400 }); };
 
-/** Read the existing SQL plugin credential records without creating or changing them. */
-export async function readSourcePassword(credentials, source) {
-  if (source.engine === 'sqlite') return undefined;
-  const id = `dsh-datasource:${source.credentialRef ?? source.id}:password`.replaceAll(':', '-').toLowerCase();
-  if (!/^[a-z][a-z0-9-]*$/.test(id)) fail('无效的连接凭据标识。');
-  try {
-    const record = await credentials.readRecord(`sql/${id}`);
-    return record?.kind === 'grant' && typeof record.payload?.password === 'string' ? record.payload.password : undefined;
-  } catch { fail('无法读取数据库凭据。'); }
-}
-
-export async function openSharedDb(ctx) {
-  const profileDir = resolve(process.env.DSH_PROFILE_DIR || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'profiles', process.env.DSH_PROFILE || 'desktop'));
-  const profileId = createHash('sha256').update(process.platform === 'win32' ? profileDir.toLowerCase() : profileDir).digest('hex');
-  const record = await ctx.credentials.readRecord(`sql/management-${profileId}`);
-  if (record?.kind !== 'grant' || !record.payload || typeof record.payload !== 'object') fail('请先在数据源页面配置 MySQL 管理库。');
-  const input = record.payload, config = {};
-  for (const key of ['host', 'user', 'database']) {
-    const value = input[key];
-    if (typeof value !== 'string' || !value.trim() || value.length > 256 || /[\u0000-\u001f\u007f]/.test(value)) fail('管理库配置格式无效。');
-    config[key] = value.trim();
+/** Credentials are read only from the configured grant or process environment. */
+export async function openSharedDb(ctx, config = {}) {
+  const input = config.database ?? {}, env = process.env;
+  const database = {
+    host: env.DSH_DATASET_PG_HOST ?? input.host,
+    port: env.DSH_DATASET_PG_PORT ?? input.port ?? 5432,
+    database: env.DSH_DATASET_PG_DATABASE ?? input.database,
+    user: env.DSH_DATASET_PG_USER ?? input.user,
+    ssl: input.ssl ?? false,
+  };
+  for (const key of ['host', 'database', 'user']) {
+    const value = database[key];
+    if (typeof value !== 'string' || !value.trim() || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) fail(`共享数据库配置 ${key} 无效。`);
+    database[key] = value.trim();
   }
-  if (/[\s/@\\?#]/.test(config.host) || config.host.includes('://')) fail('管理库主机地址格式无效。');
-  const port = input.port ?? 3306;
-  config.port = typeof port === 'string' && /^\d+$/.test(port) ? Number(port) : port;
-  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || (input.password !== undefined && typeof input.password !== 'string')) fail('管理库配置格式无效。');
-  config.password = input.password || '';
-  const db = await openManagementDb({ ...config, profileId });
-  // Keep the password exclusively in the driver's pool; query policy only needs identity.
-  db.managementConfig = { host: config.host, port: config.port, database: config.database, engine: 'mysql' };
-  return db;
+  if (/[\s/@\\?#]/u.test(database.host) || database.host.includes('://')) fail('共享数据库主机地址无效。');
+  if (typeof database.port === 'string' && /^\d+$/u.test(database.port)) database.port = Number(database.port);
+  if (!Number.isInteger(database.port) || database.port < 1 || database.port > 65535) fail('共享数据库端口无效。');
+  if (typeof database.ssl !== 'boolean' && (typeof database.ssl !== 'object' || database.ssl === null || Array.isArray(database.ssl))) fail('共享数据库 SSL 配置无效。');
+  if (env.DSH_DATASET_PG_PASSWORD !== undefined) database.password = env.DSH_DATASET_PG_PASSWORD;
+  else if (input.passwordCredential !== undefined) {
+    if (typeof input.passwordCredential !== 'string' || !input.passwordCredential.trim()) fail('共享数据库密码凭据标识无效。');
+    let record;
+    try { record = await ctx.credentials.readRecord(input.passwordCredential); }
+    catch { fail('无法读取共享数据库密码凭据。'); }
+    if (record?.kind !== 'grant' || typeof record.payload?.password !== 'string') fail('共享数据库密码凭据无效。');
+    database.password = record.payload.password;
+  }
+  try { return await openManagementDb(database); }
+  catch (error) {
+    if (error.publicMessage) throw error;
+    throw Object.assign(new Error('无法连接 Web 共享题库，请检查 PostgreSQL 配置。'), { publicMessage: '无法连接 Web 共享题库，请检查 PostgreSQL 配置。', status: 503 });
+  }
 }

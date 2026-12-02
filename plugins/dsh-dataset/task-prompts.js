@@ -20,13 +20,14 @@ const QUERY_PROTOCOL = [
   '对每个待处理问题，调用 query(itemId,sql) 实际执行只读 SQL。按问题的完整范围查询，统计应在数据库内聚合，不用限量样例冒充总量。支持 JOIN/CTE/子查询，结构查看使用 read。',
   'query 返回本次真实的 columns、rows、rowCount、truncated、queryId 和关联表。仅依据成功结果写答案，通过 answer(itemId,answer,queryIds) 提交，queryIds 必须属于该条问题。多步查询可引用多个 queryId。不可凭常识补造数字，不可使用别题结果，截断结果不可声称覆盖全部明细。成功的空结果明确写“未查到符合条件的数据”，不当作查询失败。',
   'SQL 失败时可以修正后重查；缺少字段、无法确定口径或数据不足时，使用 fail-item(itemId,error) 说明原因，不生成猜测答案。所有条目必须答复或说明失败后 finish。',
-  '工具会保留实际查询关联的表；无需自行提交表名。',
+  '工具会保留实际查询关联的表和结构凭证；无需自行提交表名。样本必须来自 sample(tableId) 的真实返回，不得编造；样本仅帮助理解字段取值，不能用作全量统计答案，也没有可供 answer 引用的 queryId。',
 ];
 
 export const TOOL_PROTOCOL = [
   TOOL_INTRO,
   '先 read，按 nextCursor 读完所选数据源全部启用表结构。只能使用这些表、字段和当前数据源。原问题和泛化问题均可作为参考，已存在的答案不改写。',
-  '首次任务调用 plan 一次提交 candidates:[{text}] 和可选 reason，每批最多20个候选，0个候选时必须说明原因，不提交编造答案。plan 返回带 id 的新候选及需要补答的已选问题。失败项重试时 read 返回待处理条目；保留已成功条目，不再 plan，对每个待处理问题重新查询并回答。',
+  '读完目录后，先对与勾选问题及候选方向相关的表调用 sample(tableId)，结合最多10行真实样本理解字段值和业务含义，再 plan；不必逐表盲目采样。采样失败不能编造数据，可说明缺失依据。',
+  '首次任务调用 plan 一次提交 candidates:[{question}] 和可选 reason，整批跨数据源合计最多20个候选，不能超过 read 返回的 remainingCandidates，0个候选时必须说明原因，不提交编造答案。plan 返回带 id 的新候选及需要补答的已选问题。当前会话只处理 read 返回的数据源，其他数据源由独立会话处理。失败项重试时 read 返回待处理条目；保留已成功条目，不再 plan，对每个待处理问题重新查询并回答。',
   ...QUERY_PROTOCOL,
 ].join('\n');
 
@@ -43,7 +44,7 @@ export function questionPrompt({ kind = 'generalize', retry = false, prompt } = 
     answering ? ANSWER_TOOL_PROTOCOL : TOOL_PROTOCOL,
     retry ? '本次是失败项重试，使用 read → query → answer/fail-item → finish 流程，不再 plan。'
       : answering ? '本次是查询答案任务，使用 read → query → answer/fail-item → finish 流程。'
-        : '本次是首次任务，使用 read → plan → query → answer/fail-item → finish 流程。',
+        : '本次是首次任务，使用 read → sample（相关表）→ plan → query → answer/fail-item → finish 流程。',
     '业务要求：',
     prompt ?? (answering ? ANSWER_PROMPT : DEFAULT_PROMPT),
   ].join('\n');

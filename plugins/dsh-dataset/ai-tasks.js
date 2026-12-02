@@ -27,33 +27,40 @@ export class AiTasks {
   }
 
   _view(task) {
-    const { taskId, sourceId, kind, status, startedAt, finishedAt, sessionId, result, error, progress } = task;
-    return structuredClone({ taskId, sourceId, kind, status, startedAt, finishedAt, sessionId, result, error, progress });
+    const { taskId, sourceId, questionIds, kind, status, startedAt, finishedAt, sessionId, sessions, result, error, progress } = task;
+    return structuredClone({ taskId, sourceId, questionIds, kind, status, startedAt, finishedAt, sessionId, sessions, result, error, progress });
   }
 
   start(input) {
     if (this.closed) throw failure('AI 任务服务已关闭。', 503);
     this._prune();
     this.validate(input);
-    const { sourceId, kind } = this.identify(input);
-    if (typeof sourceId !== 'string' || !sourceId.trim() || typeof kind !== 'string' || !kind) throw failure('AI 任务参数无效。');
-    const previous = this.tasks.get(this.sources.get(sourceId));
-    if (previous && active(previous)) throw failure('该数据源已有 AI 任务。', 409, { taskId: previous.taskId });
+    const identity = this.identify(input);
+    const { sourceId, kind } = identity;
+    const questionIds = identity.questionIds ?? input.questionIds ?? [];
+    if (typeof kind !== 'string' || !kind || !Array.isArray(questionIds) || questionIds.some(id => typeof id !== 'string' || !id)) throw failure('AI 任务参数无效。');
+    if (!questionIds.length && (typeof sourceId !== 'string' || !sourceId.trim())) throw failure('AI 任务参数无效。');
+    const selected = new Set(questionIds);
+    const previous = [...this.tasks.values()].find(task => active(task) && (questionIds.length && task.questionIds.length
+      ? task.questionIds.some(id => selected.has(id)) : task.sourceId === sourceId));
+    if (previous) throw failure('所选问题已有 AI 任务。', 409, { taskId: previous.taskId });
     const task = {
-      taskId: randomUUID(), sourceId, kind, status: 'running', startedAt: new Date(this.now()).toISOString(), finishedAt: null,
-      sessionId: null, result: null, error: null, progress: { phase: 'reading', completed: 0, total: null, success: 0, failed: 0 }, controller: new AbortController(),
+      taskId: randomUUID(), sourceId, questionIds: [...questionIds], kind, status: 'running', startedAt: new Date(this.now()).toISOString(), finishedAt: null,
+      sessionId: null, sessions: [], result: null, error: null, progress: { phase: 'reading', completed: 0, total: null, success: 0, failed: 0 }, controller: new AbortController(),
     };
     const snapshot = structuredClone(input);
+    task.input = structuredClone(snapshot);
     this.tasks.set(task.taskId, task);
     this.sources.set(sourceId, task.taskId);
     const report = update => {
       if (!active(task)) return;
       if (typeof update?.sessionId === 'string') task.sessionId = update.sessionId;
+      if (Array.isArray(update?.sessions)) task.sessions = [...update.sessions];
       if (update && Object.hasOwn(update, 'result')) task.result = structuredClone(update.result);
       if (update?.progress) task.progress = structuredClone(update.progress);
     };
     task.done = Promise.resolve().then(() => this.execute(snapshot, task.controller.signal, report, task.taskId)).then(result => {
-      // A fulfilled executor has committed, even if cancellation raced that commit.
+      // Completion produces a draft; only an explicit save writes the question set.
       task.result = result === undefined ? null : structuredClone(result);
       task.status = 'succeeded';
     }).catch(cause => {
@@ -77,8 +84,15 @@ export class AiTasks {
 
   latest(sourceId) {
     this._prune();
-    const task = this.tasks.get(this.sources.get(sourceId));
+    const task = sourceId === undefined ? [...this.tasks.values()].at(-1) : this.tasks.get(this.sources.get(sourceId));
     return task ? this._view(task) : null;
+  }
+
+  retryInput(taskId) {
+    this.get(taskId);
+    const task = this.tasks.get(taskId);
+    if (active(task)) throw failure('请等待任务处理结束。', 409);
+    return structuredClone(task.input);
   }
 
   cancel(taskId) {
