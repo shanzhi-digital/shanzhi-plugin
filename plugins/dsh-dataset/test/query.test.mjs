@@ -1,82 +1,92 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createQueryService } from '../query.js';
-import { readSourcePassword } from '../credentials.js';
-import { mysqlPoolConfig, postgresPoolConfig } from '../vendor/adapters.js';
 
-function fixture(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'question-query-')), file = join(directory, 'business.sqlite');
-  const business = new DatabaseSync(file);
-  business.exec('CREATE TABLE sales(amount INTEGER); INSERT INTO sales VALUES(12),(8); CREATE TABLE hidden(secret TEXT);');
-  business.close();
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(`CREATE TABLE dsh_sources(profile_id TEXT,source_id TEXT,metadata TEXT,enabled INTEGER,connection_version INTEGER,created_at INTEGER);
-    CREATE TABLE dsh_source_tables(profile_id TEXT,source_id TEXT,table_id TEXT,table_name TEXT,schema_name TEXT,table_kind TEXT,enabled INTEGER,fields TEXT,structure_hash TEXT,position INTEGER);`);
-  sqlite.prepare('INSERT INTO dsh_sources VALUES(?,?,?,?,?,?)').run('p', 's', JSON.stringify({ id: 's', name: '业务源', engine: 'sqlite', file, password: 'DO_NOT_EXPOSE', host: 'private-host', credentialRef: 'private' }), 1, 1, 1);
-  sqlite.exec(`INSERT INTO dsh_source_tables VALUES('p','s','t','sales','main','table',1,'[{"name":"amount","type":"INTEGER"}]','hash',0);
-    INSERT INTO dsh_source_tables VALUES('p','s','h','hidden','main','table',0,'[{"name":"secret"}]','secret-hash',1);
-    ALTER TABLE dsh_source_tables ADD COLUMN source_comment TEXT;
-    UPDATE dsh_source_tables SET source_comment='销售流水' WHERE table_id='t';`);
-  const connection = { async execute(sql, params = []) { return [sqlite.prepare(sql).all(...params)]; } };
-  const db = { profileId: 'p', pool: connection, transaction: work => work(connection) };
-  const credentials = { readRecord() { throw new Error('SQLite must not request a password'); } };
-  const service = createQueryService({ db, credentials });
-  t.after(async () => { await service.close(); sqlite.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { sqlite, file, service };
+const sourceId = '00000000-0000-4000-8000-000000000001';
+const config = { sourceService: { url: 'https://web.example/', token: 'server-token' } };
+const table = name => ({ tableId: name, name, schema: 'public', fields: [{ name: 'amount', type: 'integer', nullable: false, password: 'omit' }], structureHash: `${name}-hash`, password: 'omit' });
+const schema = (tables, nextCursor = null, connectionVersion = 3) => ({ sourceId, name: '业务', engine: 'postgres', connectionVersion, tables, nextCursor });
+const response = data => ({ ok: true, status: 200, async json() { return data; } });
+
+function fixture(handler) {
+  const calls = [];
+  const service = createQueryService({ config, async fetch(url, init) { calls.push({ url, init }); return response(await handler(url, init)); } });
+  return { service, calls };
 }
 
-test('SQLite executes actual SELECT and aggregate/CTE queries and reports only parser-referenced tables', async t => {
-  const { service } = fixture(t);
-  assert.deepEqual(await service.sources(), [{ id: 's', name: '业务源', engine: 'sqlite', enabled: true }]);
-  const schema = await service.schema('s');
-  assert.equal(schema.tables.length, 1); assert.equal(schema.tables[0].tableId, 't'); assert.equal(schema.tables[0].sourceComment, '销售流水');
-  const result = await service.query('s', 'WITH x AS (SELECT amount FROM sales) SELECT SUM(amount) AS total FROM x');
-  assert.deepEqual(result.columns, ['total']); assert.deepEqual(result.rows, [[20]]);
-  assert.equal(result.rowCount, 1); assert.equal(result.truncated, false);
-  assert.equal(result.connectionVersion, 1); assert.equal(schema.connectionVersion, 1);
-  assert.deepEqual(result.tables, schema.tables);
-  const literal = await service.query('s', "SELECT 'hidden' AS label FROM sales LIMIT 1");
-  assert.equal(literal.tables.length, 1); assert.equal(literal.tables[0].tableId, 't');
+test('lists public source fields and aggregates all schema pages through a fixed authenticated base', async () => {
+  const { service, calls } = fixture(url => {
+    if (!url.pathname.includes('/schema')) return { code: 0, message: 'ok', data: { items: [{ id: sourceId, name: '业务', engine: 'postgres', enabled: true, revision: 3, queryable: true, password: 'omit', url: 'omit' }] } };
+    return url.searchParams.get('cursor') === '0' ? { code: 200, data: schema([table('sales')], 'next') } : schema([table('orders')]);
+  });
+  const sources = await service.sources();
+  assert.deepEqual(sources, [{ id: sourceId, name: '业务', engine: 'postgres', enabled: true, revision: 3, queryable: true }]);
+  const result = await service.schema(sourceId, undefined, { connectionVersion: 3 });
+  assert.deepEqual(result.tables.map(item => item.tableId), ['sales', 'orders']);
+  assert.equal(JSON.stringify(result).includes('password'), false);
+  for (const call of calls) {
+    assert.equal(call.url.origin, 'https://web.example');
+    assert.equal(call.init.headers.Authorization, 'Bearer server-token');
+    assert.equal(call.init.redirect, 'error');
+  }
+  assert.equal(calls[2].url.searchParams.get('cursor'), 'next');
+  await assert.rejects(service.schema('https://attacker.example'), /UUID/);
+  await service.close();
 });
 
-test('rejects missing/disabled sources, disabled tables, no-table SQL, EXPLAIN, writes and multi-statements', async t => {
-  const { sqlite, service } = fixture(t);
-  for (const sql of ['SELECT 1', 'WITH x AS (SELECT 1 AS n) SELECT n FROM x', 'EXPLAIN SELECT * FROM sales', '/*x*/ EXPLAIN QUERY PLAN SELECT * FROM sales', 'SELECT * FROM hidden', 'SELECT * FROM sqlite_master', 'DELETE FROM sales', 'SELECT * FROM sales; DELETE FROM sales']) await assert.rejects(service.query('s', sql));
-  await assert.rejects(service.query('missing', 'SELECT * FROM sales'), /未找到/);
-  sqlite.exec('UPDATE dsh_sources SET enabled=0');
-  await assert.rejects(service.query('s', 'SELECT * FROM sales'), /已停用/);
-  assert.equal((await service.sources())[0].enabled, false);
+test('queries require and forward a connection version and reject changed result versions', async () => {
+  const { service, calls } = fixture((_url, init) => ({ code: 0, data: { columns: ['total'], rows: [[20]], rowCount: 1, truncated: false,
+    connectionVersion: JSON.parse(init.body).connectionVersion, tables: [table('sales')], token: 'omit' } }));
+  await assert.rejects(service.query(sourceId, 'SELECT sum(amount) FROM sales'), /指定数据源版本/);
+  const result = await service.query(sourceId, 'SELECT sum(amount) FROM sales', undefined, { connectionVersion: 3 });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { sql: 'SELECT sum(amount) FROM sales', connectionVersion: 3 });
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].url.pathname, `/api/internal/dataset-sources/${sourceId}/query`);
+  assert.deepEqual(result.rows, [[20]]); assert.equal(Object.hasOwn(result, 'token'), false);
+  assert.equal((await service.query(sourceId, 'SELECT * FROM sales', undefined, 3)).connectionVersion, 3);
+  const stale = fixture(() => ({ columns: [], rows: [], rowCount: 0, truncated: false, connectionVersion: 4, tables: [] })).service;
+  await assert.rejects(stale.query(sourceId, 'SELECT * FROM sales', undefined, 3), { status: 409 });
 });
 
-test('caps actual results at 1000, handles cancellation and prevents writes to a replaced view', async t => {
-  const { file, service } = fixture(t);
-  const business = new DatabaseSync(file);
-  business.exec('WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1001) INSERT INTO sales SELECT x FROM n');
-  const result = await service.query('s', 'SELECT * FROM sales');
-  assert.equal(result.rows.length, 1000); assert.equal(result.rowCount, 1000); assert.equal(result.truncated, true);
-  await assert.rejects(service.query('s', 'SELECT * FROM sales', AbortSignal.abort()), /取消/);
-  business.exec('DROP TABLE sales; CREATE VIEW sales AS SELECT secret AS amount FROM hidden');
-  business.close();
-  await assert.rejects(service.query('s', 'SELECT * FROM sales'), /表已变化|被拒绝/);
-  await service.close(); await assert.rejects(service.schema('s'), /已关闭/);
+test('schema rejects pagination loops, duplicate tables and source version changes', async () => {
+  const loop = fixture(() => schema([], 0)).service;
+  await assert.rejects(loop.schema(sourceId), /分页响应重复/);
+  const duplicates = fixture(() => schema([table('sales'), table('sales')])).service;
+  await assert.rejects(duplicates.schema(sourceId), /重复表/);
+  const changed = fixture(url => url.searchParams.get('cursor') === '0' ? schema([], 1) : schema([], null, 4)).service;
+  await assert.rejects(changed.schema(sourceId), { status: 409 });
+  const stale = fixture(() => schema([])).service;
+  await assert.rejects(stale.schema(sourceId, undefined, { connectionVersion: 2 }), { status: 409 });
 });
 
-test('driver pool settings own password values after the temporary source config is cleared', () => {
-  const connection = { engine: 'mysql', host: 'localhost', database: 'business', user: 'reader', password: 'secret' };
-  const mysql = mysqlPoolConfig(connection), postgres = postgresPoolConfig(connection, true);
-  delete connection.password;
-  assert.equal(mysql.password, 'secret'); assert.equal(postgres.password, 'secret');
-  assert.equal(mysql.multipleStatements, false);
+test('cancellation and close abort in-flight requests and prevent future requests', async () => {
+  let begun;
+  const started = new Promise(resolve => { begun = resolve; });
+  const service = createQueryService({ config, fetch(_url, { signal }) {
+    begun();
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('secret error')), { once: true }));
+  } });
+  const pending = service.sources();
+  await started;
+  await service.close();
+  await assert.rejects(pending, /取消或超时/);
+  await assert.rejects(service.sources(), /已关闭/);
+  const cancelled = fixture(() => { throw new Error('should not fetch'); }).service;
+  await assert.rejects(cancelled.schema(sourceId, AbortSignal.abort()), /取消或超时/);
 });
 
-test('reads original credential record keys without exposing or writing records', async () => {
-  const keys = [];
-  const credentials = { async readRecord(key) { keys.push(key); return { kind: 'grant', payload: { password: 'secret' } }; } };
-  assert.equal(await readSourcePassword(credentials, { engine: 'mysql', id: 'ignored', credentialRef: 'ABC-123' }), 'secret');
-  assert.deepEqual(keys, ['sql/dsh-datasource-abc-123-password']);
-  assert.equal(await readSourcePassword(credentials, { engine: 'sqlite' }), undefined);
+test('does not expose upstream errors or allow credentials in base URL', async () => {
+  const service = createQueryService({ config, fetch: async () => ({ ok: false, status: 500, json() { throw new Error('password'); } }) });
+  await assert.rejects(service.sources(), error => error.status === 502 && !error.message.includes('password'));
+  const wrapped = fixture(() => ({ code: 409, message: 'password=secret' })).service;
+  await assert.rejects(wrapped.sources(), error => error.status === 409 && !error.message.includes('secret'));
+  assert.throws(() => createQueryService({ config: { sourceService: { url: 'https://name:password@web.example' } } }), /地址无效/);
+});
+
+test('preserves safe actionable HTTP error categories without upstream diagnostics', async () => {
+  for (const status of [400, 401, 403, 404, 409, 422, 429, 503]) {
+    const service = createQueryService({ config, fetch: async () => ({ ok: false, status, json() { throw new Error('password=secret'); } }) });
+    await assert.rejects(service.query(sourceId, 'SELECT * FROM sales', undefined, 3), error => error.status === status && !error.message.includes('secret'));
+    await service.close();
+  }
 });

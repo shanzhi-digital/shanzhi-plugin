@@ -1,100 +1,166 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { createQuestionStore } from '../store.js';
 
-function fixture() {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(`CREATE TABLE dsh_management_profiles(profile_id TEXT PRIMARY KEY);
-    CREATE TABLE dsh_questions(profile_id TEXT, question_id TEXT, question_text TEXT, answer TEXT, version INTEGER, created_at INTEGER, updated_at INTEGER, origin TEXT, source_question_id TEXT, PRIMARY KEY(profile_id,question_id));
-    CREATE TABLE dsh_question_links(profile_id TEXT,question_id TEXT,source_id TEXT,table_id TEXT,fields TEXT,reason TEXT,question_version INTEGER,structure_hash TEXT,analyzed_at INTEGER, PRIMARY KEY(profile_id,question_id,source_id,table_id));
-    CREATE TABLE dsh_sources(profile_id TEXT,source_id TEXT,metadata TEXT,enabled INTEGER,connection_version INTEGER);
-    CREATE TABLE dsh_source_tables(profile_id TEXT,source_id TEXT,table_id TEXT,table_name TEXT,source_comment TEXT,schema_name TEXT,table_kind TEXT,enabled INTEGER,fields TEXT,structure_hash TEXT);
-    INSERT INTO dsh_sources VALUES ('p','s','{"name":"业务库"}',1,1);
-    INSERT INTO dsh_source_tables VALUES ('p','s','t','sales','销售流水','main','table',1,'[{"name":"amount"}]','hash');`);
-  const connection = {
-    async execute(input, params = []) {
-      const sql = input.replace(/ FOR UPDATE/g, '').replace('INSERT INTO dsh_management_profiles (profile_id) VALUES (?) ON DUPLICATE KEY UPDATE profile_id = VALUES(profile_id)', 'INSERT OR IGNORE INTO dsh_management_profiles (profile_id) VALUES (?)');
-      const statement = sqlite.prepare(sql);
-      return [/^SELECT/i.test(sql) ? statement.all(...params) : statement.run(...params)];
-    },
-    async query() { return [[{ now_ms: Date.now() }]]; },
-  };
-  const db = { profileId: 'p', pool: connection, async transaction(work) { sqlite.exec('BEGIN'); try { const result = await work(connection); sqlite.exec('COMMIT'); return result; } catch (error) { sqlite.exec('ROLLBACK'); throw error; } } };
-  return { sqlite, store: createQuestionStore(db) };
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const sourceId = id(90);
+const question = (n, extra = {}) => ({ id: id(n), question: `问题 ${n}`, answer: '', origin: 'user', selected: false, sourceId: null, tableIds: [], queried: false, ...extra });
+function fixture(initial = []) {
+  let state = { revision: 0, questions_json: JSON.stringify(initial) }, inside = false;
+  const events = [], sourceLocks = [];
+  const connections = new Map(), profiles = new Map();
+  const connection = { async query(sql, params) {
+    events.push(sql);
+    if (sql.includes('FROM datasource_connection') || sql.includes('FROM dbx_datasource_profile')) {
+      assert.equal(inside, true, 'source row locks must use the question write transaction');
+      const rows = sql.includes('FROM datasource_connection') ? connections : profiles;
+      sourceLocks.push({ sql, sourceId: params[0] });
+      return { rows: rows.has(params[0]) ? [structuredClone(rows.get(params[0]))] : [] };
+    }
+    if (sql.startsWith('UPDATE')) { state = { revision: params[0], questions_json: params[1] }; return { rowCount: 1 }; }
+    return { rows: [structuredClone(state)] };
+  } };
+  const db = { pool: connection, async transaction(work) {
+    inside = true;
+    const previous = structuredClone(state);
+    try { return await work(connection); } catch (error) { state = previous; throw error; } finally { inside = false; }
+  } };
+  const query = { async schema(source) { assert.equal(inside, false); events.push('schema'); return { sourceId: source, tables: [{ tableId: 'sales' }] }; } };
+  return { store: createQuestionStore(db, { query }), db, events, sourceLocks, connections, profiles, replace: value => { state = value; } };
 }
-const link = () => [{ tableId: 't', fields: ['amount'], structureHash: 'hash' }];
 
-test('CRUD preserves provenance, checks versions and normalized duplicates, and clears changed-text answers/links', async t => {
-  const { sqlite, store } = fixture(); t.after(() => sqlite.close());
-  const original = await store.save({ text: ' 销售 总额 ', answer: '原答案', origin: 'generated', sourceQuestionId: 'forged' });
-  assert.equal(original.origin, 'original'); assert.equal(original.sourceQuestionId, null);
-  await assert.rejects(store.save({ text: '销售   总额' }), /已存在/);
-  const result = await store.commit({ sourceId: 's', references: [original], updates: [{ ...original, answer: '100', links: link() }], candidates: [{ text: '每月销售', answer: '20', links: link() }] });
-  const generated = result.candidates[0];
-  assert.equal(generated.origin, 'generated'); assert.equal(generated.sourceQuestionId, original.id);
-  assert.equal(result.updates[0].links[0].valid, true);
-  assert.equal(result.updates[0].links[0].sourceName, '业务库');
-  assert.equal(result.updates[0].links[0].tableName, 'sales');
-  assert.equal(result.updates[0].links[0].sourceComment, '销售流水');
-  sqlite.exec('UPDATE dsh_source_tables SET source_comment = NULL');
-  assert.equal((await store.list()).find(item => item.id === original.id).links[0].sourceComment, '');
-  const edited = await store.save({ ...generated, text: '每周销售' });
-  assert.equal(edited.answer, ''); assert.deepEqual(edited.links, []); assert.equal(edited.origin, 'generated');
-  const answered = await store.save({ ...result.updates[0], text: '季度销售', answer: '用户新填的答案' });
-  assert.equal(answered.answer, '用户新填的答案'); assert.deepEqual(answered.links, []);
-  await assert.rejects(store.remove({ id: edited.id, version: 1 }), /已更新/);
-  await store.remove(edited); assert.equal((await store.list()).length, 1);
+test('writes the eight Web fields, resets selection, preserves existing origins and compares revision', async () => {
+  const { store } = fixture();
+  const first = await store.save({ revision: 0, questions: [question(1, { selected: true, password: 'not persisted' })] });
+  assert.equal(first.revision, 1);
+  assert.deepEqual(Object.keys(first.questions[0]), ['id', 'question', 'answer', 'origin', 'selected', 'sourceId', 'tableIds', 'queried']);
+  assert.equal(first.questions[0].selected, false);
+  const next = await store.save({ revision: 1, questions: [question(1, { origin: 'ai', answer: '人工编辑' })] });
+  assert.equal(next.questions[0].origin, 'user');
+  await assert.rejects(store.save({ revision: 1, questions: [] }), { status: 409 });
+  assert.deepEqual(await store.list(), next);
+  await store.commit({ revision: 2, questions: [] });
+  assert.deepEqual(await store.load(), { revision: 3, questions: [] });
 });
 
-test('commit is atomic across stale references, duplicate candidates and forged or changed links', async t => {
-  const { sqlite, store } = fixture(); t.after(() => sqlite.close());
-  const original = await store.save({ text: '销售' });
-  const base = { sourceId: 's', connectionVersion: 1, references: [original], updates: [{ ...original, answer: '100', links: link() }], candidates: [{ text: '月销售', answer: '10', links: link() }] };
-  sqlite.exec('UPDATE dsh_sources SET connection_version=2');
-  await assert.rejects(store.commit(base), /连接已变化/);
-  assert.equal((await store.list())[0].version, 1);
-  sqlite.exec('UPDATE dsh_sources SET connection_version=1');
-  await assert.rejects(store.commit({ ...base, references: [{ ...original, version: 99 }] }), /已更新/);
-  await assert.rejects(store.commit({ ...base, candidates: [{ text: '销售', answer: '10', links: link() }] }), /已存在/);
-  assert.equal((await store.list())[0].version, 1);
-  await assert.rejects(store.commit({ ...base, candidates: [{ text: '月销售', answer: '10', links: [{ ...link()[0], fields: ['secret'] }] }] }), /关联已变化/);
-  await assert.rejects(store.commit({ ...base, candidates: [{ text: '月销售', answer: '10', links: [{ ...link()[0], structureHash: 'fake' }] }] }), /关联已变化/);
-  assert.equal((await store.list())[0].answer, '');
-  const { candidates } = await store.commit(base);
-  const child = await store.commit({ sourceId: 's', references: [candidates[0]], candidates: [{ text: '周销售', answer: '5', links: link() }] });
-  assert.equal(child.candidates[0].sourceQuestionId, candidates[0].id);
-  sqlite.exec("UPDATE dsh_source_tables SET structure_hash='changed'");
-  assert.equal((await store.list()).find(item => item.id === candidates[0].id).links[0].valid, false);
-  await assert.rejects(store.commit({ sourceId: 's', references: [child.candidates[0]], candidates: [{ text: '日销售', answer: '1', links: link() }] }), /关联已变化/);
+test('rejects invalid fields, duplicate IDs and normalized question duplicates atomically', async () => {
+  const { store } = fixture();
+  for (const questions of [
+    [question(1, { id: 'bad' })], [question(1, { sourceId: 'bad' })], [question(1, { origin: 'generated' })],
+    [question(1, { queried: 1 })], [question(1, { answer: null })], [question(1, { question: '  ' })],
+    [question(1, { tableIds: ['sales'] })],
+    [question(1, { sourceId, tableIds: ['sales', 'sales'] })], [question(1), question(1)],
+    [question(1, { question: 'Ａ  B' }), question(2, { question: 'a b' })],
+  ]) await assert.rejects(store.save({ revision: 0, questions }));
+  assert.deepEqual(await store.load(), { revision: 0, questions: [] });
 });
 
-test('multi-reference generated questions have no false parent and all references are checked', async t => {
-  const { sqlite, store } = fixture(); t.after(() => sqlite.close());
-  const a = await store.save({ text: 'a' }), b = await store.save({ text: 'b' });
-  const result = await store.commit({ sourceId: 's', references: [a, b], candidates: [{ text: 'c', answer: '1', links: link() }] });
-  assert.equal(result.candidates[0].sourceQuestionId, null);
-  await store.save({ ...b, answer: 'updated' });
-  await assert.rejects(store.commit({ sourceId: 's', references: [a, b], updates: [{ ...a, answer: '2', links: link() }] }), /已更新/);
-  assert.equal((await store.list()).find(item => item.id === a.id).answer, '');
+test('new AI requires an exact server candidate while manual edits preserve queried and origin', async () => {
+  const { store } = fixture();
+  const ai = question(1, { origin: 'ai', answer: '42', sourceId, tableIds: ['sales'], queried: true });
+  await assert.rejects(store.save({ revision: 0, questions: [ai] }), /未获服务端确认/);
+  await assert.rejects(store.save({ revision: 0, questions: [{ ...ai, answer: '伪造' }] }, { approvedQuestions: [ai] }), /未获服务端确认/);
+  const saved = await store.commit({ revision: 0, questions: [ai], approvedQuestions: [ai] });
+  const edited = await store.save({ revision: saved.revision, questions: [{ ...ai, origin: 'user', question: '改问题', answer: '人工答案' }] });
+  assert.equal(edited.questions[0].origin, 'ai');
+  assert.equal(edited.questions[0].queried, true);
+  assert.equal(edited.questions[0].answer, '人工答案');
+  const unlinked = await store.save({ revision: edited.revision, questions: [{ ...edited.questions[0], sourceId: null, tableIds: [] }] });
+  assert.equal(unlinked.questions[0].queried, true);
+  assert.equal(unlinked.questions[0].sourceId, null);
 });
 
-test('original questions precede other origins, newest creation first with stable ID ties', async t => {
-  const { sqlite, store } = fixture(); t.after(() => sqlite.close());
-  const insert = sqlite.prepare('INSERT INTO dsh_questions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  for (const [id, origin, created] of [
-    ['ai-old', 'generated', 3000], ['original-old', 'original', 1000],
-    ['ai-new', 'generated', 5000], ['original-b', 'original', 2000],
-    ['unknown', 'unknown', 4000], ['original-a', 'original', 2000],
-  ]) insert.run('p', id, id, '', 1, created, created, origin, null);
-  const expected = ['original-a', 'original-b', 'original-old', 'ai-new', 'unknown', 'ai-old'];
-  assert.deepEqual((await store.list()).map(item => item.id), expected);
-  const older = (await store.list()).find(item => item.id === 'original-old');
-  const edited = await store.save({ ...older, answer: '手动答案' });
-  assert.equal(edited.createdAt, older.createdAt);
-  assert.deepEqual((await store.list()).map(item => item.id), expected);
-  await store.commit({ sourceId: 's', references: [edited], updates: [{ ...edited, answer: '查询后答案', links: link() }] });
-  assert.deepEqual((await store.list()).map(item => item.id), expected);
-  const newest = await store.save({ text: '最新原问题' });
-  assert.deepEqual((await store.list()).map(item => item.id), [newest.id, ...expected]);
+test('validates only added or changed associations outside transaction and leaves historical associations usable', async () => {
+  const historical = question(1, { sourceId, tableIds: ['removed-table'], queried: true });
+  const { store, events } = fixture([historical]);
+  await store.save({ revision: 0, questions: [{ ...historical, answer: '人工答案' }, question(2)] });
+  assert.equal(events.includes('schema'), false);
+  await assert.rejects(store.save({ revision: 1, questions: [historical, question(2, { sourceId, tableIds: ['missing'] })] }), { status: 409 });
+  assert.equal((await store.load()).revision, 1);
+  await store.save({ revision: 1, questions: [historical, question(2, { sourceId, tableIds: ['sales'] })] });
+  assert.ok(events.lastIndexOf('schema') < events.findLastIndex(sql => sql.includes('FOR UPDATE')));
+});
+
+test('retaining or reducing historical links skips schema but new tables and source changes remain checked', async () => {
+  const historical = question(1, { sourceId, tableIds: ['removed-a', 'removed-b'], queried: true });
+  const fx = fixture([historical]);
+  const reduced = { ...historical, tableIds: ['removed-a'] };
+  await fx.store.save({ revision: 0, questions: [reduced] });
+  const cleared = { ...reduced, tableIds: [] };
+  await fx.store.save({ revision: 1, questions: [cleared] });
+  assert.equal(fx.events.includes('schema'), false);
+  assert.equal((await fx.store.load()).questions[0].queried, true);
+  await assert.rejects(fx.store.save({ revision: 2, questions: [{ ...cleared, tableIds: ['removed-b'] }] }), { status: 409 });
+  await assert.rejects(fx.store.save({ revision: 2, questions: [{ ...cleared, sourceId: id(91), tableIds: ['removed-a'] }] }), { status: 409 });
+  assert.equal(fx.events.filter(event => event === 'schema').length, 2);
+  assert.equal((await fx.store.load()).revision, 2);
+});
+
+test('rechecks revision under row lock after asynchronous source validation', async () => {
+  const { db, replace } = fixture();
+  const store = createQuestionStore(db, { query: { async schema() {
+    replace({ revision: 1, questions_json: '[]' });
+    return { sourceId, tables: [{ tableId: 'sales' }] };
+  } } });
+  await assert.rejects(store.save({ revision: 0, questions: [question(1, { sourceId, tableIds: ['sales'] })] }), { status: 409 });
+  assert.equal((await store.load()).revision, 1);
+});
+
+test('server source versions lock both source kinds in stable order and keep manual saves independent', async () => {
+  const fx = fixture();
+  const other = id(91);
+  fx.connections.set(sourceId, { row_version: '4', is_enabled: true });
+  fx.profiles.set(other, { row_version: 9, enabled: true });
+  const saved = await fx.store.commit({ revision: 0, questions: [question(1)], sourceVersions: [
+    { sourceId: other, connectionVersion: 9 }, { sourceId, connectionVersion: 4 },
+  ] });
+  assert.equal(saved.revision, 1);
+  assert.deepEqual(fx.sourceLocks.map(lock => lock.sourceId), [sourceId, other, other]);
+  assert.ok(fx.sourceLocks.every(lock => lock.sql.endsWith('FOR SHARE')));
+  assert.match(fx.sourceLocks[0].sql, /FROM datasource_connection/u);
+  assert.match(fx.sourceLocks[2].sql, /FROM dbx_datasource_profile/u);
+  assert.ok(fx.events.findLastIndex(sql => sql.endsWith('FOR SHARE')) < fx.events.findIndex(sql => sql.endsWith('FOR UPDATE')));
+  const count = fx.sourceLocks.length;
+  await fx.store.save({ revision: 1, questions: [question(1, { answer: '手工编辑' })] });
+  assert.equal(fx.sourceLocks.length, count);
+});
+
+test('source deleted, disabled or changed after HTTP validation cannot commit old AI results', async () => {
+  for (const record of [null, { row_version: 4, is_enabled: false }, { row_version: 5, is_enabled: true }]) {
+    const fx = fixture();
+    fx.connections.set(sourceId, { row_version: 4, is_enabled: true });
+    const store = createQuestionStore(fx.db, { query: { async schema() {
+      // A source configuration edit races immediately after the HTTP catalog check.
+      if (record) fx.connections.set(sourceId, record); else fx.connections.delete(sourceId);
+      return { sourceId, connectionVersion: 4, tables: [{ tableId: 'sales' }] };
+    } } });
+    const ai = question(1, { origin: 'ai', answer: '旧版本查询答案', sourceId, tableIds: ['sales'], queried: true });
+    await assert.rejects(store.save({ revision: 0, questions: [ai] }, {
+      approvedQuestions: [ai], sourceVersions: [{ sourceId, connectionVersion: 4 }],
+    }), { status: 409 });
+    assert.deepEqual(await store.load(), { revision: 0, questions: [] });
+    assert.equal(fx.events.some(sql => sql.startsWith('UPDATE')), false);
+  }
+});
+
+test('a matched disabled primary source never falls back; secondary mismatch also rejects', async () => {
+  const fx = fixture();
+  fx.connections.set(sourceId, { row_version: 4, is_enabled: false });
+  fx.profiles.set(sourceId, { row_version: 4, enabled: true });
+  const save = () => fx.store.save({ revision: 0, questions: [] }, { sourceVersions: [{ sourceId, connectionVersion: 4 }] });
+  await assert.rejects(save(), { status: 409 });
+  assert.equal(fx.sourceLocks.length, 1);
+  fx.connections.delete(sourceId);
+  fx.profiles.set(sourceId, { row_version: 5, enabled: true });
+  await assert.rejects(save(), { status: 409 });
+  fx.profiles.set(sourceId, { row_version: 4, enabled: false });
+  await assert.rejects(save(), { status: 409 });
+});
+
+test('source version proof rejects invalid shape or conflicting duplicate expectations', async () => {
+  const fx = fixture();
+  for (const sourceVersions of [null, {}, [{ sourceId: 'bad', connectionVersion: 4 }], [{ sourceId, connectionVersion: -1 }], [
+    { sourceId, connectionVersion: 4 }, { sourceId, connectionVersion: 5 },
+  ]]) await assert.rejects(fx.store.save({ revision: 0, questions: [] }, { sourceVersions }));
+  assert.equal(fx.events.length, 0);
 });
