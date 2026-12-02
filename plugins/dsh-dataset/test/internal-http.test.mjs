@@ -36,12 +36,12 @@ function fixture(events = []) {
     settings: { async get() { return { prompt }; }, async save(input) { prompt = input.prompt; return { prompt }; } } };
 }
 
-async function start(t, { enabled = true, createServices, events = [] } = {}) {
+async function start(t, { enabled = true, createServices, createV2Services = async () => { throw new Error('v2 must remain lazy'); }, events = [] } = {}) {
   const data = fixture(events), hostRoutes = new Map(), tools = [];
   let transport, dispose;
   await applyWithServices({ connection: { fetch: { register(route) { hostRoutes.set(route.path, route); return () => hostRoutes.delete(route.path); } } },
     tools: { register(tool) { tools.push(tool); return () => {}; } }, on(_event, handler) { dispose = handler; } },
-  { internalApi: { enabled, port: 0, token } }, { settings: data.settings, createServices: createServices || (async () => data.services),
+  { internalApi: { enabled, port: 0, token } }, { settings: data.settings, createServices: createServices || (async () => data.services), createV2Services,
     createTransport(options) { transport = new InternalHttp(options); return transport; } });
   t.after(async () => { await dispose(); await transport.close(); });
   return { ...data, transport, hostRoutes, tools, dispose,
@@ -49,12 +49,13 @@ async function start(t, { enabled = true, createServices, events = [] } = {}) {
     host(path, options = {}) { const url = new URL(hostPrefix + path, 'http://dsh.internal'); return hostRoutes.get(url.pathname).fetch(new Request(url, options)); } };
 }
 
-test('independent host registration exposes only four AI route patterns on HTTP', async t => {
+test('independent host registration exposes only v1 and v2 AI route patterns on HTTP', async t => {
   const p = await start(t, { enabled: false });
   assert.equal(p.transport.server, null);
-  assert.equal(p.transport.routes.size, 4);
+  assert.equal(p.transport.routes.size, 9);
   assert.equal(p.hostRoutes.size, 10);
-  assert.equal(p.tools.length, 1);
+  assert.equal(p.tools.length, 2);
+  assert.equal(new Set(p.tools.map(tool => tool.name)).size, 2);
   assert.deepEqual(await (await p.host('questions')).json(), { revision: 0, questions: [] });
   assert.throws(() => p.transport.register({ path: '/api/question-set/save' }), /仅允许/);
   await p.dispose();
@@ -118,6 +119,52 @@ test('initialization failure does not leak credentials and host prompts remain a
   const failure = await p.call(prefix, post({ revision: 0, questionIds: ['q'] }));
   assert.equal(failure.status, 503);
   assert.doesNotMatch(await failure.text(), /never-leak/);
+});
+
+test('v2 forwards facade calls, validates empty action bodies and preserves HTTP boundaries', async t => {
+  const prefix = '/api/dataset/v2/ai-tasks', calls = [], events = [];
+  let initialized = 0;
+  const task = { taskId: 'snapshot-1', status: 'running' };
+  const p = await start(t, { events, createServices: async () => { throw new Error('legacy service must remain lazy'); },
+    createV2Services: async () => {
+      initialized++;
+      return { tasks: {
+        start(input) { calls.push(['start', input]); return task; },
+        get(id) { calls.push(['get', id]); return task; },
+        cancel(id) { calls.push(['cancel', id]); return task; },
+        retry(id) { calls.push(['retry', id]); return { ...task, taskId: 'snapshot-2' }; },
+        accept(id, input) { calls.push(['accept', id, input]); return { accepted: true, queryRequestId: input.queryRequestId }; },
+        async close() { events.push('v2-tasks'); },
+      }, flow: { async close() { events.push('v2-flow'); } } };
+    } });
+  assert.equal(initialized, 0);
+  assert.equal((await fetch(`http://127.0.0.1:${p.transport.port}${prefix}`, post({}))).status, 401);
+  assert.equal((await p.call(prefix, { ...post({}), headers: { ...post({}).headers, Origin: 'https://browser.test' } })).status, 403);
+  assert.equal((await p.call(prefix, post({ oversized: 'x'.repeat(1048576) }))).status, 413);
+  assert.equal(initialized, 0);
+  for (const path of [`${prefix}/x/apply`, `${prefix}/x/discard`, `${prefix}/x/query-results/more`, `${prefix}?x=1`]) {
+    assert.equal((await p.call(path, post({}))).status, 404);
+  }
+  assert.throws(() => p.transport.register({ path: `${prefix}/:taskId/apply` }), /仅允许/);
+  const input = { protocolVersion: 2, clientRequestId: 'request-1', context: { opaque: true } };
+  const response = await p.call(prefix, post(input));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { task });
+  assert.deepEqual(calls[0], ['start', input], 'start validation belongs to the task facade');
+  assert.equal((await p.call(`${prefix}/snapshot-1`)).status, 200);
+  const result = { queryRequestId: 'query-1', status: 'failed', error: { code: 'TIMEOUT', message: '超时' } };
+  const accepted = await p.call(`${prefix}/snapshot-1/query-results`, post(result));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { accepted: true, queryRequestId: 'query-1' });
+  assert.deepEqual(calls.at(-1), ['accept', 'snapshot-1', result]);
+  for (const action of ['cancel', 'retry']) {
+    assert.equal((await p.call(`${prefix}/snapshot-1/${action}`, post({ taskId: 'override' }))).status, 400);
+    assert.equal((await p.call(`${prefix}/snapshot-1/${action}`, post([]))).status, 400);
+    assert.equal((await p.call(`${prefix}/snapshot-1/${action}`, post({}))).status, action === 'retry' ? 202 : 200);
+  }
+  assert.equal(initialized, 1);
+  await p.dispose();
+  assert.deepEqual(events, ['v2-tasks', 'v2-flow']);
 });
 
 test('listener requires a strong configured token and releases port when disposed', async t => {
