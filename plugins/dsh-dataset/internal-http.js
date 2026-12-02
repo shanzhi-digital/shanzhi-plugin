@@ -5,7 +5,12 @@ const json = (res, status, message) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify({ code: `DATASET_${status}`, error: message, message }));
 };
-const aiPath = /^\/api\/dataset\/ai-tasks(?:\/[a-zA-Z0-9-]{1,128}(?:\/(?:cancel|retry))?)?$/;
+const aiPath = /^\/api\/dataset\/(?:ai-tasks(?:\/[a-zA-Z0-9-]{1,128}(?:\/(?:cancel|retry))?)?|v2\/ai-tasks(?:\/[a-zA-Z0-9-]{1,128}(?:\/(?:query-results|cancel|retry))?)?)$/;
+const allowedRoutes = new Set([
+  '/api/dataset/ai-tasks', '/api/dataset/ai-tasks/:taskId', '/api/dataset/ai-tasks/:taskId/cancel', '/api/dataset/ai-tasks/:taskId/retry',
+  '/api/dataset/v2/ai-tasks', '/api/dataset/v2/ai-tasks/:taskId', '/api/dataset/v2/ai-tasks/:taskId/query-results',
+  '/api/dataset/v2/ai-tasks/:taskId/cancel', '/api/dataset/v2/ai-tasks/:taskId/retry',
+]);
 
 /** Optional authenticated loopback transport. Only AI operations may be registered. */
 export class InternalHttp {
@@ -22,7 +27,7 @@ export class InternalHttp {
   }
 
   register(route) {
-    if (!route.path.startsWith('/api/dataset/ai-tasks') || !['/api/dataset/ai-tasks', '/api/dataset/ai-tasks/:taskId', '/api/dataset/ai-tasks/:taskId/cancel', '/api/dataset/ai-tasks/:taskId/retry'].includes(route.path)) throw new Error('HTTP 仅允许注册 AI 执行接口。');
+    if (!allowedRoutes.has(route.path)) throw new Error('HTTP 仅允许注册 AI 执行接口。');
     if (this.routes.has(route.path)) throw new Error('AI 接口重复注册。');
     this.routes.set(route.path, route);
     return () => { if (this.routes.get(route.path) === route) this.routes.delete(route.path); };

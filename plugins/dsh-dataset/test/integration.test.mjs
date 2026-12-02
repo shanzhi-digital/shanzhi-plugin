@@ -9,6 +9,9 @@ import { QuestionFlow } from '../flow.js';
 import { AiTasks } from '../ai-tasks.js';
 import { applyWithServices } from '../index.js';
 import { InternalHttp } from '../internal-http.js';
+import { createSnapshotTasks } from '../snapshot-tasks.js';
+import { SnapshotFlow } from '../snapshot-flow.js';
+import { QueryExchange } from '../query-exchange.js';
 
 const token = 'integration-fixture-token-'.repeat(3);
 const sourceId = '10000000-0000-4000-8000-000000000001';
@@ -122,6 +125,7 @@ async function fixture(t) {
     on(event, handler) { assert.equal(event, 'dispose'); dispose = handler; },
   }, { internalApi: { enabled: true, port: 0, token } }, {
     settings, createServices: async () => ({ db: storage.db, store, query, flow, tasks }),
+    createV2Services: async () => { throw new Error('v1 must not initialize v2'); },
     createTransport(options) { transport = new InternalHttp(options); return transport; },
   });
   const external = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}${path}`, { ...options, headers: { Authorization: `Bearer ${token}`, ...options.headers } });
@@ -145,6 +149,118 @@ async function fixture(t) {
   }
   return { storage, sourceRequests, bridgeCalls, external, host, generate, dispose: () => dispose(), isBridgeClosed: () => bridgeClosed };
 }
+
+async function snapshotFixture(t) {
+  const tools = new Map(), hostRoutes = new Map(), queryWaiters = [];
+  let dispose, transport, legacyInitializations = 0, snapshotInitializations = 0, sessionCount = 0, bridgeClosed = false;
+  const bridge = {
+    async create() { return { sessionId: `snapshot-session-${++sessionCount}` }; },
+    async observe() { return async () => {}; },
+    async send({ sessionId }) {
+      const call = input => tools.get('question_set_snapshot_task').execute(input, { agent: { session: { id: sessionId } } });
+      const catalog = await call({ operation: 'read' });
+      const item = catalog.items[0];
+      const query = call({ operation: 'query', itemId: item.id, sql: 'SELECT sum(count) FROM beds' });
+      queryWaiters.shift()?.();
+      try {
+        const result = await query;
+        await call({ operation: 'answer', itemId: item.id, answer: '床位合计12张。', queryIds: [result.queryRequestId] });
+        await call({ operation: 'finish' });
+      } catch (error) {
+        if (error.name !== 'AbortError') throw error;
+      }
+    },
+    async cancel() {}, async close() { bridgeClosed = true; },
+  };
+  await applyWithServices({
+    connection: { fetch: { register(route) { hostRoutes.set(route.path, route); return () => hostRoutes.delete(route.path); } } },
+    tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); } },
+    on(_event, handler) { dispose = handler; },
+  }, { internalApi: { enabled: true, port: 0, token } }, {
+    settings: { async get() { return { prompt: 'legacy prompt' }; } },
+    createServices: async () => { legacyInitializations++; throw new Error('PG is not configured'); },
+    createV2Services: async () => {
+      snapshotInitializations++;
+      const exchange = new QueryExchange(), flow = new SnapshotFlow({ bridge, exchange, cwd: process.cwd(), timeoutMs: 5000 });
+      return { exchange, flow, tasks: createSnapshotTasks({ flow, exchange }) };
+    },
+    createTransport(options) { transport = new InternalHttp(options); return transport; },
+  });
+  t.after(() => dispose());
+  const call = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}/api/dataset/v2/ai-tasks${path}`, {
+    ...options, headers: { Authorization: `Bearer ${token}`, ...options.headers },
+  });
+  const input = { protocolVersion: 2, clientRequestId: randomUUID(), kind: 'answer', answerMode: 'query', context: {
+    datasetId: 'web-dataset', revision: 3, questions: [{ id: questionId, question: initialQuestion.question, answer: '', sourceId, tableIds: [table.tableId] }],
+    existingQuestions: [], sources: [{ sourceId, name: '床位数据', engine: 'postgres', connectionVersion: sourceVersion, tables: [table] }],
+  } };
+  const waitingQuery = () => new Promise(resolve => queryWaiters.push(resolve));
+  async function status(id, expected) {
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline) {
+      const response = await call(`/${id}`);
+      assert.equal(response.status, 200);
+      const task = (await response.json()).task;
+      if (!expected || task.status === expected) return task;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.fail(`task did not reach ${expected}`);
+  }
+  return { call, input, waitingQuery, status, tools, dispose,
+    counts: () => ({ legacyInitializations, snapshotInitializations }), isBridgeClosed: () => bridgeClosed };
+}
+
+test('v2 snapshot execution waits for Web SQL results without initializing PG or legacy query services', { timeout: 10000 }, async t => {
+  const p = await snapshotFixture(t), ready = p.waitingQuery();
+  assert.deepEqual(p.counts(), { legacyInitializations: 0, snapshotInitializations: 0 });
+  const created = await p.call('', post(p.input));
+  assert.equal(created.status, 202);
+  const { task } = await created.json();
+  await ready;
+  const pending = await p.status(task.taskId);
+  assert.equal(pending.progress.phase, 'waiting_query');
+  assert.equal(pending.pendingQueries.length, 1);
+  const query = pending.pendingQueries[0];
+  assert.equal(query.sql, 'SELECT sum(count) FROM beds');
+  const body = { queryRequestId: query.queryRequestId, status: 'succeeded', connectionVersion: sourceVersion,
+    result: { columns: ['total'], rows: [[12]], rowCount: 1, truncated: false, tables: [{ tableId: table.tableId, structureHash: table.structureHash }] } };
+  const accepted = await p.call(`/${task.taskId}/query-results`, post(body));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { accepted: true, queryRequestId: query.queryRequestId });
+  assert.equal((await p.call(`/${task.taskId}/query-results`, post(body))).status, 200);
+  const finished = await p.status(task.taskId, 'succeeded');
+  assert.equal(finished.result.updates[0].answer, '床位合计12张。');
+  assert.equal(finished.result.updates[0].queried, true);
+  assert.deepEqual(finished.pendingQueries, []);
+  assert.deepEqual(p.counts(), { legacyInitializations: 0, snapshotInitializations: 1 });
+  await assert.rejects(p.tools.get('question_set_snapshot_task').execute({ operation: 'read' }, { agent: { session: { id: 'unrelated' } } }), /会话/);
+  assert.equal((await p.call(`/${task.taskId}/retry`, post({}))).status, 409);
+  await p.dispose();
+  assert.equal(p.isBridgeClosed(), true);
+});
+
+test('v2 cancellation clears pending SQL and rejects late query results without legacy initialization', { timeout: 10000 }, async t => {
+  const p = await snapshotFixture(t), ready = p.waitingQuery();
+  const created = await p.call('', post(p.input));
+  const { task } = await created.json();
+  await ready;
+  const [query] = (await p.status(task.taskId)).pendingQueries;
+  assert.equal((await p.call(`/${task.taskId}/cancel`, post({}))).status, 200);
+  const cancelled = await p.status(task.taskId, 'cancelled');
+  assert.deepEqual(cancelled.pendingQueries, []);
+  const late = await p.call(`/${task.taskId}/query-results`, post({ queryRequestId: query.queryRequestId, status: 'failed', error: { code: 'CANCELLED', message: '已取消' } }));
+  assert.equal(late.status, 409);
+  const retryReady = p.waitingQuery();
+  const retry = await p.call(`/${task.taskId}/retry`, post({}));
+  assert.equal(retry.status, 202);
+  const retried = (await retry.json()).task;
+  assert.notEqual(retried.taskId, task.taskId);
+  await retryReady;
+  assert.equal((await p.status(retried.taskId)).pendingQueries.length, 1);
+  assert.equal((await p.call(`/${retried.taskId}/cancel`, post({}))).status, 200);
+  await p.status(retried.taskId, 'cancelled');
+  assert.deepEqual(p.counts(), { legacyInitializations: 0, snapshotInitializations: 1 });
+});
 
 test('external AI runs actual flow tools; host apply then explicit save persists the shared snapshot', async t => {
   const p = await fixture(t);

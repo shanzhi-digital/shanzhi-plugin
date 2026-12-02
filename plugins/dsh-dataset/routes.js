@@ -83,6 +83,21 @@ export function createRoutes({ store, query, flow, tasks, settings }) {
   return definitions.map(([path, methods, handler]) => route(`/api/question-set/${path}`, methods, handler));
 }
 
+/** Snapshot-only operations never read the legacy store or query service. */
+export function createV2AiRoutes({ tasks }) {
+  const prefix = '/api/dataset/v2/ai-tasks';
+  const pattern = /^\/api\/dataset\/v2\/ai-tasks\/([a-zA-Z0-9-]{1,128})(?:\/(query-results|cancel|retry))?$/;
+  const id = req => pattern.exec(new URL(req.url).pathname)?.[1] || fail('任务标识无效。');
+  const empty = input => { if (Object.keys(input).length) fail('请求体必须为空对象。'); };
+  return [
+    route(prefix, ['POST'], async input => ({ task: await tasks.start(input) })),
+    route(`${prefix}/:taskId`, ['GET'], async (_input, req) => ({ task: await tasks.get(id(req)) }), path => pattern.test(path) && !pattern.exec(path)[2]),
+    route(`${prefix}/:taskId/query-results`, ['POST'], (input, req) => tasks.accept(id(req), input), path => pattern.exec(path)?.[2] === 'query-results'),
+    route(`${prefix}/:taskId/cancel`, ['POST'], async (input, req) => { empty(input); return { task: await tasks.cancel(id(req)) }; }, path => pattern.exec(path)?.[2] === 'cancel'),
+    route(`${prefix}/:taskId/retry`, ['POST'], async (input, req) => { empty(input); return { task: await tasks.retry(id(req)) }; }, path => pattern.exec(path)?.[2] === 'retry'),
+  ];
+}
+
 /** Only these four AI operations may be reached by the Web backend. */
 export function createAiRoutes(services) {
   const ai = actions(services), prefix = '/api/dataset/ai-tasks';
