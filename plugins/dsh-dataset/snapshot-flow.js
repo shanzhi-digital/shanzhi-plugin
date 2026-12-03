@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { validateSnapshot, fail } from './snapshot-input.js';
+import { buildSnapshotPrompt } from './snapshot-prompts.js';
 
 const PAGE_SIZE = 20;
 const normalize = value => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
@@ -11,6 +12,14 @@ const pending = item => !item.answer && !item.error;
 const checked = signal => signal?.throwIfAborted();
 const original = input => { const copy = structuredClone(input); delete copy.retryToken; return copy; };
 const snapshotKey = input => JSON.stringify({ ...original(input), clientRequestId: undefined });
+
+export function buildSnapshotReadResult({ catalog, run, references, planned, items = [] }, cursor = 0) {
+  const pages = Math.ceil(catalog.tables.length / PAGE_SIZE);
+  return structuredClone({ source: { id: catalog.sourceId, sourceId: catalog.sourceId, name: catalog.name, engine: catalog.engine, connectionVersion: catalog.connectionVersion },
+    questions: cursor === 0 ? references : [], existingQuestions: cursor === 0 ? [...run.input.context.existingQuestions, ...run.input.context.questions.map(item => item.question), ...run.candidates.map(item => item.question)] : [],
+    items: cursor === 0 && planned ? items : [], remainingCandidates: (run.input.options?.maxCandidates ?? 10) - run.candidates.length,
+    tables: catalog.tables.slice(cursor * PAGE_SIZE, (cursor + 1) * PAGE_SIZE), nextCursor: cursor + 1 < pages ? cursor + 1 : null });
+}
 
 export class SnapshotFlow {
   constructor({ bridge, exchange, cwd, timeoutMs = 30 * 60 * 1000 }) {
@@ -91,14 +100,7 @@ export class SnapshotFlow {
 
   _prompt(operation) {
     const { input } = operation.run;
-    return `你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n` +
-      `先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n` +
-      (input.kind === 'answer' ? '为read返回的每个待处理item重新查询答案，不调用plan。\n' :
-        operation.planned ? '候选计划已保留，不调用plan；只处理read返回的待处理item。\n' : '用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n') +
-      (input.answerMode === 'none' ? '只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n' :
-        '可用sample查看真实样本；用query逐题申请Web执行只读SQL。只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。失败可调整SQL，或fail-item记录原因。所有待处理项有答案或失败原因后finish。\n') +
-      `问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n` +
-      `必须调用finish完成任务，普通聊天结束不算完成。业务要求：${input.options?.instructions || '依据所选问题和允许的表结构完成任务，不编造数据。'}`;
+    return buildSnapshotPrompt({ kind: input.kind, answerMode: input.answerMode, planned: operation.planned, instructions: input.options?.instructions });
   }
 
   async _runGroup(operation) {
@@ -206,10 +208,8 @@ export class SnapshotFlow {
         operation.pages.add(cursor);
         if (operation.pages.size === pages) operation.phase = operation.planned ? 'answering' : 'planning';
         this._publish(operation);
-        return structuredClone({ source: { id: catalog.sourceId, sourceId: catalog.sourceId, name: catalog.name, engine: catalog.engine, connectionVersion: catalog.connectionVersion },
-          questions: cursor === 0 ? operation.references : [], existingQuestions: cursor === 0 ? [...run.input.context.existingQuestions, ...run.input.context.questions.map(item => item.question), ...run.candidates.map(item => item.question)] : [],
-          items: cursor === 0 && operation.planned ? this._items(operation).filter(pending) : [], remainingCandidates: (run.input.options?.maxCandidates ?? 10) - run.candidates.length,
-          tables: catalog.tables.slice(cursor * PAGE_SIZE, (cursor + 1) * PAGE_SIZE), nextCursor: cursor + 1 < pages ? cursor + 1 : null });
+        return buildSnapshotReadResult({ catalog, run, references: operation.references, planned: operation.planned,
+          items: operation.planned && cursor === 0 ? this._items(operation).filter(pending) : [] }, cursor);
       }
       if (operation.pages.size !== Math.ceil(catalog.tables.length / PAGE_SIZE)) fail('请先读完全部目录页。');
       if (run.input.answerMode === 'none' && ['sample', 'query', 'answer', 'fail-item'].includes(kind)) fail('纯泛化模式不执行查询或回答。');

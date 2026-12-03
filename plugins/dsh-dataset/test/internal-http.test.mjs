@@ -48,10 +48,10 @@ async function start(t, { enabled = true, createServices, createV2Services = asy
     host(path, options = {}) { const url = new URL(hostPrefix + path, 'http://dsh.internal'); return hostRoutes.get(url.pathname).fetch(new Request(url, options)); } };
 }
 
-test('independent host registration exposes only v1 and v2 AI route patterns on HTTP', async t => {
+test('independent host registration exposes AI tasks and the prompt catalogue on HTTP', async t => {
   const p = await start(t, { enabled: false });
   assert.equal(p.transport.server, null);
-  assert.equal(p.transport.routes.size, 9);
+  assert.equal(p.transport.routes.size, 10);
   assert.equal(p.hostRoutes.size, 10);
   assert.equal(p.tools.length, 2);
   assert.equal(new Set(p.tools.map(tool => tool.name)).size, 2);
@@ -180,7 +180,7 @@ test('listener starts without a token and releases port when disposed', async t 
 test('HTTP rejects browser origins, forwarded headers and invalid hosts before dispatch', async t => {
   const p = await start(t);
   assert.equal(p.transport.server.address().address, '127.0.0.1');
-  for (const endpoint of [prefix, '/api/dataset/v2/ai-tasks']) {
+  for (const endpoint of [prefix, '/api/dataset/v2/ai-tasks', '/api/dataset/v2/prompt-catalogue']) {
     for (const header of ['Origin', 'Forwarded', 'X-Forwarded-For', 'X-Forwarded-Host']) {
       for (const value of ['', '127.0.0.1']) {
         assert.equal((await p.call(endpoint, { headers: { [header]: value } })).status, 403, `${endpoint} ${header}`);
@@ -205,4 +205,30 @@ test('HTTP checks the socket source without trusting forwarded addresses', async
   Object.assign(res, { writeHead(status) { this.statusCode = status; }, end() { this.writableEnded = true; } });
   await transport._handle(req, res);
   assert.equal(res.statusCode, 403);
+});
+
+test('prompt catalogue is read-only and available without task, PG or model services', async t => {
+  let initializations = 0;
+  const unavailable = async () => { initializations++; throw new Error('must not initialize services'); };
+  const p = await start(t, { createServices: unavailable, createV2Services: unavailable });
+  const path = '/api/dataset/v2/prompt-catalogue';
+  const response = await p.call(path);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const catalogue = await response.json();
+  assert.equal(catalogue.schemaVersion, 1);
+  assert.equal(catalogue.plugin.name, 'dsh-question-set');
+  assert.deepEqual(catalogue.scenarios.map(item => item.name), ['只泛化问题与关联表', '泛化并查询答案与关联表', '查询答案与关联表']);
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+    const result = await p.call(path, { method });
+    assert.equal(result.status, 405);
+    assert.equal(result.headers.get('allow'), 'GET');
+  }
+  for (const suffix of ['?kind=answer', '/other', '/']) assert.equal((await p.call(path + suffix)).status, 404);
+  assert.equal(initializations, 0);
+  assert.deepEqual(await (await p.call(path)).json(), catalogue);
+  assert.equal(p.executions.length, 0);
+  assert.equal(p.services.tasks.tasks.size, 0);
+  await p.dispose();
+  assert.equal(p.transport.routes.size, 0);
 });

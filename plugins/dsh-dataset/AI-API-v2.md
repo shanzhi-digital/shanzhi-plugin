@@ -30,7 +30,7 @@ Web 负责产品界面、用户权限、题库持久化、数据源配置、数�
 
 ## v2 外部 HTTP 契约
 
-共五个接口，JSON 请求和响应。错误体统一为 {code, message}。旧路由不混用本契约。
+五个原有任务接口保持不变，新增一个只读提示词目录接口。JSON 请求和响应。错误体统一为 {code, message}。旧路由不混用本契约。
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -39,8 +39,46 @@ Web 负责产品界面、用户权限、题库持久化、数据源配置、数�
 | POST | /api/dataset/v2/ai-tasks/{taskId}/query-results | 回传一条SQL结果，200 |
 | POST | /api/dataset/v2/ai-tasks/{taskId}/cancel | 取消任务，200 |
 | POST | /api/dataset/v2/ai-tasks/{taskId}/retry | 重试失败/取消部分，202，新taskId |
+| GET | /api/dataset/v2/prompt-catalogue | 读取三个内置场景的提示词目录，200 |
 
 本机访问检查失败403；参数错误400；不存在/过期404；版本、状态或重复提交冲突409；请求超限413；DSH执行端不可用503。不暴露题库CRUD、数据源凭据、配置写入或结果入库接口。
+
+### 只读提示词目录（Web 提示词管理接入）
+
+`GET /api/dataset/v2/prompt-catalogue`，无请求体和查询参数，200直接返回目录对象，不使用 `{task: ...}` 包装。响应带 `Cache-Control: no-store`。只允许GET，其他方法405。沿用现有loopback、Host及Origin/转发头限制，无需令牌。
+
+目录从本版本实际提示词生成器与工具定义生成，不读取题库或任务，不启动模型、会话、PG或Web查询服务；示例均为虚构数据。只要DSH插件HTTP已启动，即使未配置业务服务也可读取。此接口不编辑、保存、下发提示词，原有五个任务接口和请求参数保持不变，任务执行无需先读取目录。
+
+| 场景key | 固定展示名称 | kind / answerMode |
+|---|---|---|
+| generalize-none | 只泛化问题与关联表 | generalize / none |
+| generalize-query | 泛化并查询答案与关联表 | generalize / query |
+| answer-query | 查询答案与关联表 | answer / query |
+
+顶层字段：`schemaVersion: 1`、`plugin: {name, version}`、`scenarios: [...]`。plugin版本取实际插件包声明；schemaVersion描述目录格式，与任务protocolVersion相互独立。
+
+每个scenario字段：
+
+| 字段 | 内容及Web用途 |
+|---|---|
+| key / name / purpose | 稳定场景标识、上述固定名称、简短业务说明 |
+| kind / answerMode | 对应现有任务参数，不增加任务类型 |
+| variants | 首次initial、重试retry两个变体；每项含key/name/planned/template/message及可选description |
+| variables | key/label/description/type/source/channel及可选defaultValue；channel=message表示首次消息变量，context-read表示通过read返回的上下文 |
+| tool | 实际工具name/description/parameters（JSON Schema）；不含execute等可执行函数 |
+| allowedOperations | 此场景可用操作；generalize-none仅read/plan/finish，answer-query不允许plan |
+| contextExamples | 每个变体的虚构read回执：key/name/description/tool/operation/cursor/result |
+| completionRules | 目录读取、成功查询依据、关联表及finish等规则说明 |
+
+`variants[].template`使用`{instructions}`占位，`message`由同一生成器填入虚构业务要求。任务未提供业务要求时采用插件默认指令。问题、去重列表、表结构、候选额度不在首条消息内；它们在`contextExamples[].result`中展示，字段与实际read回执同源。Web不要将二者拼成一条“实际发送消息”。工具schema列出完整操作参数，页面结合allowedOperations展示当前场景；重试已计划源不再plan，未计划源仍按首次流程plan。只泛化关联表仍可为空；查询成功须有正式SQL依据，保留旧关联与规划表并追加真实查询涉及表。
+
+Web端新增读取目录能力即可，现有任务流程不改：
+
+1. 后端复用已有DSH执行端base URL，用GET读取此完整路径；不要拼接在`/ai-tasks`后，也不要调用只解析`task`字段的方法。只配置地址，不透传浏览器Origin或转发头。
+2. 在已有管理员权限下，向浏览器提供只读目录接口。浏览器不直接请求本机DSH；此会话不修改Web代码。
+3. 提示词管理左侧新增“数据集”分组，三个条目取scenarios；复用模板正文、变量、调用工具、发送预览四个标签页，变体在场景内选择。
+4. 模板取variant.template；首次消息预览取variant.message；工具上下文另展示contextExamples；变量来源取channel/source；工具参数按tool.parameters展示，完成规则取completionRules。
+5. 读取运行中插件的目录，因此插件更新后刷新即可读取新内容。DSH不可达时仅此分组显示暂不可用，不影响原标注目录；不发起AI任务来获取提示词。
 
 ### 创建任务
 
@@ -261,7 +299,7 @@ retry/cancel的请求体必须是空JSON对象；GET不带请求体。示例不�
 
 ## Web端接入工作
 
-1. 新增DSH AI HTTP客户端，读取服务地址和令牌，处理五个v2接口。
+1. 新增DSH AI HTTP客户端，只读取服务地址、不发送令牌或来源转发头，处理五个v2任务接口；提示词管理另通过GET /api/dataset/v2/prompt-catalogue读取目录。
 2. 新增业务任务协调器：用户授权、快照构造、任务记录、后端轮询、SQL去重执行、结果回传、故障与重启恢复标记。
 3. 复用已有真实数据源执行能力及JDBC/DBX连接，在Web进程内执行只读SQL；不必为插件开放新的数据源HTTP接口。
 4. 浏览器只访问Web后端。接通泛化、查询、重新查询、进度、取消、失败重试、候选确认保存。
