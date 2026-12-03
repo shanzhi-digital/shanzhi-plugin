@@ -150,7 +150,7 @@ async function fixture(t) {
   return { storage, sourceRequests, bridgeCalls, external, host, generate, dispose: () => dispose(), isBridgeClosed: () => bridgeClosed };
 }
 
-async function snapshotFixture(t) {
+async function snapshotFixture(t, { generalize = false } = {}) {
   const tools = new Map(), hostRoutes = new Map(), queryWaiters = [];
   let dispose, transport, legacyInitializations = 0, snapshotInitializations = 0, sessionCount = 0, bridgeClosed = false;
   const bridge = {
@@ -159,12 +159,14 @@ async function snapshotFixture(t) {
     async send({ sessionId }) {
       const call = input => tools.get('question_set_snapshot_task').execute(input, { agent: { session: { id: sessionId } } });
       const catalog = await call({ operation: 'read' });
-      const item = catalog.items[0];
-      const query = call({ operation: 'query', itemId: item.id, sql: 'SELECT sum(count) FROM beds' });
-      queryWaiters.shift()?.();
+      const items = generalize ? (await call({ operation: 'plan', candidates: [{ question: '床位平均数？', tableIds: [table.tableId] }] })).items : catalog.items;
       try {
-        const result = await query;
-        await call({ operation: 'answer', itemId: item.id, answer: '床位合计12张。', queryIds: [result.queryRequestId] });
+        for (const item of items) {
+          const query = call({ operation: 'query', itemId: item.id, sql: 'SELECT sum(count) FROM beds' });
+          queryWaiters.shift()?.();
+          const result = await query;
+          await call({ operation: 'answer', itemId: item.id, answer: '床位合计12张。', queryIds: [result.queryRequestId] });
+        }
         await call({ operation: 'finish' });
       } catch (error) {
         if (error.name !== 'AbortError') throw error;
@@ -188,7 +190,7 @@ async function snapshotFixture(t) {
   });
   t.after(() => dispose());
   const call = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}/api/dataset/v2/ai-tasks${path}`, options);
-  const input = { protocolVersion: 2, clientRequestId: randomUUID(), kind: 'answer', answerMode: 'query', context: {
+  const input = { protocolVersion: 2, clientRequestId: randomUUID(), kind: generalize ? 'generalize' : 'answer', answerMode: 'query', context: {
     datasetId: 'web-dataset', revision: 3, questions: [{ id: questionId, question: initialQuestion.question, answer: '', sourceId, tableIds: [table.tableId] }],
     existingQuestions: [], sources: [{ sourceId, name: '床位数据', engine: 'postgres', connectionVersion: sourceVersion, tables: [table] }],
   } };
@@ -320,4 +322,35 @@ test('a direct Web edit to the shared row makes an already-applied AI draft fail
   assert.match((await save.json()).message, /题库已更新/u);
   assert.deepEqual(await (await p.host('questions')).json(), { revision: 4, questions: [webQuestion] });
   assert.equal(p.storage.statements.filter(sql => sql.startsWith('UPDATE')).length, 0);
+});
+
+test('v2 generalize HTTP queries the original question and the new candidate with separate evidence', { timeout: 10000 }, async t => {
+  const p = await snapshotFixture(t, { generalize: true });
+  const firstReady = p.waitingQuery();
+  const created = await p.call('', post(p.input));
+  assert.equal(created.status, 202);
+  const { task } = await created.json();
+  await firstReady;
+  const [originalQuery] = (await p.status(task.taskId)).pendingQueries;
+  assert.equal(originalQuery.itemId, questionId);
+  const secondReady = p.waitingQuery();
+  const resultFor = query => ({ queryRequestId: query.queryRequestId, status: 'succeeded', connectionVersion: sourceVersion,
+    result: { columns: ['total'], rows: [[12]], rowCount: 1, truncated: false, tables: [{ tableId: table.tableId, structureHash: table.structureHash }] } });
+  assert.equal((await p.call(`/${task.taskId}/query-results`, post(resultFor(originalQuery)))).status, 200);
+  await secondReady;
+  const midway = await p.status(task.taskId);
+  assert.equal(midway.result.updates[0].state, 'completed');
+  assert.equal(midway.result.updates[0].id, questionId);
+  assert.equal(midway.progress.completed, 1);
+  const [candidateQuery] = midway.pendingQueries;
+  assert.notEqual(candidateQuery.itemId, questionId);
+  assert.equal((await p.call(`/${task.taskId}/query-results`, post(resultFor(candidateQuery)))).status, 200);
+  const finished = await p.status(task.taskId, 'succeeded');
+  assert.equal(finished.result.updates.length, 1);
+  assert.equal(finished.result.candidates.length, 1);
+  assert.equal(finished.result.updates[0].queries[0].queryRequestId, originalQuery.queryRequestId);
+  assert.equal(finished.result.candidates[0].queries[0].queryRequestId, candidateQuery.queryRequestId);
+  assert.deepEqual(finished.result.updates[0].tableIds, [table.tableId]);
+  assert.equal(finished.progress.total, 2);
+  assert.equal(finished.progress.success, 2);
 });

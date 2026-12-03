@@ -72,6 +72,8 @@ Web 负责产品界面、用户权限、题库持久化、数据源配置、数�
 
 `variants[].template`使用`{instructions}`占位，`message`由同一生成器填入虚构业务要求。任务未提供业务要求时采用插件默认指令。问题、去重列表、表结构、候选额度不在首条消息内；它们在`contextExamples[].result`中展示，字段与实际read回执同源。Web不要将二者拼成一条“实际发送消息”。工具schema列出完整操作参数，页面结合allowedOperations展示当前场景；重试已计划源不再plan，未计划源仍按首次流程plan。只泛化关联表仍可为空；查询成功须有正式SQL依据，保留旧关联与规划表并追加真实查询涉及表。
 
+`generalize/query`首次read的items为空，选定原题放在questions中供规划使用；先调用plan，回执items按原题updates在前、新候选candidates在后返回，随后逐题查询。选定原题包括已有答案的题目，原答案不作为本次查询依据；即使plan无新候选，也要处理原题。已计划源重试时read.items只含未完成原题与候选；`generalize/none`不查询原题，候选在plan后即完成，重试read.items为空。
+
 Web端新增读取目录能力即可，现有任务流程不改：
 
 1. 后端复用已有DSH执行端base URL，用GET读取此完整路径；不要拼接在`/ai-tasks`后，也不要调用只解析`task`字段的方法。只配置地址，不透传浏览器Origin或转发头。
@@ -129,13 +131,13 @@ Web端新增读取目录能力即可，现有任务流程不改：
 ```
 
 - clientRequestId 由 Web 为一次创建操作生成；请求超时后可以用同一ID和相同内容重发，返回同一任务。相同ID不同内容409。在任务保留期内有效。
-- kind=generalize 生成候选；answerMode=none 只泛化问题，query 泛化后查询真实答案。
+- kind=generalize 生成候选；answerMode=none 只泛化问题，不查询或修改原题答案；query 先规划候选，再为全部选定原题（包括已有答案的原题）与新候选查询真实答案，原题在前、新题在后。没有候选时仍查询原题。
 - kind=answer 必须 answerMode=query；处理传入的每条问题。首次查询与重新查询均使用此类型，由 Web 决定传哪些问题。
 - context 是不可变快照。插件不依据 ID 向PG补查。每条问题须关联 sources 中的一个数据源；已有 tableIds 必须属于对应快照。
 - Web 决定本次允许访问的表，传入完整字段信息；插件不能扩展白名单。sourceId/tableId为Web稳定标识，不由插件重算。
-- questions 中只包含待处理问题；existingQuestions 为必要的去重文本。敏感业务数据不要无关地加入上下文。
+- questions 是本次选定原题：generalize/none将其用作泛化参考，generalize/query与answer/query均将全部原题作为updates处理对象；existingQuestions只提供必要的去重文本，不作为查询对象。敏感业务数据不要无关地加入上下文。
 - instructions可省略，插件使用内置任务提示；不开放系统提示、任意工具或任意模型调用入口。
-- maxCandidates默认10，上限20；仅generalize使用。
+- maxCandidates默认10，上限20；仅generalize使用，只限制整批新候选数，原题不占额度。选定M道原题、maxCandidates=N时，generalize/query最多生成N道候选，共处理最多M+N道题；例如选3道原题、额度10，最多查询13道。Web无需增加参数或更换任务类型。
 - 请求JSON初版上限1MiB（沿用当前限制）。超限返回413，Web提示缩小所选表和任务范围；不静默截断结构。
 
 ### 任务响应
@@ -164,7 +166,7 @@ Web端新增读取目录能力即可，现有任务流程不改：
 - 查询等待期间status仍为running，Web依据phase展示“正在查询”。
 - currentItemId为当前处理的原题ID或候选UUID，无当前题时为null；purpose=answer的query开始时绑定，answer或fail-item提交时立即发布结果并清除。sample只读取目录样本，不绑定题目。
 - completed=success+failed；success统计state=completed，failed统计state=failed，不把query执行完当作整题完成。
-- total在候选数量确定前可为null；result执行期间可包含部分结果。
+- total在候选数量确定前可为null；generalize/query确定计划后包含全部原题及实际生成的候选数，原题不受maxCandidates限制；result执行期间可包含部分结果。
 - error非空时为 {code,message}。
 - 任务保留与当前实现一致：进程内保存，结束后最多1小时、最多200个已结束任务。DSH重启会丢失任务；Web需持久化已经收到的结果，并把404标为执行端任务丢失，不显示为空成功。
 
@@ -240,7 +242,21 @@ GET响应中的 pendingQueries 每项为：
   "datasetId": "web-dataset-id",
   "revision": 5,
   "sources": [{"sourceId":"source-uuid","connectionVersion":0}],
-  "updates": [],
+  "updates": [
+    {
+      "id": "question-uuid",
+      "question": "各街道养老机构的床位使用率是多少？",
+      "answer": "...",
+      "sourceId": "source-uuid",
+      "tableIds": ["web-stable-table-id"],
+      "state": "completed",
+      "queried": true,
+      "error": null,
+      "queries": [
+        {"queryRequestId":"plugin-original-query-uuid","sql":"SELECT ...","connectionVersion":0,"rowCount":1,"truncated":false,"tables":[{"tableId":"web-stable-table-id","structureHash":"..."}]}
+      ]
+    }
+  ],
   "candidates": [
     {
       "id": "plugin-generated-candidate-uuid",
@@ -261,7 +277,7 @@ GET响应中的 pendingQueries 每项为：
 }
 ```
 
-- updates沿用输入问题ID；candidates由插件生成新UUID。
+- updates沿用输入问题ID；candidates由插件生成新UUID。generalize/query的updates包含全部选定原题，candidates包含本次新题；generalize/none的updates为空；answer/query仅处理原题，candidates为空。Web须同时展示并允许用户采纳updates和candidates：updates按原ID更新已有题，candidates作为新题保存。
 - 每条update/candidate包含state：pending（待处理）、querying（等待本题SQL结果）、answering（已收到查询结果、待提交答案或改写SQL）、completed（已提交答案或纯泛化已规划）、failed（已提交fail-item）。SQL失败后仍为answering，可同题重查。
 - answerMode=none时候选在plan后即为completed，answer为空、queried=false、queries为空；关联表可返回规划选择的表，Web保存前仍验证。
 - tableIds是问题完整关联表：原题保留输入关联，候选保留自身plan关联，成功答案引用的查询涉及表去重追加，已有顺序不变；失败、取消和重试不清空关联。新候选不自动继承整批参考问题的表。
@@ -307,7 +323,7 @@ retry/cancel的请求体必须是空JSON对象；GET不带请求体。示例不�
 1. 新增DSH AI HTTP客户端，只读取服务地址、不发送令牌或来源转发头，处理五个v2任务接口；提示词管理另通过GET /api/dataset/v2/prompt-catalogue读取目录。
 2. 新增业务任务协调器：用户授权、快照构造、任务记录、后端轮询、SQL去重执行、结果回传、故障与重启恢复标记。
 3. 复用已有真实数据源执行能力及JDBC/DBX连接，在Web进程内执行只读SQL；不必为插件开放新的数据源HTTP接口。
-4. 浏览器只访问Web后端。接通泛化、查询、重新查询、进度、取消、失败重试、候选确认保存。
+4. 浏览器只访问Web后端。接通泛化、查询、重新查询、进度、取消、失败重试；同时展示原题updates和新题candidates并供用户确认采纳，不能只保存候选。generalize/query沿用现有请求参数，原题与候选的展示和保存按结果数组区分。
 5. 服务端保存AI结果记录；保存题库时重验revision、用户权限、源版本及关联表，不能信任浏览器自报AI结果。
 6. 取消尽可能中断SQL。一个失败SQL可回传给AI改写；源版本变化时Web应取消旧任务并要求用户刷新上下文。
 

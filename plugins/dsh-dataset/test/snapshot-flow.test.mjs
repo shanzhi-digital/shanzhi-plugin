@@ -55,17 +55,19 @@ test('v2快照逐题查询返回真实证据和部分进度，不回查PG或Web'
   assert.equal(result.datasetId, 'dataset');
   assert.equal(result.revision, 3);
   assert.deepEqual(result.sources, [{ sourceId: 'source', connectionVersion: 1 }]);
-  assert.deepEqual(result.updates, []);
+  assert.equal(result.updates[0].id, 'q1');
+  assert.equal(result.updates[0].answer, '共有12张床位。');
+  assert.equal(result.updates[0].question, '床位总数？');
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].queried, true);
   assert.deepEqual(result.candidates[0].tableIds, ['t1']);
-  assert.deepEqual(result.candidates[0].queries, [{ queryRequestId: 'query-1', sql: 'SELECT sum(count) FROM main.beds', connectionVersion: 1,
+  assert.deepEqual(result.candidates[0].queries, [{ queryRequestId: 'query-2', sql: 'SELECT sum(count) FROM main.beds', connectionVersion: 1,
     rowCount: 1, truncated: false, tables: [{ tableId: 't1', structureHash: 'hash' }] }]);
-  assert.deepEqual(fx.calls[0].request, { purpose: 'answer', itemId: result.candidates[0].id, sourceId: 'source', connectionVersion: 1,
+  assert.deepEqual(fx.calls[1].request, { purpose: 'answer', itemId: result.candidates[0].id, sourceId: 'source', connectionVersion: 1,
     sql: 'SELECT sum(count) FROM main.beds', maxRows: 200, timeoutMs: 45000, tableId: null });
   assert.ok(fx.reports.every(report => report.result?.datasetId === 'dataset'));
   assert.ok(fx.reports.some(report => report.progress.phase === 'waiting_query'));
-  assert.deepEqual(fx.reports.at(-1).progress, { phase: 'finished', currentItemId: null, completed: 1, total: 1, success: 1, failed: 0 });
+  assert.deepEqual(fx.reports.at(-1).progress, { phase: 'finished', currentItemId: null, completed: 2, total: 2, success: 2, failed: 0 });
   assert.deepEqual(fx.closed, ['task1']);
   assert.deepEqual(fx.cleaned, ['session-1']);
   assert.equal(fx.flow.getTool().name, 'question_set_snapshot_task');
@@ -198,10 +200,10 @@ test('必须读完全部目录页，拒绝外部会话访问', async () => {
 
 test('样本使用受限表SQL和10行限制，不可充当回答证据', async () => {
   const fx = fixture(async ({ call }) => {
-    const [item] = await plan(call);
+    const items = await plan(call), item = items[0];
     const sample = await call({ operation: 'sample', tableId: 't1' });
     await assert.rejects(call({ operation: 'answer', itemId: item.id, answer: '12', queryIds: [sample.queryRequestId] }), /不属于/);
-    await answer(call, item);
+    for (const item of items) await answer(call, item);
     await finish(call);
   });
   await fx.run();
@@ -218,12 +220,14 @@ test('失败SQL、伪造ID、跨题查询不能作为成功证据，fail-item保
     await assert.rejects(call({ operation: 'answer', itemId: items[1].id, answer: '12', queryIds: [query.queryRequestId] }), /不属于/);
     await call({ operation: 'answer', itemId: items[0].id, answer: '12', queryIds: [query.queryRequestId] });
     await call({ operation: 'fail-item', itemId: items[1].id, error: '缺少业务口径' });
+    await answer(call, items[2]);
     await finish(call);
   });
   const result = await fx.run();
-  assert.equal(result.candidates[0].queried, true);
-  assert.deepEqual(result.candidates[1].error, { code: 'ITEM_FAILED', message: '缺少业务口径' });
-  assert.equal(result.candidates[1].queried, false);
+  assert.equal(result.updates[0].queried, true);
+  assert.deepEqual(result.candidates[0].error, { code: 'ITEM_FAILED', message: '缺少业务口径' });
+  assert.equal(result.candidates[0].queried, false);
+  assert.equal(result.candidates[1].queried, true);
   assert.throws(() => fx.flow.retry('task1'), /没有可重试/);
 });
 
@@ -234,9 +238,10 @@ test('防御验证查询实际版本、表归属、结构hash与sample目标', a
   ];
   for (const alter of alterations) {
     const fx = fixture(async ({ call }) => {
-      const [item] = await plan(call);
+      const items = await plan(call), item = items[0];
       await assert.rejects(call({ operation: 'query', itemId: item.id, sql: 'SELECT 1' }), /不一致/);
       await call({ operation: 'fail-item', itemId: item.id, error: '快照已失效' });
+      await call({ operation: 'fail-item', itemId: items[1].id, error: '快照已失效' });
       await finish(call);
     });
     const request = fx.exchange.request;
@@ -255,22 +260,23 @@ test('异常中断保留成功项和候选，重试仅运行未完成项且不�
       throw new Error('DSH异常中断');
     }
     const { items } = await call({ operation: 'read' });
-    assert.deepEqual(items.map(item => item.id), [firstIds[1]]);
+    assert.deepEqual(items.map(item => item.id), firstIds.slice(1));
     await assert.rejects(call({ operation: 'plan', candidates: [] }), /不可重复/);
-    await answer(call, items[0]);
+    for (const item of items) await answer(call, item);
     await finish(call);
   });
   const initial = input();
   await assert.rejects(fx.run(initial), /DSH异常中断/);
-  assert.equal(fx.reports.at(-1).result.candidates[0].queried, true);
+  assert.equal(fx.reports.at(-1).result.updates[0].queried, true);
   const retry = fx.flow.retry('task1', initial);
   retry.clientRequestId = 'new-retry-request';
   const changed = structuredClone(retry); changed.context.revision++;
   assert.throws(() => fx.flow.validate(changed), /快照已变化/);
   const result = await fx.run(retry, undefined, 'task2');
-  assert.deepEqual(result.candidates.map(item => item.id), firstIds);
-  assert.equal(result.candidates[0].queries[0].queryRequestId, 'query-1');
-  assert.equal(result.candidates[1].queries[0].queryRequestId, 'query-2');
+  assert.deepEqual([result.updates[0].id, ...result.candidates.map(item => item.id)], firstIds);
+  assert.equal(result.updates[0].queries[0].queryRequestId, 'query-1');
+  assert.equal(result.candidates[0].queries[0].queryRequestId, 'query-2');
+  assert.equal(result.candidates[1].queries[0].queryRequestId, 'query-3');
   assert.match(fx.prompts[1], /候选计划已保留/);
   assert.deepEqual(fx.cancelled, ['session-1']);
   assert.deepEqual(fx.closed, ['task1', 'task2']);
@@ -330,7 +336,7 @@ test('真实QueryExchange支持Web领取回传、凭证输出和终态幂等', a
   const run = fx.flow.run(input(), undefined, report => {
     fx.reports.push(report);
     const [query] = exchange.pending('real-task');
-    if (!query || accepted) return;
+    if (!query || accepted?.queryRequestId === query.queryRequestId) return;
     accepted = { queryRequestId: query.queryRequestId, status: 'succeeded', connectionVersion: query.connectionVersion,
       result: { columns: ['total'], rows: [[12]], rowCount: 1, truncated: false, tables: [{ tableId: 't1', structureHash: 'hash' }] } };
     exchange.accept('real-task', accepted);
@@ -417,11 +423,88 @@ test('候选规划关联与成功查询涉及表合并，新增表追加在后',
   const value = input();
   value.context.sources[0].tables.push({ ...structuredClone(table), tableId: 't2', name: 'planned_table' });
   const fx = fixture(async ({ call }) => {
-    const [item] = await plan(call, [{ question: '候选新问题？', tableIds: ['t2'] }]);
-    await answer(call, item);
+    const items = await plan(call, [{ question: '候选新问题？', tableIds: ['t2'] }]);
+    for (const item of items) await answer(call, item);
     await finish(call);
   });
   const result = await fx.run(value);
   assert.deepEqual(result.candidates[0].tableIds, ['t2', 't1']);
   assert.deepEqual(result.candidates[0].queries[0].tables, [{ tableId: 't1', structureHash: 'hash' }]);
+});
+
+test('泛化查询原题不占候选额度，空答案和旧答案原题均保留ID并重新查询', async () => {
+  const value = input({ options: { maxCandidates: 2 } });
+  value.context.questions.push({ ...value.context.questions[0], id: 'q2', question: '床位最小值？', answer: '' });
+  value.context.sources[0].tables.push({ ...structuredClone(table), tableId: 't2', name: 'original_table' });
+  value.context.questions[0].tableIds = ['t2'];
+  const fx = fixture(async ({ call }) => {
+    const items = await plan(call, [{ question: '新问题一' }, { question: '新问题二' }]);
+    assert.equal(items.length, 4);
+    assert.deepEqual(items.slice(0, 2).map(item => item.id), ['q1', 'q2']);
+    assert.ok(items.every(item => item.answer === '' && item.state === 'pending'));
+    for (const item of items) await answer(call, item);
+    await finish(call);
+  });
+  const result = await fx.run(value);
+  assert.deepEqual(result.updates.map(item => [item.id, item.question]), value.context.questions.map(item => [item.id, item.question]));
+  assert.deepEqual(result.updates[0].tableIds, ['t2', 't1']);
+  assert.equal(result.candidates.length, 2);
+  assert.equal(fx.calls.length, 4);
+  assert.equal(fx.reports.at(-1).progress.total, 4);
+});
+
+test('泛化零候选仍查询原题；候选回答完成但原题未处理时禁止finish', async () => {
+  const empty = fixture(async ({ call }) => {
+    const items = await plan(call, []);
+    assert.deepEqual(items.map(item => item.id), ['q1']);
+    await assert.rejects(finish(call), /尚有问题/);
+    await answer(call, items[0]);
+    await finish(call);
+  });
+  assert.equal((await empty.run()).updates[0].queried, true);
+  assert.equal(empty.calls.length, 1);
+  const candidateOnly = fixture(async ({ call }) => {
+    const items = await plan(call);
+    await answer(call, items[1]);
+    await assert.rejects(finish(call), /尚有问题/);
+    await answer(call, items[0]);
+    await finish(call);
+  });
+  const result = await candidateOnly.run();
+  assert.equal(result.updates[0].state, 'completed');
+  assert.equal(result.candidates[0].state, 'completed');
+});
+
+test('跨源原题新题混合失败重试保留成功项，未计划源仍正常plan', async () => {
+  const value = input({ options: { maxCandidates: 2 } });
+  value.context.sources.push({ ...structuredClone(value.context.sources[0]), sourceId: 'other' });
+  value.context.questions.push({ ...value.context.questions[0], id: 'q2', question: '另一源床位？', sourceId: 'other' });
+  let attempts = 0;
+  const fx = fixture(async ({ call }) => {
+    if (attempts++ === 0) {
+      const items = await plan(call, [{ question: '源一新问题' }]);
+      await answer(call, items[0]);
+      await call({ operation: 'fail-item', itemId: items[1].id, error: '待重试' });
+      throw new Error('中断');
+    }
+    const read = await call({ operation: 'read' });
+    const items = read.source.sourceId === 'source' ? read.items :
+      (await call({ operation: 'plan', candidates: [{ question: '源二新问题' }] })).items;
+    if (read.source.sourceId === 'source') {
+      assert.equal(items.length, 1);
+      assert.notEqual(items[0].id, 'q1');
+      assert.equal(items[0].error, null);
+      await assert.rejects(call({ operation: 'query', itemId: 'q2', sql: 'SELECT 1' }), /不属于/);
+    } else assert.equal(items[0].id, 'q2');
+    for (const item of items) await answer(call, item);
+    await finish(call);
+  });
+  await assert.rejects(fx.run(value), /中断/);
+  const originalProof = fx.reports.at(-1).result.updates[0].queries;
+  const result = await fx.run(fx.flow.retry('task1', value), undefined, 'task2');
+  assert.deepEqual(result.updates[0].queries, originalProof);
+  assert.equal(fx.calls.filter(call => call.request.itemId === 'q1').length, 1);
+  assert.equal(result.candidates.length, 2);
+  assert.ok([...result.updates, ...result.candidates].every(item => item.state === 'completed'));
+  assert.equal(fx.reports.at(-1).progress.completed, 4);
 });
