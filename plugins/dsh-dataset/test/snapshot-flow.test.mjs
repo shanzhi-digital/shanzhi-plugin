@@ -65,7 +65,7 @@ test('v2快照逐题查询返回真实证据和部分进度，不回查PG或Web'
     sql: 'SELECT sum(count) FROM main.beds', maxRows: 200, timeoutMs: 45000, tableId: null });
   assert.ok(fx.reports.every(report => report.result?.datasetId === 'dataset'));
   assert.ok(fx.reports.some(report => report.progress.phase === 'waiting_query'));
-  assert.deepEqual(fx.reports.at(-1).progress, { phase: 'finished', completed: 1, total: 1, success: 1, failed: 0 });
+  assert.deepEqual(fx.reports.at(-1).progress, { phase: 'finished', currentItemId: null, completed: 1, total: 1, success: 1, failed: 0 });
   assert.deepEqual(fx.closed, ['task1']);
   assert.deepEqual(fx.cleaned, ['session-1']);
   assert.equal(fx.flow.getTool().name, 'question_set_snapshot_task');

@@ -48,10 +48,10 @@ export class SnapshotFlow {
   _publish(operation) {
     const run = operation.run ?? operation;
     const items = [...run.updates, ...run.candidates];
-    const success = items.filter(item => !item.error && (run.input.answerMode === 'none' || !!item.answer)).length;
-    const failed = items.filter(item => !!item.error).length;
+    const success = items.filter(item => item.state === 'completed').length;
+    const failed = items.filter(item => item.state === 'failed').length;
     run.report({ sessionId: operation.sessionId, sessions: [...run.sessionIds], result: this._visible(run),
-      progress: { phase: operation.phase, completed: success + failed, total: run.plansRemaining ? null : items.length, success, failed } });
+      progress: { phase: operation.phase, currentItemId: run.currentItemId, completed: success + failed, total: run.plansRemaining ? null : items.length, success, failed } });
   }
 
   async run(input, parentSignal, report = () => {}, taskId = randomUUID()) {
@@ -62,12 +62,12 @@ export class SnapshotFlow {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, ...(parentSignal ? [parentSignal] : []), AbortSignal.timeout(this.timeoutMs)]);
     const snapshot = original(input);
-    const run = { input: snapshot, signal, report, taskId, controller, sessionIds: [], reason: seed?.result?.reason ?? '',
+    const run = { input: snapshot, signal, report, taskId, controller, sessionIds: [], currentItemId: null, reason: seed?.result?.reason ?? '',
       updates: seed?.result ? structuredClone(seed.result.updates) : input.kind === 'answer'
-        ? snapshot.context.questions.map(question => ({ ...question, answer: '', tableIds: [...question.tableIds], queried: false, queries: [], error: null })) : [],
+        ? snapshot.context.questions.map(question => ({ ...question, answer: '', tableIds: [...question.tableIds], state: 'pending', queried: false, queries: [], error: null })) : [],
       candidates: structuredClone(seed?.result?.candidates ?? []), plannedSourceIds: new Set(seed?.plannedSourceIds ?? []), plansRemaining: 0 };
     const retryIds = seed ? new Set([...run.updates, ...run.candidates].filter(item => item.error || (snapshot.answerMode !== 'none' && pending(item))).map(item => item.id)) : null;
-    if (retryIds) for (const item of [...run.updates, ...run.candidates]) if (retryIds.has(item.id)) Object.assign(item, { answer: '', queried: false, queries: [], error: null });
+    if (retryIds) for (const item of [...run.updates, ...run.candidates]) if (retryIds.has(item.id)) Object.assign(item, { answer: '', state: 'pending', queried: false, queries: [], error: null });
     const sourceIds = [...new Set(snapshot.context.questions.map(question => question.sourceId))];
     const needsPlan = sourceId => snapshot.kind === 'generalize' && !run.plannedSourceIds.has(sourceId);
     const catalogs = snapshot.context.sources.filter(source => sourceIds.includes(source.sourceId) &&
@@ -165,6 +165,7 @@ export class SnapshotFlow {
     const table = sample ? catalog.tables.find(value => value.tableId === input.tableId) : null;
     if (sample && !table) fail('样本表不属于本会话目录。');
     const item = sample ? null : this._item(operation, input.itemId);
+    if (item && run.currentItemId && run.currentItemId !== item.id) fail('请先用answer或fail-item提交当前题，再查询下一题。', 409);
     const engine = catalog.engine.toLowerCase();
     const quote = name => ['mysql', 'mariadb'].includes(engine) ? `\`${name.replace(/`/gu, '``')}\`` :
       ['sqlserver', 'mssql'].includes(engine) ? `[${name.replace(/\]/gu, ']]')}]` : `"${name.replace(/"/gu, '""')}"`;
@@ -173,6 +174,7 @@ export class SnapshotFlow {
       `SELECT * FROM ${tableName} ${['oracle', 'db2'].includes(engine) ? 'FETCH FIRST 10 ROWS ONLY' : 'LIMIT 10'}`;
     const sql = sample ? sampleSql : text(input.sql, 50000, 'SQL');
     const signal = execution?.signal ? AbortSignal.any([operation.signal, execution.signal]) : operation.signal;
+    if (item) { run.currentItemId = item.id; item.state = 'querying'; }
     operation.phase = 'waiting_query';
     this._publish(operation);
     try {
@@ -188,6 +190,7 @@ export class SnapshotFlow {
       operation.queries.set(result.queryRequestId, { itemId: item.id, sql, result: structuredClone(result) });
       return structuredClone(result);
     } finally {
+      if (item) item.state = 'answering';
       operation.phase = operation.planned ? 'answering' : 'planning';
       if (!operation.signal.aborted) this._publish(operation);
     }
@@ -226,7 +229,8 @@ export class SnapshotFlow {
           seen.add(key);
           const tableIds = value.tableIds ?? [];
           if (!Array.isArray(tableIds) || new Set(tableIds).size !== tableIds.length || tableIds.some(id => !catalog.tables.some(table => table.tableId === id))) fail('候选关联表不属于本数据源。');
-          return { id: randomUUID(), question, answer: '', origin: 'ai', sourceId: catalog.sourceId, tableIds: [...tableIds], queried: false, error: null, queries: [] };
+          return { id: randomUUID(), question, answer: '', origin: 'ai', sourceId: catalog.sourceId, tableIds: [...tableIds],
+            state: run.input.answerMode === 'none' ? 'completed' : 'pending', queried: false, error: null, queries: [] };
         });
         const reason = input.reason === undefined ? '' : text(input.reason, 2000, '泛化原因');
         if (!candidates.length && !reason) fail('未生成候选时请说明原因。');
@@ -253,15 +257,18 @@ export class SnapshotFlow {
         });
         const tables = new Map();
         for (const query of queries) for (const table of query.result.tables) tables.set(table.tableId, table);
-        Object.assign(item, { answer, tableIds: [...new Set([...item.tableIds, ...tables.keys()])], queried: true, error: null,
+        Object.assign(item, { answer, tableIds: [...new Set([...item.tableIds, ...tables.keys()])], state: 'completed', queried: true, error: null,
           queries: queries.map(({ sql, result }) => ({ queryRequestId: result.queryRequestId, sql, connectionVersion: result.connectionVersion,
             rowCount: result.rowCount, truncated: result.truncated, tables: structuredClone(result.tables) })) });
+        if (run.currentItemId === item.id) run.currentItemId = null;
         this._publish(operation);
         return { ok: true };
       }
       if (kind === 'fail-item') {
         const item = this._item(operation, input.itemId);
         item.error = { code: 'ITEM_FAILED', message: text(input.error, 1000, '失败原因') };
+        item.state = 'failed';
+        if (run.currentItemId === item.id) run.currentItemId = null;
         this._publish(operation);
         return { ok: true };
       }

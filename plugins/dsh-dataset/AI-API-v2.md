@@ -151,7 +151,7 @@ Web端新增读取目录能力即可，现有任务流程不改：
     "status": "running",
     "startedAt": "ISO-8601",
     "finishedAt": null,
-    "progress": {"phase": "waiting_query", "completed": 0, "total": 10, "success": 0, "failed": 0},
+    "progress": {"phase": "waiting_query", "currentItemId": "original-or-candidate-question-uuid", "completed": 0, "total": 10, "success": 0, "failed": 0},
     "pendingQueries": [],
     "result": null,
     "error": null
@@ -162,6 +162,8 @@ Web端新增读取目录能力即可，现有任务流程不改：
 - status: running / cancelling / succeeded / failed / cancelled。
 - phase: reading / planning / waiting_query / answering / finished。
 - 查询等待期间status仍为running，Web依据phase展示“正在查询”。
+- currentItemId为当前处理的原题ID或候选UUID，无当前题时为null；purpose=answer的query开始时绑定，answer或fail-item提交时立即发布结果并清除。sample只读取目录样本，不绑定题目。
+- completed=success+failed；success统计state=completed，failed统计state=failed，不把query执行完当作整题完成。
 - total在候选数量确定前可为null；result执行期间可包含部分结果。
 - error非空时为 {code,message}。
 - 任务保留与当前实现一致：进程内保存，结束后最多1小时、最多200个已结束任务。DSH重启会丢失任务；Web需持久化已经收到的结果，并把404标为执行端任务丢失，不显示为空成功。
@@ -187,6 +189,7 @@ GET响应中的 pendingQueries 每项为：
 - purpose=sample时tableId指明目标表、maxRows=10，itemId可为null；answer时itemId必填。
 - 每项包含稳定queryRequestId。轮询会重复返回未完成项，Web必须按(taskId,queryRequestId)去重执行，不能每轮都执行一次SQL。
 - 初版沿用插件顺序工具调用，通常每个任务只有一条等待SQL；Web仍按数组处理。
+- AI按题处理：当前题query后必须先answer或fail-item再查询下一题，插件拒绝未提交当前题时切换到另一题的query。同题允许多条SQL及失败后调整SQL；单次SQL失败不将条目标为failed，只有fail-item才记录整题失败。此约束不增加自动续跑。
 - maxRows是上限请求，不是允许Web放宽全局限制的授权；结果JSON也不得超过1MiB。
 - Web决定每次任务允许的源和表；每条SQL只能查询queryRequest指明的数据源，不支持跨库直接JOIN。跨源问题由Web拆成独立源任务后组合，不由插件偷偷切换连接。
 - Web必须使用现有只读SQL校验、真实表绑定、版本检查、查询超时、结果截断及连接清理。插件提供的SQL不是可信授权。
@@ -246,6 +249,7 @@ GET响应中的 pendingQueries 每项为：
       "origin": "ai",
       "sourceId": "source-uuid",
       "tableIds": ["web-stable-table-id"],
+      "state": "completed",
       "queried": true,
       "error": null,
       "queries": [
@@ -258,7 +262,8 @@ GET响应中的 pendingQueries 每项为：
 ```
 
 - updates沿用输入问题ID；candidates由插件生成新UUID。
-- answerMode=none时answer为空、queried=false、queries为空；关联表可返回规划选择的表，Web保存前仍验证。
+- 每条update/candidate包含state：pending（待处理）、querying（等待本题SQL结果）、answering（已收到查询结果、待提交答案或改写SQL）、completed（已提交答案或纯泛化已规划）、failed（已提交fail-item）。SQL失败后仍为answering，可同题重查。
+- answerMode=none时候选在plan后即为completed，answer为空、queried=false、queries为空；关联表可返回规划选择的表，Web保存前仍验证。
 - tableIds是问题完整关联表：原题保留输入关联，候选保留自身plan关联，成功答案引用的查询涉及表去重追加，已有顺序不变；失败、取消和重试不清空关联。新候选不自动继承整批参考问题的表。
 - queries[].tables只记录对应成功SQL实际涉及表。Web逐项核对真实回执，并检查实际涉及表是完整tableIds的子集，不要求两者相等；完整关联仍须属于本次允许快照。保存已有问题时与当前关联去重合并。
 - queried=true只能由成功SQL结果支撑，不依据AI口头声明。
@@ -271,7 +276,7 @@ GET响应中的 pendingQueries 每项为：
 
 POST /{taskId}/retry，body={}。仅允许failed/cancelled且无在途SQL的任务；succeeded任务不在此接口重跑。
 
-保留已完成条目与已确定的泛化候选，只重新处理未完成/失败条目，不重复泛化。返回新taskId；Web建立新的任务映射及SQL请求去重空间。重试使用原快照；若源或题库版本已变化，由Web提示用户刷新并创建新任务。重新查询已经成功的题目走新的kind=answer创建请求。
+保留已完成条目与已确定的泛化候选，只重新处理未完成/失败条目，不重复泛化。保留成功项的completed及其答案/查询依据；失败与未完成项重置为pending，清空其答案、error及查询依据，新任务currentItemId为null。返回新taskId；Web建立新的任务映射及SQL请求去重空间。重试使用原快照；若源或题库版本已变化，由Web提示用户刷新并创建新任务。重新查询已经成功的题目走新的kind=answer创建请求。
 
 ## 插件实现与调用准备
 
