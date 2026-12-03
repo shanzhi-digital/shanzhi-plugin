@@ -5,7 +5,6 @@ import { InternalHttp } from '../internal-http.js';
 import { AiTasks } from '../ai-tasks.js';
 import { applyWithServices } from '../index.js';
 
-const token = 'test-only-'.repeat(5);
 const prefix = '/api/dataset/ai-tasks';
 const hostPrefix = '/api/question-set/';
 const post = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -41,11 +40,11 @@ async function start(t, { enabled = true, createServices, createV2Services = asy
   let transport, dispose;
   await applyWithServices({ connection: { fetch: { register(route) { hostRoutes.set(route.path, route); return () => hostRoutes.delete(route.path); } } },
     tools: { register(tool) { tools.push(tool); return () => {}; } }, on(_event, handler) { dispose = handler; } },
-  { internalApi: { enabled, port: 0, token } }, { settings: data.settings, createServices: createServices || (async () => data.services), createV2Services,
+  { internalApi: { enabled, port: 0 } }, { settings: data.settings, createServices: createServices || (async () => data.services), createV2Services,
     createTransport(options) { transport = new InternalHttp(options); return transport; } });
   t.after(async () => { await dispose(); await transport.close(); });
   return { ...data, transport, hostRoutes, tools, dispose,
-    call(path, options = {}) { return fetch(`http://127.0.0.1:${transport.port}${path}`, { ...options, headers: { Authorization: `Bearer ${token}`, ...options.headers } }); },
+    call(path, options = {}) { return fetch(`http://127.0.0.1:${transport.port}${path}`, options); },
     host(path, options = {}) { const url = new URL(hostPrefix + path, 'http://dsh.internal'); return hostRoutes.get(url.pathname).fetch(new Request(url, options)); } };
 }
 
@@ -63,12 +62,12 @@ test('independent host registration exposes only v1 and v2 AI route patterns on 
   assert.equal(p.transport.routes.size, 0);
 });
 
-test('HTTP rejects CRUD/config and requires service authentication without browser origin', async t => {
+test('HTTP rejects CRUD/config and accepts direct loopback calls without authentication', async t => {
   const p = await start(t);
   for (const path of ['/api/question-set/questions', '/api/question-set/save', '/api/dataset/catalog', '/api/dataset/prompt-settings', `${prefix}/x/apply`, `${prefix}/x/discard`]) {
     assert.equal((await p.call(path)).status, 404, path);
   }
-  assert.equal((await fetch(`http://127.0.0.1:${p.transport.port}${prefix}`, post({}))).status, 401);
+  assert.equal((await fetch(`http://127.0.0.1:${p.transport.port}${prefix}/missing`)).status, 404);
   assert.equal((await p.call(prefix, { headers: { Origin: 'https://external.test' } })).status, 403);
   assert.equal((await p.call(prefix)).status, 405);
   assert.equal((await p.call(prefix, { method: 'POST', body: '{}' })).status, 415);
@@ -138,7 +137,6 @@ test('v2 forwards facade calls, validates empty action bodies and preserves HTTP
       }, flow: { async close() { events.push('v2-flow'); } } };
     } });
   assert.equal(initialized, 0);
-  assert.equal((await fetch(`http://127.0.0.1:${p.transport.port}${prefix}`, post({}))).status, 401);
   assert.equal((await p.call(prefix, { ...post({}), headers: { ...post({}).headers, Origin: 'https://browser.test' } })).status, 403);
   assert.equal((await p.call(prefix, post({ oversized: 'x'.repeat(1048576) }))).status, 413);
   assert.equal(initialized, 0);
@@ -167,16 +165,44 @@ test('v2 forwards facade calls, validates empty action bodies and preserves HTTP
   assert.deepEqual(events, ['v2-tasks', 'v2-flow']);
 });
 
-test('listener requires a strong configured token and releases port when disposed', async t => {
-  const missing = new InternalHttp({ enabled: true, port: 0 });
-  await assert.rejects(missing.listen(), /令牌/);
+test('listener starts without a token and releases port when disposed', async t => {
   const p = await start(t);
   const port = p.transport.port;
-  const conflict = new InternalHttp({ enabled: true, port, token });
+  const conflict = new InternalHttp({ enabled: true, port });
   await assert.rejects(conflict.listen(), error => error.code === 'EADDRINUSE');
   await p.dispose();
-  const replacement = new InternalHttp({ enabled: true, port, token });
+  const replacement = new InternalHttp({ enabled: true, port });
   t.after(() => replacement.close());
   await replacement.listen();
   assert.equal(replacement.port, port);
+});
+
+test('HTTP rejects browser origins, forwarded headers and invalid hosts before dispatch', async t => {
+  const p = await start(t);
+  assert.equal(p.transport.server.address().address, '127.0.0.1');
+  for (const endpoint of [prefix, '/api/dataset/v2/ai-tasks']) {
+    for (const header of ['Origin', 'Forwarded', 'X-Forwarded-For', 'X-Forwarded-Host']) {
+      for (const value of ['', '127.0.0.1']) {
+        assert.equal((await p.call(endpoint, { headers: { [header]: value } })).status, 403, `${endpoint} ${header}`);
+      }
+    }
+    const status = await new Promise((resolve, reject) => {
+      const req = http.get({ hostname: '127.0.0.1', port: p.transport.port, path: endpoint, headers: { Host: 'external.test' } }, res => {
+        res.resume(); resolve(res.statusCode);
+      });
+      req.on('error', reject);
+    });
+    assert.equal(status, 403);
+  }
+});
+
+test('HTTP checks the socket source without trusting forwarded addresses', async () => {
+  const transport = new InternalHttp({ port: 17862 });
+  transport.accepting = true;
+  const req = new (await import('node:events')).EventEmitter();
+  Object.assign(req, { socket: { remoteAddress: '192.0.2.1' }, headers: { host: '127.0.0.1:17862' }, url: prefix });
+  const res = new (await import('node:events')).EventEmitter();
+  Object.assign(res, { writeHead(status) { this.statusCode = status; }, end() { this.writableEnded = true; } });
+  await transport._handle(req, res);
+  assert.equal(res.statusCode, 403);
 });

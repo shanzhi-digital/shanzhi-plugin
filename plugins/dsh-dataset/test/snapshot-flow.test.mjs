@@ -394,3 +394,34 @@ test('任务超时与close中止运行，不再允许新任务', async () => {
   assert.equal(other.flow.sessions.size, 0);
   await assert.rejects(other.run(), /已关闭/);
 });
+
+test('补答失败重试保留旧关联并追加去重，查询依据只含实际表', async () => {
+  const value = input({ kind: 'answer', options: {} });
+  value.context.sources[0].tables.push({ ...structuredClone(table), tableId: 't2', name: 'old_table' });
+  value.context.questions[0].tableIds = ['t2', 't1'];
+  let attempts = 0;
+  const fx = fixture(async ({ call }) => {
+    const { items } = await call({ operation: 'read' });
+    assert.deepEqual(items[0].tableIds, ['t2', 't1']);
+    if (++attempts === 1) throw new Error('中断');
+    await answer(call, items[0]);
+    await finish(call);
+  });
+  await assert.rejects(fx.run(value), /中断/);
+  const result = await fx.run(fx.flow.retry('task1', value), undefined, 'task2');
+  assert.deepEqual(result.updates[0].tableIds, ['t2', 't1']);
+  assert.deepEqual(result.updates[0].queries[0].tables, [{ tableId: 't1', structureHash: 'hash' }]);
+});
+
+test('候选规划关联与成功查询涉及表合并，新增表追加在后', async () => {
+  const value = input();
+  value.context.sources[0].tables.push({ ...structuredClone(table), tableId: 't2', name: 'planned_table' });
+  const fx = fixture(async ({ call }) => {
+    const [item] = await plan(call, [{ question: '候选新问题？', tableIds: ['t2'] }]);
+    await answer(call, item);
+    await finish(call);
+  });
+  const result = await fx.run(value);
+  assert.deepEqual(result.candidates[0].tableIds, ['t2', 't1']);
+  assert.deepEqual(result.candidates[0].queries[0].tables, [{ tableId: 't1', structureHash: 'hash' }]);
+});

@@ -10,7 +10,7 @@ Web 负责产品界面、用户权限、题库持久化、数据源配置、数�
 
 - 开发先采用同机 Web 后端与 DSH，插件监听 http://127.0.0.1:17862。
 - 插件须保持 DSH 运行，外部接口 internalApi.enabled=true。
-- 插件 DSH_DATASET_API_TOKEN 与 Web 服务端配置 DSH_AI_TOKEN 保存同一个随机令牌；Web 使用 Authorization: Bearer <token>。令牌不进入浏览器或仓库。
+- 不要求服务令牌或 Authorization 请求头。只接受真实连接来源为环回地址、Host 为本机地址和端口的直接请求；出现 Origin、Forwarded、X-Forwarded-For、X-Forwarded-Host 任一请求头（包括空值）即拒绝。Web 后端自行构造请求，不透传浏览器来源或代理转发头。
 - Web 服务端配置 DSH_AI_BASE_URL=http://127.0.0.1:17862。此前 DSH_DATASET_SOURCE_URL/TOKEN 属于插件调用 Web 的旧方向，本方案不需要。
 - 若 Web 后端在远端、DSH 在个人电脑，远端的 127.0.0.1 不能访问个人电脑。届时另行配置受控隧道或部署可达的 DSH 执行端；本轮不公开插件端口到互联网。
 
@@ -40,7 +40,7 @@ Web 负责产品界面、用户权限、题库持久化、数据源配置、数�
 | POST | /api/dataset/v2/ai-tasks/{taskId}/cancel | 取消任务，200 |
 | POST | /api/dataset/v2/ai-tasks/{taskId}/retry | 重试失败/取消部分，202，新taskId |
 
-认证失败401；参数错误400；不存在/过期404；版本、状态或重复提交冲突409；请求超限413；DSH执行端不可用503。不暴露题库CRUD、数据源凭据、配置写入或结果入库接口。
+本机访问检查失败403；参数错误400；不存在/过期404；版本、状态或重复提交冲突409；请求超限413；DSH执行端不可用503。不暴露题库CRUD、数据源凭据、配置写入或结果入库接口。
 
 ### 创建任务
 
@@ -221,6 +221,8 @@ GET响应中的 pendingQueries 每项为：
 
 - updates沿用输入问题ID；candidates由插件生成新UUID。
 - answerMode=none时answer为空、queried=false、queries为空；关联表可返回规划选择的表，Web保存前仍验证。
+- tableIds是问题完整关联表：原题保留输入关联，候选保留自身plan关联，成功答案引用的查询涉及表去重追加，已有顺序不变；失败、取消和重试不清空关联。新候选不自动继承整批参考问题的表。
+- queries[].tables只记录对应成功SQL实际涉及表。Web逐项核对真实回执，并检查实际涉及表是完整tableIds的子集，不要求两者相等；完整关联仍须属于本次允许快照。保存已有问题时与当前关联去重合并。
 - queried=true只能由成功SQL结果支撑，不依据AI口头声明。
 - error按条目记录，整体任务成功也可能含失败条目，Web分别展示。
 - Web保存前重验用户权限、题库revision及源版本、问题重复、字段合法性。冲突时保留候选供用户处理，不强行覆盖新版本。
@@ -237,23 +239,22 @@ POST /{taskId}/retry，body={}。仅允许failed/cancelled且无在途SQL的任�
 
 v2外部链路已实现独立初始化：仅依赖DSH宿主的会话与工具服务，不调用openSharedDb或Web数据源服务。旧页面及v1路由保留原行为。
 
-在DSH配置中为question-set插件配置 `internalApi: { enabled: true, port: 17862 }`；设置用户环境变量 `DSH_DATASET_API_TOKEN` 为至少32字节的随机令牌后重启DSH。不要在仓库配置中写入实际令牌。
+在DSH配置中为question-set插件配置 `internalApi: { enabled: true, port: 17862 }` 后重启DSH；不再读取或要求 `DSH_DATASET_API_TOKEN`。
 
-本地Web后端使用 `DSH_AI_BASE_URL=http://127.0.0.1:17862` 和同一令牌 `DSH_AI_TOKEN`。这些名称是Web接入建议，Web会话需实现对应读取。
+本地Web后端使用 `DSH_AI_BASE_URL=http://127.0.0.1:17862`，不再配置 `DSH_AI_TOKEN`。
 
-最小调用示例（PowerShell，令牌通过环境变量读取）：
+最小调用示例（PowerShell，无令牌）：
 
 ```powershell
-$headers = @{ Authorization = "Bearer $env:DSH_AI_TOKEN" }
 $body = Get-Content -Raw ./ai-task.json
-$created = Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks" -Headers $headers -ContentType 'application/json' -Body $body
+$created = Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks" -ContentType 'application/json' -Body $body
 $taskId = $created.task.taskId
-Invoke-RestMethod -Method Get -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId" -Headers $headers
+Invoke-RestMethod -Method Get -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId"
 # 对pendingQueries执行真实只读查询后，构造本文query-results成功/失败JSON：
-Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/query-results" -Headers $headers -ContentType 'application/json' -Body $queryResultJson
+Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/query-results" -ContentType 'application/json' -Body $queryResultJson
 # 取消或重试：
-Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/cancel" -Headers $headers -ContentType 'application/json' -Body '{}'
-Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/retry" -Headers $headers -ContentType 'application/json' -Body '{}'
+Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/cancel" -ContentType 'application/json' -Body '{}'
+Invoke-RestMethod -Method Post -Uri "$env:DSH_AI_BASE_URL/api/dataset/v2/ai-tasks/$taskId/retry" -ContentType 'application/json' -Body '{}'
 ```
 
 retry/cancel的请求体必须是空JSON对象；GET不带请求体。示例不是自动执行完整任务的脚本，Web必须实现后端轮询及查询去重。

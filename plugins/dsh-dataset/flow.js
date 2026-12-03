@@ -69,13 +69,13 @@ export class QuestionFlow {
     const run = {
       revision: current.revision, all: structuredClone(current.questions), kind, signal, report, taskId, sessionIds: [], reason: seed?.result.reason ?? '',
       prompt: seed?.input.prompt ?? input.prompt ?? (kind === 'answer' ? ANSWER_PROMPT : DEFAULT_PROMPT), sources: structuredClone(seed?.result.sources ?? []),
-      updates: seed ? structuredClone(seed.result.updates) : references.filter(item => kind === 'answer' || !item.answer.trim()).map(item => ({ ...publicQuestion(item), answer: '', queried: false, tableIds: [], error: null, queries: [] })),
+      updates: seed ? structuredClone(seed.result.updates) : references.filter(item => kind === 'answer' || !item.answer.trim()).map(item => ({ ...publicQuestion(item), answer: '', queried: false, error: null, queries: [] })),
       candidates: seed ? structuredClone(seed.result.candidates) : [], plansRemaining: 0,
       plannedSourceIds: new Set(seed?.plannedSourceIds ?? (seed ? seed.result.sources.map(source => source.sourceId) : [])),
     };
     context = run;
     const retryIds = new Set(seed ? [...run.updates, ...run.candidates].filter(item => item.error || pending(item)).map(item => item.id) : []);
-    if (seed) for (const item of [...run.updates, ...run.candidates]) if (retryIds.has(item.id)) Object.assign(item, { answer: '', queried: false, tableIds: [], error: null, queries: [] });
+    if (seed) for (const item of [...run.updates, ...run.candidates]) if (retryIds.has(item.id)) Object.assign(item, { answer: '', queried: false, error: null, queries: [] });
     const sourceIds = [...new Set(references.map(item => item.sourceId))];
     // Load every directory before starting AI work; all groups share the same revision and global candidate budget.
     for (const sourceId of sourceIds) {
@@ -354,7 +354,7 @@ export class QuestionFlow {
         });
         const tables = new Map();
         for (const query of queries) for (const table of query.result.tables) tables.set(table.tableId, table);
-        Object.assign(item, { answer, tableIds: [...tables.keys()], queried: true, error: null,
+        Object.assign(item, { answer, tableIds: [...new Set([...item.tableIds, ...tables.keys()])], queried: true, error: null,
           queries: queries.map(({ queryId, sql, result }) => ({ queryId, sql, sourceId: operation.sourceId, connectionVersion: result.connectionVersion, rowCount: result.rowCount, truncated: result.truncated, tables: result.tables })) });
         this._publish(operation);
         return { ok: true };

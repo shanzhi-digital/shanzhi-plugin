@@ -55,7 +55,7 @@ export class SnapshotFlow {
     const snapshot = original(input);
     const run = { input: snapshot, signal, report, taskId, controller, sessionIds: [], reason: seed?.result?.reason ?? '',
       updates: seed?.result ? structuredClone(seed.result.updates) : input.kind === 'answer'
-        ? snapshot.context.questions.map(question => ({ ...question, answer: '', tableIds: [], queried: false, queries: [], error: null })) : [],
+        ? snapshot.context.questions.map(question => ({ ...question, answer: '', tableIds: [...question.tableIds], queried: false, queries: [], error: null })) : [],
       candidates: structuredClone(seed?.result?.candidates ?? []), plannedSourceIds: new Set(seed?.plannedSourceIds ?? []), plansRemaining: 0 };
     const retryIds = seed ? new Set([...run.updates, ...run.candidates].filter(item => item.error || (snapshot.answerMode !== 'none' && pending(item))).map(item => item.id)) : null;
     if (retryIds) for (const item of [...run.updates, ...run.candidates]) if (retryIds.has(item.id)) Object.assign(item, { answer: '', queried: false, queries: [], error: null });
@@ -97,6 +97,7 @@ export class SnapshotFlow {
         operation.planned ? '候选计划已保留，不调用plan；只处理read返回的待处理item。\n' : '用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n') +
       (input.answerMode === 'none' ? '只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n' :
         '可用sample查看真实样本；用query逐题申请Web执行只读SQL。只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。失败可调整SQL，或fail-item记录原因。所有待处理项有答案或失败原因后finish。\n') +
+      `问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n` +
       `必须调用finish完成任务，普通聊天结束不算完成。业务要求：${input.options?.instructions || '依据所选问题和允许的表结构完成任务，不编造数据。'}`;
   }
 
@@ -252,7 +253,7 @@ export class SnapshotFlow {
         });
         const tables = new Map();
         for (const query of queries) for (const table of query.result.tables) tables.set(table.tableId, table);
-        Object.assign(item, { answer, tableIds: [...tables.keys()], queried: true, error: null,
+        Object.assign(item, { answer, tableIds: [...new Set([...item.tableIds, ...tables.keys()])], queried: true, error: null,
           queries: queries.map(({ sql, result }) => ({ queryRequestId: result.queryRequestId, sql, connectionVersion: result.connectionVersion,
             rowCount: result.rowCount, truncated: result.truncated, tables: structuredClone(result.tables) })) });
         this._publish(operation);

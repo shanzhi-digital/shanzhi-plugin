@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
 
 const json = (res, status, message) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -12,14 +11,12 @@ const allowedRoutes = new Set([
   '/api/dataset/v2/ai-tasks/:taskId/cancel', '/api/dataset/v2/ai-tasks/:taskId/retry',
 ]);
 
-/** Optional authenticated loopback transport. Only AI operations may be registered. */
+/** Optional loopback transport. Only AI operations may be registered. */
 export class InternalHttp {
-  constructor({ enabled = false, port = 17862, token = process.env.DSH_DATASET_API_TOKEN || '' } = {}) {
+  constructor({ enabled = false, port = 17862 } = {}) {
     if (typeof enabled !== 'boolean' || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error('AI 接口端口或启用设置无效。');
-    if (typeof token !== 'string' || /[\r\n]/.test(token)) throw new Error('AI 接口认证配置无效。');
     this.enabled = enabled;
     this.port = port;
-    this.token = token;
     this.routes = new Map();
     this.server = null;
     this.accepting = false;
@@ -35,7 +32,6 @@ export class InternalHttp {
 
   async listen() {
     if (!this.enabled || this.server) return;
-    if (Buffer.byteLength(this.token) < 32) throw new Error('启用 AI HTTP 接口需要至少32字节的服务令牌。');
     const server = createServer((req, res) => { void this._handle(req, res); });
     this.server = server;
     server.requestTimeout = 30000;
@@ -57,12 +53,12 @@ export class InternalHttp {
     res.once('close', abort);
     try {
       if (!this.accepting) return json(res, 503, 'AI 接口已关闭。');
-      if (req.headers.origin !== undefined || ![`127.0.0.1:${this.port}`, `localhost:${this.port}`].includes(req.headers.host)) return json(res, 403, 'AI 接口仅接受本机后端请求。');
+      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1'].includes(req.socket.remoteAddress) ||
+          ['origin', 'forwarded', 'x-forwarded-for', 'x-forwarded-host'].some(header => req.headers[header] !== undefined) ||
+          ![`127.0.0.1:${this.port}`, `localhost:${this.port}`].includes(req.headers.host)) return json(res, 403, 'AI 接口仅接受本机后端直接请求。');
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return json(res, 400, '请求地址无效。');
       const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
       if (!aiPath.test(url.pathname) || url.search) return json(res, 404, '接口不存在。');
-      const expected = Buffer.from(`Bearer ${this.token}`), actual = Buffer.from(req.headers.authorization || '');
-      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return json(res, 401, 'AI 接口认证失败。');
       const route = this.routes.get(url.pathname) || [...this.routes.values()].find(item => item.match?.(url.pathname));
       if (!route) return json(res, 404, '接口不存在。');
       if (!route.methods.includes(req.method)) { res.setHeader('Allow', route.methods.join(', ')); return json(res, 405, '请求方法不支持。'); }
