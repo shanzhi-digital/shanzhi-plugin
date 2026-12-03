@@ -5,13 +5,15 @@ const json = (res, status, message) => {
   res.end(JSON.stringify({ code: `DATASET_${status}`, error: message, message }));
 };
 const aiPath = /^\/api\/dataset\/(?:ai-tasks(?:\/[a-zA-Z0-9-]{1,128}(?:\/(?:cancel|retry))?)?|v2\/ai-tasks(?:\/[a-zA-Z0-9-]{1,128}(?:\/(?:query-results|cancel|retry))?)?)$/;
+const cataloguePath = '/api/dataset/v2/prompt-catalogue';
 const allowedRoutes = new Set([
+  cataloguePath,
   '/api/dataset/ai-tasks', '/api/dataset/ai-tasks/:taskId', '/api/dataset/ai-tasks/:taskId/cancel', '/api/dataset/ai-tasks/:taskId/retry',
   '/api/dataset/v2/ai-tasks', '/api/dataset/v2/ai-tasks/:taskId', '/api/dataset/v2/ai-tasks/:taskId/query-results',
   '/api/dataset/v2/ai-tasks/:taskId/cancel', '/api/dataset/v2/ai-tasks/:taskId/retry',
 ]);
 
-/** Optional loopback transport. Only AI operations may be registered. */
+/** Optional loopback transport for AI tasks and their read-only prompt catalogue. */
 export class InternalHttp {
   constructor({ enabled = false, port = 17862 } = {}) {
     if (typeof enabled !== 'boolean' || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error('AI 接口端口或启用设置无效。');
@@ -58,7 +60,7 @@ export class InternalHttp {
           ![`127.0.0.1:${this.port}`, `localhost:${this.port}`].includes(req.headers.host)) return json(res, 403, 'AI 接口仅接受本机后端直接请求。');
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return json(res, 400, '请求地址无效。');
       const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
-      if (!aiPath.test(url.pathname) || url.search) return json(res, 404, '接口不存在。');
+      if ((!aiPath.test(url.pathname) && url.pathname !== cataloguePath) || url.search) return json(res, 404, '接口不存在。');
       const route = this.routes.get(url.pathname) || [...this.routes.values()].find(item => item.match?.(url.pathname));
       if (!route) return json(res, 404, '接口不存在。');
       if (!route.methods.includes(req.method)) { res.setHeader('Allow', route.methods.join(', ')); return json(res, 405, '请求方法不支持。'); }

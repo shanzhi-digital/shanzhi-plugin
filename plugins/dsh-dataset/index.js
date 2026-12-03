@@ -8,7 +8,7 @@ import { QuestionFlow } from './flow.js';
 import { createSnapshotTasks } from './snapshot-tasks.js';
 import { SnapshotFlow } from './snapshot-flow.js';
 import { QueryExchange } from './query-exchange.js';
-import { createRoutes, createAiRoutes, createV2AiRoutes } from './routes.js';
+import { createRoutes, createAiRoutes, createV2AiRoutes, createPromptCatalogueRoute } from './routes.js';
 import { createSettings } from './settings.js';
 import { InternalHttp } from './internal-http.js';
 
@@ -125,6 +125,8 @@ export async function applyWithServices(ctx, config = {}, {
     for (const definition of definitions) disposers.push(ctx.connection.fetch.register(bind(definition, false)));
     for (const definition of createAiRoutes({ flow: {}, tasks: {}, settings })) disposers.push(http.register(bind(definition, true)));
     for (const definition of createV2AiRoutes({ tasks: {} })) disposers.push(http.register(bind(definition, true, true)));
+    const catalogueRoute = createPromptCatalogueRoute();
+    disposers.push(http.register({ ...catalogueRoute, fetch: request => closed ? unavailable(true) : catalogueRoute.fetch(request) }));
     const tool = QuestionFlow.prototype.getTool.call({ task: async (input, execution) => (await initialize()).flow.task(input, execution) });
     disposers.push(ctx.tools.register(tool));
     const snapshotTool = SnapshotFlow.prototype.getTool.call({ task: async (input, execution) => (await initializeV2()).flow.task(input, execution) });

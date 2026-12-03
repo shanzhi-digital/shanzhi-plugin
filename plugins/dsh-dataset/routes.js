@@ -1,4 +1,5 @@
 import { DEFAULT_PROMPT, ANSWER_PROMPT } from './task-prompts.js';
+import { createSnapshotPromptCatalogue } from './snapshot-prompt-catalogue.js';
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { publicMessage: message, status }); };
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -81,6 +82,11 @@ export function createRoutes({ store, query, flow, tasks, settings }) {
     ['results-discard', ['POST'], input => ai.discard(input.taskId)],
   ];
   return definitions.map(([path, methods, handler]) => route(`/api/question-set/${path}`, methods, handler));
+}
+
+/** Read-only built-in definitions; no task or datasource service is initialized. */
+export function createPromptCatalogueRoute() {
+  return route('/api/dataset/v2/prompt-catalogue', ['GET'], () => createSnapshotPromptCatalogue());
 }
 
 /** Snapshot-only operations never read the legacy store or query service. */
