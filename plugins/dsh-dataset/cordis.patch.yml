@@ -1,10 +1,11 @@
 # Shared Web PostgreSQL: DSH_DATASET_PG_HOST, DSH_DATASET_PG_PORT,
 # DSH_DATASET_PG_DATABASE, DSH_DATASET_PG_USER, DSH_DATASET_PG_PASSWORD.
 # Datasource service: DSH_DATASET_SOURCE_URL and DSH_DATASET_SOURCE_TOKEN.
-# Optional v2 snapshot-only AI HTTP: set config.internalApi.enabled=true below
-# and supply DSH_DATASET_API_TOKEN (at least 32 bytes). Web supplies snapshots and
-# query results; v2 needs neither shared PG nor datasource service configuration.
-# The authenticated listener binds 127.0.0.1:17862 and exposes no dataset CRUD.
+# Optional v2 snapshot-only AI HTTP: set config.internalApi.enabled=true below.
+# Web supplies snapshots and query results; v2 needs neither shared PG nor datasource
+# service configuration. No service token is required.
+# The listener binds 127.0.0.1:17862, accepts direct loopback calls without Origin
+# or forwarding headers, and exposes no dataset CRUD.
 # Existing host UI and v1 HTTP still require the PG/datasource settings above.
 - insert:
     - id: question-set

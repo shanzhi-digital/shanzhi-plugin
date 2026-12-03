@@ -453,3 +453,24 @@ test('prune和discard释放候选凭证', async () => {
   fx.flow.prune([]);
   assert.equal(fx.flow.drafts.size, 0);
 });
+
+test('旧补答流程失败重试保留原关联，并与成功查询表去重合并', async () => {
+  let attempts = 0;
+  const fx = fixture(async ({ call }) => {
+    const { items } = await call({ operation: 'read' });
+    assert.deepEqual(items[0].tableIds, ['t2']);
+    if (++attempts === 1) throw new Error('中断');
+    await answer(call, items[0]);
+    await finish(call);
+  }, [{ ...rows[0], tableIds: ['t2'] }]);
+  fx.query.schema = async sourceId => ({ sourceId, name: sourceId, engine: 'sqlite', connectionVersion: 1,
+    tables: [structuredClone(table), { ...structuredClone(table), tableId: 't2', name: 'old_table' }] });
+  const initial = { kind: 'answer', revision: 3, questionIds: ['q1'] };
+  await assert.rejects(fx.run(initial), /中断/);
+  const result = await fx.run(fx.flow.retry('task1'), undefined, 'task2');
+  assert.deepEqual(result.updates[0].tableIds, ['t2', 't1']);
+  assert.deepEqual(result.updates[0].queries[0].tables.map(table => table.tableId), ['t1']);
+  const draft = await fx.flow.apply({ taskId: 'task2', candidateIds: [], updateIds: ['q1'] });
+  const saved = await fx.flow.save(draft);
+  assert.deepEqual(saved.questions[0].tableIds, ['t2', 't1']);
+});

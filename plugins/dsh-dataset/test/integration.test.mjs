@@ -123,12 +123,12 @@ async function fixture(t) {
     connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } },
     tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); } },
     on(event, handler) { assert.equal(event, 'dispose'); dispose = handler; },
-  }, { internalApi: { enabled: true, port: 0, token } }, {
+  }, { internalApi: { enabled: true, port: 0 } }, {
     settings, createServices: async () => ({ db: storage.db, store, query, flow, tasks }),
     createV2Services: async () => { throw new Error('v1 must not initialize v2'); },
     createTransport(options) { transport = new InternalHttp(options); return transport; },
   });
-  const external = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}${path}`, { ...options, headers: { Authorization: `Bearer ${token}`, ...options.headers } });
+  const external = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}${path}`, options);
   const host = (path, options = {}) => {
     const url = new URL(`/api/question-set/${path}`, 'http://host.internal');
     const route = routes.get(url.pathname);
@@ -176,7 +176,7 @@ async function snapshotFixture(t) {
     connection: { fetch: { register(route) { hostRoutes.set(route.path, route); return () => hostRoutes.delete(route.path); } } },
     tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); } },
     on(_event, handler) { dispose = handler; },
-  }, { internalApi: { enabled: true, port: 0, token } }, {
+  }, { internalApi: { enabled: true, port: 0 } }, {
     settings: { async get() { return { prompt: 'legacy prompt' }; } },
     createServices: async () => { legacyInitializations++; throw new Error('PG is not configured'); },
     createV2Services: async () => {
@@ -187,9 +187,7 @@ async function snapshotFixture(t) {
     createTransport(options) { transport = new InternalHttp(options); return transport; },
   });
   t.after(() => dispose());
-  const call = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}/api/dataset/v2/ai-tasks${path}`, {
-    ...options, headers: { Authorization: `Bearer ${token}`, ...options.headers },
-  });
+  const call = (path, options = {}) => fetch(`http://127.0.0.1:${transport.port}/api/dataset/v2/ai-tasks${path}`, options);
   const input = { protocolVersion: 2, clientRequestId: randomUUID(), kind: 'answer', answerMode: 'query', context: {
     datasetId: 'web-dataset', revision: 3, questions: [{ id: questionId, question: initialQuestion.question, answer: '', sourceId, tableIds: [table.tableId] }],
     existingQuestions: [], sources: [{ sourceId, name: '床位数据', engine: 'postgres', connectionVersion: sourceVersion, tables: [table] }],
