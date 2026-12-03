@@ -99,10 +99,16 @@ test('各场景仅展示允许操作，并说明计划、答案依据和finish�
     if (scenario.answerMode === 'none') {
       assert.match(scenario.purpose, /可选.*tableIds/);
       assert.match(rules, /tableIds可选/);
+      assert.match(rules, /不查询或修改原题答案/);
     }
     if (scenario.answerMode === 'query') {
       assert.match(rules, /本题成功query返回的queryRequestId/);
       assert.match(rules, /所有待处理项.*fail-item.*finish/);
+      if (scenario.kind === 'generalize') {
+        assert.match(scenario.purpose, /全部选定原题.*已有答案/);
+        assert.match(rules, /先plan再查询.*updates.*candidates.*原题在前.*新题在后/);
+        assert.match(rules, /原题不占maxCandidates.*M\+N.*零候选.*全部原题/);
+      }
     }
   }
 });
@@ -119,15 +125,26 @@ test('虚构上下文示例与真实read回执相同，首次和retry按实际�
       assert.equal(result.source.sourceId, 'example-source');
       assert.match(result.source.name, /虚构/);
       assert.equal(result.nextCursor, null);
-      assert.equal(result.items.length, variant.planned ? 1 : 0);
+      const expectedIds = scenario.answerMode === 'none' || !variant.planned ? [] :
+        scenario.kind === 'generalize' ? ['example-question', 'example-candidate'] : ['example-question'];
+      assert.deepEqual(result.items.map(item => item.id), expectedIds);
+      assert.ok(result.items.every(item => item.state === 'pending' && item.answer === '' && !item.queried));
+      assert.ok(result.questions.every(question => !Object.hasOwn(question, 'state')));
+      assert.equal(result.questions[0].id, 'example-question');
+      assert.ok(result.questions[0].answer, '示例原题已有答案，查询模式仍须重新处理');
       assert.doesNotThrow(() => validateSnapshot({ protocolVersion: 2, clientRequestId: 'example-request', kind: scenario.kind, answerMode: scenario.answerMode,
         context: { datasetId: 'example-dataset', revision: 1, questions: result.questions, existingQuestions: result.existingQuestions,
           sources: [{ sourceId: result.source.sourceId, name: result.source.name, engine: result.source.engine,
             connectionVersion: result.source.connectionVersion, tables: result.tables }] } }));
-      const candidates = scenario.kind === 'generalize' ? structuredClone(result.items) : [];
-      const run = { input: { answerMode: scenario.answerMode,
+      const updates = scenario.answerMode === 'query' ? result.questions.map(question => ({ ...structuredClone(question),
+        answer: '', state: 'pending', queried: false, queries: [], error: null })) : [];
+      const candidates = scenario.kind === 'generalize' && variant.planned ? [{ id: 'example-candidate',
+        question: '示例订单平均金额是多少？', answer: '', origin: 'ai', sourceId: result.source.sourceId,
+        tableIds: ['example-orders'], state: scenario.answerMode === 'none' ? 'completed' : 'pending',
+        queried: false, queries: [], error: null }] : [];
+      const run = { input: { kind: scenario.kind, answerMode: scenario.answerMode,
         context: { questions: structuredClone(result.questions), existingQuestions: [result.existingQuestions[0]] }, options: { maxCandidates: 10 } },
-        candidates, updates: scenario.kind === 'answer' ? structuredClone(result.items) : [] };
+        candidates, updates };
       const flow = new SnapshotFlow({});
       flow._publish = () => {};
       const operation = { run, catalog: { ...result.source, tables: structuredClone(result.tables) }, references: run.input.context.questions,

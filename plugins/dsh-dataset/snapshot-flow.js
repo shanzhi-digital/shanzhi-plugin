@@ -8,7 +8,7 @@ const text = (value, max, label) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(`${label}为空或超出长度限制。`);
   return value.trim();
 };
-const pending = item => !item.answer && !item.error;
+const pending = item => item.state !== 'completed' && !item.answer && !item.error;
 const checked = signal => signal?.throwIfAborted();
 const original = input => { const copy = structuredClone(input); delete copy.retryToken; return copy; };
 const snapshotKey = input => JSON.stringify({ ...original(input), clientRequestId: undefined });
@@ -63,7 +63,7 @@ export class SnapshotFlow {
     const signal = AbortSignal.any([controller.signal, ...(parentSignal ? [parentSignal] : []), AbortSignal.timeout(this.timeoutMs)]);
     const snapshot = original(input);
     const run = { input: snapshot, signal, report, taskId, controller, sessionIds: [], currentItemId: null, reason: seed?.result?.reason ?? '',
-      updates: seed?.result ? structuredClone(seed.result.updates) : input.kind === 'answer'
+      updates: seed?.result ? structuredClone(seed.result.updates) : input.answerMode === 'query'
         ? snapshot.context.questions.map(question => ({ ...question, answer: '', tableIds: [...question.tableIds], state: 'pending', queried: false, queries: [], error: null })) : [],
       candidates: structuredClone(seed?.result?.candidates ?? []), plannedSourceIds: new Set(seed?.plannedSourceIds ?? []), plansRemaining: 0 };
     const retryIds = seed ? new Set([...run.updates, ...run.candidates].filter(item => item.error || (snapshot.answerMode !== 'none' && pending(item))).map(item => item.id)) : null;
