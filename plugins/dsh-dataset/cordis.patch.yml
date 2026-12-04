@@ -1,7 +1,9 @@
 # Shared Web PostgreSQL: DSH_DATASET_PG_HOST, DSH_DATASET_PG_PORT,
 # DSH_DATASET_PG_DATABASE, DSH_DATASET_PG_USER, DSH_DATASET_PG_PASSWORD.
 # Datasource service: DSH_DATASET_SOURCE_URL and DSH_DATASET_SOURCE_TOKEN.
-# Optional v2 snapshot-only AI HTTP: set config.internalApi.enabled=true below.
+# v2 snapshot-only AI HTTP is enabled by default on 127.0.0.1:17862 so a fresh
+# deployment works without profile edits. Set config.internalApi.enabled=false
+# in a profile override to disable it.
 # Web supplies snapshots and query results; v2 needs neither shared PG nor datasource
 # service configuration. No service token is required.
 # The listener binds 127.0.0.1:17862, accepts direct loopback calls without Origin
@@ -10,4 +12,7 @@
 - insert:
     - id: question-set
       name: 'dsh-question-set'
-      config: {}
+      config:
+        internalApi:
+          enabled: true
+          port: 17862
