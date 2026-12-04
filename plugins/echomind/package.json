@@ -1,6 +1,6 @@
 {
   "name": "@local/echomind",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test tool-output.test.js credential-store.test.js api-client.test.js accounts.test.js binary-manager.test.js capture-transcriber.test.js playback-server.test.js pipeline-sync.test.js tools.test.js client.test.js skills.test.js",
+    "test": "node --test tool-output.test.js credential-store.test.js api-client.test.js accounts.test.js binary-manager.test.js capture-transcriber.test.js playback-server.test.js pipeline-sync.test.js tools.test.js client.test.js skills.test.js p0.test.js",
     "sync:engine": "node build/sync-engine.mjs"
   },
   "peerDependencies": {

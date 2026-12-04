@@ -232,6 +232,12 @@ window.__ModuleLoader__.load({
       "@media (max-width:640px){.emu-todo-grid{grid-template-columns:1fr}}",
       ".emu-cite{display:inline-flex;align-items:center;padding:0 6px;margin-left:4px;border:0;border-radius:4px;background:color-mix(in srgb,var(--emu-clay) 14%,transparent);color:var(--emu-clay);font-size:11px;cursor:pointer}",
       ".emu-seg{display:flex;gap:10px;padding:8px 10px;border-radius:var(--emu-r-md);cursor:pointer}",
+      ".emu-points{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}",
+      ".emu-linklike{padding:0;border:0;background:transparent;color:var(--emu-text);font:inherit;font-weight:500;text-align:left;cursor:pointer}",
+      ".emu-linklike:hover{text-decoration:underline}",
+      ".emu-textarea{width:100%;min-height:44px;padding:7px 10px;border:0;border-radius:var(--emu-r-md);background:var(--emu-surface);box-shadow:inset 0 0 0 var(--emu-hair) var(--emu-line-strong);color:var(--emu-text);font:inherit;font-size:13px;line-height:20px;resize:vertical}",
+      ".emu-textarea:focus{outline:2px solid var(--emu-clay);outline-offset:-1px}",
+      ".emu-flag{color:var(--emu-clay);font-weight:600}",
       ".emu-seg:hover{background:var(--emu-hover)}",
       ".emu-seg-active{background:color-mix(in srgb,var(--emu-clay) 12%,transparent);box-shadow:inset 2px 0 0 var(--emu-clay)}",
       ".emu-tabs{display:inline-flex;gap:4px;padding:3px;border-radius:var(--emu-r-md);background:var(--emu-surface)}",
@@ -278,6 +284,13 @@ window.__ModuleLoader__.load({
     function errorText(err, fallback) {
       if (err && typeof err.message === "string" && err.message) return err.message;
       return fallback || "操作失败，请稍后重试。";
+    }
+
+    /** RPC 错误是否是某个错误码；宿主没把 code 带过来时按报错原文兜底。 */
+    function isErrorCode(err, code, pattern) {
+      if (!err) return false;
+      if (err.code === code || (err.data && err.data.code === code)) return true;
+      return !!(pattern && typeof err.message === "string" && pattern.test(err.message));
     }
 
     function formatClockMs(ms) {
@@ -895,6 +908,92 @@ window.__ModuleLoader__.load({
     }
 
     // ---- Full Meeting Detail & Synced Audio Playback Modal ----
+    var MEETING_STATUS_LABELS = {
+      recording: "录音中",
+      transcribing: "转写中",
+      review: "待确认待办",
+      ready: "已生成",
+      pushed: "已推送飞书",
+      failed: "处理失败",
+    };
+    var TRANSCRIPT_PAGE_SIZE = 200;
+    var POINT_SECTIONS = [
+      { key: "conclusions", title: "结论" },
+      { key: "decisions", title: "决定" },
+      { key: "openQuestions", title: "待议问题" },
+    ];
+
+    function formatDateTime(iso) {
+      if (!iso) return "";
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return "";
+      var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+      return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+
+    function copyPoints(list) {
+      return (Array.isArray(list) ? list : []).map(function (p) {
+        return { text: String((p && p.text) || ""), evidence: Array.isArray(p && p.evidence) ? p.evidence.slice() : [] };
+      });
+    }
+
+    function minutesDraftOf(meeting) {
+      var m = (meeting && meeting.minutes) || {};
+      return {
+        title: String((meeting && meeting.title) || ""),
+        overview: String(m.overview || ""),
+        chapters: (Array.isArray(m.chapters) ? m.chapters : []).map(function (c) {
+          return { id: c.id, title: String(c.title || ""), summary: String(c.summary || ""), start: c.start };
+        }),
+        conclusions: copyPoints(m.conclusions),
+        decisions: copyPoints(m.decisions),
+        openQuestions: copyPoints(m.openQuestions),
+      };
+    }
+
+    function projectDraft(draft) {
+      var points = function (list) {
+        return list.map(function (p) { return { text: p.text, evidence: p.evidence }; });
+      };
+      return {
+        title: draft.title,
+        overview: draft.overview,
+        chapters: draft.chapters.map(function (c) { return { id: c.id, title: c.title, summary: c.summary }; }),
+        conclusions: points(draft.conclusions),
+        decisions: points(draft.decisions),
+        openQuestions: points(draft.openQuestions),
+      };
+    }
+
+    /** 只提交和打开编辑器时相比改过的部分，没动的部分（含它们的出处）保持原样；议题只提交改过的那几项、改过的字段。 */
+    function minutesPatchOf(draft, base) {
+      var next = projectDraft(draft);
+      var prev = base ? projectDraft(base) : null;
+      var patch = {};
+      Object.keys(next).forEach(function (key) {
+        if (key === "chapters" && prev) {
+          var prevById = {};
+          prev.chapters.forEach(function (c) { prevById[c.id] = c; });
+          var changed = [];
+          next.chapters.forEach(function (c) {
+            var p = prevById[c.id];
+            var edit = { id: c.id };
+            if (!p || p.title !== c.title) edit.title = c.title;
+            if (!p || p.summary !== c.summary) edit.summary = c.summary;
+            if (Object.keys(edit).length > 1) changed.push(edit);
+          });
+          if (changed.length > 0) patch.chapters = changed;
+          return;
+        }
+        if (!prev || JSON.stringify(next[key]) !== JSON.stringify(prev[key])) patch[key] = next[key];
+      });
+      return patch;
+    }
+
+    function segDomId(meetingId, segId) {
+      return "emu-seg-" + String(meetingId || "") + "-" + String(segId || "");
+    }
+
     function MeetingDetailModal(props) {
       var conn = serviceOf(props.services, "connection");
       var meetingId = props.meetingId;
@@ -906,6 +1005,9 @@ window.__ModuleLoader__.load({
       var [tab, setTab] = useState(props.initialTab || "minutes"); // minutes | transcript
       var [activeSegId, setActiveSegId] = useState(props.initialSegmentId || "");
       var [searchKw, setSearchKw] = useState("");
+      var [appliedKw, setAppliedKw] = useState("");
+      var [speakerFilter, setSpeakerFilter] = useState("");
+      var [pageBusy, setPageBusy] = useState(false);
       var [rate, setRate] = useState(1);
       var [loading, setLoading] = useState(true);
       var [error, setError] = useState("");
@@ -914,14 +1016,70 @@ window.__ModuleLoader__.load({
       var [renamePersonId, setRenamePersonId] = useState("");
       var [renameLabel, setRenameLabel] = useState("");
       var [rememberVoice, setRememberVoice] = useState(false);
+      var [editing, setEditing] = useState(false);
+      var [draft, setDraft] = useState(null);
+      var [saving, setSaving] = useState(false);
+      var [confirmRegen, setConfirmRegen] = useState(false);
+      var [draftBase, setDraftBase] = useState(null); // { revision, snapshot }：打开编辑器那一刻的纪要
+      var [speakerSel, setSpeakerSel] = useState(""); // 下拉框当前选的说话人（筛选结果回来前就生效）
       var audioRef = useRef(null);
+      var playbackRef = useRef(null);
+      var pageSeqRef = useRef(0);
+      var navSeqRef = useRef(0); // 每次跳转播放递增：较早发出的跨页定位、音频切片回来时不再抢播放位置
+      var mountedRef = useRef(true);
+      var blobUrlRef = useRef("");
+      var timersRef = useRef([]);
 
-      function loadAll() {
+      function later(fn, ms) {
+        var t = setTimeout(function () {
+          timersRef.current = timersRef.current.filter(function (x) { return x !== t; });
+          if (mountedRef.current) fn();
+        }, ms);
+        timersRef.current.push(t);
+      }
+
+      function releaseBlobUrl() {
+        if (blobUrlRef.current && typeof URL !== "undefined" && URL.revokeObjectURL) {
+          try { URL.revokeObjectURL(blobUrlRef.current); } catch (_) {}
+        }
+        blobUrlRef.current = "";
+      }
+
+      /** 逐字稿翻页、筛选、定位共用：只采用最后一次请求的结果，先发出去的慢请求回来也不覆盖。 */
+      function runPageRequest(promise, onPage, failText) {
+        var seq = ++pageSeqRef.current;
+        setPageBusy(true);
+        return promise
+          .then(function (page) { if (seq === pageSeqRef.current) onPage(page); })
+          .catch(function (err) { if (seq === pageSeqRef.current) setError(errorText(err, failText)); })
+          .finally(function () { if (seq === pageSeqRef.current) setPageBusy(false); });
+      }
+
+      function fetchPage(opts) {
+        var o = opts || {};
+        return callRpc(conn, "getTranscriptPage", {
+          meetingId: meetingId,
+          offset: o.offset || 0,
+          limit: o.limit || TRANSCRIPT_PAGE_SIZE,
+          speakerId: o.speakerId || "",
+          keyword: o.keyword || "",
+          aroundSegmentId: o.aroundSegmentId || "",
+        });
+      }
+
+      function reloadDetail() {
+        return callRpc(conn, "getMeetingDetail", { meetingId: meetingId })
+          .then(function (res) { setDetail(res); return res; })
+          .catch(function (err) { setError(errorText(err, "刷新会议详情失败。")); });
+      }
+
+      function initialLoad() {
         setLoading(true);
         setError("");
+        var focusId = props.initialSegmentId || "";
         Promise.all([
           callRpc(conn, "getMeetingDetail", { meetingId: meetingId }),
-          callRpc(conn, "getTranscriptPage", { meetingId: meetingId, offset: 0, limit: 200, speakerId: "", keyword: "" }).catch(function () { return null; }),
+          fetchPage({ offset: 0, aroundSegmentId: focusId }).catch(function () { return null; }),
           callRpc(conn, "listDirectory", { refresh: false }).catch(function () { return { people: [] }; }),
           callRpc(conn, "getPlaybackInfo", { meetingId: meetingId }).catch(function () { return null; }),
         ]).then(function (arr) {
@@ -929,7 +1087,19 @@ window.__ModuleLoader__.load({
           setTranscript(arr[1]);
           setDirectory(Array.isArray(arr[2] && arr[2].people) ? arr[2].people : []);
           setPlayback(arr[3]);
+          playbackRef.current = arr[3];
           setLoading(false);
+          // 从纪要卡片的出处点进来：等播放器挂上后跳到那句话。
+          var segs = (arr[1] && arr[1].segments) || [];
+          var target = focusId ? segs.find(function (s) { return s.id === focusId; }) : null;
+          if (target) {
+            // 这 60ms 里用户要是已经点了别的句子，就不再跳回入口那句。
+            var entryNav = navSeqRef.current;
+            later(function () {
+              if (entryNav !== navSeqRef.current) return;
+              seekToMs(target.start, target.id);
+            }, 60);
+          }
         }).catch(function (err) {
           setError(errorText(err, "加载会议详情失败。"));
           setLoading(false);
@@ -937,18 +1107,32 @@ window.__ModuleLoader__.load({
       }
 
       useEffect(function () {
-        loadAll();
+        mountedRef.current = true;
+        initialLoad();
         return function () {
-          if (fallbackAudioUrl && typeof URL !== "undefined" && URL.revokeObjectURL) {
-            try { URL.revokeObjectURL(fallbackAudioUrl); } catch (_) {}
-          }
+          mountedRef.current = false;
+          navSeqRef.current += 1;
+          timersRef.current.forEach(function (t) { clearTimeout(t); });
+          timersRef.current = [];
+          releaseBlobUrl();
         };
       }, [meetingId]);
 
+      // 跳到某句话后把它滚到视野中间。
+      useEffect(function () {
+        if (!activeSegId || tab !== "transcript" || typeof document === "undefined") return;
+        var el = document.getElementById(segDomId(meetingId, activeSegId));
+        if (el && typeof el.scrollIntoView === "function") {
+          try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (_) {}
+        }
+      }, [activeSegId, tab, transcript]);
+
       function seekToMs(ms, segId) {
+        var nav = ++navSeqRef.current;
         if (segId) setActiveSegId(segId);
         var audio = audioRef.current;
-        if (audio && playback && playback.url) {
+        var info = playbackRef.current;
+        if (audio && info && info.url) {
           try {
             audio.currentTime = Math.max(0, (Number(ms) || 0) / 1000);
             audio.playbackRate = rate;
@@ -960,13 +1144,18 @@ window.__ModuleLoader__.load({
         // Fallback: fetch 30s WAV slice via RPC when HTTP Range playback is unavailable.
         callRpc(conn, "getAudioSlice", { meetingId: meetingId, startMs: ms || 0, durationMs: 30000 })
           .then(function (slice) {
+            // 等切片期间用户又点了别的句子，或弹窗已经关了：丢掉这次结果。
+            if (nav !== navSeqRef.current || !mountedRef.current) return;
             if (!slice || !slice.base64) return;
             var bin = atob(slice.base64);
             var bytes = new Uint8Array(bin.length);
             for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
             var blobUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+            releaseBlobUrl();
+            blobUrlRef.current = blobUrl;
             setFallbackAudioUrl(blobUrl);
-            setTimeout(function () {
+            later(function () {
+              if (nav !== navSeqRef.current) return;
               if (audioRef.current) {
                 audioRef.current.src = blobUrl;
                 audioRef.current.play().catch(noop);
@@ -976,16 +1165,90 @@ window.__ModuleLoader__.load({
           .catch(noop);
       }
 
-      function jumpEvidence(segId) {
+      /** 跳到某句话：当前页里有就直接播；没有就清掉筛选，翻到包含它的那一页再播。 */
+      function jumpToSegment(segId, fallbackMs) {
         setTab("transcript");
-        setActiveSegId(segId);
         var segs = (transcript && transcript.segments) || [];
-        for (var i = 0; i < segs.length; i++) {
-          if (segs[i].id === segId) {
-            seekToMs(segs[i].start, segId);
-            break;
-          }
+        var hit = segId ? segs.find(function (s) { return s.id === segId; }) : null;
+        if (hit) {
+          seekToMs(hit.start, hit.id);
+          return;
         }
+        if (!segId) {
+          if (fallbackMs != null) seekToMs(fallbackMs, "");
+          return;
+        }
+        var nav = ++navSeqRef.current;
+        runPageRequest(fetchPage({ aroundSegmentId: segId }), function (page) {
+          // 等这一页的时候用户已经点了别的句子：不再换页、不抢播放位置。
+          if (nav !== navSeqRef.current) return;
+          setSpeakerFilter("");
+          setSpeakerSel("");
+          setAppliedKw("");
+          setSearchKw("");
+          setTranscript(page);
+          var found = ((page && page.segments) || []).find(function (s) { return s.id === segId; });
+          if (found) seekToMs(found.start, found.id);
+          else if (fallbackMs != null) seekToMs(fallbackMs, "");
+        }, "定位逐字稿失败。");
+      }
+
+      function applyFilters(keyword, speakerId) {
+        runPageRequest(fetchPage({ offset: 0, keyword: keyword, speakerId: speakerId }), function (page) {
+          setAppliedKw(keyword);
+          setSpeakerFilter(speakerId);
+          setTranscript(page);
+        }, "搜索逐字稿失败。");
+      }
+
+      /** 已加载的分页属于旧版逐字稿（期间重新分离过说话人）：不再拼接，按当前筛选从头重新加载。 */
+      function transcriptChanged(page, baseRevision) {
+        if (!page || !page.revision || !baseRevision || page.revision === baseRevision) return false;
+        // 重新分离后说话人编号会重排，旧的说话人筛选可能指向别人或已不存在：清掉，只保留关键词。
+        setNotice("逐字稿已经更新（可能重新区分过说话人），已重新加载，说话人筛选已清除。");
+        setSpeakerSel("");
+        applyFilters(appliedKw, "");
+        reloadDetail();
+        return true;
+      }
+
+      function loadMore() {
+        if (!transcript || transcript.nextOffset == null || pageBusy) return;
+        var baseRevision = transcript.revision;
+        runPageRequest(fetchPage({ offset: transcript.nextOffset, keyword: appliedKw, speakerId: speakerFilter }), function (page) {
+          if (!page) return;
+          if (transcriptChanged(page, baseRevision)) return;
+          setTranscript(function (prev) {
+            var base = prev || page;
+            return Object.assign({}, page, {
+              offset: base.offset,
+              segments: ((base && base.segments) || []).concat(page.segments || []),
+            });
+          });
+        }, "加载逐字稿失败。");
+      }
+
+      function loadEarlier() {
+        if (!transcript || !transcript.offset || pageBusy) return;
+        var newOffset = Math.max(0, transcript.offset - TRANSCRIPT_PAGE_SIZE);
+        var count = transcript.offset - newOffset;
+        var baseRevision = transcript.revision;
+        runPageRequest(fetchPage({ offset: newOffset, limit: count, keyword: appliedKw, speakerId: speakerFilter }), function (page) {
+          if (!page) return;
+          if (transcriptChanged(page, baseRevision)) return;
+          setTranscript(function (prev) {
+            var base = prev || page;
+            var merged = (page.segments || []).concat((base && base.segments) || []);
+            var end = newOffset + merged.length;
+            return Object.assign({}, base, {
+              offset: newOffset,
+              total: page.total,
+              segments: merged,
+              hasMore: end < page.total,
+              nextOffset: end < page.total ? end : null,
+            });
+          });
+        }, "加载逐字稿失败。");
       }
 
       function saveSpeakerRename() {
@@ -1003,16 +1266,128 @@ window.__ModuleLoader__.load({
           setNotice(res && res.voiceprint && res.voiceprint.status === "asked"
             ? "已更新说话人，并向对方发送了飞书声纹同意卡片。"
             : "已更新说话人名称。");
-          loadAll();
+          reloadDetail();
         }).catch(function (err) {
           setError(errorText(err, "更新说话人失败。"));
         });
       }
 
-      function handleSearchTranscript() {
-        callRpc(conn, "getTranscriptPage", { meetingId: meetingId, offset: 0, limit: 200, speakerId: "", keyword: searchKw.trim() })
-          .then(function (page) { setTranscript(page); })
-          .catch(function (err) { setError(errorText(err, "搜索逐字稿失败。")); });
+      function runRegenerate(overwrite) {
+        setConfirmRegen(false);
+        setError("");
+        callRpc(conn, "regenerateMinutes", { meetingId: meetingId, overwriteEdits: !!overwrite })
+          .then(function () { setNotice("已开始重新生成纪要，完成后重新打开会议即可查看。已推送飞书的待办会保留，不会重复列出。"); })
+          .catch(function (e) {
+            // 详情是旧的（纪要刚在别处修订过）：刷新后让用户确认是否覆盖。
+            if (isErrorCode(e, "MINUTES_EDITED", /人工修订过/)) {
+              reloadDetail();
+              setConfirmRegen(true);
+              return;
+            }
+            setError(errorText(e));
+          });
+      }
+
+      function requestRegenerate() {
+        var m = detail && detail.meeting;
+        if (m && m.minutes && m.minutes.editedAt) {
+          setConfirmRegen(true);
+          return;
+        }
+        runRegenerate(false);
+      }
+
+      function startEditing() {
+        var m = detail && detail.meeting;
+        if (!m || !m.minutes) return;
+        setDraft(minutesDraftOf(m));
+        setDraftBase({ revision: m.minutesRevision || "", snapshot: minutesDraftOf(m) });
+        setEditing(true);
+        setNotice("");
+        setError("");
+      }
+
+      function patchDraft(patch) {
+        setDraft(function (prev) { return Object.assign({}, prev, patch); });
+      }
+
+      function patchChapter(idx, patch) {
+        setDraft(function (prev) {
+          return Object.assign({}, prev, {
+            chapters: prev.chapters.map(function (c, i) { return i === idx ? Object.assign({}, c, patch) : c; }),
+          });
+        });
+      }
+
+      function patchPoint(key, idx, text) {
+        setDraft(function (prev) {
+          var next = {};
+          next[key] = prev[key].map(function (p, i) { return i === idx ? { text: text, evidence: p.evidence } : p; });
+          return Object.assign({}, prev, next);
+        });
+      }
+
+      function removePoint(key, idx) {
+        setDraft(function (prev) {
+          var next = {};
+          next[key] = prev[key].filter(function (_, i) { return i !== idx; });
+          return Object.assign({}, prev, next);
+        });
+      }
+
+      function addPoint(key) {
+        setDraft(function (prev) {
+          var next = {};
+          next[key] = prev[key].concat([{ text: "", evidence: [] }]);
+          return Object.assign({}, prev, next);
+        });
+      }
+
+      function saveMinutes() {
+        if (!draft || saving) return;
+        if (!draft.overview.trim()) {
+          setError("会议概要不能为空。");
+          return;
+        }
+        var patch = minutesPatchOf(draft, draftBase && draftBase.snapshot);
+        if (Object.keys(patch).length === 0) {
+          setEditing(false);
+          setDraft(null);
+          setDraftBase(null);
+          setNotice("纪要没有改动。");
+          return;
+        }
+        var baseRevision = (draftBase && draftBase.revision) || "";
+        setSaving(true);
+        setError("");
+        callRpc(conn, "updateMeetingMinutes", { meetingId: meetingId, minutes: patch, baseRevision: baseRevision })
+          .then(function (res) {
+            var m = detail && detail.meeting;
+            var kbOff = !!(m && m.knowledge && m.knowledge.off);
+            // 直接用保存后的结果刷新界面，不等详情重新加载，免得马上再编辑时拿到旧内容。
+            if (res && res.minutes) {
+              setDetail(function (prev) {
+                if (!prev || !prev.meeting) return prev;
+                return Object.assign({}, prev, {
+                  meeting: Object.assign({}, prev.meeting, { title: res.title, minutes: res.minutes, minutesRevision: res.minutesRevision }),
+                });
+              });
+            }
+            setEditing(false);
+            setDraft(null);
+            setDraftBase(null);
+            setNotice(kbOff ? "已保存修订。" : "已保存修订，知识库里的这场纪要会随之更新。");
+            return reloadDetail();
+          })
+          .catch(function (err) {
+            if (isErrorCode(err, "MINUTES_CHANGED", /编辑期间更新过/)) {
+              setError("这场会议的纪要在你编辑期间更新过（重新生成或在别处修订过）。草稿还留着，请先复制需要的内容，点取消后重新打开编辑。");
+              reloadDetail();
+              return;
+            }
+            setError(errorText(err, "保存纪要失败。"));
+          })
+          .finally(function () { setSaving(false); });
       }
 
       var meeting = detail && detail.meeting;
@@ -1022,6 +1397,214 @@ window.__ModuleLoader__.load({
         var p = directory.find(function (d) { return d.id === sp.personId; });
         speakerNameMap[sp.id] = (p && p.name) || sp.label || sp.id;
       });
+      var personNameOf = function (pid) {
+        var p = pid ? directory.find(function (d) { return d.id === pid; }) : null;
+        return p ? p.name : "";
+      };
+      var marks = (meeting && Array.isArray(meeting.marks)) ? meeting.marks : [];
+      var markedSegIds = {};
+      marks.forEach(function (mk) { if (mk.segmentId) markedSegIds[mk.segmentId] = true; });
+      // 没有本地录音也照样显示：点了能定位到逐字稿里那一句。
+      var marksRow = marks.length > 0
+        ? h("div", { className: "emu-row" },
+            h("span", { className: "emu-label" }, "重点标记"),
+            marks.map(function (mk, idx) {
+              return h("button", {
+                key: String(mk.atMs) + "-" + idx,
+                type: "button",
+                className: "emu-btn emu-btn-sm emu-btn-outline",
+                title: "跳到录音时标记的这一刻",
+                onClick: function () { jumpToSegment(mk.segmentId, mk.atMs); },
+              }, "⚑ " + formatClockMs(mk.atMs));
+            }),
+          )
+        : null;
+
+      function cites(evidence) {
+        return (evidence || []).map(function (ev) {
+          return h("button", { key: ev, type: "button", className: "emu-cite", onClick: function () { jumpToSegment(ev); } }, ev);
+        });
+      }
+
+      function renderMinutesView(minutes) {
+        var chapters = Array.isArray(minutes.chapters) ? minutes.chapters : [];
+        var todos = Array.isArray(meeting.todos) ? meeting.todos : [];
+        return h("div", { className: "emu-stack" },
+          h("div", { className: "emu-card" },
+            h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+              h("div", { className: "emu-row" },
+                h("strong", null, "概要"),
+                minutes.editedAt ? h("span", { className: "emu-tag emu-tag-clay" }, "已人工修订 · " + formatDateTime(minutes.editedAt)) : null,
+              ),
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: startEditing }, "编辑纪要"),
+            ),
+            h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, minutes.overview),
+          ),
+          chapters.length > 0
+            ? h("div", { className: "emu-card" },
+                h("strong", null, "议题"),
+                h("ol", { className: "emu-points" },
+                  chapters.map(function (c) {
+                    return h("li", { key: c.id },
+                      h("button", {
+                        type: "button",
+                        className: "emu-linklike",
+                        onClick: function () { jumpToSegment(c.firstSegmentId, c.start); },
+                      }, h("span", { className: "emu-mono emu-sub" }, formatClockMs(c.start) + " "), c.title),
+                      c.summary ? h("div", { className: "emu-sub", style: { whiteSpace: "pre-wrap" } }, c.summary) : null,
+                    );
+                  }),
+                ),
+              )
+            : null,
+          POINT_SECTIONS.map(function (sec) {
+            var list = Array.isArray(minutes[sec.key]) ? minutes[sec.key] : [];
+            if (list.length === 0) return null;
+            return h("div", { key: sec.key, className: "emu-card" },
+              h("strong", null, sec.title),
+              h("ul", { className: "emu-points" },
+                list.map(function (pt, idx) {
+                  return h("li", { key: String(idx) }, pt.text, cites(pt.evidence));
+                }),
+              ),
+            );
+          }),
+          todos.length > 0
+            ? h("div", { className: "emu-card" },
+                h("strong", null, "待办（" + todos.length + "）"),
+                h("ul", { className: "emu-points" },
+                  todos.map(function (t) {
+                    var owner = personNameOf(t.ownerPersonId) ||
+                      (t.external ? (t.ownerMention || "外部联系人") + "（外部）" : (t.ownerMention ? t.ownerMention + "（待确认）" : "待定"));
+                    var due = t.due || t.dueText || "未定";
+                    return h("li", { key: t.id },
+                      h("div", { className: "emu-row" },
+                        h("span", null, t.title),
+                        t.feishuTaskId
+                          ? h("span", { className: "emu-tag emu-tag-ok" }, "已推送飞书")
+                          : h("span", { className: "emu-tag emu-tag-warn" }, "待确认"),
+                        isHttpUrl(t.feishuTaskUrl)
+                          ? h("button", { type: "button", className: "emu-cite", onClick: function () { openExternal(t.feishuTaskUrl); } }, "打开飞书任务")
+                          : null,
+                      ),
+                      h("div", { className: "emu-sub" }, "负责人：" + owner + " · 截止：" + due, cites(t.evidence)),
+                    );
+                  }),
+                ),
+              )
+            : null,
+        );
+      }
+
+      function renderMinutesEditor() {
+        return h("div", { className: "emu-stack" },
+          h("p", { className: "emu-note emu-note-warn", style: { margin: 0 } }, "修改只影响纪要文字；原话出处保留，新加的条目没有出处。保存后知识库里的这场纪要会随之更新。"),
+          h("label", { className: "emu-field" },
+            h("span", { className: "emu-label" }, "会议标题"),
+            h("input", { className: "emu-input", value: draft.title, disabled: saving, onChange: function (e) { patchDraft({ title: e.target.value }); } }),
+          ),
+          h("label", { className: "emu-field" },
+            h("span", { className: "emu-label" }, "概要"),
+            h("textarea", { className: "emu-textarea", rows: 4, value: draft.overview, disabled: saving, onChange: function (e) { patchDraft({ overview: e.target.value }); } }),
+          ),
+          draft.chapters.length > 0
+            ? h("div", { className: "emu-field" },
+                h("span", { className: "emu-label" }, "议题"),
+                draft.chapters.map(function (c, idx) {
+                  return h("div", { key: c.id, className: "emu-todo-row" },
+                    h("div", { className: "emu-row" },
+                      h("span", { className: "emu-mono emu-sub" }, formatClockMs(c.start)),
+                      h("input", { className: "emu-input emu-grow", value: c.title, disabled: saving, onChange: function (e) { patchChapter(idx, { title: e.target.value }); } }),
+                    ),
+                    h("textarea", { className: "emu-textarea", rows: 2, value: c.summary, disabled: saving, onChange: function (e) { patchChapter(idx, { summary: e.target.value }); } }),
+                  );
+                }),
+              )
+            : null,
+          POINT_SECTIONS.map(function (sec) {
+            var list = draft[sec.key];
+            return h("div", { key: sec.key, className: "emu-field" },
+              h("span", { className: "emu-label" }, sec.title),
+              list.map(function (pt, idx) {
+                return h("div", { key: sec.key + "-" + idx, className: "emu-row", style: { alignItems: "flex-start", flexWrap: "nowrap" } },
+                  h("textarea", { className: "emu-textarea emu-grow", rows: 2, value: pt.text, disabled: saving, onChange: function (e) { patchPoint(sec.key, idx, e.target.value); } }),
+                  h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline emu-btn-danger", disabled: saving, onClick: function () { removePoint(sec.key, idx); } }, "删除"),
+                );
+              }),
+              h("div", null,
+                h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: saving, onClick: function () { addPoint(sec.key); } }, "+ 添加一条"),
+              ),
+            );
+          }),
+          h("div", { className: "emu-row emu-row-end" },
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: saving, onClick: function () { setEditing(false); setDraft(null); setDraftBase(null); setError(""); } }, "取消"),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: saving, onClick: saveMinutes }, saving ? "正在保存…" : "保存修订"),
+          ),
+        );
+      }
+
+      function renderTranscript() {
+        var segs = (transcript && transcript.segments) || [];
+        var offset = (transcript && transcript.offset) || 0;
+        var total = (transcript && transcript.total) || 0;
+        return h("div", { className: "emu-stack" },
+          h("div", { className: "emu-row" },
+            speakers.length > 0
+              ? h("select", {
+                  className: "emu-input",
+                  style: { width: "150px" },
+                  value: speakerSel,
+                  disabled: pageBusy,
+                  onChange: function (e) { setSpeakerSel(e.target.value); applyFilters(searchKw.trim(), e.target.value); },
+                },
+                  h("option", { value: "" }, "全部说话人"),
+                  speakers.map(function (sp) { return h("option", { key: sp.id, value: sp.id }, speakerNameMap[sp.id] || sp.label); }),
+                )
+              : null,
+            h("input", {
+              className: "emu-input emu-grow",
+              placeholder: "搜索原话关键词…",
+              value: searchKw,
+              onChange: function (e) { setSearchKw(e.target.value); },
+              onKeyDown: function (e) { if (e.key === "Enter") applyFilters(searchKw.trim(), speakerSel); },
+            }),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: pageBusy, onClick: function () { applyFilters(searchKw.trim(), speakerSel); } }, "搜索"),
+            appliedKw || speakerFilter || speakerSel
+              ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: pageBusy, onClick: function () { setSearchKw(""); setSpeakerSel(""); applyFilters("", ""); } }, "清除筛选")
+              : null,
+          ),
+          h("div", { className: "emu-card", style: { maxHeight: "360px", overflow: "auto" } },
+            offset > 0
+              ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: pageBusy, onClick: loadEarlier }, "加载前面 " + Math.min(offset, TRANSCRIPT_PAGE_SIZE) + " 句")
+              : null,
+            segs.length === 0
+              ? h("p", { className: "emu-sub", style: { margin: 0 } }, appliedKw || speakerFilter ? "没有找到符合条件的原话。" : "这场会议还没有本地逐字稿。")
+              : null,
+            segs.map(function (seg) {
+              var isAct = seg.id === activeSegId;
+              return h("div", {
+                key: seg.id,
+                id: segDomId(meetingId, seg.id),
+                className: "emu-seg" + (isAct ? " emu-seg-active" : ""),
+                onClick: function () { seekToMs(seg.start, seg.id); },
+              },
+                h("span", { className: "emu-mono emu-sub", style: { flex: "none", width: "48px" } }, formatClockMs(seg.start)),
+                h("span", { style: { flex: "none", fontWeight: 500, minWidth: "56px" } }, speakerNameMap[seg.speakerId] || seg.speakerId),
+                h("span", { className: "emu-grow" },
+                  markedSegIds[seg.id] ? h("span", { className: "emu-flag", title: "录音时标记的重点" }, "⚑ ") : null,
+                  seg.text,
+                ),
+              );
+            }),
+            transcript && transcript.hasMore
+              ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: pageBusy, onClick: loadMore }, pageBusy ? "加载中…" : "加载更多")
+              : null,
+          ),
+          total > 0
+            ? h("span", { className: "emu-sub" }, "第 " + (offset + 1) + "–" + (offset + segs.length) + " 句，共 " + total + " 句")
+            : null,
+        );
+      }
 
       var body = loading
         ? h("p", { className: "emu-sub" }, "正在加载会议详情与本地录音…")
@@ -1056,8 +1639,11 @@ window.__ModuleLoader__.load({
                       src: fallbackAudioUrl || (playback && playback.url) || undefined,
                       style: { width: "100%", height: "36px" },
                     }),
+                    marksRow,
                   )
-                : null,
+                : marksRow
+                  ? h("div", { className: "emu-card" }, marksRow)
+                  : null,
               // Speakers & Voiceprint bar
               speakers.length > 0
                 ? h("div", { className: "emu-card" },
@@ -1067,14 +1653,20 @@ window.__ModuleLoader__.load({
                         h("button", {
                           type: "button",
                           className: "emu-btn emu-btn-sm emu-btn-outline",
-                          onClick: function () {
-                            callRpc(conn, "regenerateMinutes", { meetingId: meetingId })
-                              .then(function () { setNotice("已开始重新生成纪要，请稍候刷新查看。"); })
-                              .catch(function (e) { setError(errorText(e)); });
-                          },
+                          disabled: editing,
+                          onClick: requestRegenerate,
                         }, "重新生成纪要"),
                       ),
                     ),
+                    confirmRegen
+                      ? h("div", { className: "emu-note emu-note-warn" },
+                          h("div", null, "这场纪要人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。"),
+                          h("div", { className: "emu-row emu-row-end", style: { marginTop: "6px" } },
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setConfirmRegen(false); } }, "取消"),
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", onClick: function () { runRegenerate(true); } }, "仍然重新生成"),
+                          ),
+                        )
+                      : null,
                     h("div", { className: "emu-row" },
                       speakers.map(function (sp) {
                         var conf = sp.source === "voiceprint" && sp.confidence ? " · 声纹 " + Math.round(sp.confidence * 100) + "%" : "";
@@ -1137,70 +1729,22 @@ window.__ModuleLoader__.load({
                   )
                 : null,
               // Tabs: Minutes vs Transcript
-              h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
-                h("div", { className: "emu-tabs" },
-                  h("button", { type: "button", className: "emu-tab" + (tab === "minutes" ? " emu-tab-on" : ""), onClick: function () { setTab("minutes"); } }, "结构化纪要"),
-                  h("button", { type: "button", className: "emu-tab" + (tab === "transcript" ? " emu-tab-on" : ""), onClick: function () { setTab("transcript"); } }, "本地逐字稿 (" + (meeting.segmentsCount || 0) + ")"),
-                ),
-                tab === "transcript"
-                  ? h("div", { className: "emu-row" },
-                      h("input", {
-                        className: "emu-input",
-                        style: { width: "200px" },
-                        placeholder: "搜索原话关键词…",
-                        value: searchKw,
-                        onChange: function (e) { setSearchKw(e.target.value); },
-                        onKeyDown: function (e) { if (e.key === "Enter") handleSearchTranscript(); },
-                      }),
-                      h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: handleSearchTranscript }, "搜索"),
-                    )
-                  : null,
+              h("div", { className: "emu-tabs" },
+                h("button", { type: "button", className: "emu-tab" + (tab === "minutes" ? " emu-tab-on" : ""), onClick: function () { setTab("minutes"); } }, "结构化纪要"),
+                h("button", { type: "button", className: "emu-tab" + (tab === "transcript" ? " emu-tab-on" : ""), onClick: function () { setTab("transcript"); } }, "本地逐字稿 (" + (meeting.segmentsCount || 0) + ")"),
               ),
               tab === "minutes"
                 ? (meeting.minutes
-                    ? h("div", { className: "emu-stack" },
-                        h("div", { className: "emu-card" },
-                          h("strong", null, "概要"),
-                          h("p", { style: { margin: 0 } }, meeting.minutes.overview),
-                        ),
-                        (meeting.minutes.conclusions || []).length > 0
-                          ? h("div", { className: "emu-card" },
-                              h("strong", null, "结论与决定"),
-                              h("ul", { style: { margin: 0, paddingLeft: "18px" } },
-                                (meeting.minutes.conclusions || []).concat(meeting.minutes.decisions || []).map(function (pt, idx) {
-                                  return h("li", { key: String(idx), style: { marginBottom: "6px" } },
-                                    pt.text,
-                                    (pt.evidence || []).map(function (ev) {
-                                      return h("button", { key: ev, type: "button", className: "emu-cite", onClick: function () { jumpEvidence(ev); } }, ev);
-                                    }),
-                                  );
-                                }),
-                              ),
-                            )
-                          : null,
-                      )
+                    ? (editing && draft ? renderMinutesEditor() : renderMinutesView(meeting.minutes))
                     : h("p", { className: "emu-sub" }, "该会议尚未生成纪要。"))
-                : h("div", { className: "emu-card", style: { maxHeight: "360px", overflow: "auto" } },
-                    ((transcript && transcript.segments) || []).map(function (seg) {
-                      var isAct = seg.id === activeSegId;
-                      return h("div", {
-                        key: seg.id,
-                        className: "emu-seg" + (isAct ? " emu-seg-active" : ""),
-                        onClick: function () { seekToMs(seg.start, seg.id); },
-                      },
-                        h("span", { className: "emu-mono emu-sub", style: { flex: "none", width: "48px" } }, formatClockMs(seg.start)),
-                        h("span", { style: { flex: "none", fontWeight: 500, minWidth: "56px" } }, speakerNameMap[seg.speakerId] || seg.speakerId),
-                        h("span", { className: "emu-grow" }, seg.text),
-                      );
-                    }),
-                  ),
+                : renderTranscript(),
             );
 
       return h(Modal, {
         title: (meeting && meeting.title) || "会议详情与回放",
         large: true,
         body: body,
-        dismissOnBackdrop: true,
+        dismissOnBackdrop: !editing,
         onClose: props.onClose,
       });
     }
@@ -1954,7 +2498,7 @@ window.__ModuleLoader__.load({
                           return h("li", { key: m.id, className: "emu-row-item" },
                             h("div", { className: "emu-grow" },
                               h("div", { className: "emu-title-line" }, m.title || m.id),
-                              h("div", { className: "emu-sub" }, (SOURCE_LABELS[m.source] || "会议") + " · " + formatClockMs(m.durationMs) + " · " + m.status),
+                              h("div", { className: "emu-sub" }, (SOURCE_LABELS[m.source] || "会议") + " · " + formatClockMs(m.durationMs) + " · " + (MEETING_STATUS_LABELS[m.status] || m.status)),
                             ),
                             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setOpen(false); setInspectId(m.id); } }, "查看与回放"),
                           );
@@ -2198,6 +2742,10 @@ window.__ModuleLoader__.load({
                 disabled: locked,
                 onChange: function (e) { patchRow(idx, { detail: e.target.value }); },
               }),
+              r.possibleDuplicate
+                ? h("p", { className: "emu-note emu-note-warn" },
+                    "和已推送的飞书任务「" + (r.possibleDuplicate.title || "") + "」很像，已默认不勾选；确认是新事项再勾上。")
+                : null,
             );
           }),
         ),

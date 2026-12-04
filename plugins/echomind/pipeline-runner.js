@@ -1,7 +1,7 @@
-import { DeepSeekProvider, runPipeline } from './lib/minutes-engine.mjs';
+import { DeepSeekProvider, runPipeline, titleSimilarity } from './lib/minutes-engine.mjs';
 import { ApiError, defaultApiClient, safeErrorMessage } from './api-client.js';
 import { ModelsMissingError } from './transcriber-manager.js';
-import { isDefaultMeetingTitle } from './meeting-store.js';
+import { isDefaultMeetingTitle, minutesRevision } from './meeting-store.js';
 
 // 录后全自动处理流水线（完整移植自 apps/desktop/src/lib/process.ts）：
 // 本机转写（VAD / 说话人分离 / SenseVoice）→ 声纹自动认人 → 通讯录 & 飞书日历参会人 →
@@ -37,6 +37,133 @@ function overallProgressFor(step, stage, p) {
     if (stage === 'todos') return 0.94 + clamped * 0.06;
   }
   return clamped;
+}
+
+/**
+ * 新待办和已推送待办算同一件事的标题相似度：负责人是同一个通讯录成员时 0.6，
+ * 双方都没对上通讯录、按说话人或称呼比对时 0.8（与引擎合并重复待办的规则一致）。
+ */
+export const PUSHED_MATCH_THRESHOLD = 0.6;
+export const PUSHED_MATCH_THRESHOLD_UNRESOLVED = 0.8;
+
+const SELF_MENTION = /^(我|俺|本人|我们|咱们|咱)/u;
+const VAGUE_MENTION = /^(你|您|他|她|大家|各位)/u;
+
+function mentionKey(mention) {
+  return String(mention ?? '').trim().replace(/^[「“"']+|[」”"']+$/gu, '').replace(/\s+/gu, '');
+}
+
+/**
+ * 新待办和已推送待办是不是同一个负责人。有一方对上了通讯录，就必须是同一人。
+ * 都没对上时比引擎更保守，拿不准就当不同人（照常列出，由暂存推送时的「疑似重复」提示兜底）：
+ * - 「我来」「我们来」：说这句话的人就是负责人，比说话人编号；编号只在同一版逐字稿里可比，重新转写后不认。
+ * - 点名了一个通讯录里找不到的人：引擎记的 ownerSpeakerId 是派活的人，不是负责人，只能比称呼本身。
+ * - 「你」「大家」这类称呼指不出是谁，不自动合并。
+ * - 两边都没有负责人（会上没说谁做）：不存在吞掉别人任务的问题，按同一件事处理。
+ */
+function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
+  if (pushed.ownerPersonId || fresh.ownerPersonId) return pushed.ownerPersonId === fresh.ownerPersonId;
+  const a = mentionKey(pushed.ownerMention);
+  const b = mentionKey(fresh.ownerMention);
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  const selfA = SELF_MENTION.test(a);
+  const selfB = SELF_MENTION.test(b);
+  if (selfA || selfB) {
+    return selfA && selfB && speakersComparable
+      && Boolean(pushed.ownerSpeakerId) && pushed.ownerSpeakerId === fresh.ownerSpeakerId;
+  }
+  if (VAGUE_MENTION.test(a) || VAGUE_MENTION.test(b)) return false;
+  return a === b;
+}
+
+/**
+ * 重新生成纪要时合并待办：已推送飞书的待办原样保留（含 feishuTaskId），
+ * 新一轮里负责人相同、说的是同一件事的待办不再列出，把它们的原话出处补给已推送那条（可以多条对一条）。
+ * 负责人对不上或缺失的照常列出，由暂存推送时的「疑似重复」提示兜底，避免吞掉别人的任务。
+ * `remapEvidence` 用于逐字稿重新转写后，把没有匹配上的已推送待办的旧出处换算到新句子；
+ * 重新转写过的（`speakersComparable: false`）说话人编号前后对不上，不拿来判断是不是同一人。
+ */
+export function keepPushedTodos(previous, fresh, { remapEvidence = null, speakersComparable = true } = {}) {
+  const freshList = Array.isArray(fresh) ? fresh : [];
+  const pushed = (Array.isArray(previous) ? previous : []).filter((t) => t && t.feishuTaskId);
+  if (pushed.length === 0) return freshList;
+
+  const kept = pushed.map((t) => ({ ...t }));
+  const freshEvidence = kept.map(() => []);
+  const added = [];
+  for (const todo of freshList) {
+    const threshold = todo.ownerPersonId ? PUSHED_MATCH_THRESHOLD : PUSHED_MATCH_THRESHOLD_UNRESOLVED;
+    let best = -1;
+    let bestScore = 0;
+    kept.forEach((p, idx) => {
+      if (!sameTodoOwner(p, todo, { speakersComparable })) return;
+      const score = titleSimilarity(String(p.title || ''), String(todo.title || ''));
+      if (score >= threshold && score > bestScore) {
+        best = idx;
+        bestScore = score;
+      }
+    });
+    if (best < 0) {
+      added.push(todo);
+      continue;
+    }
+    if (Array.isArray(todo.evidence)) freshEvidence[best].push(...todo.evidence);
+  }
+  kept.forEach((p, idx) => {
+    if (freshEvidence[idx].length > 0) {
+      p.evidence = [...new Set(freshEvidence[idx])];
+    } else if (typeof remapEvidence === 'function') {
+      p.evidence = remapEvidence(Array.isArray(p.evidence) ? p.evidence : []);
+    }
+  });
+  return [...kept, ...added];
+}
+
+/**
+ * 逐字稿重新转写后句子编号会整体重排：按旧句子的时间区间，在新逐字稿的同一音轨里找重叠最多的那句，
+ * 重叠不到两句中较短一句的一半就不算同一句话。找不到可靠对应（含旧编号在旧逐字稿里查不到）的出处丢掉。
+ */
+export function evidenceRemapper(oldSegments, newSegments) {
+  const oldById = new Map(
+    (Array.isArray(oldSegments) ? oldSegments : []).filter((s) => s && s.id).map((s) => [s.id, s]),
+  );
+  const segs = (Array.isArray(newSegments) ? newSegments : []).filter((s) => s && s.id);
+  const match = (old) => {
+    const start = Number(old.start);
+    const end = Number(old.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+    let best = null;
+    let bestOverlap = 0;
+    for (const seg of segs) {
+      if (old.track && seg.track && old.track !== seg.track) continue;
+      const overlap = Math.min(end, Number(seg.end)) - Math.max(start, Number(seg.start));
+      if (overlap > bestOverlap) {
+        best = seg;
+        bestOverlap = overlap;
+      }
+    }
+    if (!best) return null;
+    const shorter = Math.min(end - start, Number(best.end) - Number(best.start));
+    return bestOverlap >= shorter / 2 ? best : null;
+  };
+  return (ids) => {
+    const out = [];
+    for (const id of ids) {
+      const old = oldById.get(id);
+      const seg = old ? match(old) : null;
+      if (seg && !out.includes(seg.id)) out.push(seg.id);
+    }
+    return out;
+  };
+}
+
+/** 会议状态跟着待办走：还有没推送的就是待确认，全部推完就是已推送。 */
+export function statusForTodos(todos) {
+  const list = Array.isArray(todos) ? todos : [];
+  if (list.some((t) => t && !t.feishuTaskId)) return 'review';
+  if (list.length > 0) return 'pushed';
+  return 'ready';
 }
 
 function claimMicSpeaker(transcript, meOpenId) {
@@ -79,6 +206,47 @@ export function createPipelineRunner({
 } = {}) {
   const jobs = new Map();
   const running = new Set();
+  /**
+   * 正在推送飞书任务的会议：同一场会议同一时间只允许一次推送（两张确认卡同时推同一条会在飞书重复建任务），
+   * 推送和重新生成也互斥，避免两边拿着旧快照互相覆盖待办。
+   */
+  const pushing = new Set();
+  /**
+   * 等语音模型下载的任务原来的处理参数（重新分离的场景、人数、覆盖许可），模型就绪后照原样续跑。
+   * 覆盖许可绑定在用户同意时的纪要版本上（consentRevision），等待期间纪要变了就不再算数。
+   */
+  const waitingOpts = new Map();
+  /** 模型已就绪、但因为正在推送没能续跑的会议：推送结束时补跑。 */
+  const resumeAfterPush = new Set();
+
+  function busyError() {
+    return new ApiError('这场会议正在处理或推送待办，请等完成后再操作。', { code: 'MEETING_BUSY' });
+  }
+
+  /** 这场会议正在跑流水线（含还没发出第一条进度的启动阶段）。 */
+  function isRunning(meetingId) {
+    return running.has(meetingId);
+  }
+
+  /** 正在跑流水线、正在推送，或在等语音模型下载后自动续跑：这些时候不能改纪要和待办。 */
+  function isBusy(meetingId) {
+    if (running.has(meetingId) || pushing.has(meetingId)) return true;
+    const job = jobs.get(meetingId);
+    return Boolean(job && !job.error);
+  }
+
+  /** 推送飞书任务前占住会议；返回释放函数。流水线在跑或另一次推送没结束时直接报忙。 */
+  function beginPush(meetingId) {
+    if (running.has(meetingId) || pushing.has(meetingId)) throw busyError();
+    pushing.add(meetingId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      pushing.delete(meetingId);
+      if (resumeAfterPush.delete(meetingId) && jobs.get(meetingId)?.step === 'models') resumeWaiting(meetingId);
+    };
+  }
 
   function setJob(meetingId, job) {
     if (!job) jobs.delete(meetingId);
@@ -160,13 +328,24 @@ export function createPipelineRunner({
     });
   }
 
-  async function run(meetingId, { hints = null, regenerateOnly = false, signal } = {}) {
+  async function run(meetingId, { hints = null, regenerateOnly = false, overwriteEdits = false, consentRevision, signal } = {}) {
     if (running.has(meetingId)) return meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    if (pushing.has(meetingId)) throw busyError();
     const before = meetingStore.getMeeting(meetingId, { includeTranscript: true });
     if (!before) {
       throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
     }
+    // 所有入口（界面、模型工具、重试、模型下载后续跑）都在这里统一校验：人工修订过的纪要要用户同意才覆盖。
+    // 续跑带着用户当时同意覆盖的纪要版本；等待期间纪要又被改过，就不能拿旧的同意覆盖新内容。
+    const consented = overwriteEdits === true
+      && (consentRevision === undefined || consentRevision === minutesRevision(before.minutes));
+    if (before.minutes?.editedAt && !consented) {
+      throw new ApiError('这场会议的纪要人工修订过，重新生成会覆盖这些修订，需要先得到用户同意。', {
+        code: 'MINUTES_EDITED',
+      });
+    }
     running.add(meetingId);
+    waitingOpts.delete(meetingId);
     let step = 'transcribe';
     let transcribed = false;
 
@@ -187,6 +366,7 @@ export function createPipelineRunner({
       if (needTranscribe) {
         const models = await transcriberManager.checkModels(signal);
         if (!models?.ready) {
+          waitingOpts.set(meetingId, { hints, regenerateOnly, overwriteEdits, consentRevision: minutesRevision(before.minutes) });
           setJob(meetingId, { step: 'models', stage: 'models', progress: 0 });
           meeting = meetingStore.patchMeeting(meetingId, { status: before.minutes ? before.status : 'failed' }) || meeting;
           return meeting;
@@ -211,7 +391,9 @@ export function createPipelineRunner({
             // Best-effort voiceprint recognition.
           }
         }
-        meeting = meetingStore.saveMeeting({ ...meeting, transcript });
+        // 转写可能跑了好几分钟：以磁盘上的最新版本为底只换逐字稿，别把期间关掉的知识库同步等改动写回去。
+        const current = meetingStore.getMeeting(meetingId, { includeTranscript: true }) || meeting;
+        meeting = meetingStore.saveMeeting({ ...current, transcript });
         transcribed = true;
       }
 
@@ -259,16 +441,30 @@ export function createPipelineRunner({
       });
 
       const batch = now().toString(36);
-      const todos = (result.todos || []).map((t) => ({
+      const fresh = (result.todos || []).map((t) => ({
         ...t,
         id: `${meetingId}.${batch}.${t.id}`,
       }));
+      // 等模型期间别的入口可能改过这场会议（关知识库同步、改说话人……）：以磁盘上的最新版本为底，
+      // 只写流水线负责的标题、状态、纪要和待办。
+      const latest = meetingStore.getMeeting(meetingId, { includeTranscript: true }) || meeting;
+      if (latest.minutes?.editedAt && latest.minutes.editedAt !== before.minutes?.editedAt) {
+        throw new ApiError('处理期间纪要被人工修订过，这次生成的结果没有覆盖它。', { code: 'MINUTES_EDITED' });
+      }
+      // 重新生成或重新分离时保住已推送飞书的待办，避免同一件事在飞书里再建一遍；
+      // 逐字稿重新转写过的，把保留待办的旧出处按时间换算到新句子。
+      const todos = keepPushedTodos(latest.todos, fresh, {
+        remapEvidence: transcribed
+          ? evidenceRemapper(before.transcript?.segments, latest.transcript?.segments)
+          : null,
+        speakersComparable: !transcribed,
+      });
 
-      const finalTitle = titled || result.minutes?.title || meeting.title;
+      const finalTitle = titled || result.minutes?.title || latest.title;
       meeting = meetingStore.saveMeeting({
-        ...meeting,
+        ...latest,
         title: finalTitle,
-        status: todos.length > 0 ? 'review' : 'ready',
+        status: statusForTodos(todos),
         minutes: result.minutes,
         todos,
       });
@@ -279,6 +475,7 @@ export function createPipelineRunner({
       return meeting;
     } catch (error) {
       if (error instanceof ModelsMissingError) {
+        waitingOpts.set(meetingId, { hints, regenerateOnly, overwriteEdits, consentRevision: minutesRevision(before.minutes) });
         setJob(meetingId, { step: 'models', stage: 'models', progress: 0 });
         return meetingStore.getMeeting(meetingId, { includeTranscript: true });
       }
@@ -304,37 +501,53 @@ export function createPipelineRunner({
   function dismissJob(meetingId) {
     if (!meetingId || !jobs.has(meetingId)) return false;
     jobs.delete(meetingId);
+    waitingOpts.delete(meetingId);
+    resumeAfterPush.delete(meetingId);
     onJobChange(listJobs());
     return true;
   }
 
+  /** 照等待前的参数续跑：重新分离的场景和人数、用户给过的覆盖许可（连同当时的纪要版本）都保留。 */
+  function resumeWaiting(meetingId) {
+    const opts = waitingOpts.get(meetingId) || {};
+    setJob(meetingId, null);
+    void run(meetingId, opts).catch(() => {});
+  }
+
   function resumeWaitingModelsJobs() {
-    const waiting = listJobs().filter((j) => j.step === 'models').map((j) => j.meetingId);
-    for (const id of waiting) {
-      setJob(id, null);
-      void run(id).catch(() => {});
+    const waiting = [];
+    for (const job of listJobs()) {
+      if (job.step !== 'models') continue;
+      if (pushing.has(job.meetingId)) {
+        resumeAfterPush.add(job.meetingId);
+        continue;
+      }
+      waiting.push(job.meetingId);
+      resumeWaiting(job.meetingId);
     }
     return waiting;
+  }
+
+  /** 已经在跑的会议不清进度、不重复启动；调用方应先用 isBusy 判断并提示用户。 */
+  function restart(meetingId, opts) {
+    if (running.has(meetingId)) return Promise.resolve(meetingStore.getMeeting(meetingId, { includeTranscript: true }));
+    setJob(meetingId, null);
+    return run(meetingId, opts);
   }
 
   return {
     listJobs,
     getJob: (meetingId) => jobs.get(meetingId) || null,
+    isRunning,
+    isPushing: (meetingId) => pushing.has(meetingId),
+    isBusy,
+    beginPush,
     dismissJob,
     resumeWaitingModelsJobs,
     loadDirectory,
     start: (meetingId, opts) => run(meetingId, opts),
-    retry: (meetingId, opts) => {
-      setJob(meetingId, null);
-      return run(meetingId, opts);
-    },
-    rediarize: (meetingId, hints, opts = {}) => {
-      setJob(meetingId, null);
-      return run(meetingId, { ...opts, hints });
-    },
-    regenerateMinutes: (meetingId, opts = {}) => {
-      setJob(meetingId, null);
-      return run(meetingId, { ...opts, regenerateOnly: true });
-    },
+    retry: (meetingId, opts) => restart(meetingId, opts),
+    rediarize: (meetingId, hints, opts = {}) => restart(meetingId, { ...opts, hints }),
+    regenerateMinutes: (meetingId, opts = {}) => restart(meetingId, { ...opts, regenerateOnly: true }),
   };
 }
