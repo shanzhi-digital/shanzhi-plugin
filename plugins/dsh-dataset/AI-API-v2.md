@@ -1,5 +1,20 @@
 # Web 与 DSH 插件 AI 接口契约（v2）
 
+## Worker AI 服务（当前接入）
+
+Web 新链路使用与标注、建联相同的按需受管 DSH worker。原包新增 `dsh-question-set/worker`（或发布目录中的 `worker.js`）入口，仅注入 `tools`，不加载界面、不连接 PG、不启动 17862、不创建额外 DSH 会话。DSH 的平台模型由现有 worker 受管启动流程提供。
+
+- Web 持久化任务快照、候选、逐题进度、查询凭证、执行和操作回执；每个数据源一次执行，顺序处理，候选额度全任务共享。
+- Web 通过 `AIREADY_DATASET_DSH_SOCKET`（默认 `/run/aiready-dsh-dataset.sock`，同机无需填写）派发 `{protocolVersion:1,taskId,executionId,sourceId,deadlineAt}`；worker 成功领取后才启动 DSH，首条提示词来自 Web `/claim` 回执。
+- 工具固定名 `question_set_snapshot_task`，沿用 read/plan/sample/query/answer/fail-item/finish。每次操作附唯一 requestId，向绑定的 Web 内部接口提交；数据库查询始终由 Web 执行，结果直接返回给该工具。
+- `AIREADY_DATASET_EXECUTION_URL` 只能绑定 `http://127.0.0.1:<port>/internal/dataset-ai/tasks/<UUID>/executions/<UUID>`；不接受模型传入目的地。Web 本机接口拒绝 Origin 和转发头，并核对真实环回来源及 Host。
+- `finish` 成功回执后可写 `AIREADY_DATASET_RECEIPT`，供 worker 及时退出。聊天结束不等于任务完成。取消、超时及重复执行由 Web 状态校验；重试从已持久化结果恢复，不依赖插件内存。
+- 当前三场景、原题处理和关联表合并规则保持。仅 Web 用户确认后保存题库。
+
+发布：执行 `node export-worker.js <目标目录>`，生成 worker 三个 JS 文件、模块 package.json、`dataset-worker-prompts.json` 与 `dataset-prompt-catalogue.json`。工具包安装到 AIReady worker 固定路径；两个 JSON 同版本放入 Web classpath。目录读取无需启动 DSH 或调用模型。
+
+以下为旧常驻 HTTP v2 接口，保留供旧客户端使用；新 worker 链路不调用这些接口。
+
 ## 目标与分工
 
 Web 负责产品界面、用户权限、题库持久化、数据源配置、数据库查询和结果保存；插件仅为 Web 提供 DSH AI 任务执行。浏览器只访问 Web 后端，Web 后端调用插件 HTTP。插件外部 v2 调用链不读取共享 PG、不调用 Web 数据源接口、不接收数据库密码或解密密钥。
