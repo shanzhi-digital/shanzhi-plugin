@@ -9,13 +9,14 @@ import { createBinaryManager } from './binary-manager.js';
 import { createCaptureManager } from './capture-manager.js';
 import { createTranscriberManager } from './transcriber-manager.js';
 import { createAudioImporter } from './audio-importer.js';
-import { buildFeishuTaskPayload, createMeetingStore } from './meeting-store.js';
+import { buildFeishuTaskPayload, createMeetingStore, describeMarks, normalizeMarks } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
-import { createPipelineRunner } from './pipeline-runner.js';
+import { createPipelineRunner, statusForTodos } from './pipeline-runner.js';
 import { createPlaybackServer } from './playback-server.js';
 import { registerEchoMindRemote } from './remote-service.js';
 import { toToolOutput } from './tool-output.js';
+import { titleSimilarity } from './lib/minutes-engine.mjs';
 import { ECHOMIND_PROMPT, PROMPT_SECTION_NAME, PROMPT_SECTION_ORDER } from './prompts.js';
 import {
   MINUTES_CARD_KIND,
@@ -94,6 +95,50 @@ const STATUS_LABELS = Object.freeze({
 });
 
 const textRender = (_args, value) => [{ type: 'text', text: JSON.stringify(value) }];
+
+/** 给模型看的重点标记最多几条、每条带多少字的原话。 */
+const MAX_MARKS_FOR_MODEL = 50;
+const MARK_TEXT_CHARS = 160;
+
+function formatClock(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/** 纪要人工修订过、又没得到用户同意覆盖时，重新生成前要先拦下来。 */
+function editedMinutesGuard(meeting, overwriteEdits) {
+  if (!meeting?.minutes?.editedAt || overwriteEdits === true) return null;
+  return {
+    needsConfirmation: true,
+    meetingId: meeting.id,
+    editedAt: meeting.minutes.editedAt,
+    message:
+      '这场会议的纪要被人工修订过，重新生成会覆盖这些修订。请先向用户说明并取得同意；用户同意后再带 overwriteEdits: true 重新调用。',
+  };
+}
+
+/** 待推送的待办和已推送任务标题相似到这个程度，就提示“疑似重复”并默认不勾选。 */
+const LOOKALIKE_THRESHOLD = 0.45;
+
+/** 找出和这条待办最像的已推送飞书任务；没有足够像的返回 null。 */
+export function findPushedLookalike(todo, pushedTodos, threshold = LOOKALIKE_THRESHOLD) {
+  let best = null;
+  let bestScore = 0;
+  for (const p of Array.isArray(pushedTodos) ? pushedTodos : []) {
+    if (!p || !p.feishuTaskId) continue;
+    const score = titleSimilarity(String(p.title || ''), String(todo?.title || ''));
+    if (score >= threshold && score > bestScore) {
+      best = p;
+      bestScore = score;
+    }
+  }
+  if (!best) return null;
+  return { title: String(best.title || ''), url: String(best.feishuTaskUrl || '') };
+}
 
 export function parseSkillFile(raw, path) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(raw);
@@ -390,6 +435,7 @@ export function setupEchoMind(ctx, deps = {}) {
         meetingStore.patchMeeting(info.meetingId, {
           durationMs: info.durationMs || 0,
           status: 'transcribing',
+          marks: normalizeMarks(info.marks),
         });
         // 录完自动排队跑转写 → 声纹 → 日历 → 纪要。
         void pipelineRunner.start(info.meetingId).catch(() => {});
@@ -441,17 +487,41 @@ export function setupEchoMind(ctx, deps = {}) {
       throw new ApiError('请至少勾选一条有效待办再推送。', { code: 'INVALID_REQUEST' });
     }
 
+    // 推送期间不许重新生成纪要（反过来也一样），两边才不会拿着旧快照互相覆盖待办。
+    const releasePush = typeof pipelineRunner.beginPush === 'function' ? pipelineRunner.beginPush(meeting.id) : () => {};
+    try {
+      return await pushSelectedTodos({ draft, meeting, active, selected, signal });
+    } finally {
+      releasePush();
+    }
+  }
+
+  /** 逐条创建飞书任务；每成功一条就按最新待办合并落盘，会议状态跟着全量待办算。 */
+  async function pushSelectedTodos({ draft, meeting, active, selected, signal }) {
+    const { draftId } = draft;
+    const readTodos = () => {
+      const latest = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
+      return Array.isArray(latest?.todos) ? [...latest.todos] : [];
+    };
+    // 卡片里的条目都来自暂存时的待办批次；纪要重新生成后批次换了，旧卡片里的条目在会议里已经找不到。
+    // 这时不能再按旧卡推送（新卡可能已经推过同一件事），要求重新核对。
+    const currentIds = new Set(readTodos().map((t) => t.id));
+    if (selected.some((item) => item.id && !currentIds.has(item.id))) {
+      throw new ApiError('这张确认卡生成之后，会议纪要重新生成过，待办已经更新。请重新核对待办后再推送。', {
+        code: 'DRAFT_STALE',
+      });
+    }
+
     const people = await pipelineRunner.loadDirectory(false, signal);
     const nameOf = (pid) => people.find((p) => p.id === pid)?.name;
     const meOpenId = active.account.openId;
 
     const pushed = [];
     let failed = null;
-    const meetingTodos = Array.isArray(meeting.todos) ? [...meeting.todos] : [];
 
     for (const item of selected) {
-      // 已经推送过的条目直接跳过，保证失败断点重试幂等。
-      const existing = meetingTodos.find((t) => t.id === item.id);
+      // 已经推送过的条目直接跳过，保证失败断点重试幂等（以磁盘上的最新状态为准，另一张卡刚推过的也算）。
+      const existing = readTodos().find((t) => t.id === item.id);
       if (existing?.feishuTaskId) {
         pushed.push({ id: existing.id, title: existing.title, guid: existing.feishuTaskId, url: existing.feishuTaskUrl || '' });
         continue;
@@ -484,13 +554,14 @@ export function setupEchoMind(ctx, deps = {}) {
         todoObj.status = 'pushed';
         todoObj.feishuTaskId = created.guid || '';
         todoObj.feishuTaskUrl = created.url || '';
+        const meetingTodos = readTodos();
         const idx = meetingTodos.findIndex((t) => t.id === todoObj.id);
         if (idx >= 0) meetingTodos[idx] = { ...meetingTodos[idx], ...todoObj };
         else meetingTodos.push(todoObj);
 
         meetingStore.patchMeeting(meeting.id, {
           todos: meetingTodos,
-          status: 'pushed',
+          status: statusForTodos(meetingTodos),
         });
         pushed.push({
           id: todoObj.id,
@@ -898,7 +969,7 @@ export function setupEchoMind(ctx, deps = {}) {
   registerTool({
     name: 'echomind_get_meeting',
     description:
-      '获取单场会议的结构化纪要（概要、议题、结论、决定、待议问题）、待办清单、说话人列表与知识库同步状态，并在对话尾部渲染纪要卡片。默认不返回全量逐字稿以保护隐私和上下文；需要原话出处请调用 echomind_search_transcript。',
+      '获取单场会议的结构化纪要（概要、议题、结论、决定、待议问题）、待办清单、说话人列表、录音时打的重点标记（时间点与当时那句话）与知识库同步状态，并在对话尾部渲染纪要卡片。纪要被人工修订过时 minutes.editedAt 有值。默认不返回全量逐字稿以保护隐私和上下文；需要原话出处请调用 echomind_search_transcript。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -929,6 +1000,16 @@ export function setupEchoMind(ctx, deps = {}) {
         source: sp.source,
         ...(sp.confidence != null ? { confidence: sp.confidence } : {}),
       }));
+      const speakerNameById = new Map(speakers.map((sp) => [sp.id, sp.resolvedName]));
+      const marks = describeMarks(meeting)
+        .slice(0, MAX_MARKS_FOR_MODEL)
+        .map((m) => ({
+          atMs: m.atMs,
+          clock: formatClock(m.atMs),
+          segmentId: m.segmentId,
+          speakerName: m.speakerId ? speakerNameById.get(m.speakerId) || m.speakerId : null,
+          text: m.text.length > MARK_TEXT_CHARS ? `${m.text.slice(0, MARK_TEXT_CHARS)}…` : m.text,
+        }));
 
       const payload = {
         kind: MINUTES_CARD_KIND,
@@ -944,6 +1025,7 @@ export function setupEchoMind(ctx, deps = {}) {
         speakers,
         segmentsCount: Array.isArray(meeting.transcript?.segments) ? meeting.transcript.segments.length : 0,
         hasAudio: meetingStore.hasLocalAudio(meeting.id),
+        marks,
         minutes: meeting.minutes || null,
         todos: (meeting.todos || []).map((t) => ({
           id: t.id,
@@ -1016,7 +1098,7 @@ export function setupEchoMind(ctx, deps = {}) {
   registerTool({
     name: 'echomind_process_meeting',
     description:
-      '对已有会议执行本地重处理：rediarize（切换面对面/线上场景或指定说话人数重新分离并更新纪要）、regenerate_minutes（基于最新说话人重新调用 DeepSeek 生成纪要）、rename_speaker（仅修改本地会议里的说话人名称，不自动上传声纹）。',
+      '对已有会议执行本地重处理：rediarize（切换面对面/线上场景或指定说话人数重新分离并更新纪要）、regenerate_minutes（基于最新说话人重新调用 DeepSeek 生成纪要）、rename_speaker（仅修改本地会议里的说话人名称，不自动上传声纹）。已推送飞书的待办在重新生成后会保留，不会重复列出。纪要被人工修订过时，rediarize 和 regenerate_minutes 会先返回 needsConfirmation，须征得用户同意后带 overwriteEdits: true 再调用。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1032,6 +1114,10 @@ export function setupEchoMind(ctx, deps = {}) {
         speakerId: { type: 'string', description: 'rename_speaker 时必填：说话人编号（如 S2）。' },
         speakerName: { type: 'string', description: 'rename_speaker 时必填：新的说话人姓名。' },
         personId: { type: 'string', description: 'rename_speaker 时可选：通讯录人员 openId。' },
+        overwriteEdits: {
+          type: 'boolean',
+          description: 'rediarize / regenerate_minutes 时可选：用户已明确同意覆盖人工修订过的纪要时传 true。',
+        },
       },
       required: ['meetingId', 'action'],
     },
@@ -1074,12 +1160,28 @@ export function setupEchoMind(ctx, deps = {}) {
       const active = await accounts.getActiveBackend();
       if (!active.ok) return active.authRequired;
 
+      if (args.action === 'rediarize' || args.action === 'regenerate_minutes') {
+        if (pipelineRunner.isRunning?.(args.meetingId) || pipelineRunner.isPushing?.(args.meetingId)) {
+          return {
+            action: args.action,
+            busy: true,
+            meetingId: args.meetingId,
+            message: '这场会议正在处理或推送待办，请等完成后再重新处理。',
+          };
+        }
+        // 等账户期间用户可能刚在界面上修订过纪要：用最新的会议判断要不要先征得同意。
+        const current = meetingStore.getMeeting(args.meetingId, { includeTranscript: false }) || meeting;
+        const blocked = editedMinutesGuard(current, args.overwriteEdits);
+        if (blocked) return { action: args.action, ...blocked };
+      }
+      const overwriteEdits = args.overwriteEdits === true;
+
       if (args.action === 'rediarize') {
         if (!args.scene) {
           throw new ApiError('rediarize 必须提供 scene（in-person 或 online）。', { code: 'INVALID_ARGUMENT' });
         }
         void pipelineRunner
-          .rediarize(args.meetingId, { scene: args.scene, speakers: args.speakers }, { signal: exec.signal })
+          .rediarize(args.meetingId, { scene: args.scene, speakers: args.speakers }, { signal: exec.signal, overwriteEdits })
           .catch(() => {});
         return {
           kind: RECORDING_CARD_KIND,
@@ -1091,7 +1193,7 @@ export function setupEchoMind(ctx, deps = {}) {
       }
 
       if (args.action === 'regenerate_minutes') {
-        void pipelineRunner.regenerateMinutes(args.meetingId, { signal: exec.signal }).catch(() => {});
+        void pipelineRunner.regenerateMinutes(args.meetingId, { signal: exec.signal, overwriteEdits }).catch(() => {});
         return {
           kind: RECORDING_CARD_KIND,
           action: 'regenerate_minutes',
@@ -1154,22 +1256,28 @@ export function setupEchoMind(ctx, deps = {}) {
       const nameOf = (pid) => people.find((p) => p.id === pid)?.name || null;
 
       const draftId = `em_draft_${randomUUID().slice(0, 12)}`;
-      const stagedTodos = pending.map((t) => ({
-        id: t.id,
-        selected: true,
-        title: t.title,
-        detail: t.detail || '',
-        ownerMention: t.ownerMention || null,
-        ownerSpeakerId: t.ownerSpeakerId || null,
-        ownerPersonId: t.ownerPersonId || null,
-        ownerName: nameOf(t.ownerPersonId) || (t.external ? t.ownerMention || '外部联系人' : null),
-        ownerBasis: t.ownerBasis || 'unresolved',
-        ownerConfidence: t.ownerConfidence ?? 0,
-        external: Boolean(t.external),
-        due: t.due || null,
-        dueText: t.dueText || null,
-        evidence: Array.isArray(t.evidence) ? t.evidence : [],
-      }));
+      const pushedTodos = allTodos.filter((t) => t && t.feishuTaskId);
+      const stagedTodos = pending.map((t) => {
+        const dup = findPushedLookalike(t, pushedTodos);
+        return {
+          id: t.id,
+          selected: !dup,
+          ...(dup ? { possibleDuplicate: dup } : {}),
+          title: t.title,
+          detail: t.detail || '',
+          ownerMention: t.ownerMention || null,
+          ownerSpeakerId: t.ownerSpeakerId || null,
+          ownerPersonId: t.ownerPersonId || null,
+          ownerName: nameOf(t.ownerPersonId) || (t.external ? t.ownerMention || '外部联系人' : null),
+          ownerBasis: t.ownerBasis || 'unresolved',
+          ownerConfidence: t.ownerConfidence ?? 0,
+          external: Boolean(t.external),
+          due: t.due || null,
+          dueText: t.dueText || null,
+          evidence: Array.isArray(t.evidence) ? t.evidence : [],
+        };
+      });
+      const lookalikes = stagedTodos.filter((t) => t.possibleDuplicate).length;
 
       storeTodoDraft({
         draftId,
@@ -1193,7 +1301,11 @@ export function setupEchoMind(ctx, deps = {}) {
           off: Boolean(meeting.knowledge?.off),
           synced: Boolean(meeting.knowledge?.sentHash),
         },
-        message: `已整理 ${stagedTodos.length} 条待推送待办，请在下方确认卡片核对负责人和截止日期后点击「确认并推送到飞书」。`,
+        message:
+          `已整理 ${stagedTodos.length} 条待推送待办，请在下方确认卡片核对负责人和截止日期后点击「确认并推送到飞书」。` +
+          (lookalikes > 0
+            ? `其中 ${lookalikes} 条和已推送的飞书任务很像，已默认不勾选，请用户确认确实是新事项再勾上。`
+            : ''),
       };
       emitPluginRecord(appendPluginRecord, session, TODO_DRAFT_RECORD_TYPE, {
         version: 1,

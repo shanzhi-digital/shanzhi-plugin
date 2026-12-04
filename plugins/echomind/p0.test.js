@@ -1,0 +1,890 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockProvider } from './lib/minutes-engine.mjs';
+import { createWorkspacePaths } from './workspace-paths.js';
+import {
+  applyMinutesEdit,
+  createMeetingStore,
+  describeMarks,
+  minutesRevision,
+  normalizeMarks,
+  transcriptRevision,
+} from './meeting-store.js';
+import { createPipelineRunner, evidenceRemapper, keepPushedTodos, statusForTodos } from './pipeline-runner.js';
+import { createEchoMindRemoteHandlers } from './remote-service.js';
+import { findPushedLookalike, setupEchoMind } from './index.js';
+import { assertLossless } from './assert-lossless.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'echomind-p0-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+const GENERATION = { provider: 'deepseek', model: 'deepseek-flash', promptVersion: 'v1', generatedAt: '2026-11-25T09:30:00Z' };
+
+function makeSegments(count) {
+  const segments = [];
+  for (let i = 1; i <= count; i += 1) {
+    segments.push({
+      id: `seg-${String(i).padStart(4, '0')}`,
+      speakerId: i % 2 ? 'S1' : 'S2',
+      track: i % 2 ? 'mic' : 'system',
+      start: i * 4000,
+      end: i * 4000 + 3000,
+      text: `第 ${i} 句`,
+    });
+  }
+  return segments;
+}
+
+function seedMeeting(store, id, extra = {}) {
+  return store.saveMeeting({
+    id,
+    title: '季度履约复盘会',
+    source: 'tencent',
+    startedAt: '2026-11-25T09:00:00+08:00',
+    durationMs: 1800_000,
+    status: 'review',
+    recorderId: 'ou_me',
+    participantIds: ['ou_me'],
+    knowledge: { off: false },
+    minutes: {
+      title: '季度履约复盘会',
+      overview: '明确了月底前的两项交付。',
+      chapters: [
+        { id: 'ch-1', title: '回款', start: 4000, end: 40000, summary: '讨论尾款回收。', firstSegmentId: 'seg-0001', lastSegmentId: 'seg-0009' },
+      ],
+      conclusions: [{ text: '月底前回收尾款', evidence: ['seg-0001'] }],
+      decisions: [{ text: '周五前完成压测', evidence: ['seg-0002'] }],
+      openQuestions: [],
+      generation: GENERATION,
+    },
+    transcript: {
+      meetingId: id,
+      language: 'zh',
+      scene: 'online',
+      speakers: [
+        { id: 'S1', label: '我', track: 'mic', personId: 'ou_me', source: 'self' },
+        { id: 'S2', label: '说话人 2', track: 'system', personId: null, source: 'unknown' },
+      ],
+      segments: makeSegments(12),
+    },
+    todos: [],
+    ...extra,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 1. 重新生成纪要不再冲掉已推送的飞书待办
+
+test('keepPushedTodos keeps pushed todos once, refreshes their evidence and drops unpushed drafts', () => {
+  const previous = [
+    { id: 'old.1', title: '核对合同回款节点', feishuTaskId: 'task_1', feishuTaskUrl: 'https://f/1', status: 'pushed', evidence: ['seg-0001'] },
+    { id: 'old.2', title: '整理验收材料', status: 'draft', evidence: ['seg-0003'] },
+  ];
+  const fresh = [
+    { id: 'new.1', title: '核对合同的回款节点', status: 'draft', evidence: ['seg-0004'] },
+    { id: 'new.2', title: '安排下周客户回访', status: 'draft', evidence: ['seg-0005'] },
+  ];
+  const merged = keepPushedTodos(previous, fresh);
+  assert.deepEqual(merged.map((t) => t.id), ['old.1', 'new.2']);
+  assert.equal(merged[0].feishuTaskId, 'task_1');
+  assert.deepEqual(merged[0].evidence, ['seg-0004']);
+  assert.equal(statusForTodos(merged), 'review');
+
+  const allPushed = keepPushedTodos(previous, [fresh[0]]);
+  assert.deepEqual(allPushed.map((t) => t.id), ['old.1']);
+  assert.equal(statusForTodos(allPushed), 'pushed');
+  assert.equal(statusForTodos([]), 'ready');
+
+  // 没有推送过的会议照旧整批替换
+  assert.equal(keepPushedTodos([previous[1]], fresh), fresh);
+});
+
+test('findPushedLookalike flags near-duplicates of pushed tasks only', () => {
+  const pushed = [{ title: '完成双轨录音实机验证', feishuTaskId: 't1', feishuTaskUrl: 'https://f/t1' }];
+  assert.deepEqual(findPushedLookalike({ title: '完成双轨录音的实机验证工作' }, pushed), {
+    title: '完成双轨录音实机验证',
+    url: 'https://f/t1',
+  });
+  assert.equal(findPushedLookalike({ title: '准备季度汇报材料' }, pushed), null);
+  assert.equal(findPushedLookalike({ title: '完成双轨录音实机验证' }, [{ title: '完成双轨录音实机验证' }]), null);
+});
+
+test('regenerating minutes after a push keeps the pushed Feishu task and does not list it again', async () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'regen') });
+  const meetingStore = createMeetingStore({ paths });
+  seedMeeting(meetingStore, 'rec-regen', {
+    status: 'pushed',
+    todos: [
+      {
+        id: 'rec-regen.a.t1',
+        title: '完成双轨录音实机验证',
+        ownerMention: '我',
+        ownerSpeakerId: 'S2',
+        ownerPersonId: null,
+        ownerBasis: 'self-claimed',
+        ownerConfidence: 0.9,
+        external: false,
+        due: '2026-11-27',
+        dueText: '本周五前',
+        evidence: ['seg-0002'],
+        status: 'pushed',
+        feishuTaskId: 'task_1',
+        feishuTaskUrl: 'https://feishu.cn/task/task_1',
+      },
+    ],
+  });
+
+  const accounts = {
+    async getActiveBackend() {
+      return { ok: true, cfg: { serverUrl: 'https://mock.local' }, account: { id: 'em_1', openId: 'ou_me', name: '张三' } };
+    },
+    async runBackend(fn) {
+      const active = await this.getActiveBackend();
+      return { ok: true, value: await fn(active.cfg, active.account), account: active.account };
+    },
+  };
+  const apiClient = {
+    async getDirectory() {
+      return [
+        { id: 'ou_me', name: '张三', feishuOpenId: 'ou_me', aliases: [], external: false },
+        { id: 'ou_li', name: '李四', feishuOpenId: 'ou_li', aliases: ['小李'], external: false },
+      ];
+    },
+    async getCalendarAttendees() { return null; },
+    async getLlmStatus() { return { configured: true, model: 'deepseek-flash' }; },
+  };
+  const provider = new MockProvider({
+    chapters: [{ chapters: [{ title: '验证排期', startSegmentId: 'seg-0001', endSegmentId: 'seg-0012', summary: '排期与验证。' }] }],
+    minutes: [{
+      title: '季度履约复盘会',
+      overview: '重新整理后的概要。',
+      conclusions: [{ text: '本周五前完成验证', evidence: ['seg-0002'] }],
+      decisions: [],
+      openQuestions: [],
+    }],
+    todos: [{
+      todos: [
+        { title: '完成双轨录音实机验证', detail: '', ownerMention: '我', ownerSegmentId: 'seg-0002', dueText: '本周五前', evidence: ['seg-0002'] },
+        { title: '准备季度汇报材料', detail: '', ownerMention: '我', ownerSegmentId: 'seg-0003', dueText: null, evidence: ['seg-0003'] },
+      ],
+    }],
+  });
+
+  const runner = createPipelineRunner({
+    accounts,
+    meetingStore,
+    transcriberManager: { async checkModels() { return { ready: true }; } },
+    voiceprintManager: null,
+    knowledgeSync: null,
+    paths,
+    apiClient,
+    createProvider: () => provider,
+  });
+
+  const meeting = await runner.regenerateMinutes('rec-regen');
+  assert.equal(meeting.minutes.overview, '重新整理后的概要。');
+  const pushed = meeting.todos.filter((t) => t.feishuTaskId);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].feishuTaskId, 'task_1');
+  const titles = meeting.todos.map((t) => t.title);
+  assert.equal(titles.filter((t) => t === '完成双轨录音实机验证').length, 1);
+  assert.ok(titles.includes('准备季度汇报材料'));
+  assert.equal(meeting.status, 'review');
+});
+
+// ---------------------------------------------------------------------------
+// 2. 重点标记会后可定位
+
+test('normalizeMarks and describeMarks map recorder marks onto transcript sentences', () => {
+  assert.deepEqual(normalizeMarks([{ atMs: 1200.4 }, { atMs: 'x' }, 500, 500, -1, null]), [500, 1200]);
+  assert.deepEqual(normalizeMarks(undefined), []);
+
+  const meeting = { marks: [8500, 13000, 0], transcript: { segments: makeSegments(4) } };
+  // 8500 落在 seg-0002（8000–11000）；13000 在 seg-0003 结束后、seg-0004 开始前；0 在第一句之前
+  assert.deepEqual(describeMarks(meeting).map((m) => [m.atMs, m.segmentId]), [
+    [0, 'seg-0001'],
+    [8500, 'seg-0002'],
+    [13000, 'seg-0003'],
+  ]);
+});
+
+test('meeting store falls back to manifest marks for older recordings', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'marks') });
+  const store = createMeetingStore({ paths });
+  seedMeeting(store, 'rec-oldmarks');
+  const recDir = paths.resolveMeetingDir('rec-oldmarks', { mustExist: true });
+  writeFileSync(join(recDir, 'manifest.json'), JSON.stringify({ version: 1, status: 'stopped', segments: [], marks: [{ atMs: 9000 }] }));
+  const meeting = store.getMeeting('rec-oldmarks');
+  assert.deepEqual(meeting.marks, [9000]);
+});
+
+// ---------------------------------------------------------------------------
+// 3. 长会议逐字稿按出处翻页
+
+test('getTranscriptPage jumps to the page that holds a cited sentence', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'pages') });
+  const store = createMeetingStore({ paths });
+  seedMeeting(store, 'rec-long', {
+    transcript: {
+      meetingId: 'rec-long',
+      scene: 'online',
+      speakers: [{ id: 'S1', label: '我', track: 'mic', personId: null, source: 'self' }],
+      segments: makeSegments(600),
+    },
+  });
+  const first = store.getTranscriptPage('rec-long', { offset: 0, limit: 200 });
+  assert.equal(first.segments.length, 200);
+  assert.equal(first.focusSegmentId, null);
+  assert.ok(!first.segments.some((s) => s.id === 'seg-0450'));
+
+  const around = store.getTranscriptPage('rec-long', { limit: 200, aroundSegmentId: 'seg-0450' });
+  assert.ok(around.segments.some((s) => s.id === 'seg-0450'));
+  assert.equal(around.offset, 449 - 20);
+  assert.equal(around.focusSegmentId, 'seg-0450');
+  assert.equal(around.hasMore, false); // 429 起取 200 句正好到第 600 句
+
+  const middle = store.getTranscriptPage('rec-long', { limit: 100, aroundSegmentId: 'seg-0300' });
+  assert.equal(middle.offset, 299 - 20);
+  assert.equal(middle.hasMore, true);
+  assert.equal(middle.nextOffset, 379);
+
+  // 找不到的编号退回普通分页，不报错
+  const missing = store.getTranscriptPage('rec-long', { offset: 0, limit: 50, aroundSegmentId: 'seg-9999' });
+  assert.equal(missing.offset, 0);
+  assert.equal(missing.focusSegmentId, null);
+});
+
+// ---------------------------------------------------------------------------
+// 4. 纪要人工修订
+
+test('applyMinutesEdit keeps chapter timing, filters fake evidence and stamps editedAt', () => {
+  const meeting = {
+    title: '旧标题',
+    minutes: {
+      title: '旧标题',
+      overview: '旧概要',
+      chapters: [{ id: 'ch-1', title: '回款', start: 4000, end: 40000, summary: '旧摘要', firstSegmentId: 'seg-0001', lastSegmentId: 'seg-0009' }],
+      conclusions: [{ text: '旧结论', evidence: ['seg-0001'] }],
+      decisions: [{ text: '旧决定', evidence: ['seg-0002'] }],
+      openQuestions: [],
+      generation: GENERATION,
+    },
+    transcript: { segments: makeSegments(5) },
+  };
+  const { minutes, title } = applyMinutesEdit(meeting, {
+    title: '  新标题  ',
+    overview: '新概要\n第二行',
+    chapters: [{ id: 'ch-1', title: '回款节点', summary: '新摘要' }, { id: 'ch-x', title: '不存在的议题' }],
+    conclusions: [
+      { text: '改过的结论', evidence: ['seg-0001', 'seg-9999', '../etc/passwd'] },
+      { text: '   ', evidence: [] },
+      { text: '新加的结论' },
+    ],
+    openQuestions: [{ text: '还没定的事', evidence: [] }],
+  }, '2026-12-04T08:00:00.000Z');
+
+  assert.equal(title, '新标题');
+  assert.equal(minutes.overview, '新概要\n第二行');
+  assert.equal(minutes.chapters.length, 1);
+  assert.equal(minutes.chapters[0].title, '回款节点');
+  assert.equal(minutes.chapters[0].start, 4000);
+  assert.equal(minutes.chapters[0].firstSegmentId, 'seg-0001');
+  assert.deepEqual(minutes.conclusions, [
+    { text: '改过的结论', evidence: ['seg-0001'] },
+    { text: '新加的结论', evidence: [] },
+  ]);
+  assert.deepEqual(minutes.decisions, meeting.minutes.decisions); // 没传的部分不动
+  assert.equal(minutes.openQuestions.length, 1);
+  assert.equal(minutes.editedAt, '2026-12-04T08:00:00.000Z');
+  assert.deepEqual(minutes.generation, GENERATION);
+
+  assert.throws(() => applyMinutesEdit(meeting, { overview: '  ' }, 'x'), /概要不能为空/u);
+  assert.throws(() => applyMinutesEdit({ title: 'a' }, { overview: 'x' }, 'x'), /还没有生成纪要/u);
+  assert.throws(() => applyMinutesEdit(meeting, { chapters: [{ id: 'ch-1', title: '' }] }, 'x'), /议题标题不能为空/u);
+});
+
+// ---------------------------------------------------------------------------
+// 5. 插件入口：RPC 与模型工具的接线
+
+function createHost() {
+  const tools = new Map();
+  const ctx = {
+    tools: { register(def) { tools.set(def.name, def); } },
+    get(svc) { return this[svc]; },
+    effect() {},
+  };
+  return { ctx, tools };
+}
+
+function signIn(inst) {
+  const accountId = 'em_00112233445566778899aabb';
+  writeFileSync(
+    inst.paths.configPath,
+    JSON.stringify({
+      version: 1,
+      serverUrl: 'https://58.87.77.127:8443',
+      activeAccountId: accountId,
+      accounts: [{ id: accountId, openId: 'ou_me', name: '张三', joinCode: 'SZ01', status: 'ok' }],
+    }),
+  );
+  writeFileSync(
+    inst.paths.credentialsPath,
+    JSON.stringify({
+      version: 1,
+      records: { 'echomind/acct-00112233445566778899aabb': { kind: 'grant', payload: { version: 1, token: 'tok', serverUrl: 'https://58.87.77.127:8443', openId: 'ou_me', joinCode: 'SZ01' } } },
+    }),
+  );
+}
+
+test('RPC: detail returns marks, minutes edits save + resync, and regenerate asks before overwriting edits', async () => {
+  const host = createHost();
+  const synced = [];
+  const regenerated = [];
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, 'rpc'),
+    apiClient: { async getDirectory() { return []; } },
+    enableBackgroundTimers: false,
+    knowledgeSync: {
+      scheduleSync(id) { synced.push(id); },
+      getStatus() { return {}; },
+      dispose() {},
+    },
+    pipelineRunner: {
+      getJob() { return null; },
+      listJobs() { return []; },
+      async loadDirectory() { return []; },
+      async regenerateMinutes(id) { regenerated.push(id); },
+      async rediarize(id) { regenerated.push(`rediarize:${id}`); },
+      async start() {},
+    },
+  });
+
+  try {
+    seedMeeting(inst.meetingStore, 'rec-rpc', { marks: [8500] });
+
+    const detail = await inst.remoteHandlers.getMeetingDetail('rec-rpc');
+    assert.deepEqual(detail.meeting.marks, [{ atMs: 8500, segmentId: 'seg-0002' }]);
+
+    const page = await inst.remoteHandlers.getTranscriptPage('rec-rpc', 0, 5, '', '', 'seg-0010');
+    assert.ok(page.segments.some((s) => s.id === 'seg-0010'));
+
+    // 没修订过：直接重新生成
+    await inst.remoteHandlers.regenerateMinutes('rec-rpc', false);
+    assert.deepEqual(regenerated, ['rec-rpc']);
+
+    const saved = await inst.remoteHandlers.updateMeetingMinutes('rec-rpc', {
+      overview: '人工改过的概要',
+      decisions: [{ text: '周四前完成压测', evidence: ['seg-0002'] }],
+    });
+    assert.equal(saved.minutes.overview, '人工改过的概要');
+    assert.ok(saved.minutes.editedAt);
+    assert.deepEqual(synced, ['rec-rpc']);
+    const onDisk = JSON.parse(readFileSync(join(inst.paths.resolveMeetingDir('rec-rpc', { mustExist: true }), 'meeting.json'), 'utf8'));
+    assert.equal(onDisk.minutes.decisions[0].text, '周四前完成压测');
+
+    // 修订过：不带 overwriteEdits 会被拦下
+    await assert.rejects(() => inst.remoteHandlers.regenerateMinutes('rec-rpc', false), (err) => err.code === 'MINUTES_EDITED');
+    await assert.rejects(() => inst.remoteHandlers.rediarizeMeeting('rec-rpc', 'online', null, undefined), (err) => err.code === 'MINUTES_EDITED');
+    await inst.remoteHandlers.regenerateMinutes('rec-rpc', true);
+    assert.deepEqual(regenerated, ['rec-rpc', 'rec-rpc']);
+
+    await assert.rejects(
+      () => inst.remoteHandlers.updateMeetingMinutes('rec-rpc', { overview: '' }),
+      (err) => err.code === 'INVALID_REQUEST' && /概要不能为空/u.test(err.message),
+    );
+
+    // 模型工具：get_meeting 带出重点标记，process_meeting 遇到人工修订先要确认
+    const got = await host.tools.get('echomind_get_meeting').execute({ meetingId: 'rec-rpc' }, {});
+    assertLossless(got);
+    assert.equal(got.marks.length, 1);
+    assert.equal(got.marks[0].clock, '00:08');
+    assert.equal(got.marks[0].segmentId, 'seg-0002');
+    assert.equal(got.marks[0].text, '第 2 句');
+
+    signIn(inst);
+    const blocked = await host.tools.get('echomind_process_meeting').execute({ meetingId: 'rec-rpc', action: 'regenerate_minutes' }, {});
+    assertLossless(blocked);
+    assert.equal(blocked.needsConfirmation, true);
+    assert.equal(regenerated.length, 2);
+    const allowed = await host.tools.get('echomind_process_meeting').execute(
+      { meetingId: 'rec-rpc', action: 'regenerate_minutes', overwriteEdits: true },
+      {},
+    );
+    assert.equal(allowed.action, 'regenerate_minutes');
+    assert.equal(regenerated.length, 3);
+  } finally {
+    inst.dispose();
+  }
+});
+
+test('stage_todo_push leaves lookalikes of pushed tasks unticked with a warning', async () => {
+  const host = createHost();
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, 'stage'),
+    apiClient: { async getDirectory() { return []; } },
+    enableBackgroundTimers: false,
+  });
+  try {
+    seedMeeting(inst.meetingStore, 'rec-stage', {
+      todos: [
+        { id: 'a', title: '完成双轨录音实机验证', status: 'pushed', feishuTaskId: 'task_1', feishuTaskUrl: 'https://f/1', evidence: ['seg-0001'] },
+        { id: 'b', title: '完成双轨录音的实机验证工作', status: 'draft', evidence: ['seg-0002'] },
+        { id: 'c', title: '准备季度汇报材料', status: 'draft', evidence: ['seg-0003'] },
+      ],
+    });
+    signIn(inst);
+    const staged = await host.tools.get('echomind_stage_todo_push').execute({ meetingId: 'rec-stage' }, {});
+    assertLossless(staged);
+    assert.deepEqual(staged.todos.map((t) => [t.id, t.selected]), [['b', false], ['c', true]]);
+    assert.equal(staged.todos[0].possibleDuplicate.title, '完成双轨录音实机验证');
+    assert.match(staged.message, /1 条和已推送的飞书任务很像/u);
+  } finally {
+    inst.dispose();
+  }
+});
+
+test('marks pressed while recording are saved into the meeting when the recording stops', async () => {
+  const stub = join(dir, 'stub-capture.mjs');
+  writeFileSync(stub, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'record') {
+  console.log(JSON.stringify({ type: 'started', startedAt: '2026-11-25T10:00:00+08:00', mic: { device: 'Mic' }, system: { device: 'Spk' } }));
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    for (const cmd of chunk.trim().split(/\\r?\\n/)) {
+      if (cmd === 'mark') console.log(JSON.stringify({ type: 'mark', atMs: 1500 }));
+      if (cmd === 'stop') { console.log(JSON.stringify({ type: 'stopped', durationMs: 4200, segments: 1 })); process.exit(0); }
+    }
+  });
+}
+`, 'utf8');
+  chmodSync(stub, 0o755);
+
+  const host = createHost();
+  const started = [];
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, 'capture'),
+    apiClient: { async getDirectory() { return []; } },
+    enableBackgroundTimers: false,
+    binaryManager: {
+      resolveBinary: () => ({ ready: true, supported: true, path: stub }),
+      getStatus: () => ({ ready: true, capture: { ready: true }, transcribe: { ready: false } }),
+    },
+    pipelineRunner: {
+      getJob() { return null; },
+      listJobs() { return []; },
+      async start(id) { started.push(id); },
+    },
+  });
+  try {
+    const snap = await inst.remoteHandlers.startRecording({ title: '打点测试', skipPermissionCheck: true });
+    await inst.remoteHandlers.controlRecording('mark');
+    await new Promise((r) => setTimeout(r, 150));
+    await inst.remoteHandlers.controlRecording('stop');
+    const meeting = inst.meetingStore.getMeeting(snap.meetingId, { includeTranscript: false });
+    assert.deepEqual(meeting.marks, [1500]);
+    assert.deepEqual(started, [snap.meetingId]);
+  } finally {
+    inst.dispose();
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// 6. 审查后返工：并发、覆盖确认、匹配规则、编辑版本
+
+function regenEnv(name, { onLlmStatus = null, checkModels = null, transcribe = null, gate = null } = {}) {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, name) });
+  const meetingStore = createMeetingStore({ paths });
+  const accounts = {
+    async getActiveBackend() {
+      if (gate) await gate.promise;
+      return { ok: true, cfg: { serverUrl: 'https://mock.local' }, account: { id: 'em_1', openId: 'ou_me', name: '张三' } };
+    },
+    async runBackend(fn) {
+      const active = await this.getActiveBackend();
+      return { ok: true, value: await fn(active.cfg, active.account), account: active.account };
+    },
+  };
+  const apiClient = {
+    async getDirectory() { return [{ id: 'ou_me', name: '张三', feishuOpenId: 'ou_me', aliases: [], external: false }]; },
+    async getCalendarAttendees() { return null; },
+    async getLlmStatus() {
+      if (onLlmStatus) return onLlmStatus(meetingStore);
+      return { configured: true, model: 'deepseek-flash' };
+    },
+  };
+  const provider = () => new MockProvider({
+    chapters: [{ chapters: [{ title: '验证排期', startSegmentId: 'seg-0001', endSegmentId: 'seg-0012', summary: '排期与验证。' }] }],
+    minutes: [{ title: '季度履约复盘会', overview: '重新整理后的概要。', conclusions: [{ text: '本周五前完成验证', evidence: ['seg-0002'] }], decisions: [], openQuestions: [] }],
+    todos: [{ todos: [{ title: '完成双轨录音实机验证', detail: '', ownerMention: '我', ownerSegmentId: 'seg-0002', dueText: '本周五前', evidence: ['seg-0002'] }] }],
+  });
+  const runner = createPipelineRunner({
+    accounts,
+    meetingStore,
+    transcriberManager: {
+      async checkModels() { return checkModels ? checkModels() : { ready: true }; },
+      async transcribe(...args) { if (transcribe) return transcribe(...args); throw new Error('not expected'); },
+    },
+    voiceprintManager: null,
+    knowledgeSync: null,
+    paths,
+    apiClient,
+    createProvider: () => provider(),
+  });
+  return { paths, meetingStore, accounts, runner };
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('keepPushedTodos only merges the same owner, lets several new todos fold into one pushed task and remaps old evidence', () => {
+  const pushed = { id: 'p1', title: '提交验收报告', ownerPersonId: 'ou_jia', feishuTaskId: 't1', status: 'pushed', evidence: ['seg-0002', 'seg-0099'] };
+  // 乙的同名待办排在前面：不能吞掉乙的任务，也不能把乙的出处写给甲
+  const merged = keepPushedTodos([pushed], [
+    { id: 'n1', title: '提交验收报告', ownerPersonId: 'ou_yi', evidence: ['seg-0005'] },
+    { id: 'n2', title: '提交验收报告', ownerPersonId: 'ou_jia', evidence: ['seg-0006'] },
+  ]);
+  assert.deepEqual(merged.map((t) => t.id), ['p1', 'n1']);
+  assert.deepEqual(merged[0].evidence, ['seg-0006']);
+
+  // 同一负责人的两条新待办都和已推送那条是同一件事：都不再列出，出处合并
+  const p2 = { id: 'p2', title: '核对合同回款验收节点', ownerPersonId: 'ou_me', feishuTaskId: 't2', evidence: [] };
+  const folded = keepPushedTodos([p2], [
+    { id: 'a', title: '核对合同回款情况', ownerPersonId: 'ou_me', evidence: ['seg-0001'] },
+    { id: 'b', title: '核对回款验收节点', ownerPersonId: 'ou_me', evidence: ['seg-0003', 'seg-0001'] },
+  ]);
+  assert.deepEqual(folded.map((t) => t.id), ['p2']);
+  assert.deepEqual(folded[0].evidence, ['seg-0001', 'seg-0003']);
+
+  // 新待办的负责人没对上通讯录：不自动合并，留给暂存时的疑似重复提示
+  const unresolved = keepPushedTodos([pushed], [{ id: 'c', title: '提交验收报告', ownerPersonId: null, ownerMention: '甲', evidence: [] }]);
+  assert.deepEqual(unresolved.map((t) => t.id), ['p1', 'c']);
+
+  // 重新转写后，没匹配上的已推送待办按时间换算出处；旧稿里没有的编号丢掉
+  const oldSegs = makeSegments(5); // seg-0002 从 8000ms 开始
+  const newSegs = [
+    { id: 'seg-0001', start: 0, end: 3000 },
+    { id: 'seg-0002', start: 3000, end: 7500 },
+    { id: 'seg-0003', start: 7500, end: 9500 },
+  ];
+  const remapped = keepPushedTodos([pushed], [], { remapEvidence: evidenceRemapper(oldSegs, newSegs) });
+  assert.deepEqual(remapped[0].evidence, ['seg-0003']);
+});
+
+test('pipeline keeps Feishu IDs and knowledge settings written while the model was running', async () => {
+  const id = 'rec-race';
+  const env = regenEnv('race', {
+    onLlmStatus(store) {
+      // 模拟模型生成期间：用户推送了一条待办、并关闭了知识库同步
+      const m = store.getMeeting(id, { includeTranscript: false });
+      store.patchMeeting(id, {
+        knowledge: { off: true },
+        todos: m.todos.map((t) => (t.id === `${id}.a.t2` ? { ...t, status: 'pushed', feishuTaskId: 'task_2', feishuTaskUrl: 'https://f/2' } : t)),
+      });
+      return { configured: true, model: 'deepseek-flash' };
+    },
+  });
+  seedMeeting(env.meetingStore, id, {
+    todos: [{ id: `${id}.a.t2`, title: '准备季度汇报材料', ownerMention: '李四', ownerPersonId: 'ou_li', status: 'draft', evidence: ['seg-0003'] }],
+  });
+  const meeting = await env.runner.regenerateMinutes(id);
+  assert.equal(meeting.minutes.overview, '重新整理后的概要。');
+  assert.ok(meeting.todos.some((t) => t.feishuTaskId === 'task_2'), '生成期间写入的飞书任务编号不能丢');
+  assert.equal(meeting.knowledge.off, true, '生成期间关掉的知识库同步不能被恢复');
+  assert.equal(meeting.status, 'review');
+});
+
+test('pipeline refuses to overwrite edited minutes without consent, from any entry point', async () => {
+  const id = 'rec-consent';
+  const env = regenEnv('consent');
+  seedMeeting(env.meetingStore, id);
+  env.meetingStore.updateMinutes(id, { overview: '人工改过' });
+  await assert.rejects(() => env.runner.regenerateMinutes(id), (err) => err.code === 'MINUTES_EDITED');
+  await assert.rejects(() => env.runner.retry(id), (err) => err.code === 'MINUTES_EDITED');
+  assert.equal(env.meetingStore.getMeeting(id).minutes.overview, '人工改过');
+  const done = await env.runner.regenerateMinutes(id, { overwriteEdits: true });
+  assert.equal(done.minutes.overview, '重新整理后的概要。');
+  assert.equal(done.minutes.editedAt, undefined);
+});
+
+test('a starting pipeline already counts as busy: edits, pushes and a second regenerate are refused', async () => {
+  const id = 'rec-busy';
+  const gate = deferred();
+  const env = regenEnv('busy', { gate, onLlmStatus: () => ({ configured: false }) });
+  seedMeeting(env.meetingStore, id);
+  const handlers = createEchoMindRemoteHandlers({
+    accounts: env.accounts,
+    meetingStore: env.meetingStore,
+    pipelineRunner: env.runner,
+    knowledgeSync: null,
+  });
+
+  const running = env.runner.regenerateMinutes(id);
+  assert.equal(env.runner.getJob(id), null); // 还没发出第一条进度
+  assert.equal(env.runner.isRunning(id), true);
+  await assert.rejects(() => handlers.updateMeetingMinutes(id, { overview: '想改' }), (err) => err.code === 'MEETING_BUSY');
+  await assert.rejects(() => handlers.regenerateMinutes(id, true), (err) => err.code === 'MEETING_BUSY');
+  assert.throws(() => env.runner.beginPush(id), (err) => err.code === 'MEETING_BUSY');
+
+  gate.resolve();
+  await running.catch(() => {}); // 服务端没配模型：失败后恢复原状态
+  assert.equal(env.runner.isBusy(id), false);
+  assert.equal(env.meetingStore.getMeeting(id).minutes.overview, '明确了月底前的两项交付。');
+
+  // 推送期间反过来也不许重新生成；另一张确认卡也不能同时推（会在飞书重复建任务）
+  const release = env.runner.beginPush(id);
+  assert.throws(() => env.runner.beginPush(id), (err) => err.code === 'MEETING_BUSY');
+  await assert.rejects(() => handlers.regenerateMinutes(id, true), (err) => err.code === 'MEETING_BUSY');
+  await assert.rejects(() => env.runner.regenerateMinutes(id), (err) => err.code === 'MEETING_BUSY');
+  await assert.rejects(() => handlers.updateMeetingMinutes(id, { overview: '想改' }), (err) => err.code === 'MEETING_BUSY');
+  release();
+  release(); // 重复释放不影响下一次占用
+  assert.equal(env.runner.isBusy(id), false);
+  env.runner.beginPush(id)();
+});
+
+test('a rediarize waiting for speech models resumes with its original scene and overwrite consent', async () => {
+  const id = 'rec-wait';
+  let ready = false;
+  const seenScenes = [];
+  const env = regenEnv('wait', {
+    checkModels: () => ({ ready }),
+    transcribe: async (_id, _dir, opts) => {
+      seenScenes.push(opts.scene);
+      throw new Error('stop after transcribe');
+    },
+  });
+  seedMeeting(env.meetingStore, id);
+  env.meetingStore.updateMinutes(id, { overview: '人工改过' });
+
+  await assert.rejects(() => env.runner.rediarize(id, { scene: 'in-person', speakers: 3 }), (err) => err.code === 'MINUTES_EDITED');
+  await env.runner.rediarize(id, { scene: 'in-person', speakers: 3 }, { overwriteEdits: true });
+  assert.equal(env.runner.getJob(id).step, 'models');
+  assert.equal(env.runner.isBusy(id), true); // 等模型期间也不许改纪要
+
+  ready = true;
+  env.runner.resumeWaitingModelsJobs();
+  for (let i = 0; i < 50 && seenScenes.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(seenScenes, ['in-person']);
+});
+
+test('minutes edits check the revision, validate types and only accept known evidence', () => {
+  const meeting = {
+    title: '旧标题',
+    minutes: {
+      title: '旧标题',
+      overview: '旧概要',
+      chapters: [],
+      conclusions: [{ text: '旧结论', evidence: ['seg-0001'] }],
+      decisions: [],
+      openQuestions: [],
+      generation: GENERATION,
+      editedAt: '2026-12-04T08:00:00.000Z',
+    },
+    transcript: { segments: makeSegments(3) },
+  };
+  const rev = minutesRevision(meeting.minutes);
+  assert.equal(rev, `${GENERATION.generatedAt}|2026-12-04T08:00:00.000Z`);
+  assert.ok(applyMinutesEdit(meeting, { overview: '新' }, 'x', rev));
+  assert.throws(() => applyMinutesEdit(meeting, { overview: '新' }, 'x', `${GENERATION.generatedAt}|`), (err) => err.code === 'MINUTES_CHANGED');
+
+  assert.throws(() => applyMinutesEdit(meeting, { overview: {} }, 'x'), /会议概要必须是文字/u);
+  assert.throws(() => applyMinutesEdit(meeting, { conclusions: ['原结论'] }, 'x'), /纪要条目的格式不对/u);
+  assert.throws(() => applyMinutesEdit(meeting, { conclusions: [{ text: 1 }] }, 'x'), /纪要条目必须是文字/u);
+  assert.throws(() => applyMinutesEdit(meeting, { chapters: [null] }, 'x'), /议题修订内容的格式不对/u);
+
+  // 只剩纪要、没有逐字稿的旧会议：只认纪要里原有的出处
+  const legacy = { ...meeting, transcript: null };
+  const { minutes } = applyMinutesEdit(legacy, { conclusions: [{ text: '旧结论', evidence: ['seg-0001', 'seg-9999'] }] }, 'x');
+  assert.deepEqual(minutes.conclusions[0].evidence, ['seg-0001']);
+});
+
+test('transcript pages carry a revision that changes when sentences are re-split', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'revision') });
+  const store = createMeetingStore({ paths });
+  seedMeeting(store, 'rec-rev');
+  const before = store.getTranscriptPage('rec-rev', { offset: 0, limit: 5 });
+  assert.equal(store.getTranscriptPage('rec-rev', { offset: 5, limit: 5 }).revision, before.revision);
+  const m = store.getMeeting('rec-rev');
+  store.saveMeeting({ ...m, transcript: { ...m.transcript, segments: makeSegments(13) } });
+  assert.notEqual(store.getTranscriptPage('rec-rev', { offset: 5, limit: 5 }).revision, before.revision);
+});
+
+test('marks are kept in full instead of being cut at 500', () => {
+  const many = Array.from({ length: 600 }, (_, i) => ({ atMs: i * 1000 }));
+  assert.equal(normalizeMarks(many).length, 600);
+});
+
+test('confirm push refuses cards from before a regenerate and keeps review status after a partial push', async () => {
+  const host = createHost();
+  const created = [];
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, 'confirm'),
+    apiClient: {
+      async getDirectory() { return []; },
+      async createFeishuTask(_cfg, task) {
+        const guid = `task_${created.length + 1}`;
+        created.push({ guid, task });
+        return { guid, url: `https://feishu.cn/task/${guid}` };
+      },
+    },
+    enableBackgroundTimers: false,
+  });
+  try {
+    seedMeeting(inst.meetingStore, 'rec-confirm', {
+      todos: [
+        { id: 'rec-confirm.a.t1', title: '核对合同回款节点', ownerMention: '我', status: 'draft', evidence: ['seg-0001'] },
+        { id: 'rec-confirm.a.t2', title: '准备季度汇报材料', ownerMention: '我', status: 'draft', evidence: ['seg-0003'] },
+      ],
+    });
+    signIn(inst);
+    const stage = host.tools.get('echomind_stage_todo_push');
+    const cardA = await stage.execute({ meetingId: 'rec-confirm' }, {});
+    const cardB = await stage.execute({ meetingId: 'rec-confirm' }, {});
+
+    // 只推第一条：会议仍是待确认，不能整场标成已推送
+    const onlyFirst = cardA.todos.map((t, i) => ({ ...t, selected: i === 0 }));
+    const res = await inst.remoteHandlers.confirmPushTodos(cardA.draftId, onlyFirst);
+    assert.equal(res.status, 'pushed');
+    assert.equal(created.length, 1);
+    assert.equal(inst.meetingStore.getMeeting('rec-confirm').status, 'review');
+
+    // 纪要重新生成后待办换了批次：旧卡片不能再推
+    const m = inst.meetingStore.getMeeting('rec-confirm');
+    inst.meetingStore.patchMeeting('rec-confirm', {
+      todos: [m.todos[0], { id: 'rec-confirm.b.t1', title: '准备季度汇报材料', ownerMention: '我', status: 'draft', evidence: ['seg-0003'] }],
+    });
+    await assert.rejects(
+      () => inst.remoteHandlers.confirmPushTodos(cardB.draftId, cardB.todos),
+      (err) => err.code === 'DRAFT_STALE',
+    );
+    assert.equal(created.length, 1);
+  } finally {
+    inst.dispose();
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// 7. 定向复审后的修复
+
+test('pushed todos only absorb new ones whose owner is certain when nobody is in the directory', () => {
+  const pushedTo = (mention, speaker) => ({
+    id: 'p', title: '提交验收报告', ownerMention: mention, ownerSpeakerId: speaker, ownerPersonId: null,
+    feishuTaskId: 't', status: 'pushed', evidence: ['seg-0001'],
+  });
+  const fresh = (mention, speaker) => ({
+    id: 'n', title: '提交验收报告', ownerMention: mention, ownerSpeakerId: speaker, ownerPersonId: null, evidence: ['seg-0009'],
+  });
+  const ids = (list) => list.map((t) => t.id);
+
+  // 同一个人（S1）分别点名甲和乙：引擎记的说话人是派活的人，不能据此认成同一负责人
+  const otherPerson = keepPushedTodos([pushedTo('甲', 'S1')], [fresh('乙', 'S1')]);
+  assert.deepEqual(ids(otherPerson), ['p', 'n']);
+  assert.deepEqual(otherPerson[0].evidence, ['seg-0001']);
+  // 称呼一样就是同一人，哪怕换了人派活
+  assert.deepEqual(ids(keepPushedTodos([pushedTo('甲', 'S1')], [fresh('甲', 'S2')])), ['p']);
+
+  // 「我来」：比说话人；重新转写过的说话人编号对不上，不认
+  assert.deepEqual(ids(keepPushedTodos([pushedTo('我', 'S1')], [fresh('我', 'S1')])), ['p']);
+  assert.deepEqual(ids(keepPushedTodos([pushedTo('我', 'S1')], [fresh('我', 'S2')])), ['p', 'n']);
+  assert.deepEqual(ids(keepPushedTodos([pushedTo('我', 'S1')], [fresh('我', 'S1')], { speakersComparable: false })), ['p', 'n']);
+
+  // 「你」指不出是谁；一边有负责人一边没有，也不合并
+  assert.deepEqual(ids(keepPushedTodos([pushedTo('你', 'S1')], [fresh('你', 'S1')])), ['p', 'n']);
+  assert.deepEqual(ids(keepPushedTodos([pushedTo(null, null)], [fresh('甲', 'S1')])), ['p', 'n']);
+});
+
+test('evidence remapping stays on the same track and drops sentences without a real overlap', () => {
+  const oldSegs = [
+    { id: 'seg-0002', track: 'system', start: 8000, end: 11000 },
+    { id: 'seg-0007', track: 'mic', start: 20000, end: 23000 },
+  ];
+  const newSegs = [
+    { id: 'seg-0001', track: 'mic', start: 7000, end: 12000 },
+    { id: 'seg-0002', track: 'system', start: 8500, end: 10500 },
+    { id: 'seg-0003', track: 'mic', start: 15000, end: 19000 }, // 旧句所在时段在新稿里是静音
+  ];
+  const remap = evidenceRemapper(oldSegs, newSegs);
+  assert.deepEqual(remap(['seg-0002']), ['seg-0002']);
+  assert.deepEqual(remap(['seg-0007']), []);
+});
+
+test('transcript revision also changes when only the wording changes', () => {
+  const segs = makeSegments(3);
+  const before = transcriptRevision({ segments: segs });
+  const after = transcriptRevision({ segments: segs.map((s, i) => (i === 1 ? { ...s, text: `${s.text}（改）` } : s)) });
+  assert.notEqual(before, after);
+});
+
+test('rediarize keeps a knowledge-sync switch turned off while it was transcribing', async () => {
+  const id = 'rec-kb';
+  let env = null;
+  let transcript = null;
+  env = regenEnv('kb', {
+    transcribe: async () => {
+      env.meetingStore.patchMeeting(id, { knowledge: { off: true } });
+      return transcript;
+    },
+  });
+  seedMeeting(env.meetingStore, id);
+  transcript = env.meetingStore.getMeeting(id).transcript;
+  const done = await env.runner.rediarize(id, { scene: 'online' });
+  assert.equal(done.minutes.overview, '重新整理后的概要。');
+  assert.equal(env.meetingStore.getMeeting(id).knowledge.off, true);
+});
+
+async function settle(check) {
+  for (let i = 0; i < 50 && !check(); i += 1) await new Promise((r) => setTimeout(r, 10));
+}
+
+test('overwrite consent given before waiting for models does not cover minutes edited during the wait', async () => {
+  const id = 'rec-consent-wait';
+  let ready = false;
+  const scenes = [];
+  const env = regenEnv('consent-wait', {
+    checkModels: () => ({ ready }),
+    transcribe: async (_id, _dir, opts) => { scenes.push(opts.scene); throw new Error('stop'); },
+  });
+  seedMeeting(env.meetingStore, id);
+  env.meetingStore.updateMinutes(id, { overview: '修订 A' });
+  await env.runner.rediarize(id, { scene: 'in-person' }, { overwriteEdits: true });
+  assert.equal(env.runner.getJob(id).step, 'models');
+
+  // 等待期间纪要在别处又改成了修订 B（界面编辑此时被拦，这里模拟外部写入）
+  await new Promise((r) => setTimeout(r, 5));
+  env.meetingStore.updateMinutes(id, { overview: '修订 B' });
+  ready = true;
+  env.runner.resumeWaitingModelsJobs();
+  await settle(() => env.runner.isBusy(id) === false);
+  assert.deepEqual(scenes, []);
+  assert.equal(env.meetingStore.getMeeting(id).minutes.overview, '修订 B');
+});
+
+test('a models-ready resume blocked by a push runs once the push finishes', async () => {
+  const id = 'rec-resume-push';
+  let ready = false;
+  const scenes = [];
+  const env = regenEnv('resume-push', {
+    checkModels: () => ({ ready }),
+    transcribe: async (_id, _dir, opts) => { scenes.push(opts.scene); throw new Error('stop'); },
+  });
+  seedMeeting(env.meetingStore, id);
+  await env.runner.rediarize(id, { scene: 'in-person' });
+  assert.equal(env.runner.getJob(id).step, 'models');
+
+  const release = env.runner.beginPush(id);
+  ready = true;
+  assert.deepEqual(env.runner.resumeWaitingModelsJobs(), []);
+  assert.equal(env.runner.getJob(id).step, 'models');
+  release();
+  await settle(() => scenes.length > 0);
+  assert.deepEqual(scenes, ['in-person']);
+});

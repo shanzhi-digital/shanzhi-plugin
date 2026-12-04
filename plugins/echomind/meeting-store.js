@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dateParts, dayLabel, timeOfDay } from './lib/minutes-engine.mjs';
 import { validMeetingId } from './workspace-paths.js';
+import { ApiError } from './api-client.js';
 
 // 本地会议仓储（recordings/<meetingId>/meeting.json + transcript.json）与离线逐字稿检索。
 // 与 EchoMind 桌面端磁盘格式 100% 兼容，支持跨工作区扫描与原子写入。
@@ -10,6 +11,184 @@ import { validMeetingId } from './workspace-paths.js';
 const DIRECTORY_TTL_MS = 12 * 3600 * 1000;
 export const MAX_SEARCH_MATCHES = 30;
 export const MAX_SEARCH_CHARS = 12_000;
+/** 按出处翻页时，目标句前面最多留几句上下文。 */
+const TRANSCRIPT_CONTEXT_BEFORE = 20;
+/** 只防异常数据撑爆文件；给模型和界面看的条数在展示时另行限制。 */
+const MAX_MARKS = 5000;
+
+const MINUTES_LIMITS = Object.freeze({
+  title: 200,
+  text: 20_000,
+  point: 5000,
+  points: 200,
+  evidence: 100,
+});
+const SEGMENT_ID = /^seg-[A-Za-z0-9_-]{1,40}$/u;
+
+/**
+ * 录音时打的重点标记统一成毫秒数（录音时间轴，和逐字稿 start/end 同一条轴）。
+ * 录音进程写的是 `{ atMs }`，会议记录里存纯数字；两种都认。
+ */
+export function normalizeMarks(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set();
+  for (const item of raw) {
+    const value = typeof item === 'number' ? item : Number(item?.atMs);
+    if (Number.isFinite(value) && value >= 0) out.add(Math.round(value));
+    if (out.size >= MAX_MARKS) break;
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** 某个时刻落在哪一句：先找正在说的那句，没有就取这个时刻前最近开口的一句。 */
+export function segmentAtMs(segments, atMs) {
+  let before = null;
+  for (const seg of segments) {
+    const start = Number(seg?.start);
+    const end = Number(seg?.end);
+    if (!Number.isFinite(start)) continue;
+    if (atMs >= start && Number.isFinite(end) && atMs <= end) return seg;
+    if (start <= atMs && (!before || start > Number(before.start))) before = seg;
+  }
+  return before || segments[0] || null;
+}
+
+/** 每个重点标记对应的那句话（会后定位用）。 */
+export function describeMarks(meeting) {
+  const marks = normalizeMarks(meeting?.marks);
+  const segments = Array.isArray(meeting?.transcript?.segments) ? meeting.transcript.segments : [];
+  return marks.map((atMs) => {
+    const seg = segments.length ? segmentAtMs(segments, atMs) : null;
+    return {
+      atMs,
+      segmentId: seg?.id || null,
+      speakerId: seg?.speakerId || null,
+      text: seg ? String(seg.text || '') : '',
+    };
+  });
+}
+
+function cleanLine(value, max) {
+  return String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
+function cleanBlock(value, max) {
+  return String(value ?? '').replace(/\r\n?/gu, '\n').trim().slice(0, max);
+}
+
+function invalidEdit(message) {
+  return new ApiError(message, { code: 'INVALID_REQUEST' });
+}
+
+function requireText(value, label) {
+  if (typeof value !== 'string') throw invalidEdit(`${label}必须是文字。`);
+  return value;
+}
+
+const POINT_KEYS = Object.freeze(['conclusions', 'decisions', 'openQuestions']);
+
+/**
+ * 纪要版本号：生成时间 + 最后一次人工修订时间。前端编辑时带上打开编辑器那一刻的版本，
+ * 保存时对不上就说明这期间纪要被重新生成或在别处改过，拒绝保存，避免用旧草稿盖掉新内容。
+ */
+export function minutesRevision(minutes) {
+  if (!minutes || typeof minutes !== 'object') return '';
+  return `${minutes.generation?.generatedAt || ''}|${minutes.editedAt || ''}`;
+}
+
+/** 逐字稿版本号：句子编号、起止、说话人和正文的指纹。重新转写或分离后会变，前端据此判断已加载的分页能不能接着拼。 */
+export function transcriptRevision(transcript) {
+  const segments = Array.isArray(transcript?.segments) ? transcript.segments : [];
+  let hash = 0x811c9dc5;
+  const feed = (text) => {
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+  };
+  for (const seg of segments) feed(`${seg?.id}|${seg?.start}|${seg?.end}|${seg?.speakerId}|${seg?.text ?? ''}\n`);
+  return `${segments.length}-${hash.toString(16)}`;
+}
+
+/**
+ * 把人工修订合进纪要：可改会议标题、概要、各议题的标题和摘要（议题的起止时间不动）、
+ * 结论、决定和待议问题（可增删，原话出处只保留这场会议里真实存在的句子编号）。
+ * 只改传了的部分，并记下 editedAt，供重新生成前提醒“会覆盖手工修订”。
+ * 传了 baseRevision 且和当前纪要版本不一致时拒绝（MINUTES_CHANGED）。
+ */
+export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
+  const current = meeting?.minutes;
+  if (!current) {
+    throw new ApiError('这场会议还没有生成纪要，暂时不能修订。', { code: 'NO_MINUTES' });
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw invalidEdit('纪要修订内容的格式不对。');
+  }
+  if (baseRevision !== undefined && baseRevision !== null && baseRevision !== minutesRevision(current)) {
+    throw new ApiError('这场会议的纪要在你编辑期间更新过，请关闭编辑器、刷新后再修改。', { code: 'MINUTES_CHANGED' });
+  }
+  // 能引用的句子：有逐字稿时只认逐字稿里真实存在的编号；只剩纪要的旧会议只认纪要里原有的编号。
+  const segmentIds = (Array.isArray(meeting.transcript?.segments) ? meeting.transcript.segments : []).map((s) => s?.id);
+  const known = new Set(
+    segmentIds.length > 0
+      ? segmentIds
+      : POINT_KEYS.flatMap((key) => (Array.isArray(current[key]) ? current[key] : []).flatMap((p) => (Array.isArray(p?.evidence) ? p.evidence : []))),
+  );
+  const cleanEvidence = (raw) => {
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) throw invalidEdit('原话出处的格式不对。');
+    const ids = raw.filter((id) => typeof id === 'string' && SEGMENT_ID.test(id) && known.has(id));
+    return [...new Set(ids)].slice(0, MINUTES_LIMITS.evidence);
+  };
+
+  const next = { ...current };
+  let title = meeting.title;
+  if (patch.title !== undefined) {
+    title = cleanLine(requireText(patch.title, '会议标题'), MINUTES_LIMITS.title);
+    if (!title) throw invalidEdit('会议标题不能为空。');
+  }
+  if (patch.overview !== undefined) {
+    const overview = cleanBlock(requireText(patch.overview, '会议概要'), MINUTES_LIMITS.text);
+    if (!overview) throw invalidEdit('会议概要不能为空。');
+    next.overview = overview;
+  }
+  if (patch.chapters !== undefined) {
+    if (!Array.isArray(patch.chapters)) throw invalidEdit('议题修订内容的格式不对。');
+    const edits = new Map();
+    for (const c of patch.chapters) {
+      if (!c || typeof c !== 'object' || typeof c.id !== 'string') throw invalidEdit('议题修订内容的格式不对。');
+      edits.set(c.id, c);
+    }
+    next.chapters = (Array.isArray(current.chapters) ? current.chapters : []).map((ch) => {
+      const edit = edits.get(ch.id);
+      if (!edit) return ch;
+      const chapterTitle = edit.title === undefined
+        ? ch.title
+        : cleanLine(requireText(edit.title, '议题标题'), MINUTES_LIMITS.title);
+      if (!chapterTitle) throw invalidEdit('议题标题不能为空。');
+      const summary = edit.summary === undefined
+        ? ch.summary
+        : cleanBlock(requireText(edit.summary, '议题小结'), MINUTES_LIMITS.text);
+      return { ...ch, title: chapterTitle, summary };
+    });
+  }
+  for (const key of POINT_KEYS) {
+    if (patch[key] === undefined) continue;
+    if (!Array.isArray(patch[key])) throw invalidEdit('纪要修订内容的格式不对。');
+    if (patch[key].length > MINUTES_LIMITS.points) throw invalidEdit('单项条目太多，请精简后再保存。');
+    next[key] = patch[key]
+      .map((p) => {
+        if (!p || typeof p !== 'object' || Array.isArray(p)) throw invalidEdit('纪要条目的格式不对。');
+        return {
+          text: cleanBlock(requireText(p.text, '纪要条目'), MINUTES_LIMITS.point),
+          evidence: cleanEvidence(p.evidence),
+        };
+      })
+      .filter((p) => p.text);
+  }
+  next.editedAt = editedAt;
+  return { minutes: next, title };
+}
 
 function writeAtomicJson(filePath, value, mode = 0o644) {
   const tmp = `${filePath}.${randomUUID()}.tmp`;
@@ -80,6 +259,11 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     if (includeTranscript && !normalized.transcript) {
       const tr = readJsonIfExists(join(dir, 'transcript.json'));
       if (tr && typeof tr === 'object') normalized.transcript = tr;
+    }
+    // 旧版本没把录音时的重点标记写进 meeting.json：从录音清单 manifest.json 补读，历史录音也能定位。
+    if (includeTranscript && !Array.isArray(normalized.marks)) {
+      const manifest = readJsonIfExists(join(dir, 'manifest.json'));
+      normalized.marks = normalizeMarks(manifest?.marks);
     }
     return normalized;
   }
@@ -224,8 +408,11 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     return saveMeeting({ ...meeting, participantIds, transcript: nextTranscript });
   }
 
-  /** 前端右侧栏分页读逐字稿（不进模型上下文）。 */
-  function getTranscriptPage(meetingId, { offset = 0, limit = 100, speakerId = '', keyword = '' } = {}) {
+  /**
+   * 前端会议详情分页读逐字稿（不进模型上下文）。
+   * 传 aroundSegmentId 时，翻到包含这句话的那一页（出处、议题、重点标记跳转用），忽略 offset。
+   */
+  function getTranscriptPage(meetingId, { offset = 0, limit = 100, speakerId = '', keyword = '', aroundSegmentId = '' } = {}) {
     const meeting = getMeeting(meetingId, { includeTranscript: true });
     if (!meeting?.transcript) return null;
     const kw = String(keyword || '').trim().toLowerCase();
@@ -235,8 +422,17 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
       if (kw && !String(seg.text || '').toLowerCase().includes(kw)) return false;
       return true;
     });
-    const safeOffset = Math.max(0, Number(offset) || 0);
     const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
+    let safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    let focusSegmentId = null;
+    if (aroundSegmentId) {
+      const idx = filtered.findIndex((seg) => seg.id === aroundSegmentId);
+      if (idx >= 0) {
+        // 目标句前面留一小段上下文。
+        safeOffset = Math.max(0, idx - Math.min(TRANSCRIPT_CONTEXT_BEFORE, Math.floor(safeLimit / 4)));
+        focusSegmentId = aroundSegmentId;
+      }
+    }
     const slice = filtered.slice(safeOffset, safeOffset + safeLimit);
     return {
       meetingId,
@@ -246,8 +442,18 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
       offset: safeOffset,
       hasMore: safeOffset + slice.length < filtered.length,
       nextOffset: safeOffset + slice.length < filtered.length ? safeOffset + slice.length : null,
+      focusSegmentId,
+      revision: transcriptRevision(meeting.transcript),
       segments: slice,
     };
+  }
+
+  /** 保存人工修订后的纪要；返回保存后的会议，找不到会议返回 null。 */
+  function updateMinutes(meetingId, patch, baseRevision) {
+    const meeting = getMeeting(meetingId, { includeTranscript: true });
+    if (!meeting) return null;
+    const { minutes, title } = applyMinutesEdit(meeting, patch, new Date(now()).toISOString(), baseRevision);
+    return saveMeeting({ ...meeting, title, minutes });
   }
 
   /**
@@ -373,6 +579,7 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     ensureMeetingSkeleton,
     renameSpeaker,
     getTranscriptPage,
+    updateMinutes,
     searchTranscript,
     loadDirectoryCache,
     saveDirectoryCache,

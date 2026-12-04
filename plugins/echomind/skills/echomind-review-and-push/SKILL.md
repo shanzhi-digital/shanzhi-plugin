@@ -11,6 +11,7 @@ description: 会后审阅 EchoMind 会议纪要与待办草稿、校对未命名
 ## 标准步骤
 1. **读取会议详情**：先调用 `echomind_list_meetings` 定位目标会议，再调用 `echomind_get_meeting` 查看结构化概要、议题、结论、决定、待议问题、说话人列表与待办草稿。
 2. **校对未命名说话人**：如果存在未关联人员的说话人（如「说话人 2」），按需调用 `echomind_search_transcript` 查看其代表性发言并询问用户真实姓名；用户确认后调用 `echomind_process_meeting(action="rename_speaker")` 改名（若用户希望同步记住声纹，提示用户在会议详情面板勾选「记住声音」触发飞书本人同意卡片）。
-3. **重分或重跑纪要**：若面对面/线上场景判断有误或人数不对，先询问实际人数并调用 `echomind_process_meeting(action="rediarize", scene=..., speakers=...)`；若仅修改了说话人姓名想刷新纪要，调用 `echomind_process_meeting(action="regenerate_minutes")`。
-4. **暂存推送确认卡**：核对待办标题、负责人和截止日期（不确定时留空并标明待定，不得编造），随后调用 `echomind_stage_todo_push` 生成对话内「待办确认并推送飞书」卡片。
-5. **安全边界**：绝不宣称飞书任务已创建，明确请用户在下方卡片核对勾选后点击「确认并推送到飞书」；同时提醒用户可在卡片底部查看或切换 DataHub「放进知识库」同步状态。
+3. **重分或重跑纪要**：若面对面/线上场景判断有误或人数不对，先询问实际人数并调用 `echomind_process_meeting(action="rediarize", scene=..., speakers=...)`；若仅修改了说话人姓名想刷新纪要，调用 `echomind_process_meeting(action="regenerate_minutes")`。已推送飞书的待办在重新生成后会保留，不会重复出现。若工具返回 needsConfirmation（纪要被人工修订过），先告诉用户重新生成会覆盖这些修订，用户明确同意后再带 overwriteEdits 为 true 重新调用。
+4. **修订纪要文字**：用户想改纪要里的某句表述时，引导用户在会议详情点「编辑纪要」直接修改概要、议题、结论、决定和待议问题并保存；保存后知识库里的这场纪要会自动更新。
+5. **暂存推送确认卡**：核对待办标题、负责人和截止日期（不确定时留空并标明待定，不得编造），随后调用 `echomind_stage_todo_push` 生成对话内「待办确认并推送飞书」卡片。卡片里和已推送任务很像的条目默认不勾选，提醒用户确认确实是新事项再勾上。
+6. **安全边界**：绝不宣称飞书任务已创建，明确请用户在下方卡片核对勾选后点击「确认并推送到飞书」；同时提醒用户可在卡片底部查看或切换 DataHub「放进知识库」同步状态。
