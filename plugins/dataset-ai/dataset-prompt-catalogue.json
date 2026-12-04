@@ -1,0 +1,936 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "name": "dsh-question-set",
+    "version": "0.1.0"
+  },
+  "scenarios": [
+    {
+      "key": "generalize-none",
+      "name": "只泛化问题与关联表",
+      "kind": "generalize",
+      "answerMode": "none",
+      "purpose": "依据选定问题和允许的表结构生成候选问题，可选附加当前源关联表tableIds；不查询或生成答案。",
+      "variants": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "planned": false,
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：围绕示例订单指标生成不重复的问题，并保留相关表。"
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "planned": true,
+          "description": "展示当前源已保留候选计划时的重试提示词；尚未计划的源仍使用首次执行提示词并调用plan。",
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n候选计划已保留，不调用plan；只处理read返回的待处理item。\n只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n候选计划已保留，不调用plan；只处理read返回的待处理item。\n只生成问题。禁止调用sample、query、answer；plan可附当前源tableIds，然后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：围绕示例订单指标生成不重复的问题，并保留相关表。"
+        }
+      ],
+      "variables": [
+        {
+          "key": "instructions",
+          "label": "业务要求",
+          "description": "首条消息中唯一动态业务内容；未提供或为空时使用默认要求。",
+          "type": "string",
+          "source": "input.options.instructions",
+          "channel": "message",
+          "defaultValue": "依据所选问题和允许的表结构完成任务，不编造数据。"
+        },
+        {
+          "key": "source",
+          "label": "当前数据源",
+          "description": "本次会话的数据源标识、名称、引擎和连接版本。",
+          "type": "object",
+          "source": "question_set_snapshot_task.read.source",
+          "channel": "context-read"
+        },
+        {
+          "key": "questions",
+          "label": "选定原题",
+          "description": "当前源选定的问题；查询模式下全部作为updates处理，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.questions",
+          "channel": "context-read"
+        },
+        {
+          "key": "existingQuestions",
+          "label": "已有问题",
+          "description": "用于候选去重的已有问题和已生成候选，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.existingQuestions",
+          "channel": "context-read"
+        },
+        {
+          "key": "items",
+          "label": "待处理条目",
+          "description": "首次泛化read为空；plan后查询模式按原题、候选顺序处理，重试仅返回未完成项，目录后续页为空。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.items",
+          "channel": "context-read"
+        },
+        {
+          "key": "remainingCandidates",
+          "label": "剩余候选额度",
+          "description": "整批任务可继续生成的候选数量，原题不占候选额度。",
+          "type": "integer",
+          "source": "question_set_snapshot_task.read.remainingCandidates",
+          "channel": "context-read"
+        },
+        {
+          "key": "tables",
+          "label": "允许的表结构",
+          "description": "当前目录页允许使用的表及字段结构。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.tables",
+          "channel": "context-read"
+        },
+        {
+          "key": "nextCursor",
+          "label": "下一页游标",
+          "description": "继续read所用游标；null表示目录已读完。",
+          "type": "integer|null",
+          "source": "question_set_snapshot_task.read.nextCursor",
+          "channel": "context-read"
+        }
+      ],
+      "tool": {
+        "name": "question_set_snapshot_task",
+        "description": "Web快照任务：read分页读取结构，sample请求真实样本，plan生成候选，query请求Web只读查询，answer引用本题查询凭证，fail-item记录失败，finish结束。纯泛化禁用查询。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "read",
+                "sample",
+                "plan",
+                "query",
+                "answer",
+                "fail-item",
+                "finish"
+              ]
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tableId": {
+              "type": "string"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "question"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string"
+                  },
+                  "tableIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "reason": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "sql": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "queryIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "queryRequestIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "allowedOperations": [
+        "read",
+        "plan",
+        "finish"
+      ],
+      "contextExamples": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？"
+            ],
+            "items": [],
+            "remainingCandidates": 10,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？",
+              "示例订单平均金额是多少？"
+            ],
+            "items": [],
+            "remainingCandidates": 9,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        }
+      ],
+      "completionRules": [
+        "先用read读取当前源全部目录页；快照之外的表不可使用。",
+        "未计划的源必须用plan一次提交候选；避免与已有问题重复，并遵守remainingCandidates全局额度；没有候选时必须提供reason。",
+        "当前源已有候选计划时不重复plan；重试中的未计划源仍须plan。",
+        "不查询或修改原题答案；不调用sample、query、answer、fail-item；plan的tableIds可选，可附当前源关联表，提交计划后调用finish。",
+        "必须调用finish完成任务；普通聊天结束不算完成。"
+      ]
+    },
+    {
+      "key": "generalize-query",
+      "name": "泛化并查询答案与关联表",
+      "kind": "generalize",
+      "answerMode": "query",
+      "purpose": "先生成候选计划，再依次为全部选定原题（包括已有答案的原题）和新候选查询真实答案，保留原有关联并追加查询涉及的表。",
+      "variants": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "planned": false,
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\nplan返回的items包含全部选定原题和新候选，先原题后新题逐题处理。原题保留ID和问题文本，无论是否已有答案都重新查询；旧答案仅供参考，不能作为本次查询依据。候选数量上限只计算新题，候选为零也必须处理原题。重试仅处理返回的未完成项，不重查已成功项。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n用plan一次提交当前源的候选；避免与已有问题重复，遵守remainingCandidates全局额度，无法生成时说明reason。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\nplan返回的items包含全部选定原题和新候选，先原题后新题逐题处理。原题保留ID和问题文本，无论是否已有答案都重新查询；旧答案仅供参考，不能作为本次查询依据。候选数量上限只计算新题，候选为零也必须处理原题。重试仅处理返回的未完成项，不重查已成功项。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：围绕示例订单指标生成不重复的问题，先查询全部选定原题，再查询新题答案并保留相关表。"
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "planned": true,
+          "description": "展示当前源已保留候选计划时的重试提示词；尚未计划的源仍使用首次执行提示词并调用plan。",
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n候选计划已保留，不调用plan；只处理read返回的待处理item。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\nplan返回的items包含全部选定原题和新候选，先原题后新题逐题处理。原题保留ID和问题文本，无论是否已有答案都重新查询；旧答案仅供参考，不能作为本次查询依据。候选数量上限只计算新题，候选为零也必须处理原题。重试仅处理返回的未完成项，不重查已成功项。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n候选计划已保留，不调用plan；只处理read返回的待处理item。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\nplan返回的items包含全部选定原题和新候选，先原题后新题逐题处理。原题保留ID和问题文本，无论是否已有答案都重新查询；旧答案仅供参考，不能作为本次查询依据。候选数量上限只计算新题，候选为零也必须处理原题。重试仅处理返回的未完成项，不重查已成功项。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：围绕示例订单指标生成不重复的问题，先查询全部选定原题，再查询新题答案并保留相关表。"
+        }
+      ],
+      "variables": [
+        {
+          "key": "instructions",
+          "label": "业务要求",
+          "description": "首条消息中唯一动态业务内容；未提供或为空时使用默认要求。",
+          "type": "string",
+          "source": "input.options.instructions",
+          "channel": "message",
+          "defaultValue": "依据所选问题和允许的表结构完成任务，不编造数据。"
+        },
+        {
+          "key": "source",
+          "label": "当前数据源",
+          "description": "本次会话的数据源标识、名称、引擎和连接版本。",
+          "type": "object",
+          "source": "question_set_snapshot_task.read.source",
+          "channel": "context-read"
+        },
+        {
+          "key": "questions",
+          "label": "选定原题",
+          "description": "当前源选定的问题；查询模式下全部作为updates处理，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.questions",
+          "channel": "context-read"
+        },
+        {
+          "key": "existingQuestions",
+          "label": "已有问题",
+          "description": "用于候选去重的已有问题和已生成候选，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.existingQuestions",
+          "channel": "context-read"
+        },
+        {
+          "key": "items",
+          "label": "待处理条目",
+          "description": "首次泛化read为空；plan后查询模式按原题、候选顺序处理，重试仅返回未完成项，目录后续页为空。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.items",
+          "channel": "context-read"
+        },
+        {
+          "key": "remainingCandidates",
+          "label": "剩余候选额度",
+          "description": "整批任务可继续生成的候选数量，原题不占候选额度。",
+          "type": "integer",
+          "source": "question_set_snapshot_task.read.remainingCandidates",
+          "channel": "context-read"
+        },
+        {
+          "key": "tables",
+          "label": "允许的表结构",
+          "description": "当前目录页允许使用的表及字段结构。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.tables",
+          "channel": "context-read"
+        },
+        {
+          "key": "nextCursor",
+          "label": "下一页游标",
+          "description": "继续read所用游标；null表示目录已读完。",
+          "type": "integer|null",
+          "source": "question_set_snapshot_task.read.nextCursor",
+          "channel": "context-read"
+        }
+      ],
+      "tool": {
+        "name": "question_set_snapshot_task",
+        "description": "Web快照任务：read分页读取结构，sample请求真实样本，plan生成候选，query请求Web只读查询，answer引用本题查询凭证，fail-item记录失败，finish结束。纯泛化禁用查询。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "read",
+                "sample",
+                "plan",
+                "query",
+                "answer",
+                "fail-item",
+                "finish"
+              ]
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tableId": {
+              "type": "string"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "question"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string"
+                  },
+                  "tableIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "reason": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "sql": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "queryIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "queryRequestIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "allowedOperations": [
+        "read",
+        "sample",
+        "plan",
+        "query",
+        "answer",
+        "fail-item",
+        "finish"
+      ],
+      "contextExamples": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？"
+            ],
+            "items": [],
+            "remainingCandidates": 10,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？",
+              "示例订单平均金额是多少？"
+            ],
+            "items": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ],
+                "state": "pending",
+                "queried": false,
+                "queries": [],
+                "error": null
+              },
+              {
+                "id": "example-candidate",
+                "question": "示例订单平均金额是多少？",
+                "answer": "",
+                "origin": "ai",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ],
+                "state": "pending",
+                "queried": false,
+                "queries": [],
+                "error": null
+              }
+            ],
+            "remainingCandidates": 9,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        }
+      ],
+      "completionRules": [
+        "先用read读取当前源全部目录页；快照之外的表不可使用。",
+        "未计划的源必须用plan一次提交候选；避免与已有问题重复，并遵守remainingCandidates全局额度；没有候选时必须提供reason。",
+        "当前源已有候选计划时不重复plan；重试中的未计划源仍须plan。",
+        "先plan再查询：plan返回全部选定原题updates和新候选candidates；按原题在前、新题在后逐题处理，包括已有答案的原题。",
+        "原题不占maxCandidates候选额度；选定M道原题、生成N道候选时共处理M+N道；零候选仍须查询全部原题。",
+        "answer必须引用本题成功query返回的queryRequestId；样本不能充当答案依据。",
+        "问题已有及plan选定的关联表会保留，成功答案查询涉及的表去重追加；queries只记录真实查询依据。",
+        "所有待处理项必须有答案或通过fail-item记录失败原因，才能finish。",
+        "必须调用finish完成任务；普通聊天结束不算完成。"
+      ]
+    },
+    {
+      "key": "answer-query",
+      "name": "查询答案与关联表",
+      "kind": "answer",
+      "answerMode": "query",
+      "purpose": "为选定的已有问题重新查询答案，保留原有关联表并追加成功答案查询涉及的表。",
+      "variants": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "planned": true,
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n为read返回的每个待处理item重新查询答案，不调用plan。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n为read返回的每个待处理item重新查询答案，不调用plan。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：重新查询示例订单问题的答案，并保留相关表。"
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "planned": true,
+          "template": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n为read返回的每个待处理item重新查询答案，不调用plan。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：{instructions}",
+          "message": "你正在执行Web提交的不可变数据快照任务。仅使用 question_set_snapshot_task 工具处理当前数据源。\n先用read读取全部目录页；快照之外的表不可使用，不得访问PG、Web接口或其他数据工具。\n为read返回的每个待处理item重新查询答案，不调用plan。\n可用sample查看真实样本；用query逐题申请Web执行只读SQL。每题查询后立即用answer提交答案或fail-item说明失败，再查询下一题，不得先查完多题再批量回答。同题可执行多条SQL，失败可调整SQL；只有query返回的本题queryRequestId可用于answer的queryIds，不能把样本当答案依据。所有待处理项有答案或失败原因后finish。\n问题已有及plan选定的关联表会保留，成功答案引用的查询涉及表将去重追加；queries只记录真实查询依据。\n必须调用finish完成任务，普通聊天结束不算完成。业务要求：重新查询示例订单问题的答案，并保留相关表。"
+        }
+      ],
+      "variables": [
+        {
+          "key": "instructions",
+          "label": "业务要求",
+          "description": "首条消息中唯一动态业务内容；未提供或为空时使用默认要求。",
+          "type": "string",
+          "source": "input.options.instructions",
+          "channel": "message",
+          "defaultValue": "依据所选问题和允许的表结构完成任务，不编造数据。"
+        },
+        {
+          "key": "source",
+          "label": "当前数据源",
+          "description": "本次会话的数据源标识、名称、引擎和连接版本。",
+          "type": "object",
+          "source": "question_set_snapshot_task.read.source",
+          "channel": "context-read"
+        },
+        {
+          "key": "questions",
+          "label": "选定原题",
+          "description": "当前源选定的问题；查询模式下全部作为updates处理，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.questions",
+          "channel": "context-read"
+        },
+        {
+          "key": "existingQuestions",
+          "label": "已有问题",
+          "description": "用于候选去重的已有问题和已生成候选，仅在目录首页返回。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.existingQuestions",
+          "channel": "context-read"
+        },
+        {
+          "key": "items",
+          "label": "待处理条目",
+          "description": "首次泛化read为空；plan后查询模式按原题、候选顺序处理，重试仅返回未完成项，目录后续页为空。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.items",
+          "channel": "context-read"
+        },
+        {
+          "key": "remainingCandidates",
+          "label": "剩余候选额度",
+          "description": "整批任务可继续生成的候选数量，原题不占候选额度。",
+          "type": "integer",
+          "source": "question_set_snapshot_task.read.remainingCandidates",
+          "channel": "context-read"
+        },
+        {
+          "key": "tables",
+          "label": "允许的表结构",
+          "description": "当前目录页允许使用的表及字段结构。",
+          "type": "array",
+          "source": "question_set_snapshot_task.read.tables",
+          "channel": "context-read"
+        },
+        {
+          "key": "nextCursor",
+          "label": "下一页游标",
+          "description": "继续read所用游标；null表示目录已读完。",
+          "type": "integer|null",
+          "source": "question_set_snapshot_task.read.nextCursor",
+          "channel": "context-read"
+        }
+      ],
+      "tool": {
+        "name": "question_set_snapshot_task",
+        "description": "Web快照任务：read分页读取结构，sample请求真实样本，plan生成候选，query请求Web只读查询，answer引用本题查询凭证，fail-item记录失败，finish结束。纯泛化禁用查询。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "read",
+                "sample",
+                "plan",
+                "query",
+                "answer",
+                "fail-item",
+                "finish"
+              ]
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tableId": {
+              "type": "string"
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "question"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string"
+                  },
+                  "tableIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "reason": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "sql": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "queryIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "queryRequestIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "allowedOperations": [
+        "read",
+        "sample",
+        "query",
+        "answer",
+        "fail-item",
+        "finish"
+      ],
+      "contextExamples": [
+        {
+          "key": "initial",
+          "name": "首次执行",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？"
+            ],
+            "items": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ],
+                "state": "pending",
+                "queried": false,
+                "queries": [],
+                "error": null
+              }
+            ],
+            "remainingCandidates": 10,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        },
+        {
+          "key": "retry",
+          "name": "失败后重试",
+          "description": "全部内容均为虚构示例；这是read工具回执，不会拼入首条消息。",
+          "tool": "question_set_snapshot_task",
+          "operation": "read",
+          "cursor": 0,
+          "result": {
+            "source": {
+              "id": "example-source",
+              "sourceId": "example-source",
+              "name": "示例订单数据源（虚构）",
+              "engine": "postgresql",
+              "connectionVersion": 1
+            },
+            "questions": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "原有答案，需重新查询。",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ]
+              }
+            ],
+            "existingQuestions": [
+              "示例订单最大金额是多少？",
+              "示例订单总金额是多少？"
+            ],
+            "items": [
+              {
+                "id": "example-question",
+                "question": "示例订单总金额是多少？",
+                "answer": "",
+                "sourceId": "example-source",
+                "tableIds": [
+                  "example-orders"
+                ],
+                "state": "pending",
+                "queried": false,
+                "queries": [],
+                "error": null
+              }
+            ],
+            "remainingCandidates": 10,
+            "tables": [
+              {
+                "tableId": "example-orders",
+                "schema": "example",
+                "name": "orders",
+                "structureHash": "example-structure-hash",
+                "fields": [
+                  {
+                    "name": "amount",
+                    "type": "numeric",
+                    "nullable": false
+                  }
+                ]
+              }
+            ],
+            "nextCursor": null
+          }
+        }
+      ],
+      "completionRules": [
+        "先用read读取当前源全部目录页；快照之外的表不可使用。",
+        "不调用plan；为read返回的待处理item重新查询答案。",
+        "answer必须引用本题成功query返回的queryRequestId；样本不能充当答案依据。",
+        "问题已有及plan选定的关联表会保留，成功答案查询涉及的表去重追加；queries只记录真实查询依据。",
+        "所有待处理项必须有答案或通过fail-item记录失败原因，才能finish。",
+        "必须调用finish完成任务；普通聊天结束不算完成。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# Load only in an AIReady task worker. The bridge supplies
+# AIREADY_DATASET_EXECUTION_URL and AIREADY_DATASET_RECEIPT.
+- insert:
+    - id: aiready-dataset-worker
+      name: dataset-ai
+      inject: [tools]

@@ -1,0 +1,29 @@
+{
+  "name": "dataset-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AIReady 数据集后台 AI worker，通过 Web 内部接口查询并回写任务结果，无界面。",
+  "type": "module",
+  "main": "./worker.js",
+  "exports": {
+    ".": "./worker.js",
+    "./worker": "./worker.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "worker.js",
+    "worker-tool.js",
+    "snapshot-tool-schema.js",
+    "dataset-worker-prompts.json",
+    "dataset-prompt-catalogue.json",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --check worker.js && node --check worker-tool.js && node --check snapshot-tool-schema.js"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "node": ">=24.0.0", "dsh": ">=0.2.1-rc.5" },
+  "license": "MIT"
+}
