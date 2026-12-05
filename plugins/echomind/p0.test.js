@@ -17,6 +17,7 @@ import { createPipelineRunner, evidenceRemapper, keepPushedTodos, ownerSpeakerRe
 import { createEchoMindRemoteHandlers } from './remote-service.js';
 import { findPushedLookalike, setupEchoMind } from './index.js';
 import { assertLossless } from './assert-lossless.js';
+import { createVoiceprintManager } from './voiceprints.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'echomind-p0-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -578,7 +579,7 @@ test('keepPushedTodos only merges the same owner, lets several new todos fold in
   assert.deepEqual(merged[0].evidence, ['seg-0006']);
 
   // 同一负责人的两条新待办都和已推送那条是同一件事：都不再列出，出处合并
-  const p2 = { id: 'p2', title: '核对合同回款验收节点', ownerPersonId: 'ou_me', feishuTaskId: 't2', evidence: [] };
+  const p2 = { id: 'p2', title: '核对合同回款验收节点', ownerPersonId: 'ou_me', feishuTaskId: 't2', evidence: ['seg-0001'] };
   const folded = keepPushedTodos([p2], [
     { id: 'a', title: '核对合同回款情况', ownerPersonId: 'ou_me', evidence: ['seg-0001'] },
     { id: 'b', title: '核对回款验收节点', ownerPersonId: 'ou_me', evidence: ['seg-0003', 'seg-0001'] },
@@ -799,8 +800,9 @@ test('confirm push refuses cards from before a regenerate and keeps review statu
 // 7. 定向复审后的修复
 
 test('pushed todos only absorb new ones whose owner is certain when nobody is in the directory', () => {
+  // 0.2.1 起推送的记录（记了原标题）：说话人编号随重新分离换算过，可以拿来比
   const pushedTo = (mention, speaker) => ({
-    id: 'p', title: '提交验收报告', ownerMention: mention, ownerSpeakerId: speaker, ownerPersonId: null,
+    id: 'p', title: '提交验收报告', sourceTitle: '提交验收报告', ownerMention: mention, ownerSpeakerId: speaker, ownerPersonId: null,
     feishuTaskId: 't', status: 'pushed', evidence: ['seg-0001'],
   });
   const fresh = (mention, speaker) => ({
@@ -1152,29 +1154,61 @@ test('pushed todos: unmappable old evidence, punctuation-only title differences 
   assert.deepEqual(split[0].evidence, ['seg-0001', 'seg-0002']);
 });
 
-test('a stale speaker number left by 0.2.0 is checked against the current transcript before it is trusted', () => {
-  // 0.2.0 重新分离后出处换算了、编号没换：记录写着 S1，可 seg-0001 现在是 S2 说的
-  const current = [
-    { id: 'seg-0001', speakerId: 'S2', track: 'mic', start: 0, end: 4000 },
-    { id: 'seg-0002', speakerId: 'S1', track: 'mic', start: 5000, end: 9000 },
-  ];
-  const legacy = { id: 'p', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, feishuTaskId: 't', evidence: ['seg-0001'] };
-  const yi = { id: 'y', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, evidence: ['seg-0002'] };
-  const merged = keepPushedTodos([legacy], [yi], { currentSegments: current });
-  assert.deepEqual(merged.map((t) => t.id), ['p', 'y']);
-  assert.deepEqual(merged[0].evidence, ['seg-0001']);
-  assert.equal(merged[0].ownerSpeakerId, null);
-  // 编号和出处对得上的照常认
-  const fine = keepPushedTodos([{ ...legacy, ownerSpeakerId: 'S2' }], [{ ...yi, id: 'j', ownerSpeakerId: 'S2', evidence: ['seg-0001'] }], { currentSegments: current });
-  assert.deepEqual(fine.map((t) => t.id), ['p']);
+// ---------------------------------------------------------------------------
+// 10. 0.2.1 第二次定向复审后的修复
+
+test('a self-claimed task pushed before 0.2.1 only absorbs new ones that cite the same sentence', () => {
+  // 0.2.0 重新分离后出处换算了、编号没换：记录写着 S1（原来是甲），现在 S1 是乙；甲的出处里也有乙的一句回应
+  const legacy = { id: 'p', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, feishuTaskId: 't', evidence: ['seg-0001', 'seg-0002'] };
+  // 乙在第三句话里自己认领了同名任务：不能被甲的旧记录吞掉
+  const yi = { id: 'y', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, evidence: ['seg-0003'] };
+  const kept = keepPushedTodos([legacy], [yi]);
+  assert.deepEqual(kept.map((t) => t.id), ['p', 'y']);
+  assert.deepEqual(kept[0].evidence, ['seg-0001', 'seg-0002']);
+  // 正常重新生成会引回原来那句话：照常合并，不重复列出
+  assert.deepEqual(keepPushedTodos([legacy], [{ ...yi, id: 'j', evidence: ['seg-0001'] }]).map((t) => t.id), ['p']);
+  // 0.2.1 起推送的记录编号可信，字面相同的标题照常合并
+  assert.deepEqual(keepPushedTodos([{ ...legacy, sourceTitle: '发送报价单' }], [yi]).map((t) => t.id), ['p']);
+  // 点了通讯录里的人、或点名称呼的旧记录不靠说话人编号认人，不受影响
+  assert.deepEqual(keepPushedTodos([{ ...legacy, ownerPersonId: 'ou_jia' }], [{ ...yi, ownerPersonId: 'ou_jia' }]).map((t) => t.id), ['p']);
 });
 
-test('a task renamed on the card before 0.2.1 (no sourceTitle) is still flagged when the same owner cites the same sentence', () => {
+test('pushed todos with lost evidence or different numbers in the title are not folded in by similarity', () => {
+  // 旧出处换算不出来、存成了空的：再生成一次也不能按相似度吞掉另一件事
+  const jia = { id: 'p', title: '向甲方发送年度采购合同', ownerPersonId: 'ou_me', feishuTaskId: 't', evidence: ['seg-0001'] };
+  const yi = { id: 'n', title: '向乙方发送年度采购合同', ownerPersonId: 'ou_me', evidence: ['seg-0002'] };
+  const first = keepPushedTodos([jia], [yi], { remapEvidence: () => [], speakersComparable: false });
+  assert.deepEqual(first.map((t) => t.id), ['p', 'n']);
+  assert.deepEqual(first[0].evidence, []);
+  const second = keepPushedTodos(first, [{ ...yi, id: 'n2' }]);
+  assert.deepEqual(second.map((t) => t.id), ['p', 'n2']);
+  assert.deepEqual(second[0].evidence, []);
+
+  // 同一句话里布置的两笔报价：出处相同，但金额不同，不是同一件事
+  const money = { id: 'm', title: '核对 1.25 万元报价', ownerPersonId: 'ou_me', feishuTaskId: 't2', due: '2026-12-07', evidence: ['seg-0003'] };
+  const other = { id: 'x', title: '核对 12.5 万元报价', ownerPersonId: 'ou_me', due: '2026-12-11', evidence: ['seg-0003'] };
+  assert.deepEqual(keepPushedTodos([money], [other]).map((t) => t.id), ['m', 'x']);
+  // 数字一样、措辞略有出入的照常合并
+  assert.deepEqual(keepPushedTodos([money], [{ ...other, title: '核对1.25万元的报价' }]).map((t) => t.id), ['m']);
+  // 只有一边有数字的不按数字拦
+  assert.deepEqual(keepPushedTodos([{ ...money, title: '核对报价单' }], [{ ...other, title: '核对报价单金额' }]).map((t) => t.id), ['m']);
+  // 暂存推送时仍提示疑似重复，默认不勾
+  assert.ok(findPushedLookalike(other, [{ ...money, feishuTaskUrl: 'https://f/t2' }]));
+});
+
+test('tasks pushed before 0.2.1 are flagged when a new todo cites the same sentence; newer pushes go by title', () => {
   const old = { id: 'p', title: 'PO-123', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, feishuTaskId: 't', feishuTaskUrl: 'https://f/t', evidence: ['seg-0001'] };
   const fresh = { title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, evidence: ['seg-0001'] };
   assert.deepEqual(findPushedLookalike(fresh, [old]), { title: 'PO-123', url: 'https://f/t' });
-  // 别人引同一句话说的事不算
-  assert.equal(findPushedLookalike({ ...fresh, ownerSpeakerId: 'S2' }, [old]), null);
+  // 旧编号换了人、或者后来对上了通讯录：负责人字段对不上也照样提示（只是默认不勾）
+  assert.deepEqual(findPushedLookalike({ ...fresh, ownerSpeakerId: 'S2' }, [old]), { title: 'PO-123', url: 'https://f/t' });
+  assert.deepEqual(findPushedLookalike({ ...fresh, ownerPersonId: 'ou_me' }, [old]), { title: 'PO-123', url: 'https://f/t' });
+  // 没引同一句话的不提示
+  assert.equal(findPushedLookalike({ ...fresh, evidence: ['seg-0004'] }, [old]), null);
+  // 0.2.1 起推送的记了原标题：同一句话里布置的另一件事不会被误标
+  const tracked = { ...old, title: '机场接送', sourceTitle: '订车去机场' };
+  assert.equal(findPushedLookalike({ ...fresh, title: '归档发票' }, [tracked]), null);
+  assert.deepEqual(findPushedLookalike({ ...fresh, title: '订车去机场' }, [tracked]), { title: '机场接送', url: 'https://f/t' });
 });
 
 test('speaker renames carry the transcript revision the form was opened on', async () => {
@@ -1217,4 +1251,82 @@ test('edit length counts characters, not UTF-16 units; marks can be described on
   );
   assert.deepEqual(describeMarks(meeting, { offset: 1, limit: 2 }).map((m) => m.atMs), [2000, 3000]);
   assert.equal(describeMarks(meeting).length, 4);
+});
+
+test('pushing without editing the title still records the extracted title, marking the record as 0.2.1', async () => {
+  const host = createHost();
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, 'card-source-title'),
+    apiClient: {
+      async getDirectory() { return []; },
+      async createFeishuTask() { return { guid: 'task_1', url: 'https://feishu.cn/task/task_1' }; },
+    },
+    enableBackgroundTimers: false,
+  });
+  try {
+    seedMeeting(inst.meetingStore, 'rec-src', {
+      todos: [{ id: 'rec-src.a.t1', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', status: 'draft', evidence: ['seg-0001'] }],
+    });
+    signIn(inst);
+    const card = await host.tools.get('echomind_stage_todo_push').execute({ meetingId: 'rec-src' }, {});
+    await inst.remoteHandlers.confirmPushTodos(card.draftId, [card.todos[0]]);
+    const pushed = inst.meetingStore.getMeeting('rec-src').todos[0];
+    assert.equal(pushed.feishuTaskId, 'task_1');
+    assert.equal(pushed.sourceTitle, '发送报价单');
+  } finally {
+    inst.dispose();
+  }
+});
+
+test('a voice sample taken while the speakers were re-split is not stored for the named person', async () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'vp-guard') });
+  const store = createMeetingStore({ paths });
+  seedMeeting(store, 'rec-vp');
+  const revisionNow = () => transcriptRevision(store.getMeeting('rec-vp', { includeTranscript: true }).transcript);
+  let resplitWhileSampling = false;
+  const samples = [];
+  const voiceprints = createVoiceprintManager({
+    accounts: {
+      async getActiveBackend() {
+        return { ok: true, cfg: { serverUrl: 'https://mock.local' }, account: { id: 'em_1', openId: 'ou_me', name: '张三' } };
+      },
+      async runBackend(fn) {
+        const active = await this.getActiveBackend();
+        return { ok: true, value: await fn(active.cfg, active.account), account: active.account };
+      },
+    },
+    meetingStore: store,
+    transcriberManager: {
+      async extractVoices() {
+        if (resplitWhileSampling) {
+          // 取样期间另一次重新分离完成：S1、S2 对调
+          const m = store.getMeeting('rec-vp', { includeTranscript: true });
+          store.saveMeeting({
+            ...m,
+            transcript: { ...m.transcript, segments: m.transcript.segments.map((seg) => ({ ...seg, speakerId: seg.speakerId === 'S1' ? 'S2' : 'S1' })) },
+          });
+        }
+        return [{ speakerId: 'S2', vector: [0.1, 0.2], seconds: 12 }];
+      },
+    },
+    paths,
+    apiClient: {
+      async listVoiceprints() { return { voiceprints: [{ openId: 'ou_jia', status: 'agreed' }] }; },
+      async addVoiceprintSample(_cfg, openId, sample) { samples.push({ openId, sample }); return { openId, status: 'agreed' }; },
+    },
+    enableBackgroundTimer: false,
+  });
+
+  resplitWhileSampling = true;
+  await assert.rejects(
+    () => voiceprints.rememberSpeakerVoice({ meetingId: 'rec-vp', speakerId: 'S2', openId: 'ou_jia', revision: revisionNow() }),
+    (err) => err.code === 'TRANSCRIPT_CHANGED',
+  );
+  assert.equal(samples.length, 0);
+
+  resplitWhileSampling = false;
+  const res = await voiceprints.rememberSpeakerVoice({ meetingId: 'rec-vp', speakerId: 'S2', openId: 'ou_jia', revision: revisionNow() });
+  assert.equal(res.value.status, 'saved');
+  assert.deepEqual(samples.map((x) => x.openId), ['ou_jia']);
+  voiceprints.dispose();
 });

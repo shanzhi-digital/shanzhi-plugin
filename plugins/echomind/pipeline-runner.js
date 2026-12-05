@@ -99,33 +99,57 @@ export function pushedTitleScore(pushed, fresh) {
 }
 
 /**
+ * 0.2.1 起推送的待办：推送时一定记下原来提取出的标题（sourceTitle，没改过标题时和标题相同），
+ * 负责人说话人编号也随每次重新分离换算。更早推送的没有这个字段：原标题不知道（可能在卡上改过），
+ * 说话人编号可能是 0.2.0 重新分离前的旧编号，都不能当真。
+ */
+export function isTrackedPush(todo) {
+  return typeof todo?.sourceTitle === 'string' && todo.sourceTitle.trim() !== '';
+}
+
+/**
+ * 0.2.1 之前推送的「我来」类待办（负责人没对上通讯录，只能比说话人编号）：0.2.0 重新分离时没换算编号，
+ * 记录里的编号可能已经是另一个人，出处里碰巧也有那人的话时无从分辨。这类记录必须引到同一句原话才算同一件事，
+ * 字面上相同的标题也不例外（另一个人在别的句子里认领同名任务时不会被吞掉）；正常重新生成会引回原来那句话，照常合并。
+ */
+function needsSharedEvidence(pushed) {
+  return !isTrackedPush(pushed) && !pushed.ownerPersonId && SELF_MENTION.test(mentionKey(pushed.ownerMention));
+}
+
+function numbersIn(title) {
+  return (String(title ?? '').match(/\d+(?:[.,:：/／-]\d+)*/gu) || []).sort().join(' ');
+}
+
+/**
+ * 两边标题里都有数字（金额、版本号、日期……）而且对不上：相似度会抹掉「1.25」「12.5」里的小数点，
+ * 同一句话里布置的两笔报价也会共享出处，只能看数字本身。
+ */
+function numbersConflict(pushed, fresh) {
+  const own = numbersIn(fresh?.title);
+  if (!own) return false;
+  const theirs = [pushed?.title, pushed?.sourceTitle].map(numbersIn).filter(Boolean);
+  return theirs.length > 0 && !theirs.includes(own);
+}
+
+/**
  * 重新生成纪要时合并待办：已推送飞书的待办原样保留（含 feishuTaskId），
  * 新一轮里负责人相同、说的是同一件事的待办不再列出，把它们的原话出处补给已推送那条（可以多条对一条）。
  * 负责人对不上或缺失的、措辞相近但出处一句都不重合的，照常列出，由暂存推送时的「疑似重复」提示兜底，避免吞掉别人的任务。
  * 逐字稿重新转写过时（`speakersComparable: false`）：`remapEvidence` 把已推送待办的旧出处换算到新句子，
  * `remapOwnerSpeaker` 把它的负责人说话人编号换算到新编号（换不准就清空），说话人编号前后对不上，不拿来判断是不是同一人。
+ * 0.2.1 之前推送、只能靠说话人编号认人的待办（见 `needsSharedEvidence`），必须引到同一句原话才合并。
  */
 export function keepPushedTodos(previous, fresh, {
   remapEvidence = null,
   remapOwnerSpeaker = null,
   speakersComparable = true,
-  currentSegments = null,
 } = {}) {
   const freshList = Array.isArray(fresh) ? fresh : [];
   const pushed = (Array.isArray(previous) ? previous : []).filter((t) => t && t.feishuTaskId);
   if (pushed.length === 0) return freshList;
 
   const kept = pushed.map((t) => ({ ...t }));
-  if (speakersComparable && Array.isArray(currentSegments)) {
-    // 负责人编号是出处里某句话的说话人：在当前逐字稿里对不上的（比如 0.2.0 重新分离后没换算的旧编号），
-    // 不再拿来认人，清空，免得把现在同号的另一个人认成同一负责人。
-    const speakerOf = new Map(currentSegments.filter((seg) => seg && seg.id).map((seg) => [seg.id, seg.speakerId]));
-    for (const p of kept) {
-      if (!p.ownerSpeakerId) continue;
-      const ids = Array.isArray(p.evidence) ? p.evidence : [];
-      if (!ids.some((id) => speakerOf.get(id) === p.ownerSpeakerId)) p.ownerSpeakerId = null;
-    }
-  }
+  const strict = kept.map(needsSharedEvidence);
   // 已推送待办的出处先换成和新待办同一版逐字稿的句子编号，才能比较是不是同一句话说的。
   const pushedEvidence = kept.map((p) => {
     const ids = Array.isArray(p.evidence) ? p.evidence : [];
@@ -144,11 +168,13 @@ export function keepPushedTodos(previous, fresh, {
       const exact = sameTitleText(p, todo);
       const score = exact ? 1.01 : pushedTitleScore(p, todo);
       if (score < threshold || score <= bestScore) return;
-      // 措辞相近、出处却证明不了重合（比如给甲方、乙方各发一份合同；或旧出处在新逐字稿里换算不出来）：
-      // 不自动并掉，字面上完全相同的标题除外。
-      const hadEvidence = Array.isArray(p.evidence) && p.evidence.length > 0;
+      // 下面两种不自动并掉，字面上完全相同的标题除外：
+      // 标题里的数字对不上（「核对 1.25 万元报价」和「核对 12.5 万元报价」）；
+      // 出处证明不了重合（给甲方、乙方各发一份合同；或旧出处在新逐字稿里换算不出来、之前就存成了空的——
+      // 已推送的待办都来自引擎，引擎不产出没有出处的待办，出处为空只可能是换算丢了）。
+      if (!exact && numbersConflict(p, todo)) return;
       const old = pushedEvidence[idx];
-      if (!exact && evidence.length > 0 && hadEvidence && !evidence.some((id) => old.includes(id))) return;
+      if ((!exact || strict[idx]) && evidence.length > 0 && !evidence.some((id) => old.includes(id))) return;
       best = idx;
       bestScore = score;
     });
@@ -563,7 +589,6 @@ export function createPipelineRunner({
           ? ownerSpeakerRemapper(before.transcript?.segments, latest.transcript?.segments)
           : null,
         speakersComparable: !transcribed,
-        currentSegments: latest.transcript?.segments,
       });
 
       const finalTitle = titled || result.minutes?.title || latest.title;

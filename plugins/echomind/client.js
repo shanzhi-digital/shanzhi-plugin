@@ -1184,6 +1184,8 @@ window.__ModuleLoader__.load({
 
       /** 出处、重点标记来自会议详情；详情和逐字稿不是同一版时（期间重新分离过），旧编号可能对应别的句子。 */
       function citationsOutdated() {
+        // 作废还在路上的跨页定位和音频切片：提示「已更新」之后不能再跳到旧句子开始播放。
+        navSeqRef.current += 1;
         setNotice("逐字稿已经更新（可能重新区分过说话人），原来的出处可能对应别的句子，已刷新会议详情，请重新点出处。");
         setActiveSegId("");
         setSpeakerFilter("");
@@ -1236,11 +1238,13 @@ window.__ModuleLoader__.load({
       /** quiet：由版本变化触发的重载，提示和刷新详情已经做过。 */
       function applyFilters(keyword, speakerId, quiet) {
         var baseRevision = transcript && transcript.revision;
+        // 下拉框里的说话人来自会议详情：所选编号属于详情那一版逐字稿（详情没有版本号时退回已加载分页的版本）。
+        var speakerRevision = (detail && detail.meeting && detail.meeting.transcriptRevision) || baseRevision;
         runPageRequest(fetchPage({ offset: 0, keyword: keyword, speakerId: speakerId }), function (page) {
           var changed = !!(page && page.revision && baseRevision && page.revision !== baseRevision);
-          // 说话人编号属于已加载的那版逐字稿：版本变了就不能拿来筛新版，清掉说话人只按关键词重查。
-          if (changed && speakerId) {
-            transcriptChanged(page, baseRevision, keyword);
+          // 版本变了就不能拿旧编号筛新版（新版里同一个编号可能是另一个人），清掉说话人只按关键词重查。
+          if (speakerId && page && page.revision && speakerRevision && page.revision !== speakerRevision) {
+            transcriptChanged(page, speakerRevision, keyword);
             return;
           }
           setAppliedKw(keyword);
@@ -1308,6 +1312,8 @@ window.__ModuleLoader__.load({
 
       function saveSpeakerRename() {
         if (!editingSpeaker) return;
+        // 上一次保存的报错（比如「正在处理」）不再适用，由这次的结果决定提示。
+        setError("");
         var chosen = directory.find(function (p) { return p.id === renamePersonId; });
         var finalLabel = renameLabel.trim() || (chosen ? chosen.name : editingSpeaker.label);
         callRpc(conn, "renameSpeaker", {

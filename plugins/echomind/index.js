@@ -12,7 +12,7 @@ import { createAudioImporter } from './audio-importer.js';
 import { buildFeishuTaskPayload, createMeetingStore, describeMarks, minutesRevision, normalizeMarks } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
-import { createPipelineRunner, pushedTitleScore, sameTodoOwner, statusForTodos } from './pipeline-runner.js';
+import { createPipelineRunner, isTrackedPush, pushedTitleScore, statusForTodos } from './pipeline-runner.js';
 import { createPlaybackServer } from './playback-server.js';
 import { registerEchoMindRemote } from './remote-service.js';
 import { toToolOutput } from './tool-output.js';
@@ -140,8 +140,10 @@ export function findPushedLookalike(todo, pushedTodos, threshold = LOOKALIKE_THR
   for (const p of Array.isArray(pushedTodos) ? pushedTodos : []) {
     if (!p || !p.feishuTaskId) continue;
     let score = pushedTitleScore(p, todo);
-    // 同一负责人、引了同一句原话：多半是同一件事（比如升级前在卡上改过标题、没记下原标题的任务），标题不像也提示。
-    if (score < threshold && sharesEvidence(p, todo) && sameTodoOwner(p, todo)) score = threshold;
+    // 0.2.1 之前推送的任务不知道原标题（可能在卡上改过），负责人编号也可能过期：引了同一句原话就提示，标题不像、
+    // 负责人对不上也提示（只是默认不勾，用户可以勾上）。0.2.1 起推送的记了原标题，按标题判断就够了，
+    // 同一句话里布置的另一件事不会被误标。
+    if (score < threshold && !isTrackedPush(p) && sharesEvidence(p, todo)) score = threshold;
     if (score >= threshold && score > bestScore) {
       best = p;
       bestScore = score;
@@ -556,13 +558,14 @@ export function setupEchoMind(ctx, deps = {}) {
         continue;
       }
 
-      // 用户在卡上改了标题：记下原来提取出的标题，重新生成时据此认出同一件事，不再当成新待办列出。
-      const extractedTitle = existing ? String(existing.sourceTitle || existing.title || '').trim() : '';
+      // 记下原来提取出的标题（没改过就和标题相同）：用户在卡上改了标题，重新生成时也能据此认出同一件事；
+      // 有这个字段也表示是 0.2.1 起推送的记录（见 isTrackedPush）。
       const title = String(item.title || '').trim();
+      const extractedTitle = (existing ? String(existing.sourceTitle || existing.title || '').trim() : '') || title;
       const todoObj = {
         id: item.id,
         title,
-        ...(extractedTitle && extractedTitle !== title ? { sourceTitle: extractedTitle } : {}),
+        sourceTitle: extractedTitle,
         detail: String(item.detail || '').trim() || undefined,
         ownerMention: item.ownerMention ?? null,
         ownerSpeakerId: item.ownerSpeakerId ?? null,

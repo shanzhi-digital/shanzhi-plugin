@@ -369,7 +369,7 @@ export function createEchoMindRemoteHandlers(deps = {}) {
         let voiceprintResult = null;
         if (rememberVoice && personId && voiceprintManager) {
           const vpRes = await voiceprintManager.rememberSpeakerVoice(
-            { meetingId, speakerId, openId: personId, meetingTitle: updated.title },
+            { meetingId, speakerId, openId: personId, meetingTitle: updated.title, revision },
             signal,
           );
           voiceprintResult = unwrapBackend(vpRes);
