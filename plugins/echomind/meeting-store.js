@@ -85,6 +85,13 @@ function requireText(value, label) {
   return value;
 }
 
+/** 人工修订的文字：超过上限直接报错（不悄悄截断后提示保存成功），用户能看到是哪一项、多长。 */
+function editText(value, label, max, clean) {
+  const text = clean(requireText(value, label), Infinity);
+  if (text.length > max) throw invalidEdit(`${label}太长了（${text.length} 字），最多 ${max} 字，请精简后再保存。`);
+  return text;
+}
+
 const POINT_KEYS = Object.freeze(['conclusions', 'decisions', 'openQuestions']);
 
 /**
@@ -144,11 +151,11 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
   const next = { ...current };
   let title = meeting.title;
   if (patch.title !== undefined) {
-    title = cleanLine(requireText(patch.title, '会议标题'), MINUTES_LIMITS.title);
+    title = editText(patch.title, '会议标题', MINUTES_LIMITS.title, cleanLine);
     if (!title) throw invalidEdit('会议标题不能为空。');
   }
   if (patch.overview !== undefined) {
-    const overview = cleanBlock(requireText(patch.overview, '会议概要'), MINUTES_LIMITS.text);
+    const overview = editText(patch.overview, '会议概要', MINUTES_LIMITS.text, cleanBlock);
     if (!overview) throw invalidEdit('会议概要不能为空。');
     next.overview = overview;
   }
@@ -164,11 +171,11 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
       if (!edit) return ch;
       const chapterTitle = edit.title === undefined
         ? ch.title
-        : cleanLine(requireText(edit.title, '议题标题'), MINUTES_LIMITS.title);
+        : editText(edit.title, '议题标题', MINUTES_LIMITS.title, cleanLine);
       if (!chapterTitle) throw invalidEdit('议题标题不能为空。');
       const summary = edit.summary === undefined
         ? ch.summary
-        : cleanBlock(requireText(edit.summary, '议题小结'), MINUTES_LIMITS.text);
+        : editText(edit.summary, '议题小结', MINUTES_LIMITS.text, cleanBlock);
       return { ...ch, title: chapterTitle, summary };
     });
   }
@@ -180,7 +187,7 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
       .map((p) => {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw invalidEdit('纪要条目的格式不对。');
         return {
-          text: cleanBlock(requireText(p.text, '纪要条目'), MINUTES_LIMITS.point),
+          text: editText(p.text, '纪要条目', MINUTES_LIMITS.point, cleanBlock),
           evidence: cleanEvidence(p.evidence),
         };
       })
