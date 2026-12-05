@@ -61,7 +61,7 @@ function mentionKey(mention) {
  * - 「你」「大家」这类称呼指不出是谁，不自动合并。
  * - 两边都没有负责人（会上没说谁做）：不存在吞掉别人任务的问题，按同一件事处理。
  */
-function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
+export function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
   if (pushed.ownerPersonId || fresh.ownerPersonId) return pushed.ownerPersonId === fresh.ownerPersonId;
   const a = mentionKey(pushed.ownerMention);
   const b = mentionKey(fresh.ownerMention);
@@ -75,6 +75,20 @@ function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
   }
   if (VAGUE_MENTION.test(a) || VAGUE_MENTION.test(b)) return false;
   return a === b;
+}
+
+function titleText(title) {
+  return String(title ?? '').trim().replace(/\s+/gu, ' ');
+}
+
+/**
+ * 字面上就是同一个标题（只忽略首尾和连续空白；用户在卡上改过标题的，原标题也算）。
+ * 相似度会忽略标点，「1.25 万元」和「12.5 万元」也能得满分，所以“完全相同”要单独按字面判断。
+ */
+function sameTitleText(pushed, fresh) {
+  const title = titleText(fresh?.title);
+  if (!title) return false;
+  return titleText(pushed?.title) === title || (Boolean(pushed?.sourceTitle) && titleText(pushed.sourceTitle) === title);
 }
 
 /** 已推送待办和新待办的标题相似度：用户在确认卡上改过标题的，原来提取出的标题（sourceTitle）也算。 */
@@ -91,12 +105,27 @@ export function pushedTitleScore(pushed, fresh) {
  * 逐字稿重新转写过时（`speakersComparable: false`）：`remapEvidence` 把已推送待办的旧出处换算到新句子，
  * `remapOwnerSpeaker` 把它的负责人说话人编号换算到新编号（换不准就清空），说话人编号前后对不上，不拿来判断是不是同一人。
  */
-export function keepPushedTodos(previous, fresh, { remapEvidence = null, remapOwnerSpeaker = null, speakersComparable = true } = {}) {
+export function keepPushedTodos(previous, fresh, {
+  remapEvidence = null,
+  remapOwnerSpeaker = null,
+  speakersComparable = true,
+  currentSegments = null,
+} = {}) {
   const freshList = Array.isArray(fresh) ? fresh : [];
   const pushed = (Array.isArray(previous) ? previous : []).filter((t) => t && t.feishuTaskId);
   if (pushed.length === 0) return freshList;
 
   const kept = pushed.map((t) => ({ ...t }));
+  if (speakersComparable && Array.isArray(currentSegments)) {
+    // 负责人编号是出处里某句话的说话人：在当前逐字稿里对不上的（比如 0.2.0 重新分离后没换算的旧编号），
+    // 不再拿来认人，清空，免得把现在同号的另一个人认成同一负责人。
+    const speakerOf = new Map(currentSegments.filter((seg) => seg && seg.id).map((seg) => [seg.id, seg.speakerId]));
+    for (const p of kept) {
+      if (!p.ownerSpeakerId) continue;
+      const ids = Array.isArray(p.evidence) ? p.evidence : [];
+      if (!ids.some((id) => speakerOf.get(id) === p.ownerSpeakerId)) p.ownerSpeakerId = null;
+    }
+  }
   // 已推送待办的出处先换成和新待办同一版逐字稿的句子编号，才能比较是不是同一句话说的。
   const pushedEvidence = kept.map((p) => {
     const ids = Array.isArray(p.evidence) ? p.evidence : [];
@@ -112,11 +141,14 @@ export function keepPushedTodos(previous, fresh, { remapEvidence = null, remapOw
     let bestScore = 0;
     kept.forEach((p, idx) => {
       if (!sameTodoOwner(p, todo, { speakersComparable })) return;
-      const score = pushedTitleScore(p, todo);
+      const exact = sameTitleText(p, todo);
+      const score = exact ? 1.01 : pushedTitleScore(p, todo);
       if (score < threshold || score <= bestScore) return;
-      // 措辞相近、出处却一句都不重合（比如给甲方、乙方各发一份合同）：不自动并掉，标题完全一样的除外。
+      // 措辞相近、出处却证明不了重合（比如给甲方、乙方各发一份合同；或旧出处在新逐字稿里换算不出来）：
+      // 不自动并掉，字面上完全相同的标题除外。
+      const hadEvidence = Array.isArray(p.evidence) && p.evidence.length > 0;
       const old = pushedEvidence[idx];
-      if (score < 1 && evidence.length > 0 && old.length > 0 && !evidence.some((id) => old.includes(id))) return;
+      if (!exact && evidence.length > 0 && hadEvidence && !evidence.some((id) => old.includes(id))) return;
       best = idx;
       bestScore = score;
     });
@@ -129,7 +161,9 @@ export function keepPushedTodos(previous, fresh, { remapEvidence = null, remapOw
   }
   kept.forEach((p, idx) => {
     if (freshEvidence[idx].length > 0) {
-      p.evidence = [...new Set(freshEvidence[idx])];
+      // 重新转写过：换算后的旧出处也是同一件事的原话（一句被拆成几句时，新待办可能只引了其中一半），一起保留。
+      const base = typeof remapEvidence === 'function' ? pushedEvidence[idx] : [];
+      p.evidence = [...new Set([...base, ...freshEvidence[idx]])];
     } else if (typeof remapEvidence === 'function') {
       p.evidence = pushedEvidence[idx];
     }
@@ -529,6 +563,7 @@ export function createPipelineRunner({
           ? ownerSpeakerRemapper(before.transcript?.segments, latest.transcript?.segments)
           : null,
         speakersComparable: !transcribed,
+        currentSegments: latest.transcript?.segments,
       });
 
       const finalTitle = titled || result.minutes?.title || latest.title;

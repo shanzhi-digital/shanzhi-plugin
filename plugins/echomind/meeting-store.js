@@ -53,9 +53,9 @@ export function segmentAtMs(segments, atMs) {
   return before || segments[0] || null;
 }
 
-/** 每个重点标记对应的那句话（会后定位用）。 */
-export function describeMarks(meeting) {
-  const marks = normalizeMarks(meeting?.marks);
+/** 每个重点标记对应的那句话（会后定位用）。只要其中一段时用 offset / limit，只为这一段找句子。 */
+export function describeMarks(meeting, { offset = 0, limit = Infinity } = {}) {
+  const marks = normalizeMarks(meeting?.marks).slice(offset, offset + limit);
   const segments = Array.isArray(meeting?.transcript?.segments) ? meeting.transcript.segments : [];
   return marks.map((atMs) => {
     const seg = segments.length ? segmentAtMs(segments, atMs) : null;
@@ -88,7 +88,9 @@ function requireText(value, label) {
 /** 人工修订的文字：超过上限直接报错（不悄悄截断后提示保存成功），用户能看到是哪一项、多长。 */
 function editText(value, label, max, clean) {
   const text = clean(requireText(value, label), Infinity);
-  if (text.length > max) throw invalidEdit(`${label}太长了（${text.length} 字），最多 ${max} 字，请精简后再保存。`);
+  // 按字符（码点）数，不按 UTF-16 单元：生僻字（如「𠮷」）也只算一个字。
+  const length = [...text].length;
+  if (length > max) throw invalidEdit(`${label}太长了（${length} 字），最多 ${max} 字，请精简后再保存。`);
   return text;
 }
 

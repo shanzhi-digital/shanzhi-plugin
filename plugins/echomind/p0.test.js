@@ -1070,11 +1070,12 @@ test('speakers cannot be renamed while the meeting is being processed', async ()
     pipelineRunner: env.runner,
     knowledgeSync: null,
   });
+  const revision = (await handlers.getMeetingDetail(id)).meeting.transcriptRevision;
   const running = env.runner.regenerateMinutes(id);
-  await assert.rejects(() => handlers.renameSpeaker(id, 'S2', 'ou_yi', '乙', false), (err) => err.code === 'MEETING_BUSY');
+  await assert.rejects(() => handlers.renameSpeaker(id, 'S2', 'ou_yi', '乙', false, revision), (err) => err.code === 'MEETING_BUSY');
   gate.resolve();
   await running.catch(() => {});
-  const ok = await handlers.renameSpeaker(id, 'S2', null, '乙', false);
+  const ok = await handlers.renameSpeaker(id, 'S2', null, '乙', false, revision);
   assert.ok(ok);
   assert.equal(env.meetingStore.getMeeting(id, { includeTranscript: true }).transcript.speakers[1].label, '乙');
 });
@@ -1117,4 +1118,103 @@ test('get_meeting pages through marks beyond the first 50 and says how many ther
   } finally {
     inst.dispose();
   }
+});
+
+// ---------------------------------------------------------------------------
+// 9. 0.2.1 定向复审（gpt-6.2-astra）后的修复
+
+test('pushed todos: unmappable old evidence, punctuation-only title differences and split sentences', () => {
+  const pushed = { id: 'p', title: '向甲方发送年度采购合同', ownerPersonId: 'ou_me', feishuTaskId: 't', evidence: ['seg-0001'] };
+  // 旧出处在新逐字稿里换算不出来：证明不了是同一句话，相似标题不自动并掉
+  const unmapped = keepPushedTodos([pushed], [{ id: 'n', title: '向乙方发送年度采购合同', ownerPersonId: 'ou_me', evidence: ['seg-0002'] }], {
+    remapEvidence: () => [],
+    speakersComparable: false,
+  });
+  assert.deepEqual(unmapped.map((t) => t.id), ['p', 'n']);
+  assert.deepEqual(unmapped[0].evidence, []);
+
+  // 相似度会忽略标点：金额不同的两件事不能当成"标题完全相同"
+  const money = { id: 'm', title: '核对 1.25 万元报价', ownerPersonId: 'ou_me', feishuTaskId: 't2', evidence: ['seg-0003'] };
+  assert.deepEqual(keepPushedTodos([money], [{ id: 'x', title: '核对 12.5 万元报价', ownerPersonId: 'ou_me', evidence: ['seg-0008'] }]).map((t) => t.id), ['m', 'x']);
+  // 字面上完全相同的标题照样合并（出处不重合也一样）
+  assert.deepEqual(keepPushedTodos([money], [{ id: 'y', title: '核对  1.25 万元报价 ', ownerPersonId: 'ou_me', evidence: ['seg-0008'] }]).map((t) => t.id), ['m']);
+
+  // 旧句被拆成两句、这一轮只引了后一半：换算出的前一半也留着
+  const remap = evidenceRemapper(
+    [{ id: 'seg-0001', track: 'mic', start: 0, end: 10000 }],
+    [{ id: 'seg-0001', track: 'mic', start: 0, end: 7000 }, { id: 'seg-0002', track: 'mic', start: 7000, end: 10000 }],
+  );
+  const split = keepPushedTodos([{ ...pushed, title: '发合同' }], [{ id: 'n2', title: '发合同', ownerPersonId: 'ou_me', evidence: ['seg-0002'] }], {
+    remapEvidence: remap,
+    speakersComparable: false,
+  });
+  assert.deepEqual(split.map((t) => t.id), ['p']);
+  assert.deepEqual(split[0].evidence, ['seg-0001', 'seg-0002']);
+});
+
+test('a stale speaker number left by 0.2.0 is checked against the current transcript before it is trusted', () => {
+  // 0.2.0 重新分离后出处换算了、编号没换：记录写着 S1，可 seg-0001 现在是 S2 说的
+  const current = [
+    { id: 'seg-0001', speakerId: 'S2', track: 'mic', start: 0, end: 4000 },
+    { id: 'seg-0002', speakerId: 'S1', track: 'mic', start: 5000, end: 9000 },
+  ];
+  const legacy = { id: 'p', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, feishuTaskId: 't', evidence: ['seg-0001'] };
+  const yi = { id: 'y', title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, evidence: ['seg-0002'] };
+  const merged = keepPushedTodos([legacy], [yi], { currentSegments: current });
+  assert.deepEqual(merged.map((t) => t.id), ['p', 'y']);
+  assert.deepEqual(merged[0].evidence, ['seg-0001']);
+  assert.equal(merged[0].ownerSpeakerId, null);
+  // 编号和出处对得上的照常认
+  const fine = keepPushedTodos([{ ...legacy, ownerSpeakerId: 'S2' }], [{ ...yi, id: 'j', ownerSpeakerId: 'S2', evidence: ['seg-0001'] }], { currentSegments: current });
+  assert.deepEqual(fine.map((t) => t.id), ['p']);
+});
+
+test('a task renamed on the card before 0.2.1 (no sourceTitle) is still flagged when the same owner cites the same sentence', () => {
+  const old = { id: 'p', title: 'PO-123', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, feishuTaskId: 't', feishuTaskUrl: 'https://f/t', evidence: ['seg-0001'] };
+  const fresh = { title: '发送报价单', ownerMention: '我', ownerSpeakerId: 'S1', ownerPersonId: null, evidence: ['seg-0001'] };
+  assert.deepEqual(findPushedLookalike(fresh, [old]), { title: 'PO-123', url: 'https://f/t' });
+  // 别人引同一句话说的事不算
+  assert.equal(findPushedLookalike({ ...fresh, ownerSpeakerId: 'S2' }, [old]), null);
+});
+
+test('speaker renames carry the transcript revision the form was opened on', async () => {
+  const env = regenEnv('rename-rev');
+  const id = 'rec-rename-rev';
+  seedMeeting(env.meetingStore, id);
+  const handlers = createEchoMindRemoteHandlers({
+    accounts: env.accounts,
+    meetingStore: env.meetingStore,
+    pipelineRunner: env.runner,
+    knowledgeSync: null,
+  });
+  const detail = await handlers.getMeetingDetail(id);
+  const page = await handlers.getTranscriptPage(id, 0, 5, '', '', '');
+  assert.equal(detail.meeting.transcriptRevision, page.revision);
+
+  await assert.rejects(() => handlers.renameSpeaker(id, 'S2', null, '乙', false, ''), (err) => err.code === 'INVALID_REQUEST');
+  // 表单打开后逐字稿被重新切分：同一个编号可能已经是别人，拒绝
+  const m = env.meetingStore.getMeeting(id, { includeTranscript: true });
+  env.meetingStore.saveMeeting({ ...m, transcript: { ...m.transcript, segments: m.transcript.segments.map((seg) => ({ ...seg, speakerId: 'S1' })) } });
+  await assert.rejects(
+    () => handlers.renameSpeaker(id, 'S2', null, '乙', false, detail.meeting.transcriptRevision),
+    (err) => err.code === 'TRANSCRIPT_CHANGED',
+  );
+  const fresh = await handlers.getMeetingDetail(id);
+  const ok = await handlers.renameSpeaker(id, 'S2', null, '乙', false, fresh.meeting.transcriptRevision);
+  assert.ok(ok);
+  // 改名不改逐字稿版本，接着再改不用刷新
+  assert.equal((await handlers.getMeetingDetail(id)).meeting.transcriptRevision, fresh.meeting.transcriptRevision);
+});
+
+test('edit length counts characters, not UTF-16 units; marks can be described one page at a time', () => {
+  const store = createMeetingStore({ paths: createWorkspacePaths({ dataRoot: join(dir, 'codepoints') }) });
+  const meeting = seedMeeting(store, 'rec-cp', { marks: [1000, 2000, 3000, 4000] });
+  const title = `${'题'.repeat(199)}𠮷`;
+  assert.equal(applyMinutesEdit(meeting, { title }, '2026-12-05T00:00:00Z').title, title);
+  assert.throws(
+    () => applyMinutesEdit(meeting, { title: `${title}题` }, '2026-12-05T00:00:00Z'),
+    (err) => /会议标题太长了（201 字），最多 200 字/u.test(err.message),
+  );
+  assert.deepEqual(describeMarks(meeting, { offset: 1, limit: 2 }).map((m) => m.atMs), [2000, 3000]);
+  assert.equal(describeMarks(meeting).length, 4);
 });

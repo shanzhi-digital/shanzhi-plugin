@@ -12,7 +12,7 @@ import { createAudioImporter } from './audio-importer.js';
 import { buildFeishuTaskPayload, createMeetingStore, describeMarks, minutesRevision, normalizeMarks } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
-import { createPipelineRunner, pushedTitleScore, statusForTodos } from './pipeline-runner.js';
+import { createPipelineRunner, pushedTitleScore, sameTodoOwner, statusForTodos } from './pipeline-runner.js';
 import { createPlaybackServer } from './playback-server.js';
 import { registerEchoMindRemote } from './remote-service.js';
 import { toToolOutput } from './tool-output.js';
@@ -128,13 +128,20 @@ function editedMinutesGuard(meeting, overwriteEdits, revision) {
 /** 待推送的待办和已推送任务标题相似到这个程度，就提示“疑似重复”并默认不勾选。 */
 const LOOKALIKE_THRESHOLD = 0.45;
 
+function sharesEvidence(a, b) {
+  const ids = Array.isArray(a?.evidence) ? a.evidence : [];
+  return ids.length > 0 && (Array.isArray(b?.evidence) ? b.evidence : []).some((id) => ids.includes(id));
+}
+
 /** 找出和这条待办最像的已推送飞书任务；没有足够像的返回 null。 */
 export function findPushedLookalike(todo, pushedTodos, threshold = LOOKALIKE_THRESHOLD) {
   let best = null;
   let bestScore = 0;
   for (const p of Array.isArray(pushedTodos) ? pushedTodos : []) {
     if (!p || !p.feishuTaskId) continue;
-    const score = pushedTitleScore(p, todo);
+    let score = pushedTitleScore(p, todo);
+    // 同一负责人、引了同一句原话：多半是同一件事（比如升级前在卡上改过标题、没记下原标题的任务），标题不像也提示。
+    if (score < threshold && sharesEvidence(p, todo) && sameTodoOwner(p, todo)) score = threshold;
     if (score >= threshold && score > bestScore) {
       best = p;
       bestScore = score;
@@ -1032,11 +1039,11 @@ export function setupEchoMind(ctx, deps = {}) {
         ...(sp.confidence != null ? { confidence: sp.confidence } : {}),
       }));
       const speakerNameById = new Map(speakers.map((sp) => [sp.id, sp.resolvedName]));
-      const allMarks = describeMarks(meeting);
-      const marksFrom = Math.min(Math.max(0, Math.floor(Number(args.marksFrom) || 0)), allMarks.length);
-      const marksNextFrom = marksFrom + MAX_MARKS_FOR_MODEL < allMarks.length ? marksFrom + MAX_MARKS_FOR_MODEL : null;
-      const marks = allMarks
-        .slice(marksFrom, marksFrom + MAX_MARKS_FOR_MODEL)
+      // 先按总数切出这一页，只为这一页的标记找对应句子，长会议翻页时不反复扫全部标记。
+      const marksTotal = normalizeMarks(meeting.marks).length;
+      const marksFrom = Math.min(Math.max(0, Math.floor(Number(args.marksFrom) || 0)), marksTotal);
+      const marksNextFrom = marksFrom + MAX_MARKS_FOR_MODEL < marksTotal ? marksFrom + MAX_MARKS_FOR_MODEL : null;
+      const marks = describeMarks(meeting, { offset: marksFrom, limit: MAX_MARKS_FOR_MODEL })
         .map((m) => ({
           atMs: m.atMs,
           clock: formatClock(m.atMs),
@@ -1060,7 +1067,7 @@ export function setupEchoMind(ctx, deps = {}) {
         segmentsCount: Array.isArray(meeting.transcript?.segments) ? meeting.transcript.segments.length : 0,
         hasAudio: meetingStore.hasLocalAudio(meeting.id),
         marks,
-        marksTotal: allMarks.length,
+        marksTotal,
         ...(marksFrom > 0 ? { marksFrom } : {}),
         ...(marksNextFrom != null ? { marksNextFrom } : {}),
         minutes: meeting.minutes || null,
