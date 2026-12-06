@@ -53,9 +53,9 @@ export function segmentAtMs(segments, atMs) {
   return before || segments[0] || null;
 }
 
-/** 每个重点标记对应的那句话（会后定位用）。 */
-export function describeMarks(meeting) {
-  const marks = normalizeMarks(meeting?.marks);
+/** 每个重点标记对应的那句话（会后定位用）。只要其中一段时用 offset / limit，只为这一段找句子。 */
+export function describeMarks(meeting, { offset = 0, limit = Infinity } = {}) {
+  const marks = normalizeMarks(meeting?.marks).slice(offset, offset + limit);
   const segments = Array.isArray(meeting?.transcript?.segments) ? meeting.transcript.segments : [];
   return marks.map((atMs) => {
     const seg = segments.length ? segmentAtMs(segments, atMs) : null;
@@ -83,6 +83,15 @@ function invalidEdit(message) {
 function requireText(value, label) {
   if (typeof value !== 'string') throw invalidEdit(`${label}必须是文字。`);
   return value;
+}
+
+/** 人工修订的文字：超过上限直接报错（不悄悄截断后提示保存成功），用户能看到是哪一项、多长。 */
+function editText(value, label, max, clean) {
+  const text = clean(requireText(value, label), Infinity);
+  // 按字符（码点）数，不按 UTF-16 单元：生僻字（如「𠮷」）也只算一个字。
+  const length = [...text].length;
+  if (length > max) throw invalidEdit(`${label}太长了（${length} 字），最多 ${max} 字，请精简后再保存。`);
+  return text;
 }
 
 const POINT_KEYS = Object.freeze(['conclusions', 'decisions', 'openQuestions']);
@@ -144,11 +153,11 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
   const next = { ...current };
   let title = meeting.title;
   if (patch.title !== undefined) {
-    title = cleanLine(requireText(patch.title, '会议标题'), MINUTES_LIMITS.title);
+    title = editText(patch.title, '会议标题', MINUTES_LIMITS.title, cleanLine);
     if (!title) throw invalidEdit('会议标题不能为空。');
   }
   if (patch.overview !== undefined) {
-    const overview = cleanBlock(requireText(patch.overview, '会议概要'), MINUTES_LIMITS.text);
+    const overview = editText(patch.overview, '会议概要', MINUTES_LIMITS.text, cleanBlock);
     if (!overview) throw invalidEdit('会议概要不能为空。');
     next.overview = overview;
   }
@@ -164,11 +173,11 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
       if (!edit) return ch;
       const chapterTitle = edit.title === undefined
         ? ch.title
-        : cleanLine(requireText(edit.title, '议题标题'), MINUTES_LIMITS.title);
+        : editText(edit.title, '议题标题', MINUTES_LIMITS.title, cleanLine);
       if (!chapterTitle) throw invalidEdit('议题标题不能为空。');
       const summary = edit.summary === undefined
         ? ch.summary
-        : cleanBlock(requireText(edit.summary, '议题小结'), MINUTES_LIMITS.text);
+        : editText(edit.summary, '议题小结', MINUTES_LIMITS.text, cleanBlock);
       return { ...ch, title: chapterTitle, summary };
     });
   }
@@ -180,7 +189,7 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
       .map((p) => {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw invalidEdit('纪要条目的格式不对。');
         return {
-          text: cleanBlock(requireText(p.text, '纪要条目'), MINUTES_LIMITS.point),
+          text: editText(p.text, '纪要条目', MINUTES_LIMITS.point, cleanBlock),
           evidence: cleanEvidence(p.evidence),
         };
       })

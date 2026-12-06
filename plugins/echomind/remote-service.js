@@ -1,5 +1,5 @@
 import { ApiError, safeErrorMessage } from './api-client.js';
-import { describeMarks, minutesRevision } from './meeting-store.js';
+import { describeMarks, minutesRevision, transcriptRevision } from './meeting-store.js';
 
 // 宿主 RPC 服务「echomind」：
 // 设置页、插件页、悬浮录音条、右侧栏会议详情播放器、待办确认卡片等前端 UI
@@ -123,14 +123,23 @@ export function createEchoMindRemoteHandlers(deps = {}) {
     }
   };
 
-  /** 纪要人工修订过时，重新生成要用户在界面上确认过（overwriteEdits === true）才继续。 */
-  const requireOverwriteConsent = (meetingId, overwriteEdits) => {
-    if (overwriteEdits === true) return;
+  /**
+   * 纪要人工修订过时，重新生成要用户在界面上确认过（overwriteEdits === true），而且确认的是现在这一版修订
+   * （baseRevision 是确认框打开时的纪要版本）：确认之后纪要又被改过，就得重新确认。
+   */
+  const requireOverwriteConsent = (meetingId, overwriteEdits, baseRevision) => {
     const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: false });
-    if (meeting?.minutes?.editedAt) {
-      throw new EchoMindRemoteError('MINUTES_EDITED', '这场会议的纪要人工修订过，重新生成会覆盖这些修订。');
-    }
+    if (!meeting?.minutes?.editedAt) return;
+    if (overwriteEdits === true && baseRevision === minutesRevision(meeting.minutes)) return;
+    throw new EchoMindRemoteError('MINUTES_EDITED', '这场会议的纪要人工修订过，重新生成会覆盖这些修订。');
   };
+
+  /** 覆盖许可连同确认时的纪要版本交给流水线，等模型下载后续跑时再核对一次。 */
+  const consentOpts = (overwriteEdits, baseRevision) => (
+    overwriteEdits === true
+      ? { overwriteEdits: true, ...(typeof baseRevision === 'string' && baseRevision ? { consentRevision: baseRevision } : {}) }
+      : { overwriteEdits: false }
+  );
 
   return {
     getState() {
@@ -278,6 +287,8 @@ export function createEchoMindRemoteHandlers(deps = {}) {
             knowledge: meeting.knowledge || { off: false },
             scene: meeting.transcript?.scene || 'online',
             speakers: meeting.transcript?.speakers || [],
+            // 纪要出处、重点标记和说话人列表都属于这一版逐字稿；前端拿它和逐字稿分页的版本比对。
+            transcriptRevision: transcriptRevision(meeting.transcript),
             segmentsCount: Array.isArray(meeting.transcript?.segments) ? meeting.transcript.segments.length : 0,
             hasAudio: meetingStore.hasLocalAudio(meetingId),
             marks: describeMarks(meeting).map((m) => ({ atMs: m.atMs, segmentId: m.segmentId })),
@@ -303,6 +314,10 @@ export function createEchoMindRemoteHandlers(deps = {}) {
             'MEETING_BUSY',
             '这场会议正在处理（或在等语音模型下载、正在推送待办），等处理完再修改纪要。',
           );
+        }
+        // 必须带打开编辑器时的纪要版本，旧草稿才不会盖掉别处后来保存的修订。
+        if (typeof baseRevision !== 'string' || !baseRevision) {
+          throw new EchoMindRemoteError('INVALID_REQUEST', '缺少纪要版本号，请刷新会议详情后再修改。');
         }
         const saved = meetingStore.updateMinutes(meetingId, minutes, baseRevision);
         if (!saved) throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议记录。');
@@ -331,8 +346,20 @@ export function createEchoMindRemoteHandlers(deps = {}) {
       });
     },
 
-    renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, signal) {
+    renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, revision, signal) {
       return guard(async () => {
+        // 生成纪要时按当时的说话人认定待办负责人：处理中改名会让逐字稿和待办负责人对不上。
+        if (pipelineRunner?.isRunning?.(meetingId)) {
+          throw new EchoMindRemoteError('MEETING_BUSY', '这场会议正在处理，请等处理完再修改说话人。');
+        }
+        // 说话人编号只在同一版逐字稿里有意义：命名表单打开后重新分离过，同一个编号可能已经是另一个人。
+        if (typeof revision !== 'string' || !revision) {
+          throw new EchoMindRemoteError('INVALID_REQUEST', '缺少逐字稿版本号，请刷新会议详情后再命名。');
+        }
+        const current = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+        if (current && revision !== transcriptRevision(current.transcript)) {
+          throw new EchoMindRemoteError('TRANSCRIPT_CHANGED', '逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，请重新选择要命名的说话人。');
+        }
         const updated = meetingStore.renameSpeaker(meetingId, speakerId, {
           personId: personId || null,
           label: label || '',
@@ -342,7 +369,7 @@ export function createEchoMindRemoteHandlers(deps = {}) {
         let voiceprintResult = null;
         if (rememberVoice && personId && voiceprintManager) {
           const vpRes = await voiceprintManager.rememberSpeakerVoice(
-            { meetingId, speakerId, openId: personId, meetingTitle: updated.title },
+            { meetingId, speakerId, openId: personId, meetingTitle: updated.title, revision },
             signal,
           );
           voiceprintResult = unwrapBackend(vpRes);
@@ -355,22 +382,24 @@ export function createEchoMindRemoteHandlers(deps = {}) {
       });
     },
 
-    rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, signal) {
+    rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, baseRevision, signal) {
       return guard(async () => {
         requireNotRunning(meetingId);
-        requireOverwriteConsent(meetingId, overwriteEdits);
+        requireOverwriteConsent(meetingId, overwriteEdits, baseRevision);
         void pipelineRunner
-          .rediarize(meetingId, { scene, speakers: speakers || undefined }, { signal, overwriteEdits: overwriteEdits === true })
+          .rediarize(meetingId, { scene, speakers: speakers || undefined }, { signal, ...consentOpts(overwriteEdits, baseRevision) })
           .catch(() => {});
         return { ok: true, meetingId, job: pipelineRunner.getJob(meetingId) };
       });
     },
 
-    regenerateMinutes(meetingId, overwriteEdits, signal) {
+    regenerateMinutes(meetingId, overwriteEdits, baseRevision, signal) {
       return guard(async () => {
         requireNotRunning(meetingId);
-        requireOverwriteConsent(meetingId, overwriteEdits);
-        void pipelineRunner.regenerateMinutes(meetingId, { signal, overwriteEdits: overwriteEdits === true }).catch(() => {});
+        // 没有逐字稿、或在等语音模型下载（不能顶掉排队的转写）时直接报错，不在后台静默失败。
+        if (typeof pipelineRunner?.assertCanRegenerate === 'function') pipelineRunner.assertCanRegenerate(meetingId);
+        requireOverwriteConsent(meetingId, overwriteEdits, baseRevision);
+        void pipelineRunner.regenerateMinutes(meetingId, { signal, ...consentOpts(overwriteEdits, baseRevision) }).catch(() => {});
         return { ok: true, meetingId, job: pipelineRunner.getJob(meetingId) };
       });
     },
@@ -560,9 +589,9 @@ export function registerEchoMindRemote(ctx, deps = {}) {
     async getPlaybackInfo(meetingId, signal) { try { return await handlers.getPlaybackInfo(meetingId); } catch (e) { throw toRemoteError(e); } }
     async getAudioSlice(meetingId, startMs, durationMs, signal) { try { return await handlers.getAudioSlice(meetingId, startMs, durationMs); } catch (e) { throw toRemoteError(e); } }
     async listDirectory(refresh, signal) { try { return await handlers.listDirectory(refresh, signal); } catch (e) { throw toRemoteError(e); } }
-    async renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, signal) { try { return await handlers.renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, signal); } catch (e) { throw toRemoteError(e); } }
-    async rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, signal) { try { return await handlers.rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, signal); } catch (e) { throw toRemoteError(e); } }
-    async regenerateMinutes(meetingId, overwriteEdits, signal) { try { return await handlers.regenerateMinutes(meetingId, overwriteEdits, signal); } catch (e) { throw toRemoteError(e); } }
+    async renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, revision, signal) { try { return await handlers.renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, revision, signal); } catch (e) { throw toRemoteError(e); } }
+    async rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, baseRevision, signal) { try { return await handlers.rediarizeMeeting(meetingId, scene, speakers, overwriteEdits, baseRevision, signal); } catch (e) { throw toRemoteError(e); } }
+    async regenerateMinutes(meetingId, overwriteEdits, baseRevision, signal) { try { return await handlers.regenerateMinutes(meetingId, overwriteEdits, baseRevision, signal); } catch (e) { throw toRemoteError(e); } }
     async retryMeeting(meetingId, signal) { try { return await handlers.retryMeeting(meetingId, signal); } catch (e) { throw toRemoteError(e); } }
     async dismissJob(meetingId, signal) { try { return await handlers.dismissJob(meetingId); } catch (e) { throw toRemoteError(e); } }
 

@@ -917,6 +917,7 @@ window.__ModuleLoader__.load({
       failed: "处理失败",
     };
     var TRANSCRIPT_PAGE_SIZE = 200;
+    var MARK_NEAR_MS = 10000; // 重点标记离关联句子超过这么久，就按打点时刻播放
     var POINT_SECTIONS = [
       { key: "conclusions", title: "结论" },
       { key: "decisions", title: "决定" },
@@ -1004,6 +1005,7 @@ window.__ModuleLoader__.load({
       var [fallbackAudioUrl, setFallbackAudioUrl] = useState("");
       var [tab, setTab] = useState(props.initialTab || "minutes"); // minutes | transcript
       var [activeSegId, setActiveSegId] = useState(props.initialSegmentId || "");
+      var [scrollSeq, setScrollSeq] = useState(0); // 每次跳到某句话加一：只在跳转时滚动，加载更多不把视图拉回去
       var [searchKw, setSearchKw] = useState("");
       var [appliedKw, setAppliedKw] = useState("");
       var [speakerFilter, setSpeakerFilter] = useState("");
@@ -1118,18 +1120,21 @@ window.__ModuleLoader__.load({
         };
       }, [meetingId]);
 
-      // 跳到某句话后把它滚到视野中间。
+      // 跳到某句话（或切回逐字稿页）后把它滚到视野中间；翻页加载更多时不动，免得打断连续阅读。
       useEffect(function () {
         if (!activeSegId || tab !== "transcript" || typeof document === "undefined") return;
         var el = document.getElementById(segDomId(meetingId, activeSegId));
         if (el && typeof el.scrollIntoView === "function") {
           try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (_) {}
         }
-      }, [activeSegId, tab, transcript]);
+      }, [scrollSeq, tab]);
 
       function seekToMs(ms, segId) {
         var nav = ++navSeqRef.current;
-        if (segId) setActiveSegId(segId);
+        if (segId) {
+          setActiveSegId(segId);
+          setScrollSeq(function (n) { return n + 1; });
+        }
         var audio = audioRef.current;
         var info = playbackRef.current;
         if (audio && info && info.url) {
@@ -1165,13 +1170,45 @@ window.__ModuleLoader__.load({
           .catch(noop);
       }
 
+      /**
+       * 从哪里开始播：一般从句首播。重点标记（markMs）离关联的那句话超过 10 秒（比如打在长时间静默里）时，
+       * 按打点时刻播，句子只用来翻页和高亮。
+       */
+      function playFromMs(seg, markMs) {
+        if (markMs == null) return seg.start;
+        var start = Number(seg.start);
+        var end = Number(seg.end);
+        if (markMs > end + MARK_NEAR_MS || markMs < start - MARK_NEAR_MS) return markMs;
+        return seg.start;
+      }
+
+      /** 出处、重点标记来自会议详情；详情和逐字稿不是同一版时（期间重新分离过），旧编号可能对应别的句子。 */
+      function citationsOutdated() {
+        // 作废还在路上的跨页定位和音频切片：提示「已更新」之后不能再跳到旧句子开始播放。
+        navSeqRef.current += 1;
+        setNotice("逐字稿已经更新（可能重新区分过说话人），原来的出处可能对应别的句子，已刷新会议详情，请重新点出处。");
+        setActiveSegId("");
+        setSpeakerFilter("");
+        setSpeakerSel("");
+        setAppliedKw("");
+        setSearchKw("");
+        applyFilters("", "", true);
+        reloadDetail();
+      }
+
       /** 跳到某句话：当前页里有就直接播；没有就清掉筛选，翻到包含它的那一页再播。 */
-      function jumpToSegment(segId, fallbackMs) {
+      function jumpToSegment(segId, fallbackMs, markMs) {
         setTab("transcript");
+        // 出处属于详情加载时的那版逐字稿（旧详情没有版本号时退回当前分页的版本）。
+        var srcRevision = (detail && detail.meeting && detail.meeting.transcriptRevision) || (transcript && transcript.revision) || "";
+        if (segId && srcRevision && transcript && transcript.revision && transcript.revision !== srcRevision) {
+          citationsOutdated();
+          return;
+        }
         var segs = (transcript && transcript.segments) || [];
         var hit = segId ? segs.find(function (s) { return s.id === segId; }) : null;
         if (hit) {
-          seekToMs(hit.start, hit.id);
+          seekToMs(playFromMs(hit, markMs), hit.id);
           return;
         }
         if (!segId) {
@@ -1182,32 +1219,54 @@ window.__ModuleLoader__.load({
         runPageRequest(fetchPage({ aroundSegmentId: segId }), function (page) {
           // 等这一页的时候用户已经点了别的句子：不再换页、不抢播放位置。
           if (nav !== navSeqRef.current) return;
+          // 新版里同一个编号可能是别人说的另一句话：不跳，刷新详情让用户从新纪要里重新点。
+          if (page && page.revision && srcRevision && page.revision !== srcRevision) {
+            citationsOutdated();
+            return;
+          }
           setSpeakerFilter("");
           setSpeakerSel("");
           setAppliedKw("");
           setSearchKw("");
           setTranscript(page);
           var found = ((page && page.segments) || []).find(function (s) { return s.id === segId; });
-          if (found) seekToMs(found.start, found.id);
+          if (found) seekToMs(playFromMs(found, markMs), found.id);
           else if (fallbackMs != null) seekToMs(fallbackMs, "");
         }, "定位逐字稿失败。");
       }
 
-      function applyFilters(keyword, speakerId) {
+      /** quiet：由版本变化触发的重载，提示和刷新详情已经做过。 */
+      function applyFilters(keyword, speakerId, quiet) {
+        var baseRevision = transcript && transcript.revision;
+        // 下拉框里的说话人来自会议详情：所选编号属于详情那一版逐字稿（详情没有版本号时退回已加载分页的版本）。
+        var speakerRevision = (detail && detail.meeting && detail.meeting.transcriptRevision) || baseRevision;
         runPageRequest(fetchPage({ offset: 0, keyword: keyword, speakerId: speakerId }), function (page) {
+          var changed = !!(page && page.revision && baseRevision && page.revision !== baseRevision);
+          // 版本变了就不能拿旧编号筛新版（新版里同一个编号可能是另一个人），清掉说话人只按关键词重查。
+          if (speakerId && page && page.revision && speakerRevision && page.revision !== speakerRevision) {
+            transcriptChanged(page, speakerRevision, keyword);
+            return;
+          }
           setAppliedKw(keyword);
           setSpeakerFilter(speakerId);
           setTranscript(page);
+          // 换了版本：旧版里选中的句子编号在新版里可能是另一句，不再高亮。
+          if (changed) setActiveSegId("");
+          if (changed && !quiet) {
+            setNotice("逐字稿已经更新（可能重新区分过说话人），已按新版重新加载。");
+            reloadDetail();
+          }
         }, "搜索逐字稿失败。");
       }
 
-      /** 已加载的分页属于旧版逐字稿（期间重新分离过说话人）：不再拼接，按当前筛选从头重新加载。 */
-      function transcriptChanged(page, baseRevision) {
+      /** 已加载的分页属于旧版逐字稿（期间重新分离过说话人）：不再拼接，按关键词从头重新加载。 */
+      function transcriptChanged(page, baseRevision, keyword) {
         if (!page || !page.revision || !baseRevision || page.revision === baseRevision) return false;
         // 重新分离后说话人编号会重排，旧的说话人筛选可能指向别人或已不存在：清掉，只保留关键词。
         setNotice("逐字稿已经更新（可能重新区分过说话人），已重新加载，说话人筛选已清除。");
+        setActiveSegId("");
         setSpeakerSel("");
-        applyFilters(appliedKw, "");
+        applyFilters(keyword != null ? keyword : appliedKw, "", true);
         reloadDetail();
         return true;
       }
@@ -1253,6 +1312,8 @@ window.__ModuleLoader__.load({
 
       function saveSpeakerRename() {
         if (!editingSpeaker) return;
+        // 上一次保存的报错（比如「正在处理」）不再适用，由这次的结果决定提示。
+        setError("");
         var chosen = directory.find(function (p) { return p.id === renamePersonId; });
         var finalLabel = renameLabel.trim() || (chosen ? chosen.name : editingSpeaker.label);
         callRpc(conn, "renameSpeaker", {
@@ -1261,6 +1322,7 @@ window.__ModuleLoader__.load({
           personId: renamePersonId || null,
           label: finalLabel,
           rememberVoice: !!rememberVoice,
+          revision: editingSpeaker.revision || "",
         }).then(function (res) {
           setEditingSpeaker(null);
           setNotice(res && res.voiceprint && res.voiceprint.status === "asked"
@@ -1268,20 +1330,33 @@ window.__ModuleLoader__.load({
             : "已更新说话人名称。");
           reloadDetail();
         }).catch(function (err) {
+          if (isErrorCode(err, "TRANSCRIPT_CHANGED", /说话人编号可能变了/)) {
+            setEditingSpeaker(null);
+            setNotice("逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，已刷新会议详情，请重新选择要命名的说话人。");
+            // 已加载的分页、高亮和说话人筛选都属于旧版：按新版从头重载，只保留关键词。
+            setActiveSegId("");
+            setSpeakerSel("");
+            applyFilters(appliedKw, "", true);
+            reloadDetail();
+            return;
+          }
           setError(errorText(err, "更新说话人失败。"));
         });
       }
 
-      function runRegenerate(overwrite) {
+      /** revision：确认框打开时的纪要版本。确认之后纪要又被修订过，服务端会拒绝，这里刷新后重新确认。 */
+      function runRegenerate(overwrite, revision) {
         setConfirmRegen(false);
         setError("");
-        callRpc(conn, "regenerateMinutes", { meetingId: meetingId, overwriteEdits: !!overwrite })
+        callRpc(conn, "regenerateMinutes", { meetingId: meetingId, overwriteEdits: !!overwrite, baseRevision: revision || "" })
           .then(function () { setNotice("已开始重新生成纪要，完成后重新打开会议即可查看。已推送飞书的待办会保留，不会重复列出。"); })
           .catch(function (e) {
-            // 详情是旧的（纪要刚在别处修订过）：刷新后让用户确认是否覆盖。
+            // 详情是旧的（纪要刚在别处修订过）：刷新后让用户按最新的修订确认是否覆盖。
             if (isErrorCode(e, "MINUTES_EDITED", /人工修订过/)) {
-              reloadDetail();
-              setConfirmRegen(true);
+              reloadDetail().then(function (res) {
+                var mm = res && res.meeting;
+                if (mm) setConfirmRegen({ revision: mm.minutesRevision || "" });
+              });
               return;
             }
             setError(errorText(e));
@@ -1291,10 +1366,10 @@ window.__ModuleLoader__.load({
       function requestRegenerate() {
         var m = detail && detail.meeting;
         if (m && m.minutes && m.minutes.editedAt) {
-          setConfirmRegen(true);
+          setConfirmRegen({ revision: m.minutesRevision || "" });
           return;
         }
-        runRegenerate(false);
+        runRegenerate(false, "");
       }
 
       function startEditing() {
@@ -1414,7 +1489,7 @@ window.__ModuleLoader__.load({
                 type: "button",
                 className: "emu-btn emu-btn-sm emu-btn-outline",
                 title: "跳到录音时标记的这一刻",
-                onClick: function () { jumpToSegment(mk.segmentId, mk.atMs); },
+                onClick: function () { jumpToSegment(mk.segmentId, mk.atMs, mk.atMs); },
               }, "⚑ " + formatClockMs(mk.atMs));
             }),
           )
@@ -1663,7 +1738,7 @@ window.__ModuleLoader__.load({
                           h("div", null, "这场纪要人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。"),
                           h("div", { className: "emu-row emu-row-end", style: { marginTop: "6px" } },
                             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setConfirmRegen(false); } }, "取消"),
-                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", onClick: function () { runRegenerate(true); } }, "仍然重新生成"),
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", onClick: function () { runRegenerate(true, confirmRegen && confirmRegen.revision); } }, "仍然重新生成"),
                           ),
                         )
                       : null,
@@ -1675,7 +1750,8 @@ window.__ModuleLoader__.load({
                           type: "button",
                           className: "emu-btn emu-btn-sm emu-btn-outline",
                           onClick: function () {
-                            setEditingSpeaker(sp);
+                            // 记下打开表单时的逐字稿版本：之后重新分离过，同一个编号可能已经是另一个人。
+                            setEditingSpeaker(Object.assign({}, sp, { revision: (meeting && meeting.transcriptRevision) || "" }));
                             setRenamePersonId(sp.personId || "");
                             setRenameLabel(speakerNameMap[sp.id] || sp.label);
                             setRememberVoice(false);

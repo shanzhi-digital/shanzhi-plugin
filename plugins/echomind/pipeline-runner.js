@@ -61,7 +61,7 @@ function mentionKey(mention) {
  * - 「你」「大家」这类称呼指不出是谁，不自动合并。
  * - 两边都没有负责人（会上没说谁做）：不存在吞掉别人任务的问题，按同一件事处理。
  */
-function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
+export function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
   if (pushed.ownerPersonId || fresh.ownerPersonId) return pushed.ownerPersonId === fresh.ownerPersonId;
   const a = mentionKey(pushed.ownerMention);
   const b = mentionKey(fresh.ownerMention);
@@ -77,84 +77,193 @@ function sameTodoOwner(pushed, fresh, { speakersComparable = true } = {}) {
   return a === b;
 }
 
+function titleText(title) {
+  return String(title ?? '').trim().replace(/\s+/gu, ' ');
+}
+
+/**
+ * 字面上就是同一个标题（只忽略首尾和连续空白；用户在卡上改过标题的，原标题也算）。
+ * 相似度会忽略标点，「1.25 万元」和「12.5 万元」也能得满分，所以“完全相同”要单独按字面判断。
+ */
+function sameTitleText(pushed, fresh) {
+  const title = titleText(fresh?.title);
+  if (!title) return false;
+  return titleText(pushed?.title) === title || (Boolean(pushed?.sourceTitle) && titleText(pushed.sourceTitle) === title);
+}
+
+/** 已推送待办和新待办的标题相似度：用户在确认卡上改过标题的，原来提取出的标题（sourceTitle）也算。 */
+export function pushedTitleScore(pushed, fresh) {
+  const title = String(fresh?.title || '');
+  const score = titleSimilarity(String(pushed?.title || ''), title);
+  return pushed?.sourceTitle ? Math.max(score, titleSimilarity(String(pushed.sourceTitle), title)) : score;
+}
+
+/**
+ * 0.2.1 起推送的待办：推送时一定记下原来提取出的标题（sourceTitle，没改过标题时和标题相同），
+ * 负责人说话人编号也随每次重新分离换算。更早推送的没有这个字段：原标题不知道（可能在卡上改过），
+ * 说话人编号可能是 0.2.0 重新分离前的旧编号，都不能当真。
+ */
+export function isTrackedPush(todo) {
+  return typeof todo?.sourceTitle === 'string' && todo.sourceTitle.trim() !== '';
+}
+
+/**
+ * 0.2.1 之前推送的「我来」类待办（负责人没对上通讯录，只能比说话人编号）：0.2.0 重新分离时没换算编号，
+ * 记录里的编号可能已经是另一个人，出处里碰巧也有那人的话时无从分辨。这类记录必须引到同一句原话才算同一件事，
+ * 字面上相同的标题也不例外（另一个人在别的句子里认领同名任务时不会被吞掉）；正常重新生成会引回原来那句话，照常合并。
+ */
+function needsSharedEvidence(pushed) {
+  return !isTrackedPush(pushed) && !pushed.ownerPersonId && SELF_MENTION.test(mentionKey(pushed.ownerMention));
+}
+
+function numbersIn(title) {
+  return (String(title ?? '').match(/\d+(?:[.,:：/／-]\d+)*/gu) || []).sort().join(' ');
+}
+
+/**
+ * 两边标题里都有数字（金额、版本号、日期……）而且对不上：相似度会抹掉「1.25」「12.5」里的小数点，
+ * 同一句话里布置的两笔报价也会共享出处，只能看数字本身。
+ */
+function numbersConflict(pushed, fresh) {
+  const own = numbersIn(fresh?.title);
+  if (!own) return false;
+  const theirs = [pushed?.title, pushed?.sourceTitle].map(numbersIn).filter(Boolean);
+  return theirs.length > 0 && !theirs.includes(own);
+}
+
 /**
  * 重新生成纪要时合并待办：已推送飞书的待办原样保留（含 feishuTaskId），
  * 新一轮里负责人相同、说的是同一件事的待办不再列出，把它们的原话出处补给已推送那条（可以多条对一条）。
- * 负责人对不上或缺失的照常列出，由暂存推送时的「疑似重复」提示兜底，避免吞掉别人的任务。
- * `remapEvidence` 用于逐字稿重新转写后，把没有匹配上的已推送待办的旧出处换算到新句子；
- * 重新转写过的（`speakersComparable: false`）说话人编号前后对不上，不拿来判断是不是同一人。
+ * 负责人对不上或缺失的、措辞相近但出处一句都不重合的，照常列出，由暂存推送时的「疑似重复」提示兜底，避免吞掉别人的任务。
+ * 逐字稿重新转写过时（`speakersComparable: false`）：`remapEvidence` 把已推送待办的旧出处换算到新句子，
+ * `remapOwnerSpeaker` 把它的负责人说话人编号换算到新编号（换不准就清空），说话人编号前后对不上，不拿来判断是不是同一人。
+ * 0.2.1 之前推送、只能靠说话人编号认人的待办（见 `needsSharedEvidence`），必须引到同一句原话才合并。
  */
-export function keepPushedTodos(previous, fresh, { remapEvidence = null, speakersComparable = true } = {}) {
+export function keepPushedTodos(previous, fresh, {
+  remapEvidence = null,
+  remapOwnerSpeaker = null,
+  speakersComparable = true,
+} = {}) {
   const freshList = Array.isArray(fresh) ? fresh : [];
   const pushed = (Array.isArray(previous) ? previous : []).filter((t) => t && t.feishuTaskId);
   if (pushed.length === 0) return freshList;
 
   const kept = pushed.map((t) => ({ ...t }));
+  const strict = kept.map(needsSharedEvidence);
+  // 已推送待办的出处先换成和新待办同一版逐字稿的句子编号，才能比较是不是同一句话说的。
+  const pushedEvidence = kept.map((p) => {
+    const ids = Array.isArray(p.evidence) ? p.evidence : [];
+    return typeof remapEvidence === 'function' ? remapEvidence(ids) : ids;
+  });
   const freshEvidence = kept.map(() => []);
+  const freshOwnerSpeaker = kept.map(() => undefined);
   const added = [];
   for (const todo of freshList) {
     const threshold = todo.ownerPersonId ? PUSHED_MATCH_THRESHOLD : PUSHED_MATCH_THRESHOLD_UNRESOLVED;
+    const evidence = Array.isArray(todo.evidence) ? todo.evidence : [];
     let best = -1;
     let bestScore = 0;
     kept.forEach((p, idx) => {
       if (!sameTodoOwner(p, todo, { speakersComparable })) return;
-      const score = titleSimilarity(String(p.title || ''), String(todo.title || ''));
-      if (score >= threshold && score > bestScore) {
-        best = idx;
-        bestScore = score;
-      }
+      const exact = sameTitleText(p, todo);
+      const score = exact ? 1.01 : pushedTitleScore(p, todo);
+      if (score < threshold || score <= bestScore) return;
+      // 下面两种不自动并掉，字面上完全相同的标题除外：
+      // 标题里的数字对不上（「核对 1.25 万元报价」和「核对 12.5 万元报价」）；
+      // 出处证明不了重合（给甲方、乙方各发一份合同；或旧出处在新逐字稿里换算不出来、之前就存成了空的——
+      // 已推送的待办都来自引擎，引擎不产出没有出处的待办，出处为空只可能是换算丢了）。
+      if (!exact && numbersConflict(p, todo)) return;
+      const old = pushedEvidence[idx];
+      if ((!exact || strict[idx]) && evidence.length > 0 && !evidence.some((id) => old.includes(id))) return;
+      best = idx;
+      bestScore = score;
     });
     if (best < 0) {
       added.push(todo);
       continue;
     }
-    if (Array.isArray(todo.evidence)) freshEvidence[best].push(...todo.evidence);
+    freshEvidence[best].push(...evidence);
+    if (freshOwnerSpeaker[best] === undefined) freshOwnerSpeaker[best] = todo.ownerSpeakerId ?? null;
   }
   kept.forEach((p, idx) => {
     if (freshEvidence[idx].length > 0) {
-      p.evidence = [...new Set(freshEvidence[idx])];
+      // 重新转写过：换算后的旧出处也是同一件事的原话（一句被拆成几句时，新待办可能只引了其中一半），一起保留。
+      const base = typeof remapEvidence === 'function' ? pushedEvidence[idx] : [];
+      p.evidence = [...new Set([...base, ...freshEvidence[idx]])];
     } else if (typeof remapEvidence === 'function') {
-      p.evidence = remapEvidence(Array.isArray(p.evidence) ? p.evidence : []);
+      p.evidence = pushedEvidence[idx];
+    }
+    if (!speakersComparable) {
+      // 新编号来自并进来的新待办；没有的按出处换算，换不准就清空，免得下一轮把别人的新编号当成同一人。
+      p.ownerSpeakerId = freshOwnerSpeaker[idx] !== undefined
+        ? freshOwnerSpeaker[idx]
+        : (typeof remapOwnerSpeaker === 'function' ? remapOwnerSpeaker(pushed[idx]) : null);
     }
   });
   return [...kept, ...added];
 }
 
 /**
- * 逐字稿重新转写后句子编号会整体重排：按旧句子的时间区间，在新逐字稿的同一音轨里找重叠最多的那句，
- * 重叠不到两句中较短一句的一半就不算同一句话。找不到可靠对应（含旧编号在旧逐字稿里查不到）的出处丢掉。
+ * 旧句子在新逐字稿里对应哪些句子：同一音轨上和它重叠、且重叠不少于两句中较短一句一半的都算
+ * （一句被拆成几句时全部保留，几句被并成一句时取那一句），按开始时间排序。
  */
-export function evidenceRemapper(oldSegments, newSegments) {
+function segmentMatcher(oldSegments, newSegments) {
   const oldById = new Map(
     (Array.isArray(oldSegments) ? oldSegments : []).filter((s) => s && s.id).map((s) => [s.id, s]),
   );
   const segs = (Array.isArray(newSegments) ? newSegments : []).filter((s) => s && s.id);
   const match = (old) => {
-    const start = Number(old.start);
-    const end = Number(old.end);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
-    let best = null;
-    let bestOverlap = 0;
+    const start = Number(old?.start);
+    const end = Number(old?.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+    const out = [];
     for (const seg of segs) {
       if (old.track && seg.track && old.track !== seg.track) continue;
-      const overlap = Math.min(end, Number(seg.end)) - Math.max(start, Number(seg.start));
-      if (overlap > bestOverlap) {
-        best = seg;
-        bestOverlap = overlap;
-      }
+      const segStart = Number(seg.start);
+      const segEnd = Number(seg.end);
+      if (!Number.isFinite(segStart) || !Number.isFinite(segEnd) || segEnd <= segStart) continue;
+      const overlap = Math.min(end, segEnd) - Math.max(start, segStart);
+      if (overlap > 0 && overlap >= Math.min(end - start, segEnd - segStart) / 2) out.push(seg);
     }
-    if (!best) return null;
-    const shorter = Math.min(end - start, Number(best.end) - Number(best.start));
-    return bestOverlap >= shorter / 2 ? best : null;
+    return out.sort((a, b) => Number(a.start) - Number(b.start));
   };
+  return { oldById, match };
+}
+
+/**
+ * 逐字稿重新转写后句子编号会整体重排：把旧出处换算成新逐字稿同一时段的句子。
+ * 找不到可靠对应（含旧编号在旧逐字稿里查不到）的出处丢掉。
+ */
+export function evidenceRemapper(oldSegments, newSegments) {
+  const { oldById, match } = segmentMatcher(oldSegments, newSegments);
   return (ids) => {
     const out = [];
-    for (const id of ids) {
+    for (const id of Array.isArray(ids) ? ids : []) {
       const old = oldById.get(id);
-      const seg = old ? match(old) : null;
-      if (seg && !out.includes(seg.id)) out.push(seg.id);
+      for (const seg of old ? match(old) : []) {
+        if (!out.includes(seg.id)) out.push(seg.id);
+      }
     }
     return out;
+  };
+}
+
+/**
+ * 重新转写后已推送待办的负责人说话人编号：引擎记的是说出负责人那句话的人（「我来」的说话人，或点名派活的人）。
+ * 找出处里这个人说的句子，看它们在新逐字稿里归到谁；归属不唯一或找不到就返回 null。
+ */
+export function ownerSpeakerRemapper(oldSegments, newSegments) {
+  const { oldById, match } = segmentMatcher(oldSegments, newSegments);
+  return (todo) => {
+    const owner = todo?.ownerSpeakerId;
+    if (!owner) return null;
+    const speakers = new Set();
+    for (const id of Array.isArray(todo.evidence) ? todo.evidence : []) {
+      const old = oldById.get(id);
+      if (!old || old.speakerId !== owner) continue;
+      for (const seg of match(old)) speakers.add(seg.speakerId || null);
+    }
+    return speakers.size === 1 ? [...speakers][0] : null;
   };
 }
 
@@ -233,6 +342,25 @@ export function createPipelineRunner({
     if (running.has(meetingId) || pushing.has(meetingId)) return true;
     const job = jobs.get(meetingId);
     return Boolean(job && !job.error);
+  }
+
+  /**
+   * 重新生成纪要前检查（界面和模型工具都在后台发起，出错看不到，所以先在这里拦下）：
+   * 正在处理或推送的报忙；在等语音模型下载的任务不能被顶掉（下载完会按原来的做法自动接着处理）；没有逐字稿的生成不了。
+   */
+  function assertCanRegenerate(meetingId) {
+    if (running.has(meetingId) || pushing.has(meetingId)) throw busyError();
+    const job = jobs.get(meetingId);
+    if (job && !job.error && job.step === 'models') {
+      throw new ApiError('这场会议在等本机语音模型下载，下载完会自动接着处理；要换别的做法，请先取消等待。', {
+        code: 'MEETING_BUSY',
+      });
+    }
+    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    if (!meeting) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+    if (!meeting.transcript?.segments?.length) {
+      throw new ApiError('这场会议还没有逐字稿，不能重新生成纪要。', { code: 'NO_TRANSCRIPT' });
+    }
   }
 
   /** 推送飞书任务前占住会议；返回释放函数。流水线在跑或另一次推送没结束时直接报忙。 */
@@ -457,6 +585,9 @@ export function createPipelineRunner({
         remapEvidence: transcribed
           ? evidenceRemapper(before.transcript?.segments, latest.transcript?.segments)
           : null,
+        remapOwnerSpeaker: transcribed
+          ? ownerSpeakerRemapper(before.transcript?.segments, latest.transcript?.segments)
+          : null,
         speakersComparable: !transcribed,
       });
 
@@ -541,6 +672,7 @@ export function createPipelineRunner({
     isRunning,
     isPushing: (meetingId) => pushing.has(meetingId),
     isBusy,
+    assertCanRegenerate,
     beginPush,
     dismissJob,
     resumeWaitingModelsJobs,

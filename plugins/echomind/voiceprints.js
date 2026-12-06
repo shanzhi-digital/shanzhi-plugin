@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { ApiError, defaultApiClient } from './api-client.js';
+import { transcriptRevision } from './meeting-store.js';
 
 // 声纹隐私同意与后台续传管理（完整移植自 apps/desktop/src-tauri/src/voiceprints.rs）：
 // - 声纹特征向量（192 维）只在宿主 Node 内存与 EchoMind 服务端之间传输，不落盘、不回传前端或模型；
@@ -78,6 +79,25 @@ export function createVoiceprintManager({
     return hit;
   }
 
+  function currentTranscriptRevision(meetingId) {
+    const meeting = meetingStore?.getMeeting?.(meetingId, { includeTranscript: true });
+    return meeting ? transcriptRevision(meeting.transcript) : null;
+  }
+
+  /**
+   * 取样按取样那一刻逐字稿里的说话人编号找声音：取样期间重新分离过（编号换了人），样本可能是另一个人的，
+   * 不能存进这个人的声纹。给了 revision 就在取完样后核对一次。
+   */
+  async function sampleSpeakerVoice(meetingId, speakerId, revision, signal) {
+    const voice = await extractSpeakerVoice(meetingId, speakerId, signal);
+    if (revision && currentTranscriptRevision(meetingId) !== revision) {
+      throw new ApiError('逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，请重新选择要命名的说话人。', {
+        code: 'TRANSCRIPT_CHANGED',
+      });
+    }
+    return voice;
+  }
+
   async function matchMeetingVoices(meetingId, { signal } = {}) {
     const dir = paths.resolveMeetingDir(meetingId, { mustExist: true });
     if (!dir) return [];
@@ -124,7 +144,7 @@ export function createVoiceprintManager({
           const meeting = meetingStore.getMeeting(item.meetingId, { includeTranscript: true });
           if (meeting && stillNamed(meeting, item.speakerId, item.openId)) {
             try {
-              const voice = await extractSpeakerVoice(item.meetingId, item.speakerId);
+              const voice = await sampleSpeakerVoice(item.meetingId, item.speakerId, transcriptRevision(meeting.transcript));
               const sendRes = await accounts.runBackend((cfg) =>
                 apiClient.addVoiceprintSample(cfg, item.openId, {
                   vector: voice.vector,
@@ -133,7 +153,8 @@ export function createVoiceprintManager({
               );
               if (!sendRes.ok) remaining.push(item);
             } catch (error) {
-              if (error?.retryable) remaining.push(item);
+              // 取样期间重新分离过：留着，下次按新逐字稿重新核对这位说话人是否还叫这个名字。
+              if (error?.retryable || error?.code === 'TRANSCRIPT_CHANGED') remaining.push(item);
               // Non-retryable refusal (e.g. not_same_person / too_short): drop.
             }
           }
@@ -173,12 +194,13 @@ export function createVoiceprintManager({
     });
   }
 
-  async function rememberSpeakerVoice({ meetingId, speakerId, openId, meetingTitle = '' }, signal) {
+  /** revision：命名时核对过的逐字稿版本，取样后再核对一次（见 sampleSpeakerVoice）。 */
+  async function rememberSpeakerVoice({ meetingId, speakerId, openId, meetingTitle = '', revision = '' }, signal) {
     const targetOpenId = validateOpenId(openId);
     return accounts.runBackend(async (cfg, account) => {
       // 给自己命名并勾选「记住我的声音」视同本人同意，直接提取上传。
       if (targetOpenId === account.openId) {
-        const voice = await extractSpeakerVoice(meetingId, speakerId, signal);
+        const voice = await sampleSpeakerVoice(meetingId, speakerId, revision, signal);
         const vp = await apiClient.addVoiceprintSample(cfg, targetOpenId, {
           vector: voice.vector,
           seconds: voice.seconds,
@@ -193,7 +215,7 @@ export function createVoiceprintManager({
         return { status: 'declined', voiceprint: existing };
       }
       if (existing?.status === 'agreed') {
-        const voice = await extractSpeakerVoice(meetingId, speakerId, signal);
+        const voice = await sampleSpeakerVoice(meetingId, speakerId, revision, signal);
         const vp = await apiClient.addVoiceprintSample(cfg, targetOpenId, {
           vector: voice.vector,
           seconds: voice.seconds,
