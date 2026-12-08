@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "研发看板",
+    "description": "连接 Kaneo 研发看板系统，在小智办公里直接录需求、提 Bug、改需求、拆验收子任务，结合 GitHub 分支 Diff 核验完成度并统计周期交付；删除前会先让你确认。"
+  },
+  "settings": {
+    "title": "研发看板配置",
+    "serverUrl": "服务器地址"
+  }
+}
