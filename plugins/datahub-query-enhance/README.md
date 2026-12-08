@@ -1,6 +1,6 @@
 # 问数增强（datahub-query-enhance）
 
-DeepSeek Harness 的 DataHub 查询辅助插件，包名 `@local/datahub-query-enhance`，版本 **0.1.2**。负责查询规范提示、中文结果列名、数据洞察及指标可信状态；表格、图表和导出由独立的 [通用查询结果图表插件](../datahub-echarts/README.md) 提供。
+DeepSeek Harness 的 DataHub 查询辅助插件，包名 `@local/datahub-query-enhance`，版本 **0.1.4**。负责查询规范提示、中文结果列名、数据洞察及指标可信状态；表格、图表和导出由独立的 [通用查询结果图表插件](../datahub-echarts/README.md) 提供。
 
 ## 功能与边界
 
@@ -20,7 +20,7 @@ DeepSeek Harness 的 DataHub 查询辅助插件，包名 `@local/datahub-query-e
 
 ### 指标可信状态
 
-插件自动读取当前会话当前回合成功的 DataHub 语义查询元数据，按 `usedMeasures` 汇总，在正常完成的业务回合显示：
+插件自动读取当前会话当前回合成功的 DataHub 或 AIReady 语义查询元数据，按 `usedMeasures` 汇总，在正常完成的业务回合显示：
 
 | 状态 | 含义 |
 | --- | --- |
@@ -28,7 +28,7 @@ DeepSeek Harness 的 DataHub 查询辅助插件，包名 `@local/datahub-query-e
 | 部分可信 | 可信度量与不可信或缺失度量信息并存 |
 | 数据由AI提取，注意辨别 | 没有可信度量 |
 
-前两种状态可点击 `?` 查看说明。`usedMeasures: []` 视为缺失度量信息；同一指标的不同 `trustHash` 分开计算。可信表示指标口径的人工确认状态，不表示模型推测得到人工确认，也不保证所有数据或分析绝对正确。
+前两种状态可点击 `?` 查看说明。AIReady 使用「度量生成 → 是否可信」的当前值；新查询不需要重新发布语义或刷新 Skill，历史回答不重新计算。`usedMeasures: []` 视为缺失度量信息；同一指标的不同 `trustHash` 分开计算。可信表示指标口径的人工确认状态，不表示模型推测得到人工确认，也不保证所有数据或分析绝对正确。
 
 标识位于本轮结果区域之后、操作按钮之前；失败、取消、中断或没有业务查询的回合不显示。它不需要模型额外调用展示工具，独立子代理会话不自动汇入主会话。
 
@@ -36,7 +36,7 @@ DeepSeek Harness 的 DataHub 查询辅助插件，包名 `@local/datahub-query-e
 
 ## 安装
 
-需要已授权的 DataHub 问数 MCP；仅安装此插件不会获得数据源访问权限。本版本的 DSH peer API 声明为 `>=0.2.0-0`，其他宿主版本的兼容性需实际验证。
+使用时需要已授权的 DataHub 问数 MCP 或 AIReady 桌面问数连接；仅安装此插件不会获得数据源访问权限。本版本的 DSH peer API 声明为 `>=0.2.0-0`，其他宿主版本的兼容性需实际验证。
 
 通过插件目录或官方插件管理器安装 `plugins/datahub-query-enhance`，不要安装整个仓库根目录。目录链接安装需保留源码目录；也可在本目录执行 `npm pack --ignore-scripts`，再用 `dsh plugin --profile desktop add "<安装包绝对路径.tgz>"` 安装独立包。
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHostBridge } from './host-bridge.js';
-import { KEY, SQL_TOOL, readTrustContext } from './trust.js';
+import { KEY, SQL_TOOL, AIREADY_SQL_TOOL, readTrustContext } from './trust.js';
 
 const sql = (overrides = {}) => ({ queryKind: 'SEMANTIC_SQL', datasourceId: 'ds-1',
   columns: [{ name: 'amount' }], data: [[889900]], semanticCommit: 'commit-7',
@@ -56,6 +56,19 @@ test('preserves downstream decision, contexts, and original tool value/content',
   assert.equal(metadata.callId, 'actual-sql-call');
   assert.equal(metadata.usedMeasures[0].trusted, true);
   assert.equal(JSON.stringify(message).includes('889900'), false);
+});
+
+test('both AIReady switch values survive the device MCP host bridge', async () => {
+  const host = setup();
+  for (const trusted of [true, false]) {
+    const payload = sql();
+    payload.data = [{ amount: 889900 }];
+    payload.usedMeasures = [{ datasourceId: 'ds-1', model: 'view_orders', member: 'amount',
+      queryMember: 'view_orders.amount', title: '销售额', trusted }];
+    const actual = await host.invoke(exec({ name: AIREADY_SQL_TOOL }), result({ value: { structuredContent: payload } }),
+      async () => ({ kind: 'accept' }));
+    assert.equal(readTrustContext(actual.additionalContexts[0]).usedMeasures[0].trusted, trusted);
+  }
 });
 
 test('waits for downstream, and block keeps its feedback and context exactly', async () => {
