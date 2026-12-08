@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "R&D Kanban (Kaneo)",
+    "description": "Connect to Kaneo to manage requirements, bugs, subtasks, progress checks, and delivery statistics."
+  },
+  "settings": {
+    "title": "Kaneo Kanban Settings",
+    "serverUrl": "Server URL"
+  }
+}

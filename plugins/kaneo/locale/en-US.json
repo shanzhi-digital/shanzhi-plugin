@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "R&D Kanban (Kaneo)",
+    "description": "Connect to Kaneo to create and update requirements and bugs, break down acceptance subtasks, verify branch progress with GitHub Compare diffs, and track periodic delivery metrics."
+  },
+  "settings": {
+    "title": "Kaneo Kanban Settings",
+    "serverUrl": "Server URL"
+  }
+}
