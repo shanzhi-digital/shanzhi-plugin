@@ -40,6 +40,8 @@ var import_react = __toESM(require("react"), 1);
 // plugins/datahub-query-enhance/trust.js
 var KEY = "datahub-query-enhance";
 var SQL_TOOL = "mcp__datahub-ask-data__execute_semantic_sql";
+var AIREADY_SQL_TOOL = "mcp__aiready-ask-data__execute_semantic_sql";
+var isTrustSqlTool = (name) => name === SQL_TOOL || name === AIREADY_SQL_TOOL;
 var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var identifier = (value) => typeof value === "string" || typeof value === "number" && Number.isFinite(value);
 var failed = (value) => record(value) && (Boolean(value.isError) || value.error != null && value.error !== false || value.success === false);
@@ -191,7 +193,7 @@ function updateState(state, match) {
   if (state.ranges.some((range) => within(event.seq, range))) return state;
   if (event.type === "tool/call") {
     const { callId, name } = event.data;
-    if (![SQL_TOOL, "datahub_chart"].includes(name) || typeof callId !== "string" || !callId || state.invalidated.has(callId) || state.calls.has(callId)) return state;
+    if (!isTrustSqlTool(name) && name !== "datahub_chart" || typeof callId !== "string" || !callId || state.invalidated.has(callId) || state.calls.has(callId)) return state;
     return { ...state, calls: new Map([...state.calls, [callId, { turn, position: event.seq, name }]]) };
   }
   if (event.type === "tool/result") {
@@ -199,7 +201,7 @@ function updateState(state, match) {
     const callId = callIdOf(event);
     const call = state.calls.get(callId);
     if (!call || call.turn !== turn || state.invalidated.has(callId) || state.results.has(callId) || event.seq <= call.position) return state;
-    const summary = call.name === SQL_TOOL ? rawSummary(event.data, callId) : null;
+    const summary = isTrustSqlTool(call.name) ? rawSummary(event.data, callId) : null;
     return { ...state, results: new Map([...state.results, [callId, { turn, position: event.seq, summary }]]) };
   }
   const messages = event.type === "agent/inbox/spliced" ? event.data?.inserted : event.type === "user/message" ? [event.data?.message ?? { ...event.data, role: "user" }] : [];

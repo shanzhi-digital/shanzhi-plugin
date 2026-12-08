@@ -1,4 +1,4 @@
-import { KEY, SQL_TOOL, readSqlTrust, readTrustContext, aggregateTrust } from './trust.js';
+import { KEY, isTrustSqlTool, readSqlTrust, readTrustContext, aggregateTrust } from './trust.js';
 
 const COLLECTOR = `${KEY}/events`;
 const relevant = new Set(['turn/start', 'turn/end', 'tool/call', 'tool/result', 'agent/inbox/spliced', 'user/message']);
@@ -55,7 +55,7 @@ function updateState(state, match) {
   if (state.ranges.some(range => within(event.seq, range))) return state;
   if (event.type === 'tool/call') {
     const { callId, name } = event.data;
-    if (![SQL_TOOL, 'datahub_chart'].includes(name) || typeof callId !== 'string' || !callId || state.invalidated.has(callId) || state.calls.has(callId)) return state;
+    if ((!isTrustSqlTool(name) && name !== 'datahub_chart') || typeof callId !== 'string' || !callId || state.invalidated.has(callId) || state.calls.has(callId)) return state;
     return { ...state, calls: new Map([...state.calls, [callId, { turn, position: event.seq, name }]]) };
   }
   if (event.type === 'tool/result') {
@@ -63,7 +63,7 @@ function updateState(state, match) {
     const callId = callIdOf(event);
     const call = state.calls.get(callId);
     if (!call || call.turn !== turn || state.invalidated.has(callId) || state.results.has(callId) || event.seq <= call.position) return state;
-    const summary = call.name === SQL_TOOL ? rawSummary(event.data, callId) : null;
+    const summary = isTrustSqlTool(call.name) ? rawSummary(event.data, callId) : null;
     return { ...state, results: new Map([...state.results, [callId, { turn, position: event.seq, summary }]]) };
   }
   const messages = event.type === 'agent/inbox/spliced' ? event.data?.inserted :

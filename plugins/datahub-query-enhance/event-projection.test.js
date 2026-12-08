@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { KEY, SQL_TOOL, readSqlTrust } from './trust.js';
+import { KEY, SQL_TOOL, AIREADY_SQL_TOOL, readSqlTrust } from './trust.js';
 import { collectorDefinition, definition, projectEvents, registerTrustProjection } from './event-projection.js';
 
 const measure = (trusted = true, member = 'amount') => ({ datasourceId: 'ds', model: 'orders', member, trustHash: member, trusted });
@@ -77,6 +77,17 @@ test('旧历史原始 SQL JSON 成功回放；并发调用按 callId 配对聚�
   assert.equal(mixed.trustedCount, 1);
   assert.equal(mixed.untrustedCount, 1);
   assert.equal(one([call(), result('c1', 3, 1, payload([measure(false)]))]).level, 'NOT_TRUSTED');
+});
+
+test('AIReady uses the switch per query without a release change or rewriting historical badges', () => {
+  const events = [start(), call('on', 2, 1, AIREADY_SQL_TOOL), result('on', 3), end(),
+    start(2, 10), call('off', 11, 2, AIREADY_SQL_TOOL), result('off', 12, 2, payload([measure(false)])), end(2, 13),
+    start(3, 14), call('mixed', 15, 3, AIREADY_SQL_TOOL),
+    result('mixed', 16, 3, payload([measure(), measure(false, 'other')])), end(3, 17)];
+  const actual = projectEvents(events);
+  assert.deepEqual([...actual.values()].map(value => value.level), ['TRUSTED', 'NOT_TRUSTED', 'PARTIAL']);
+  assert.deepEqual(assemble(events), actual);
+  assert.equal(one([call('x', 2, 1, 'mcp__other-ask-data__execute_semantic_sql'), result('x')]), null);
 });
 
 test('只有 completed 结束可见，未结束及错误、中断、超限结束均隐藏', () => {

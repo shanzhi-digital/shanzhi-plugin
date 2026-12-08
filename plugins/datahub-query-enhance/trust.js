@@ -1,5 +1,7 @@
 export const KEY = 'datahub-query-enhance';
 export const SQL_TOOL = 'mcp__datahub-ask-data__execute_semantic_sql';
+export const AIREADY_SQL_TOOL = 'mcp__aiready-ask-data__execute_semantic_sql';
+export const isTrustSqlTool = name => name === SQL_TOOL || name === AIREADY_SQL_TOOL;
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const identifier = value => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
