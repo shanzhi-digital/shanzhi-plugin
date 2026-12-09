@@ -61,6 +61,7 @@ export const description =
 export const inject = ['tools'];
 
 export const UNRESOLVED_KIND = 'kaneo-unresolved';
+export const MISSING_FIELDS_KIND = 'kaneo-missing-fields';
 export const ACTION_PENDING_KIND = 'kaneo-action-pending';
 export const ACTION_DONE_KIND = 'kaneo-action-done';
 export const ACTION_RECORD_TYPE = 'plugin:kaneo/action-done';
@@ -76,8 +77,16 @@ export const BUNDLED_SKILL_NAMES = Object.freeze([
 
 const MAX_PENDING_ACTIONS = 50;
 const MAX_DELETE_IDS = 20;
+const MAX_SUBTASKS_PER_CALL = 50;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-const MAX_ATTACHMENTS_PER_CALL = 10;
+const MAX_ATTACHMENTS_PER_CALL = 20;
+const BUG_VALID_PRIORITIES = Object.freeze(['urgent', 'high', 'medium', 'low']);
+const BUG_PRIORITY_OPTIONS = Object.freeze([
+  { value: 'urgent', label: '紧急' },
+  { value: 'high', label: '高' },
+  { value: 'medium', label: '中' },
+  { value: 'low', label: '低' },
+]);
 const INLINE_IMAGE_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -86,6 +95,7 @@ const INLINE_IMAGE_MIME_TYPES = new Set([
   'image/gif',
   'image/avif',
   'image/apng',
+  'image/svg+xml',
 ]);
 const EXT_TO_MIME = Object.freeze({
   '.png': 'image/png',
@@ -1558,25 +1568,27 @@ export function setupKaneo(ctx, deps = {}) {
   registerTool({
     name: 'kaneo_create_task',
     description:
-      '在 Kaneo 里直接录入新需求、提 Bug 或创建任务，并可选一次性拆出验收子任务（subtasks）。itemType="requirement" 自动打「需求」标签，itemType="bug" 自动打「Bug」标签。title 和 description 请照用户原话写，只改错别字，不扩写。',
+      '在 Kaneo 里录入新需求、提 Bug 或创建任务，并支持一次性拆出具体功能清单/验收子任务（subtasks，最多 50 条）与上传本地图片/文档附件（attachments，最多 20 个）。' +
+      '需求文档请先由 AI 提取具体功能清单并向用户展示确认，确认后再调用本工具入库并上传原文档；' +
+      '提交 Bug（itemType="bug"）时不需要解读/识别图片内容，直接把图片路径（支持多图）传给 attachments 存储即可，且必须齐备 5 项必填字段：产品名（project）、Bug 描述（description）、图片（attachments，至少 1 张）、优先级（priority：urgent/high/medium/low）、指定人员（assigneeName 或 assigneeId），缺任一项将拒绝创建并返回缺失清单供反问用户。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         workspaceId: { type: 'string', description: '可选：工作区 ID/slug/名称；单工作区可省略' },
-        project: { type: 'string', description: '目标项目 ID、slug 或名称；工作区只有 1 个项目时可省略' },
-        title: { type: 'string', description: '必填：需求/Bug 标题（简明清晰，照用户原话）' },
-        description: { type: 'string', description: '可选：详细描述或 Bug 复现步骤（照用户原话写，不扩写）' },
-        itemType: { type: 'string', enum: ['requirement', 'bug', 'task'], description: '类型：requirement 需求（自动打「需求」标签）、bug 缺陷（自动打「Bug」标签）、task 普通任务（默认）' },
-        status: { type: 'string', description: '可选：目标看板列 slug 或中文名（如 待办、进行中），不填默认项目首个未完成列' },
-        priority: { type: 'string', enum: [...TASK_PRIORITIES], description: '可选：优先级，默认 medium' },
-        assigneeId: { type: 'string', description: '可选：指派负责人 ID' },
-        assigneeName: { type: 'string', description: '可选：指派负责人姓名（自动匹配）' },
+        project: { type: 'string', description: '目标产品/项目 ID、slug 或名称；提 Bug 时必填，普通需求在工作区仅 1 个项目时可省略' },
+        title: { type: 'string', description: '必填：需求/Bug 简明标题（照用户原话提炼）' },
+        description: { type: 'string', description: '需求详细描述或 Bug 完整描述（提 Bug 时必填，照用户原话写，不扩写）' },
+        itemType: { type: 'string', enum: ['requirement', 'bug', 'task'], description: '类型：requirement 需求（自动打「需求」标签）、bug 缺陷（自动打「Bug」标签，强校验 5 项必填字段）、task 普通任务（默认）' },
+        status: { type: 'string', description: '可选：目标看板列 slug 或中文名（如 待开发、开发中），不填默认项目首个未完成列' },
+        priority: { type: 'string', enum: [...TASK_PRIORITIES], description: '优先级：urgent（紧急）、high（高）、medium（中）、low（低）；提 Bug 时必填且不能为 no-priority，需求/普通任务默认 medium' },
+        assigneeId: { type: 'string', description: '指派负责人 ID（提 Bug 时与 assigneeName 二选一必填）' },
+        assigneeName: { type: 'string', description: '指派负责人姓名（自动匹配；提 Bug 时与 assigneeId 二选一必填）' },
         labels: { type: 'array', items: { type: 'string' }, description: '可选：额外标签名列表' },
         startDate: { type: 'string', description: '可选：开始日期 YYYY-MM-DD' },
         dueDate: { type: 'string', description: '可选：截止日期 YYYY-MM-DD' },
-        subtasks: { type: 'array', items: { type: 'string' }, description: '可选：一次性创建的子任务（如验收清单条目，最多 20 条）' },
-        attachments: { type: 'array', items: { type: 'string' }, description: '可选：要上传并嵌入到任务描述中的本地图片或附件绝对路径列表（支持 png/jpg/webp/gif/pdf/docx/xlsx/zip 等，单文件上限 20MB，最多 10 个）' },
+        subtasks: { type: 'array', items: { type: 'string' }, description: '可选：一次性创建的功能清单/验收子任务条目（最多 50 条）' },
+        attachments: { type: 'array', items: { type: 'string' }, description: '要上传并嵌入任务描述的本地图片或文档绝对路径列表（支持多图，最多 20 个，单文件上限 20MB；提 Bug 时必填至少 1 张图片，无需解读图片内容）' },
         parentTaskId: { type: 'string', description: '可选：若要作为某个已有任务的子任务，填父任务 ID' },
         parentTicketId: { type: 'string', description: '可选：若要作为某个已有任务的子任务，填父任务单号（如 MYF-3）' },
       },
@@ -1612,13 +1624,14 @@ export function setupKaneo(ctx, deps = {}) {
       const description = optNullableText(args, 'description', MAX_LONG_TEXT_LENGTH) ?? '';
       const itemType = optEnum(args, 'itemType', ['requirement', 'bug', 'task']) ?? 'task';
       const statusInput = optText(args, 'status');
-      const priority = optEnum(args, 'priority', TASK_PRIORITIES) ?? 'medium';
+      const explicitPriority = optEnum(args, 'priority', TASK_PRIORITIES);
+      const priority = explicitPriority ?? 'medium';
       const assigneeId = optText(args, 'assigneeId');
       const assigneeName = optText(args, 'assigneeName');
       const extraLabels = optStringList(args, 'labels', 10, 50) ?? [];
       const startDate = optDate(args, 'startDate');
       const dueDate = optDate(args, 'dueDate');
-      const subtasks = optStringList(args, 'subtasks', 20, 200) ?? [];
+      const subtasks = optStringList(args, 'subtasks', MAX_SUBTASKS_PER_CALL, 200) ?? [];
       const attachmentPaths = optStringList(args, 'attachments', MAX_ATTACHMENTS_PER_CALL, 1000) ?? [];
       const parentTaskId = optText(args, 'parentTaskId');
       const parentTicketId = optText(args, 'parentTicketId');
@@ -1627,6 +1640,79 @@ export function setupKaneo(ctx, deps = {}) {
         const ws = await resolveWorkspace(cfg, workspaceInput, exec.signal);
         if (ws.unresolved) return ws.unresolved;
         const workspace = ws.workspace;
+
+        // 提 Bug 强制 5 项必填校验：产品名、Bug 描述、图片（支持多图）、优先级、指定人员；缺任一项立即阻断并列出候选供反问。
+        const isBugFeedback = itemType === 'bug' && !parentTaskId && !parentTicketId;
+        let preloadedBugAttachments = null;
+        if (isBugFeedback) {
+          const missingFields = [];
+          const missingLabels = [];
+          if (!projectInput) {
+            missingFields.push('project');
+            missingLabels.push('产品名');
+          }
+          if (!description.trim()) {
+            missingFields.push('description');
+            missingLabels.push('Bug 描述');
+          }
+          if (!attachmentPaths.length) {
+            missingFields.push('attachments');
+            missingLabels.push('Bug 截图/图片（支持多图）');
+          }
+          if (!explicitPriority || !BUG_VALID_PRIORITIES.includes(explicitPriority)) {
+            missingFields.push('priority');
+            missingLabels.push('优先级（紧急/高/中/低）');
+          }
+          if (!assigneeId && !assigneeName) {
+            missingFields.push('assignee');
+            missingLabels.push('指定人员');
+          }
+
+          if (missingFields.length) {
+            const [prList, membersRaw] = await Promise.all([
+              resolveProject(cfg, workspace.id, undefined, { signal: exec.signal }).catch(() => ({ projects: [] })),
+              apiClient.listWorkspaceMembers(cfg, workspace.id, undefined, callOpts(exec.signal)).catch(() => []),
+            ]);
+            const availableProjects = (prList.projects || []).map((p) => ({
+              id: p.id,
+              name: p.name,
+              slug: p.slug,
+            }));
+            const availableMembers = (Array.isArray(membersRaw) ? membersRaw : [])
+              .map((m) => ({ id: text(m?.id), name: text(m?.name) }))
+              .filter((m) => m.id && m.name);
+            return {
+              kind: MISSING_FIELDS_KIND,
+              created: false,
+              itemType: 'bug',
+              missingFields,
+              missingLabels,
+              requiredFields: ['产品名', 'Bug 描述', '图片（支持多图）', '优先级', '指定人员'],
+              availableProjects,
+              availableMembers,
+              availablePriorities: [...BUG_PRIORITY_OPTIONS],
+              message: `提交 Bug 还缺少必填字段：${missingLabels.join('、')}。请一次性向用户反问补齐上述信息后再调用 kaneo_create_task；注意 Bug 图片直接存储即可，无需解读图片内容。`,
+            };
+          }
+
+          // 提前单次读取并校验 Bug 图片附件（防 TOCTOU 且避免生成无图空 Bug）。
+          preloadedBugAttachments = [];
+          for (const filePath of attachmentPaths) {
+            preloadedBugAttachments.push(await readSafeAttachmentFile(filePath));
+          }
+          if (!preloadedBugAttachments.some((f) => f.isImage)) {
+            return {
+              kind: MISSING_FIELDS_KIND,
+              created: false,
+              itemType: 'bug',
+              missingFields: ['attachments'],
+              missingLabels: ['Bug 截图/图片（至少 1 张 png/jpg/webp/gif 等图片，支持多图）'],
+              requiredFields: ['产品名', 'Bug 描述', '图片（支持多图）', '优先级', '指定人员'],
+              availablePriorities: [...BUG_PRIORITY_OPTIONS],
+              message: '提交 Bug 至少需要附带 1 张图片（png/jpg/webp/gif 等，支持多图），当前传入的附件中不含图片。请向用户反问补充截图后再提交。',
+            };
+          }
+        }
 
         let parentTask = null;
         let project = null;
@@ -1658,7 +1744,7 @@ export function setupKaneo(ctx, deps = {}) {
         }));
         const chosenCol = statusInput
           ? resolveColumnFromList(columns, statusInput)
-          : columns.find((c) => !c.isFinal) || columns[0] || { slug: 'to-do', name: '待办' };
+          : columns.find((c) => !c.isFinal) || columns[0] || { slug: 'to-do', name: '待开发' };
 
         let member = null;
         if (assigneeId || assigneeName) {
@@ -1729,11 +1815,14 @@ export function setupKaneo(ctx, deps = {}) {
         let finalDescription = description;
         const uploadedAttachments = [];
         const attachmentWarnings = [];
-        if (attachmentPaths.length) {
+        const filesToUpload = preloadedBugAttachments
+          ? preloadedBugAttachments.map((file) => ({ file, rawPath: file.filename }))
+          : attachmentPaths.map((rawPath) => ({ file: null, rawPath }));
+        if (filesToUpload.length) {
           const markdownLines = [];
-          for (const filePath of attachmentPaths) {
+          for (const item of filesToUpload) {
             try {
-              const file = await readSafeAttachmentFile(filePath);
+              const file = item.file || (await readSafeAttachmentFile(item.rawPath));
               const presign = await apiClient.createTaskImageUpload(
                 cfg,
                 taskId,
@@ -1760,7 +1849,7 @@ export function setupKaneo(ctx, deps = {}) {
               });
             } catch (error) {
               if (isFatalRequestError(error)) throw error;
-              attachmentWarnings.push(`${basename(filePath)} 上传失败：${safeErrorMessage(error)}`);
+              attachmentWarnings.push(`${basename(item.rawPath)} 上传失败：${safeErrorMessage(error)}`);
             }
           }
           if (markdownLines.length) {
@@ -1817,7 +1906,7 @@ export function setupKaneo(ctx, deps = {}) {
         ticketId: { type: 'string', description: '目标任务单号，例如 XZAI-1（与 taskId 二选一）' },
         workspaceId: { type: 'string', description: '可选：工作区 ID/slug/名称' },
         project: { type: 'string', description: '可选：辅助定位单号的项目名称/slug/ID' },
-        filePaths: { type: 'array', items: { type: 'string' }, description: '必填：本地文件绝对路径列表（最多 10 个，单文件不超过 20MB）' },
+        filePaths: { type: 'array', items: { type: 'string' }, description: '必填：本地文件绝对路径列表（最多 20 个，单文件不超过 20MB）' },
         surface: { type: 'string', enum: ['description', 'comment'], description: '挂载位置：description 追加到任务描述（默认）；comment 以一条新评论发出' },
         caption: { type: 'string', description: '可选：附带说明文字（例如「参考原型图」）' },
         appendToTask: { type: 'boolean', description: '可选：是否自动写入任务描述或评论，默认 true；false 时仅上传并返回可嵌入的 url 与 markdown' },
