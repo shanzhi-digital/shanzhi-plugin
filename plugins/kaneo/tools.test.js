@@ -758,3 +758,109 @@ test('kaneo_create_task(attachments) 与 kaneo_upload_attachment：真实上传�
   assert.ok(uploaded.uploaded[0].markdown.includes('[📎 spec-beta0.8.pdf](http://kaneo.test/api/asset/asset-2)'));
   assert.equal(mock.state.uploadedBlobs.size, 2);
 });
+
+test('提 Bug 强制校验 5 项必填字段（缺失返回 kaneo-missing-fields 供反问），齐备后支持多图直接存储且支持 25 条需求功能清单入库', async () => {
+  const mock = createMockBackend();
+  const { instance, call } = makeHarness(mock);
+  await instance.accounts.connectWithApiKey('kaneo_live_test_key');
+
+  const initialTaskCount = mock.state.tasks.length;
+  const img1 = join(workDir, 'bug-shot-1.png');
+  const img2 = join(workDir, 'bug-shot-2.jpg');
+  const logPdf = join(workDir, 'bug-log.pdf');
+  const prdPdf = join(workDir, 'feature-prd.pdf');
+  writeFileSync(img1, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]));
+  writeFileSync(img2, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]));
+  writeFileSync(logPdf, Buffer.from('%PDF-1.4\nerror-log'));
+  writeFileSync(prdPdf, Buffer.from('%PDF-1.4\nprd-spec'));
+
+  // 1. 缺全部 5 项时阻断创建并返回候选列表
+  const missingAll = await call('kaneo_create_task', {
+    itemType: 'bug',
+    title: '列表报错',
+  });
+  assert.equal(missingAll.kind, 'kaneo-missing-fields');
+  assert.equal(missingAll.created, false);
+  assert.deepEqual(missingAll.missingFields, ['project', 'description', 'attachments', 'priority', 'assignee']);
+  assert.equal(missingAll.availableProjects[0].slug, 'MYF');
+  assert.equal(missingAll.availableMembers.length, 2);
+  assert.equal(missingAll.availablePriorities.length, 4);
+  assert.equal(mock.state.tasks.length, initialTaskCount, '缺少必填项时绝不能创建任务');
+
+  // 2. priority="no-priority" 视为缺少有效优先级
+  const missingPrio = await call('kaneo_create_task', {
+    itemType: 'bug',
+    project: 'MYF',
+    title: '导出空白',
+    description: '点击导出后页面空白',
+    priority: 'no-priority',
+    assigneeName: '张三',
+    attachments: [img1],
+  });
+  assert.equal(missingPrio.kind, 'kaneo-missing-fields');
+  assert.deepEqual(missingPrio.missingFields, ['priority']);
+  assert.equal(mock.state.tasks.length, initialTaskCount);
+
+  // 3. 附件不含图片（仅有 PDF）同样阻断
+  const noImage = await call('kaneo_create_task', {
+    itemType: 'bug',
+    project: 'MYF',
+    title: '导出空白',
+    description: '点击导出后页面空白',
+    priority: 'high',
+    assigneeName: '张三',
+    attachments: [logPdf],
+  });
+  assert.equal(noImage.kind, 'kaneo-missing-fields');
+  assert.deepEqual(noImage.missingFields, ['attachments']);
+  assert.equal(mock.state.tasks.length, initialTaskCount);
+
+  // 4. 图片路径不存在时在创建任务前报错，不产生无图空 Bug
+  await assert.rejects(
+    () =>
+      call('kaneo_create_task', {
+        itemType: 'bug',
+        project: 'MYF',
+        title: '导出空白',
+        description: '点击导出后页面空白',
+        priority: 'high',
+        assigneeName: '张三',
+        attachments: [join(workDir, 'not-exist.png')],
+      }),
+    (e) => e.code === 'INVALID_ARGUMENT',
+  );
+  assert.equal(mock.state.tasks.length, initialTaskCount);
+
+  // 5. 5 项齐备 + 多图上传：成功入库并全部嵌入任务描述
+  const bugCreated = await call('kaneo_create_task', {
+    itemType: 'bug',
+    project: 'MYF',
+    title: '审批页点击保存报错 500',
+    description: '在审批详情页修改金额后点击保存，页面弹出 500 异常，见下方两张截图。',
+    priority: 'urgent',
+    assigneeName: '张三',
+    attachments: [img1, img2],
+  });
+  assert.equal(bugCreated.created, true);
+  assert.equal(bugCreated.task.priority, 'urgent');
+  assert.equal(bugCreated.task.assigneeName, '张三');
+  assert.deepEqual(bugCreated.task.labels, ['Bug']);
+  assert.equal(bugCreated.attachments.length, 2);
+  assert.ok(bugCreated.task.description.includes('![bug-shot-1.png](http://kaneo.test/api/asset/asset-1)'));
+  assert.ok(bugCreated.task.description.includes('![bug-shot-2.jpg](http://kaneo.test/api/asset/asset-2)'));
+
+  // 6. 需求文档提取 25 条功能清单 + 原文档归档一次入库
+  const checklist = Array.from({ length: 25 }, (_, i) => `功能点 ${i + 1}`);
+  const reqCreated = await call('kaneo_create_task', {
+    itemType: 'requirement',
+    project: 'MYF',
+    title: '智能报表 2.0 需求',
+    description: '根据需求文档提取的 25 项功能清单，原文档见下方附件。',
+    subtasks: checklist,
+    attachments: [prdPdf],
+  });
+  assert.equal(reqCreated.created, true);
+  assert.equal(reqCreated.subtasks.length, 25);
+  assert.equal(reqCreated.attachments.length, 1);
+  assert.equal(reqCreated.attachments[0].kind, 'attachment');
+});
