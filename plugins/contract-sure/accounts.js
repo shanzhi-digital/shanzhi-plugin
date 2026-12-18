@@ -746,7 +746,7 @@ export function createAccountManager(ctx, deps = {}) {
         return { ok: false, message: `能连上服务器，但${NOT_UPGRADED_MESSAGE}。` };
       }
       if (error instanceof ApiError && (error.code === 'HTTP_ERROR' || error.code === 'INVALID_JSON')) {
-        return { ok: false, message: '这个地址不是履约系统的接口地址，请确认地址以 /api/v1 结尾，例如 http://服务器地址:7003/api/v1。' };
+        return { ok: false, message: '这个地址不是履约系统的接口地址，请确认地址以 /api/v1 结尾，例如 http://132.232.203.59:7003/api/v1。' };
       }
       return { ok: false, message: `连接失败：${safeErrorMessage(error)}` };
     }
