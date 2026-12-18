@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 // 配置只存在本地文件里，不读写宿主 settings。
 
 export const DEFAULT_CONFIG = Object.freeze({
-  serverUrl: 'http://localhost:8081/api/v1',
+  serverUrl: 'http://132.232.203.59:7003/api/v1',
   ocrApiUrl: 'https://api.deepseek.com/v1/tools/ocr',
 });
 

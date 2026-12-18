@@ -1558,7 +1558,7 @@ window.__ModuleLoader__.load({
             type: "text",
             spellCheck: false,
             "aria-label": "服务器地址",
-            placeholder: "http://履约系统地址/api/v1",
+            placeholder: "http://132.232.203.59:7003/api/v1",
             value: serverUrl,
             disabled: !!busy,
             onChange: function (e) { setServerUrl(e.target.value); setResult(null); },

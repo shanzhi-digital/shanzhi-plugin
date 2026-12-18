@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createAccountManager, AUTH_REQUIRED_KIND, CLIENT_NAME, NOT_UPGRADED_MESSAGE, isLoopbackHost } from './accounts.js';
+import { DEFAULT_CONFIG } from './config-store.js';
 import { ApiError, getMe } from './api-client.js';
 import { isLosslessJson, assertLossless } from './assert-lossless.js';
 
@@ -215,6 +216,13 @@ function withEnv(name, value, fn) {
       else process.env[name] = previous;
     });
 }
+
+test('a fresh account manager uses the default production server without a config file', async () => {
+  const expected = 'http://132.232.203.59:7003/api/v1';
+  assert.equal(DEFAULT_CONFIG.serverUrl, expected);
+  const manager = createAccountManager(makeCtx({ credentials: memoryCredentials() }), { configPath: freshConfigPath() });
+  assert.equal((await manager.getState()).serverUrl, expected);
+});
 
 test('browser authorization: start → pending → approved stores the token only in the credential store', async () => {
   const credentials = memoryCredentials();
