@@ -1,0 +1,4 @@
+- insert:
+    - id: gongwen-template
+      name: '@local/gongwen-template'
+      config: {}
