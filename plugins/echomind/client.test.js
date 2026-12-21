@@ -11,7 +11,7 @@ const clientSource = readFileSync(join(ROOT, 'client.js'), 'utf8');
 const remoteSource = readFileSync(join(ROOT, 'remote-service.js'), 'utf8');
 const iconSource = readFileSync(join(ROOT, 'icon.svg'), 'utf8');
 
-function loadClientModule() {
+function loadClientModule(hooks = {}, globals = {}) {
   let loaded = null;
   const fakeReact = {
     createElement(type, props, ...children) {
@@ -20,6 +20,7 @@ function loadClientModule() {
     useState(init) { return [typeof init === 'function' ? init() : init, () => {}]; },
     useEffect() {},
     useRef(init) { return { current: init }; },
+    ...hooks,
   };
   const sandbox = {
     window: {
@@ -49,6 +50,9 @@ function loadClientModule() {
     encodeURIComponent,
     setTimeout,
     clearTimeout,
+    Blob,
+    atob,
+    ...globals,
   };
   vm.runInNewContext(clientSource, sandbox, { filename: 'client.js' });
   assert.ok(loaded, 'client.js did not call window.__ModuleLoader__.load');
@@ -218,4 +222,441 @@ test('eventDefinition projects real DSH tool/result events into TurnTail via tur
   const replaced = evDef.update({ state }, { event: replaceEv });
   assert.equal(replaced.value.todoDrafts.length, 0);
   assert.equal(replaced.value.pushedByDraft.d1, undefined);
+});
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+function elements(node) {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || !node.props) return [];
+  return [node, ...elements(node.children), ...elements(node.props.body), ...elements(node.props.footer)];
+}
+
+function button(node, label) {
+  const found = elements(node).find((el) => el.type === 'button' && el.children.includes(label));
+  assert.ok(found, 'Missing button ' + label);
+  return found.props;
+}
+
+// Minimal hook lifecycle for testing the plain client bundle without a DOM or a React dependency.
+function mountClient(globals) {
+  const slots = [];
+  let index = 0;
+  const effects = [];
+  const mod = loadClientModule({
+    useRef(value) {
+      return slots[index++] ??= { current: value };
+    },
+    useState(value) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = typeof value === 'function' ? value() : value;
+      return [slots[i], (next) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    },
+    useEffect(effect, deps) {
+      const i = index++;
+      const prev = slots[i];
+      if (prev && deps && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+      effects.push(() => {
+        prev?.cleanup?.();
+        slots[i] = { deps, cleanup: effect() };
+      });
+    },
+  }, globals);
+  return {
+    mod,
+    render(component, props) {
+      index = 0;
+      const tree = component(props);
+      effects.splice(0).forEach((effect) => effect());
+      return tree;
+    },
+    unmount() { slots.splice(0).forEach((slot) => slot?.cleanup?.()); },
+  };
+}
+
+function mockServices(handler) {
+  const connection = { rpc: { async call(_path, name, { args }) {
+    return { ok: true, value: await handler(name.slice('echomind/'.length), args) };
+  } } };
+  return { connection: () => connection };
+}
+
+test('TurnTail keeps latest minutes per meeting by result sequence even when calls finish out of order', () => {
+  const mod = loadClientModule();
+  const def = mod.eventDefinition;
+  const call = (seq, callId) => ({ type: 'tool/call', seq, data: { turn: 1, name: 'echomind_get_meeting', callId } });
+  const result = (seq, callId, overview) => ({
+    type: 'tool/result', seq, data: { turn: 1, callId, result: { kind: 'echomind-minutes-card', meetingId: 'm', minutes: { overview } } },
+  });
+  let state = def.start({}, { event: call(1, 'a') });
+  for (const event of [call(2, 'b'), result(3, 'b', 'first'), result(4, 'a', 'second'), call(5, 'c'), result(6, 'c', 'latest')]) {
+    state = def.update({ state }, { event });
+    if (event.seq === 4) assert.equal(state.value.minutesCards[0].minutes.overview, 'second');
+  }
+  assert.equal(state.value.minutesCards.length, 1);
+  const card = mod.TurnTail({ turn: { data: new Map([['echomind', state.value]]) } });
+  assert.equal(card.props.item.minutes.overview, 'latest');
+  const record = { type: 'plugin:echomind/minutes-presented', seq: 7, data: { turn: 1, meetingId: 'm', minutes: { overview: 'persisted' } } };
+  state = def.update({ state }, { event: record });
+  assert.equal(state.value.minutesCards[0].minutes.overview, 'persisted');
+});
+
+test('TurnTail replay locks cancelled todo drafts and hides confirm actions on reload', () => {
+  const mod = loadClientModule();
+  const def = mod.eventDefinition;
+  for (const type of ['plugin:echomind/todo-cancelled', 'echomind/todo-cancelled']) {
+    const draft = { type: 'plugin:echomind/todo-draft', seq: 2, data: { turn: 1, draftId: 'd', todos: [{ title: '工作' }] } };
+    const cancelled = { type, seq: 3, data: { turn: 1, draftId: 'd' } };
+    assert.ok(def.match(cancelled));
+    const state = def.update({ state: def.start({}, { event: draft }) }, { event: cancelled });
+    const card = mod.TurnTail({ turn: { data: new Map([['echomind', state.value]]) } });
+    assert.equal(card.props.outcome.status, 'cancelled');
+    const nodes = elements(card.type(card.props));
+    assert.ok(nodes.some((n) => n.children.includes('已取消')));
+    assert.ok(!nodes.some((n) => n.children.includes('确认并推送到飞书')));
+  }
+});
+
+test('live store drops delayed idle responses, preserves fast polling and shares meeting status lookups', async () => {
+  const delays = [];
+  const pending = [];
+  let details = 0;
+  const mod = loadClientModule({}, { setTimeout(_fn, delay) { delays.push(delay); return 1; }, clearTimeout() {} });
+  const store = mod.createLiveStore(mockServices((method) => {
+    if (method === 'getMeetingDetail') {
+      details++;
+      return { meeting: { status: 'ready' } };
+    }
+    return new Promise((resolve) => pending.push(resolve));
+  }).connection);
+  const unsubscribe = store.subscribe(() => {});
+  store.started({ meetingId: 'm', warnings: ['系统声音未开启'] });
+  await flush();
+  pending[1]({ recording: { meetingId: 'm', warnings: [] }, jobs: [] });
+  await flush();
+  pending[0]({ recording: null, jobs: [] });
+  await flush();
+  assert.equal(store.getSnapshot().recording.warnings[0], '系统声音未开启');
+  assert.deepEqual(delays, [220]);
+  store.poke();
+  await flush();
+  pending[2]({ recording: null, jobs: [] });
+  await flush();
+  assert.deepEqual(await Promise.all([store.meetingStatus('m'), store.meetingStatus('m')]), ['ready', 'ready']);
+  assert.equal(details, 1);
+  unsubscribe();
+});
+
+test('authorization explicitly sends a cleared code and cancels requests returned after unmount', async () => {
+  const ui = mountClient();
+  const calls = [];
+  let finish;
+  const props = { initialJoinCode: 'OLD', services: mockServices((method, args) => {
+    calls.push([method, args]);
+    if (method === 'startAuthorization') return new Promise((resolve) => { finish = resolve; });
+  }) };
+  const render = () => ui.render(ui.mod.AuthorizeDialog, props);
+  elements(render()).find((el) => el.type === 'input').props.onChange({ target: { value: '' } });
+  button(render(), '前往飞书授权').onClick();
+  await flush();
+  ui.unmount();
+  finish({ requestId: 'late', verifyUrl: 'https://example.org/authorize' });
+  await flush();
+  assert.equal(calls[0][1].joinCode, '');
+  assert.equal(calls[1][0], 'cancelAuthorization');
+  assert.equal(calls[1][1].requestId, 'late');
+});
+
+test('account panel uses unsaved mirror overrides, offers forced repair and confirms server changes inline', async () => {
+  const ui = mountClient();
+  const calls = [];
+  const store = ui.mod.createAccountStore(() => null);
+  const state = { accounts: [{ id: 'a' }], activeAccountId: 'a', serverUrl: 'https://old.example', lastJoinCode: 'OLD' };
+  store.applyState(state);
+  let runtime = { binaries: { ready: true, transcribe: { ready: true } }, modelsError: '组件损坏' };
+  const props = { store, services: mockServices((method, args) => {
+    calls.push([method, args]);
+    if (method === 'getRuntimeStatus') return runtime;
+    if (method === 'saveSettings') return { accounts: [], serverUrl: args.patch.serverUrl };
+    return {};
+  }) };
+  const render = () => ui.render(ui.mod.AccountPanel, props);
+  const change = (id, value) => elements(render()).find((el) => el.props.id === id).props.onChange({ target: { value } });
+  render();
+  await flush();
+  elements(render()).find((el) => el.props['aria-expanded'] && el.children[0].children.includes('高级设置（服务器与自定义镜像）')).props.onClick();
+  change('emu-bin-mirror', ' https://custom.example/bin ');
+  change('emu-model-mirror', ' https://custom.example/models ');
+  change('emu-test-code', '');
+  button(render(), '测试连接').onClick();
+  await flush();
+  assert.equal(calls.find(([method]) => method === 'testConnection')[1].joinCode, '');
+  runtime = { binaries: { ready: false, transcribe: { ready: true } }, models: { ready: false } };
+  button(render(), '重新安装/修复').onClick();
+  await flush();
+  button(render(), '安装缺失组件').onClick();
+  await flush();
+  button(render(), '下载模型').onClick();
+  await flush();
+  const installs = calls.filter(([method]) => method === 'installBinaries');
+  assert.deepEqual(installs.map(([, args]) => args.force), [true, false]);
+  assert.equal(installs[0][1].mirrorUrl, 'https://custom.example/bin');
+  assert.equal(calls.find(([method]) => method === 'downloadModels')[1].modelMirrorUrl, 'https://custom.example/models');
+  change('emu-server-url', 'https://new.example');
+  button(render(), '保存配置').onClick();
+  await flush();
+  assert.ok(!calls.some(([method]) => method === 'saveSettings'));
+  button(render(), '确认断开并保存').onClick();
+  await flush();
+  assert.equal(calls.find(([method]) => method === 'saveSettings')[1].patch.disconnectAccounts, true);
+  ui.unmount();
+});
+
+test('local playback does not wait for directory and falls back once per seek, revoking replaced and unmounted blobs', async () => {
+  const revoked = [];
+  let count = 0;
+  const ui = mountClient({ URL: {
+    createObjectURL(blob) { assert.equal(blob.type, 'audio/wav'); return 'blob:' + (++count); },
+    revokeObjectURL(url) { revoked.push(url); },
+  } });
+  const starts = [];
+  const props = {
+    meetingId: 'm', initialTab: 'transcript',
+    services: mockServices((method, args) => {
+      if (method === 'listDirectory') return new Promise(() => {});
+      if (method === 'getMeetingDetail') return { meeting: { hasAudio: true, id: 'm' } };
+      if (method === 'getPlaybackInfo') return { url: 'http://localhost/audio' };
+      if (method === 'getTranscriptPage') return { segments: [{ id: 'seg-1', start: 34000 }, { id: 'seg-2', start: 70000 }] };
+      if (method === 'getAudioSlice') {
+        starts.push(args.startMs);
+        return { base64: 'AQI=' };
+      }
+    }),
+  };
+  const render = () => elements(ui.render(ui.mod.MeetingDetailModal, props));
+  render();
+  await flush();
+  const nodes = render();
+  const audio = nodes.find((n) => n.type === 'audio').props;
+  assert.equal(audio.src, 'http://localhost/audio');
+  audio.ref.current = { play: () => Promise.reject(new Error('Range unavailable')) };
+  const segments = nodes.filter((n) => n.props.className === 'emu-seg');
+  segments[0].props.onClick();
+  await flush();
+  audio.onError({ currentTarget: audio.ref.current });
+  assert.equal(render().find((n) => n.type === 'audio').props.src, 'blob:1');
+  segments[1].props.onClick();
+  await flush();
+  assert.equal(render().find((n) => n.type === 'audio').props.src, 'blob:2');
+  assert.deepEqual(starts, [34000, 70000]);
+  assert.deepEqual(revoked, ['blob:1']);
+  ui.unmount();
+  assert.deepEqual(revoked, ['blob:1', 'blob:2']);
+});
+
+test('knowledge failure reports the returned error and retries the same intended change', async () => {
+  const ui = mountClient();
+  const calls = [];
+  const services = mockServices((method, args) => {
+    calls.push([method, args.enabled]);
+    return { ok: calls.length > 1, off: true, error: calls.length === 1 ? '撤下失败' : null };
+  });
+  const card = ui.render(ui.mod.MeetingMinutesCard, { item: { meetingId: 'm' }, services });
+  const toggle = elements(card).find((el) => el.type.name === 'KnowledgeToggle');
+  ui.unmount();
+  const render = () => ui.render(toggle.type, { ...toggle.props, onChange(kb) { toggle.props.knowledge = kb; } });
+  elements(render()).find((el) => el.type === 'input').props.onChange({ target: { checked: false } });
+  await flush();
+  const failed = render();
+  assert.ok(elements(failed).some((el) => el.children.includes('撤下失败')));
+  button(failed, '重试').onClick();
+  await flush();
+  assert.deepEqual(calls, [['setKnowledgeSync', false], ['setKnowledgeSync', false]]);
+  assert.ok(!elements(render()).some((el) => el.props.role === 'alert'));
+  ui.unmount();
+});
+
+test('waiting banners show direct actions and snoozing leaves the backend job intact', async () => {
+  for (const [step, action] of [['models', '下载模型并继续'], ['waiting_binary', '一键安装并继续'], ['auth', '连接飞书账户']]) {
+    const ui = mountClient();
+    const snapshot = { jobs: [{ meetingId: 'm', step }] };
+    const store = { getSnapshot: () => snapshot, subscribe: () => () => {} };
+    const calls = [];
+    const props = { liveStore: store, services: mockServices((method) => calls.push(method)) };
+    const render = () => ui.render(ui.mod.FloatingRecorderBar, props);
+    const view = render();
+    assert.ok(button(view, action));
+    button(view, '稍后处理').onClick();
+    assert.equal(render(), null);
+    await flush();
+    assert.deepEqual(calls, []);
+    assert.equal(snapshot.jobs.length, 1);
+    ui.unmount();
+  }
+});
+
+test('blocked auth links remain copyable and five failed polls stop with a retry action', async () => {
+  const timers = new Map();
+  let timerId = 0;
+  const ui = mountClient({
+    setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  let polls = 0;
+  const url = 'https://example.org/verify';
+  const props = { services: mockServices((method) => {
+    if (method === 'startAuthorization') {
+      return { requestId: 'r', verifyUrl: url, expiresAt: new Date(Date.now() + 90000).toISOString() };
+    }
+    if (method === 'pollAuthorization') {
+      polls++;
+      throw new Error('offline');
+    }
+  }) };
+  const render = () => ui.render(ui.mod.AuthorizeDialog, props);
+  button(render(), '前往飞书授权').onClick();
+  await flush();
+  assert.ok(elements(render()).some((el) => el.type === 'input' && el.props.readOnly && el.props.value === url));
+  for (let i = 0; i < 5; i++) {
+    const [id, poll] = [...timers].find(([, timer]) => timer.delay <= 6000);
+    timers.delete(id);
+    poll.fn();
+    await flush();
+  }
+  assert.equal(polls, 5);
+  assert.equal(timers.size, 0);
+  assert.ok(button(render(), '重试授权'));
+  ui.unmount();
+});
+
+test('recording card replaces completed jobs with the persisted meeting status', async () => {
+  const ui = mountClient();
+  let snapshot = { jobs: [{ meetingId: 'm', label: '生成纪要' }] };
+  let notify;
+  const props = {
+    item: { meetingId: 'm', action: 'started', message: '已开始双轨会议录音' },
+    liveStore: { getSnapshot: () => snapshot, subscribe(fn) { notify = fn; return () => {}; } },
+    services: mockServices(() => ({ meeting: { status: 'pushed' } })),
+  };
+  const render = () => elements(ui.render(ui.mod.RecordingProgressCard, props));
+  assert.ok(render().some((el) => el.children.includes('生成纪要')));
+  snapshot = { jobs: [] };
+  notify();
+  render();
+  await flush();
+  const done = render();
+  assert.ok(done.some((el) => el.children.includes('已推送飞书')));
+  assert.ok(!done.some((el) => el.children.includes(props.item.message)));
+  ui.unmount();
+});
+
+test('stale directory results cannot populate another account’s todo owner list', async () => {
+  const ui = mountClient();
+  const store = ui.mod.createAccountStore(() => null);
+  store.applyState({ activeAccountId: 'a' });
+  const requests = [];
+  const props = {
+    store, item: { todos: [{ title: '工作' }] },
+    services: mockServices(() => new Promise((resolve) => requests.push(resolve))),
+  };
+  const render = () => elements(ui.render(ui.mod.TodoConfirmCard, props));
+  render();
+  await flush();
+  store.applyState({ activeAccountId: 'b' });
+  render();
+  await flush();
+  requests[1]({ people: [{ id: 'b1', name: '新账户同事' }] });
+  requests[0]({ people: [{ id: 'a1', name: '原账户同事' }] });
+  await flush();
+  const options = render().filter((el) => el.type === 'option');
+  assert.ok(options.some((el) => el.props.value === 'b1'));
+  assert.ok(!options.some((el) => el.props.value === 'a1'));
+  ui.unmount();
+});
+
+test('live transfer progress reports real MB and keeps unknown totals indeterminate', () => {
+  const mod = loadClientModule();
+  const live = { jobs: [], binaryInstall: { kind: 'capture', received: 1500000, total: 3000000 }, modelDownload: { received: 5000000, total: 0 } };
+  const tree = mod.FloatingRecorderBar({ liveStore: { getSnapshot: () => live } });
+  const downloads = elements(tree).find((el) => el.type.name === 'DownloadProgress');
+  const components = elements(downloads.type(downloads.props)).filter((el) => el.type.name === 'TransferProgress');
+  const nodes = components.flatMap((el) => elements(el.type(el.props)));
+  assert.ok(nodes.some((el) => el.children.includes('1.5 MB / 3.0 MB · 50%')));
+  assert.ok(nodes.some((el) => el.children.includes('5.0 MB')));
+  const bars = nodes.filter((el) => el.type === 'progress');
+  assert.deepEqual(bars.map((el) => el.props.value), [1500000, undefined]);
+});
+
+test('speaker rename refreshes local speakers even if voiceprint storage fails', async () => {
+  const ui = mountClient();
+  let loads = 0;
+  const props = {
+    meetingId: 'm',
+    services: mockServices((method) => {
+      if (method === 'getMeetingDetail') {
+        loads++;
+        return { meeting: { speakers: [{ id: 'sp1', label: loads === 1 ? '说话人 1' : '李四' }] } };
+      }
+      if (method === 'renameSpeaker') return { voiceprintWarning: '声纹保存失败' };
+      return {};
+    }),
+  };
+  const render = () => ui.render(ui.mod.MeetingDetailModal, props);
+  render();
+  await flush();
+  button(render(), '说话人 1').onClick();
+  button(render(), '保存').onClick();
+  await flush();
+  const updated = render();
+  assert.equal(loads, 2);
+  assert.ok(button(updated, '李四'));
+  assert.ok(elements(updated).some((el) => el.props.role === 'status' && el.children.join('').includes('声纹保存失败')));
+  ui.unmount();
+});
+
+test('expired authorization never starts polling and provides a retry path', async () => {
+  const ui = mountClient();
+  const calls = [];
+  const props = { services: mockServices((method) => {
+    calls.push(method);
+    return { requestId: 'r', verifyUrl: 'https://example.org/auth', expiresAt: new Date(0).toISOString() };
+  }) };
+  const render = () => ui.render(ui.mod.AuthorizeDialog, props);
+  button(render(), '前往飞书授权').onClick();
+  await flush();
+  assert.deepEqual(calls, ['startAuthorization', 'cancelAuthorization']);
+  assert.ok(button(render(), '重试授权'));
+  ui.unmount();
+});
+
+test('launcher warns before recording and lists all recoverable meetings with resume actions', async () => {
+  const ui = mountClient();
+  const statuses = ['waiting_auth', 'waiting_binary', 'waiting_models', 'failed', 'ready'];
+  const started = { meetingId: 'm', warnings: ['仅录麦克风'] };
+  let published;
+  const props = {
+    liveStore: {
+      getSnapshot: () => ({ jobs: [] }), subscribe: () => () => {},
+      started(rec) { published = rec; },
+    },
+    services: mockServices((method) => {
+      if (method === 'getRuntimeStatus') return { permissions: { systemAudio: 'denied' }, readiness: { account: { ok: false } } };
+      if (method === 'listMeetings') return { meetings: statuses.map((status, id) => ({ id: String(id), status })) };
+      if (method === 'startRecording') return started;
+      return [];
+    }),
+  };
+  const render = () => ui.render(ui.mod.SidebarRecorderTrigger, props);
+  elements(render()).find((el) => el.props.className === 'emu-footer-btn').props.onClick();
+  assert.equal(button(render(), '检查录音环境…').disabled, true);
+  await flush();
+  const launcher = render();
+  const nodes = elements(launcher);
+  assert.equal(nodes.filter((el) => el.children.includes('继续处理')).length, 4);
+  assert.ok(nodes.some((el) => el.props.className?.includes('emu-note-warn') && el.children.join('').includes('尚未连接飞书')));
+  assert.ok(nodes.some((el) => el.props.recording?.warnings[0].includes('远端参会人')));
+  button(launcher, '开始双轨记录').onClick();
+  await flush();
+  assert.equal(published, started);
+  ui.unmount();
 });

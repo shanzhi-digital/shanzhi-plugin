@@ -51,3 +51,21 @@ test('file fallback persists 0600 records and refuses overwriting corrupted JSON
   await assert.rejects(() => store.read('acct-b2'), (err) => err.code === 'CREDENTIAL_READ_FAILED');
   await assert.rejects(() => store.write('acct-b3', { kind: 'grant' }), (err) => err.code === 'CREDENTIAL_READ_FAILED');
 });
+
+test('an empty host record migrates only the requested fallback grant', async () => {
+  const filePath = join(dir, 'migrate.json');
+  const disk = createCredentialStore(null, { filePath });
+  const grant = { kind: 'grant', payload: { token: 'local' } };
+  await disk.write('acct-a', grant);
+  await disk.write('acct-b', grant);
+  const records = new Map();
+  const store = createCredentialStore({ get: () => ({
+    readRecord: (key) => records.get(key) ?? null,
+    modifyRecord: async (key, fn) => records.set(key, await fn(records.get(key))),
+    deleteRecord: (key) => records.delete(key),
+  }) }, { filePath });
+  assert.deepEqual(await store.read('acct-a'), grant);
+  assert.deepEqual(records.get('echomind/acct-a'), grant);
+  assert.equal(await disk.read('acct-a'), undefined);
+  assert.deepEqual(await disk.read('acct-b'), grant);
+});

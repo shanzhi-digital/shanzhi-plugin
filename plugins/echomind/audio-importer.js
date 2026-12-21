@@ -110,6 +110,9 @@ async function convertToStandardWav(srcPath, destWavPath, { platform = process.p
       lastErr = err;
     }
   }
+  if (platform === 'win32' && lastErr?.code === 'ENOENT') {
+    throw new ApiError('Windows 未找到 ffmpeg。请安装 ffmpeg 并加入 PATH 后重启小智办公，或直接导入 16kHz 单声道 16 位 PCM WAV 文件。', { code: 'AUDIO_CONVERT_FAILED' });
+  }
   throw new ApiError(
     `无法转换音频格式（需要本机支持 ${platform === 'darwin' ? 'afconvert 或 ' : ''}ffmpeg，或直接导入 16kHz 单声道 WAV 文件）。`,
     { code: 'AUDIO_CONVERT_FAILED' },
@@ -159,7 +162,7 @@ function slicePcmWavToMeetingDir(wavPath, info, outDir, startedAtIso) {
 }
 
 export function createAudioImporter({ paths, platform = process.platform, spawnImpl = spawn, now = () => Date.now() } = {}) {
-  async function importAudio({ filePath, title = '', source = 'offline', workspaceDir = '' } = {}) {
+  async function importAudio({ filePath, title = '', source = 'offline', startedAt: recordingTime, workspaceDir = '' } = {}) {
     if (typeof filePath !== 'string' || !filePath.trim()) {
       throw new ApiError('请提供要导入的本地音频文件路径。', { code: 'INVALID_REQUEST' });
     }
@@ -184,13 +187,17 @@ export function createAudioImporter({ paths, platform = process.platform, spawnI
       throw new ApiError('音频文件为空或超过 500 MB 导入上限。', { code: 'FILE_TOO_LARGE' });
     }
 
+    if (recordingTime != null && (typeof recordingTime !== 'string' || !/^\d{4}-\d{2}-\d{2}T/u.test(recordingTime) || Number.isNaN(Date.parse(recordingTime)))) {
+      throw new ApiError('录音开始时间须为 ISO 日期时间。', { code: 'INVALID_REQUEST' });
+    }
     const stamp = now();
-    const meetingId = `imp-${stamp}`;
+    let meetingId = 'imp-' + stamp;
+    if (paths.resolveMeetingDir?.(meetingId, { mustExist: true })) meetingId += '-' + randomUUID().slice(0, 8);
     const recordingsRoot = paths.resolveRecordingsDir({ workspaceDir, ensure: true });
     const outDir = join(recordingsRoot, meetingId);
     mkdirSync(outDir, { recursive: true, mode: 0o755 });
 
-    const startedAt = new Date(stamp).toISOString();
+    const startedAt = recordingTime ?? new Date(stamp).toISOString();
     let tempConverted = '';
     try {
       let wavPath = realPath;

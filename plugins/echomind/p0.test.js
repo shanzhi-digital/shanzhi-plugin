@@ -1330,3 +1330,354 @@ test('a voice sample taken while the speakers were re-split is not stored for th
   assert.deepEqual(samples.map((x) => x.openId), ['ou_jia']);
   voiceprints.dispose();
 });
+
+import { existsSync } from 'node:fs';
+import { ApiError } from './api-client.js';
+import { TODO_CANCELLED_RECORD_TYPE, MINUTES_PRESENTED_RECORD_TYPE, projectTurnEvents } from './event-projection.js';
+
+function companyFixture(t, name, api = {}, options = {}) {
+  const host = createHost();
+  const events = [];
+  const session = { header: { cwd: join(dir, name, 'workspace') }, cwd: dir, snapshotEvents: () => [{ type: 'turn/start', data: { turn: 7 } }] };
+  host.ctx.sessions = { get: () => session };
+  const calls = [];
+  const inst = setupEchoMind(host.ctx, {
+    dataRoot: join(dir, name), enableBackgroundTimers: false,
+    appendPluginRecord(_session, type, data) { events.push({ type, data }); },
+    apiClient: {
+      async getDirectory(cfg) { calls.push('dir-' + cfg.token); return [{ id: 'same', name: cfg.token + '-company' }]; },
+      async getCalendarAttendees(cfg) { calls.push('calendar-' + cfg.token); return null; },
+      async getLlmStatus(cfg) { calls.push('llm-' + cfg.token); return { configured: true }; },
+      async putMeetingMinutes(cfg) { calls.push('put-' + cfg.token); return {}; },
+      async withdrawMeetingMinutes(cfg) { calls.push('withdraw-' + cfg.token); return {}; },
+      ...api,
+    },
+    ...options,
+  });
+  t.after(() => inst.dispose());
+  inst.paths.ensureDir(inst.paths.dataRoot);
+  const serverUrl = 'https://mock.local';
+  const accounts = ['a', 'b'].map((id) => ({ id: 'em_' + id, openId: 'ou_' + id, name: id, joinCode: id.toUpperCase() }));
+  writeFileSync(inst.paths.configPath, JSON.stringify({ serverUrl, accounts, activeAccountId: 'em_a' }));
+  const records = {};
+  for (const a of accounts) records['echomind/acct-' + a.name] = { kind: 'grant', payload: { token: a.name, serverUrl, openId: a.openId } };
+  writeFileSync(inst.paths.credentialsPath, JSON.stringify({ records }));
+  const owner = inst.accounts.currentOwner();
+  seedMeeting(inst.meetingStore, 'rec-owned', {
+    owner, recorderId: owner.openId,
+    todos: ['t1', 't2'].map((id) => ({ id, title: '任务' + id, status: 'draft', evidence: ['seg-0001'] })),
+  });
+  return { ...inst, host, events, calls, owner, session };
+}
+
+test('company switch midway through a confirmed batch persists only the first task and stops remote writes', async (t) => {
+  const sent = [];
+  const inst = companyFixture(t, 'batch-switch', {
+    async createFeishuTask(cfg, task) {
+      sent.push([cfg.token, task.title]);
+      await inst.accounts.setActiveAccount('em_b');
+      return { guid: 'made-on-a' };
+    },
+  });
+  const stage = inst.host.tools.get('echomind_stage_todo_push');
+  const draft = await stage.execute({ meetingId: 'rec-owned' }, {});
+  const result = await inst.remoteHandlers.confirmPushTodos(draft.draftId, draft.todos);
+  assertLossless(result);
+  assert.equal(result.status, 'partial');
+  assert.match(result.error, /账户已切换/u);
+  assert.deepEqual(sent, [['a', '任务t1']]);
+  const meeting = inst.meetingStore.getMeeting('rec-owned');
+  assert.equal(meeting.status, 'review');
+  assert.equal(meeting.todos[0].feishuTaskId, 'made-on-a');
+  assert.equal(meeting.todos[1].status, 'draft');
+  await assert.rejects(stage.execute({ meetingId: 'rec-owned' }, {}), { code: 'ACCOUNT_MISMATCH' });
+});
+
+test('directory caches, knowledge upload, withdrawal, legacy recorder and pipeline are company scoped', async (t) => {
+  const inst = companyFixture(t, 'scope');
+  const { remoteHandlers: rpc, accounts, calls, meetingStore, pipelineRunner } = inst;
+  assert.equal((await rpc.listDirectory(false)).people[0].name, 'a-company');
+  await accounts.setActiveAccount('em_b');
+  assert.equal((await rpc.listDirectory(false)).people[0].name, 'b-company');
+  seedMeeting(meetingStore, 'rec-legacy', { recorderId: 'ou_a' });
+  for (const id of ['rec-owned', 'rec-legacy']) {
+    const expected = '该会议属于其他账户，切换回原账户后可继续同步。';
+    assert.equal((await inst.knowledgeSync.syncMeeting(id)).error, expected);
+    const result = await rpc.setKnowledgeSync(id, false);
+    assert.deepEqual(result, { ok: false, off: true, sync: null, error: expected });
+    assert.equal((await rpc.refreshKnowledgeStatus(id)).error, expected);
+  }
+  await accounts.setActiveAccount('em_a');
+  assert.equal((await rpc.listDirectory(false)).people[0].name, 'a-company');
+  await accounts.setActiveAccount('em_b');
+  const paused = await pipelineRunner.regenerateMinutes('rec-owned');
+  assert.equal(paused.status, 'waiting_auth');
+  assert.equal(pipelineRunner.getJob('rec-owned').code, 'ACCOUNT_MISMATCH');
+  assert.deepEqual(calls, ['dir-a', 'dir-b']);
+  assert.equal(paused.owner.accountId, 'em_a');
+  const listing = await rpc.listMeetings({ status: 'waiting_auth' });
+  assert.equal(listing.meetings[0].pendingReason, 'auth');
+  assert.equal(listing.meetings[0].ownerAccountId, 'em_a');
+});
+
+test('a switch during voice extraction cannot upload a sample or invoke the LLM as the new company', async (t) => {
+  let matched = false;
+  const inst = companyFixture(t, 'voice-switch', {
+    async matchVoiceprints() { matched = true; return {}; },
+  }, {
+    transcriberManager: {
+      checkModels: async () => ({ ready: true }),
+      transcribe: async () => ({ speakers: [], segments: makeSegments(2) }),
+      async extractVoices() {
+        await inst.accounts.setActiveAccount('em_b');
+        return [{ speakerId: 'S1', seconds: 10, vector: [0.1] }];
+      },
+      dispose() {},
+    },
+  });
+  const id = 'rec-voice-switch';
+  seedMeeting(inst.meetingStore, id, { owner: inst.owner, recorderId: 'ou_a', transcript: null, minutes: null });
+  const waiting = await inst.pipelineRunner.start(id);
+  assert.equal(waiting.status, 'waiting_auth');
+  assert.equal(waiting.pendingProcess.mode, 'minutes_only');
+  assert.equal(waiting.transcript.segments.length, 2);
+  assert.equal(matched, false);
+  assert.deepEqual(inst.calls, ['dir-a']);
+});
+
+test('closing sync during upload withdraws exactly once and retains the off flag', async (t) => {
+  const uploading = deferred();
+  const release = deferred();
+  const inst = companyFixture(t, 'close-upload', {
+    async putMeetingMinutes() {
+      uploading.resolve();
+      await release.promise;
+      return { sync: { state: 'queued' } };
+    },
+  });
+  const put = inst.knowledgeSync.syncMeeting('rec-owned');
+  await uploading.promise;
+  const off = inst.remoteHandlers.setKnowledgeSync('rec-owned', false);
+  release.resolve();
+  await put;
+  assert.deepEqual(await off, { ok: true, off: true, sync: { meetingId: 'rec-owned', state: 'removed' }, error: null });
+  assert.deepEqual(inst.calls, ['withdraw-a']);
+  assert.deepEqual(inst.meetingStore.getMeeting('rec-owned').knowledge, { off: true });
+});
+
+test('transactional rediarize: failed minutes generation leaves original active files, todos and status intact', async () => {
+  const id = 'rec-staged';
+  const env = regenEnv('rollback', {
+    async transcribe(_id, directory, opts) {
+      assert.equal(opts.staging, true);
+      const updated = { speakers: [], segments: makeSegments(4) };
+      writeFileSync(join(directory, 'transcript.staging.json'), JSON.stringify(updated));
+      return updated;
+    },
+    onLlmStatus(store) {
+      assert.deepEqual(store.getMeeting(id).transcript, original.transcript);
+      return { configured: false };
+    },
+  });
+  seedMeeting(env.meetingStore, id, { todos: [{ id: 'sent', title: '已推送', feishuTaskId: 'saved', evidence: ['seg-0002'] }] });
+  const original = env.meetingStore.getMeeting(id);
+  const path = env.paths.resolveMeetingDir(id);
+  const bytes = readFileSync(join(path, 'transcript.json'));
+  await assert.rejects(env.runner.rediarize(id, { scene: 'online' }), { code: 'LLM_NOT_CONFIGURED' });
+  const latest = env.meetingStore.getMeeting(id);
+  for (const key of ['minutes', 'todos', 'transcript', 'status']) assert.deepEqual(latest[key], original[key]);
+  assert.deepEqual(readFileSync(join(path, 'transcript.json')), bytes);
+  assert.equal(existsSync(join(path, 'transcript.staging.json')), false);
+  assert.ok(env.runner.getJob(id).error);
+});
+
+test('active recording is protected at both pipeline and RPC entry points', async () => {
+  const { accounts, meetingStore, paths } = regenEnv('guard');
+  const id = 'rec-active';
+  seedMeeting(meetingStore, id, { status: 'recording' });
+  const pipelineRunner = createPipelineRunner({ accounts, meetingStore, paths, isRecordingMeeting: (key) => key === id });
+  const rpc = createEchoMindRemoteHandlers({ accounts, meetingStore, pipelineRunner });
+  for (const call of [
+    () => pipelineRunner.rediarize(id, {}), () => pipelineRunner.regenerateMinutes(id), () => pipelineRunner.retry(id),
+    () => rpc.rediarizeMeeting(id, 'online'), () => rpc.regenerateMinutes(id), () => rpc.retryMeeting(id),
+  ]) await assert.rejects(call, { code: 'RECORDING_ACTIVE' });
+  assert.equal(meetingStore.getMeeting(id).status, 'recording');
+});
+
+test('cancelled drafts stay cancelled on replay and the latest minutes card in each turn wins', async (t) => {
+  const inst = companyFixture(t, 'cancel-event');
+  const draft = await inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId: 'rec-owned' }, { agent: { id: 'session' }, callId: 'c1' });
+  await inst.remoteHandlers.cancelTodoDraft(draft.draftId);
+  assert.equal(inst.events.at(-1).type, TODO_CANCELLED_RECORD_TYPE);
+  assertLossless(inst.events);
+  const minutes = (turn, title) => ({ type: MINUTES_PRESENTED_RECORD_TYPE, data: { turn, title, meetingId: 'rec-owned' } });
+  const projected = projectTurnEvents([...inst.events, minutes(7, 'old'), minutes(7, 'new'), minutes(8, 'later')], 7);
+  assert.equal(projected.drafts[0].status, 'cancelled');
+  assert.deepEqual(projected.minutes.map((card) => card.title), ['new']);
+  await assert.rejects(inst.remoteHandlers.confirmPushTodos(draft.draftId), { code: 'DRAFT_NOT_FOUND' });
+});
+
+test('import honors session.header.cwd and resumes binary → models → offline transcript → OAuth without retranscription after restarts', async (t) => {
+  const dataRoot = join(dir, 'restore');
+  const workspace = join(dir, 'workspace');
+  const host = createHost();
+  host.ctx.sessions = { get: () => ({ header: { cwd: workspace }, cwd: dir, workspace: dir }) };
+  let binariesReady = false;
+  let modelsReady = false;
+  let runs = 0;
+  const options = {
+    dataRoot, callbackPort: 0, enableBackgroundTimers: false,
+    binaryManager: {
+      getStatus: () => ({ ready: binariesReady, capture: { ready: false }, transcribe: { ready: binariesReady } }),
+      async installMissing({ mirrorUrl, force }) {
+        assert.equal(mirrorUrl, 'https://custom.example/bin');
+        assert.equal(force, true);
+        binariesReady = true;
+        return this.getStatus();
+      },
+    },
+    transcriberManager: {
+      async checkModels() { return { ready: modelsReady }; },
+      async downloadModels() { modelsReady = true; return { ready: true }; },
+      async transcribe(id, directory, { scene, speakers }) {
+        assert.equal(scene, 'in-person');
+        assert.equal(speakers, 3);
+        runs++;
+        return { meetingId: id, speakers: [{ id: 'S1', label: '我', track: 'mic', source: 'self' }], segments: makeSegments(12) };
+      },
+      getDownloadProgress: () => null, dispose() {},
+    },
+    audioImporter: {
+      async importAudio({ workspaceDir, startedAt }) {
+        assert.equal(workspaceDir, workspace);
+        const outDir = join(workspaceDir, '.echomind', 'recordings', 'imp-restore');
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, 'manifest.json'), '{}');
+        return { meetingId: 'imp-restore', outDir, title: '线下导入', source: 'offline', startedAt, durationMs: 60000, segments: 1 };
+      },
+    },
+    apiClient: {
+      async getFeishuConfig() { return { appId: 'cli_test' }; },
+      async exchangeFeishuCode() { return { token: 'test', profile: { openId: 'ou_test' } }; },
+      async getMe() { return {}; },
+      async getDirectory() { return []; },
+      async getCalendarAttendees() { return null; },
+      async getLlmStatus() { return { configured: true }; },
+    },
+    createProvider: () => new MockProvider({
+      chapters: [{ chapters: [{ title: '复盘', startSegmentId: 'seg-0001', endSegmentId: 'seg-0012', summary: '复盘。' }] }],
+      minutes: [{ title: '复盘', overview: '整理完成。', conclusions: [], decisions: [], openQuestions: [] }],
+      todos: [{ todos: [] }],
+    }),
+  };
+  let inst = setupEchoMind(host.ctx, options);
+  t.after(() => inst.dispose());
+  const card = await host.tools.get('echomind_import_audio').execute({
+    filePath: 'test.wav', startedAt: '2026-01-01T00:00:00Z', speakers: 3,
+  }, { agent: { id: 'session' } });
+  const id = card.meetingId;
+  assertLossless(card);
+  assert.equal(card.status, 'waiting_binary');
+  const current = () => inst.meetingStore.getMeeting(id);
+  function restart(reason) {
+    assert.equal(inst.pipelineRunner.dismissJob(id), true);
+    assert.equal(inst.pipelineRunner.getJob(id), null);
+    assert.equal(current().status, 'waiting_' + reason);
+    assert.equal(current().pendingProcess.reason, reason);
+    inst.dispose();
+    inst = setupEchoMind(host.ctx, options);
+    assert.equal(inst.pipelineRunner.getJob(id).step, reason);
+  }
+  restart('binary');
+  const bin = await inst.remoteHandlers.installBinaries('https://custom.example/bin', true);
+  assert.deepEqual(bin.resumedMeetingIds, [id]);
+  assert.equal((await inst.accounts.getState()).binaryMirrorUrl, 'https://custom.example/bin');
+  await settle(() => !inst.pipelineRunner.isRunning(id));
+  restart('models');
+  const models = await inst.remoteHandlers.downloadModels('https://custom.example/models');
+  assert.deepEqual(models.resumedMeetingIds, [id]);
+  assert.equal((await inst.accounts.getState()).modelMirrorUrl, 'https://custom.example/models');
+  await settle(() => !inst.pipelineRunner.isRunning(id));
+  assert.equal(current().pendingProcess.mode, 'minutes_only');
+  assert.equal(current().owner, null);
+  assert.equal(current().transcript.segments.length, 12);
+  restart('auth');
+  const auth = await inst.remoteHandlers.startAuthorization('');
+  const response = await fetch(auth.redirectUri + '?code=test&state=' + new URL(auth.verifyUrl).searchParams.get('state'));
+  assert.equal(response.status, 200);
+  await settle(() => !inst.pipelineRunner.isRunning(id));
+  assert.equal(runs, 1);
+  assert.equal(current().owner.openId, 'ou_test');
+  assert.equal(current().minutes.overview, '整理完成。');
+  assert.equal(current().pendingProcess, null);
+  assert.equal(current().status, 'ready');
+});
+
+test('runtime reports both probe failures, rename survives optional voiceprint failure, unverified models never trigger resume', async () => {
+  const env = regenEnv('rpc-runtime');
+  const id = 'rec-warning';
+  const original = seedMeeting(env.meetingStore, id);
+  const rpc = createEchoMindRemoteHandlers({
+    ...env,
+    pipelineRunner: { resumeWaitingJobs: () => assert.fail('unverified models') },
+    binaryManager: { getStatus: () => ({ ready: true, supported: true, capture: { ready: true }, transcribe: { ready: true } }) },
+    captureManager: { async checkPermissions() { throw new ApiError('权限探测失败。'); } },
+    transcriberManager: {
+      getDownloadProgress: () => null,
+      async checkModels() { throw new ApiError('模型探测失败。'); },
+      async downloadModels() { return { ready: false }; },
+    },
+    voiceprintManager: { async rememberSpeakerVoice() { throw new ApiError('声纹未保存。'); } },
+  });
+  const runtime = await rpc.getRuntimeStatus();
+  assertLossless(runtime);
+  assert.equal(runtime.modelsError, '模型探测失败。');
+  assert.equal(runtime.permissionsError, '权限探测失败。');
+  assert.equal(runtime.readiness.models.ok, false);
+  assert.equal(runtime.readiness.microphone.ok, false);
+  assert.equal(runtime.readiness.systemAudio.ok, false);
+  assert.equal(runtime.readiness.account.ok, true);
+  await assert.rejects(rpc.downloadModels(''), /模型探测失败/u);
+  const renamed = await rpc.renameSpeaker(id, 'S1', 'ou_me', '新名称', true, transcriptRevision(original.transcript));
+  assert.equal(renamed.voiceprintWarning, '声纹未保存。');
+  assert.equal(env.meetingStore.getMeeting(id).transcript.speakers[0].label, '新名称');
+});
+
+test('each LLM proxy request checks ownership again after the previous response', async (t) => {
+  const requests = [];
+  const inst = companyFixture(t, 'proxy-switch', {
+    async proxyLlmChat(cfg) {
+      requests.push(cfg.token);
+      await inst.accounts.setActiveAccount('em_b');
+      const content = JSON.stringify({ chapters: [{ title: '复盘', startSegmentId: 'seg-0001', endSegmentId: 'seg-0012', summary: '复盘。' }] });
+      return { status: 200, body: JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }) };
+    },
+  });
+  const result = await inst.pipelineRunner.regenerateMinutes('rec-owned');
+  assert.deepEqual(requests, ['a']);
+  assert.equal(result.status, 'waiting_auth');
+  assert.equal(inst.pipelineRunner.getJob('rec-owned').code, 'ACCOUNT_MISMATCH');
+  assert.equal(result.pendingProcess.mode, 'minutes_only');
+});
+
+test('binary wait is durable outside import and retry can advance a dismissed job', async () => {
+  const env = regenEnv('binary-wait', {
+    checkModels: () => { throw new ApiError('缺少转写组件。', { code: 'BINARY_MISSING' }); },
+  });
+  const id = 'rec-binary';
+  seedMeeting(env.meetingStore, id, { minutes: null, transcript: null, status: 'recording' });
+  const meeting = await env.runner.start(id);
+  assert.equal(meeting.status, 'waiting_binary');
+  assert.equal(meeting.pendingProcess.mode, 'full');
+  assert.equal(env.runner.dismissJob(id), true);
+  const runner = createPipelineRunner({
+    accounts: env.accounts, meetingStore: env.meetingStore, paths: env.paths,
+    transcriberManager: { checkModels: async () => ({ ready: false }) },
+  });
+  assert.deepEqual(runner.restorePendingJobs(), [id]);
+  const rpc = createEchoMindRemoteHandlers({ accounts: env.accounts, meetingStore: env.meetingStore, pipelineRunner: runner });
+  const response = await rpc.retryMeeting(id, false, null);
+  assert.equal(response.ok, true);
+  await settle(() => !runner.isRunning(id));
+  assert.equal(env.meetingStore.getMeeting(id).status, 'waiting_models');
+});

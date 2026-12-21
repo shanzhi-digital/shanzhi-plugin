@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  accessSync,
+  constants,
   chmodSync,
   createReadStream,
   createWriteStream,
@@ -15,14 +17,15 @@ import { request as httpsRequest } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ApiError } from './api-client.js';
+import { pipeline } from 'node:stream/promises';
+import { ApiError, httpsAgentFor, isTlsError, normalizeMirrorUrl, normalizeServerUrl } from './api-client.js';
 
 // 原生二进制（echomind-capture / echomind-transcribe）定位、SHA-256 校验与按需镜像下载。
 // 查找优先级：
 //   1. 环境变量 ECHOMIND_BIN_DIR（开发联调指向 erji/apps/desktop/src-tauri/binaries）；
 //   2. DSH 工作区/数据区 <dataRoot>/bin/<platform>-<arch>/<filename>；
 //   3. 本机已安装独立版 EchoMind App 中的只读二进制（若存在）。
-// 下载后先落临时文件 → 校验 SHA-256（若 manifest 登记了哈希）→ chmod 0755 → 原子重命名。
+// 下载后先落临时文件 → 校验长度和 SHA-256→ chmod 0755 → 原子重命名。
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MANIFEST_PATH = join(__dirname, 'runtime-manifest.json');
@@ -48,107 +51,91 @@ export function sha256File(filePath) {
   });
 }
 
-function isExecutableFile(filePath) {
+function isExecutableFile(filePath, { requireSize = 0, platform = process.platform } = {}) {
   try {
-    return statSync(filePath).isFile();
+    const stat = statSync(filePath);
+    if (!stat.isFile() || !stat.size || (requireSize > 0 && stat.size !== requireSize)) return false;
+    if (platform !== 'win32') accessSync(filePath, constants.X_OK);
+    return true;
   } catch {
     return false;
   }
 }
 
-function downloadStreamToFile(urlString, destPath, { onProgress, signal, redirects = 0 } = {}) {
-  return new Promise((resolveDl, rejectDl) => {
-    let parsed;
+function downloadable(spec) {
+  return Boolean(spec?.artifact && spec.bytes > 0 && /^[a-f0-9]{64}$/iu.test(spec.sha256));
+}
+
+function checkAbort(signal) {
+  if (signal?.aborted) throw new ApiError('已取消下载。', { code: 'CANCELLED' });
+}
+
+async function downloadStreamToFile(urlString, destPath, { onProgress, signal, caPem, bytes }) {
+  let parsed = new URL(urlString);
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    checkAbort(signal);
+    const secure = parsed.protocol === 'https:';
+    if ((!secure && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      throw new ApiError('二进制下载地址无效。', { code: 'INVALID_URL' });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+    timer.unref?.();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
     try {
-      parsed = new URL(urlString);
-    } catch {
-      rejectDl(new ApiError('二进制下载地址格式无效。', { code: 'INVALID_URL' }));
-      return;
-    }
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
-      rejectDl(new ApiError('二进制下载地址必须是 http:// 或 https://。', { code: 'INVALID_URL' }));
-      return;
-    }
-    const reqFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
-
-    let settled = false;
-    const finish = (err, res) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (err) rejectDl(err);
-      else resolveDl(res);
-    };
-
-    const req = reqFn(parsed, { method: 'GET' }, (res) => {
+      const res = await new Promise((resolveResponse, reject) => {
+        const request = secure ? httpsRequest : httpRequest;
+        const req = request(parsed, {
+          method: 'GET', signal: controller.signal, agent: secure ? httpsAgentFor(parsed, caPem) : undefined,
+        }, resolveResponse);
+        req.on('error', reject);
+        req.end();
+      });
       const status = res.statusCode || 0;
       if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
-        res.resume();
-        if (redirects >= MAX_REDIRECTS) {
-          finish(new ApiError('下载二进制时重定向次数过多。', { code: 'DOWNLOAD_FAILED' }));
-          return;
-        }
-        const nextUrl = new URL(res.headers.location, parsed).href;
-        downloadStreamToFile(nextUrl, destPath, { onProgress, signal, redirects: redirects + 1 })
-          .then((r) => finish(null, r))
-          .catch((e) => finish(e));
-        return;
+        res.destroy();
+        parsed = new URL(res.headers.location, parsed);
+        continue;
       }
       if (status < 200 || status >= 300) {
-        res.resume();
-        finish(new ApiError(`下载二进制失败（HTTP ${status}）。`, { code: 'DOWNLOAD_FAILED', status }));
-        return;
+        res.destroy();
+        throw new ApiError('下载二进制失败（HTTP ' + status + '）。', {
+          code: 'DOWNLOAD_FAILED', status, retryable: status >= 500 || status === 408,
+        });
       }
-      const total = Number(res.headers['content-length']) || 0;
+      const total = Number(res.headers['content-length']) || bytes;
       let received = 0;
-      mkdirSync(dirname(destPath), { recursive: true, mode: 0o755 });
-      const file = createWriteStream(destPath, { mode: 0o700 });
       res.on('data', (chunk) => {
         received += chunk.length;
-        if (typeof onProgress === 'function') onProgress({ received, total });
+        if (received > bytes) {
+          res.destroy(new ApiError('下载文件超过预期大小，已拒绝安装。', { code: 'CHECKSUM_MISMATCH' }));
+        } else onProgress?.({ received, total });
       });
-      res.pipe(file);
-      file.on('finish', () => {
-        file.close(() => finish(null, { received, total: total || received }));
-      });
-      file.on('error', () => {
-        finish(new ApiError('写入本地二进制文件失败，请检查磁盘空间与权限。', { code: 'IO_ERROR' }));
-      });
-      res.on('error', () => {
-        file.destroy();
-        finish(new ApiError('下载二进制时网络连接中断，请重试。', { code: 'DOWNLOAD_FAILED' }));
-      });
-    });
-
-    const onAbort = () => {
-      req.destroy();
-      finish(new ApiError('已取消下载。', { code: 'CANCELLED' }));
-    };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
+      await pipeline(res, createWriteStream(destPath, { mode: 0o700 }), { signal: controller.signal });
+      return;
+    } catch (error) {
+      checkAbort(signal);
+      if (error instanceof ApiError) throw error;
+      if (controller.signal.aborted) throw new ApiError('下载二进制超时，请检查网络。', { code: 'TIMEOUT', retryable: true });
+      if (isTlsError(error.code)) throw new ApiError('组件镜像服务器证书校验失败，请检查证书和地址。', { code: 'TLS_ERROR' });
+      if (['ENOSPC', 'EACCES', 'EROFS', 'EPERM'].includes(error.code)) {
+        throw new ApiError('写入组件失败，请检查磁盘空间与权限。', { code: 'IO_ERROR' });
       }
-      signal.addEventListener('abort', onAbort, { once: true });
+      throw new ApiError('无法连接组件镜像，请检查网络。', { code: 'DOWNLOAD_FAILED', retryable: true });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
     }
-
-    const timer = setTimeout(() => {
-      req.destroy();
-      finish(new ApiError('下载二进制超时，请检查网络或镜像地址。', { code: 'TIMEOUT' }));
-    }, DOWNLOAD_TIMEOUT_MS);
-    timer.unref?.();
-
-    req.on('error', () => {
-      finish(new ApiError('无法连接二进制镜像服务器，请检查网络或配置。', { code: 'DOWNLOAD_FAILED' }));
-    });
-    req.end();
-  });
+  }
+  throw new ApiError('下载二进制时重定向次数过多。', { code: 'DOWNLOAD_FAILED' });
 }
 
 export function createBinaryManager({
   paths,
   getMirrorUrl = () => '',
+  getServerUrl = () => '',
+  caPem,
   manifestPath = DEFAULT_MANIFEST_PATH,
   platform = process.platform,
   arch = process.arch,
@@ -197,7 +184,7 @@ export function createBinaryManager({
     if (envDir) {
       for (const name of names) {
         const candidate = resolve(join(envDir, name));
-        if (isExecutableFile(candidate)) {
+        if (isExecutableFile(candidate, { platform })) {
           return { kind, ready: true, supported: true, path: candidate, source: 'env', spec };
         }
       }
@@ -207,7 +194,7 @@ export function createBinaryManager({
     const managedDir = installedBinDir();
     for (const name of names) {
       const candidate = join(managedDir, name);
-      if (isExecutableFile(candidate)) {
+      if (isExecutableFile(candidate, { platform, requireSize: spec.bytes })) {
         return { kind, ready: true, supported: true, path: candidate, source: 'dsh-bin', spec };
       }
     }
@@ -216,7 +203,7 @@ export function createBinaryManager({
     for (const extDir of defaultExternalDirs()) {
       for (const name of names) {
         const candidate = join(extDir, name);
-        if (isExecutableFile(candidate)) {
+        if (isExecutableFile(candidate, { platform })) {
           return { kind, ready: true, supported: true, path: candidate, source: 'echomind-app', spec };
         }
       }
@@ -225,7 +212,15 @@ export function createBinaryManager({
     return { kind, ready: false, supported: true, path: null, source: 'missing', spec };
   }
 
-  function getStatus() {
+  function mirror(mirrorUrl) {
+    const custom = normalizeMirrorUrl(mirrorUrl) || normalizeMirrorUrl(getMirrorUrl());
+    if (custom) return { effectiveMirrorUrl: custom, mirrorSource: 'custom' };
+    const url = getServerUrl()?.trim();
+    if (!url) return { effectiveMirrorUrl: '', mirrorSource: 'none' };
+    return { effectiveMirrorUrl: normalizeServerUrl(url) + '/runtime/' + manifest.version, mirrorSource: 'default' };
+  }
+
+  function getStatus(mirrorUrl) {
     const capture = resolveBinary('capture');
     const transcribe = resolveBinary('transcribe');
     return {
@@ -235,15 +230,21 @@ export function createBinaryManager({
       installing: Boolean(installing),
       installProgress,
       binDir: installedBinDir(),
-      modelsDir: paths.modelsDir,
+      modelsDir: process.env.ECHOMIND_MODELS_DIR?.trim() || paths.modelsDir,
+      manifestVersion: manifest.version,
+      ...mirror(mirrorUrl),
       capture: {
         ready: capture.ready,
+        supported: capture.supported,
+        downloadable: downloadable(capture.spec),
         source: capture.source,
         path: capture.path,
         bytes: capture.spec?.bytes || 0,
       },
       transcribe: {
         ready: transcribe.ready,
+        supported: transcribe.supported,
+        downloadable: downloadable(transcribe.spec),
         source: transcribe.source,
         path: transcribe.path,
         bytes: transcribe.spec?.bytes || 0,
@@ -256,7 +257,10 @@ export function createBinaryManager({
     if (!existing.supported || !existing.spec) {
       throw new ApiError(`当前平台（${key}）暂不支持 ${kind} 原生模块。`, { code: 'UNSUPPORTED_PLATFORM' });
     }
-    const base = String(mirrorUrl || getMirrorUrl() || '').trim().replace(/\/+$/u, '');
+    if (!downloadable(existing.spec)) {
+      throw new ApiError('当前平台的 ' + kind + ' 组件缺少已验证的大小或 SHA-256，暂不可下载。', { code: 'ARTIFACT_UNAVAILABLE' });
+    }
+    const base = mirror(mirrorUrl).effectiveMirrorUrl;
     if (!base) {
       throw new ApiError(
         '尚未配置 EchoMind 原生组件镜像地址：请在「设置 → EchoMind 会议配置 → 高级设置」填写二进制镜像地址，或设置环境变量 ECHOMIND_BIN_DIR 指向本地编译目录。',
@@ -272,21 +276,28 @@ export function createBinaryManager({
     const tmpPath = `${destPath}.${randomUUID()}.tmp`;
 
     try {
-      await downloader(downloadUrl, tmpPath, {
+      const options = {
+        caPem, bytes: spec.bytes,
         signal,
         onProgress: (p) => {
           installProgress = { kind, received: p.received, total: p.total || spec.bytes || 0 };
           if (typeof onProgress === 'function') onProgress(installProgress);
         },
-      });
-      if (spec.sha256) {
-        const actual = await sha256File(tmpPath);
-        if (actual.toLowerCase() !== spec.sha256.toLowerCase()) {
-          throw new ApiError(`下载的 ${spec.filename} 校验和不一致，已拒绝安装以保障安全。`, {
-            code: 'CHECKSUM_MISMATCH',
-          });
+      };
+      for (let attempt = 0; ; attempt++) {
+        checkAbort(signal);
+        try {
+          await downloader(downloadUrl, tmpPath, options);
+          break;
+        } catch (error) {
+          if (attempt || !(error.retryable || ['NETWORK_ERROR', 'TIMEOUT', 'ECONNRESET', 'ETIMEDOUT'].includes(error.code))) throw error;
+          rmSync(tmpPath, { force: true });
         }
       }
+      if (statSync(tmpPath).size !== spec.bytes || await sha256File(tmpPath) !== spec.sha256.toLowerCase()) {
+        throw new ApiError('下载组件的文件大小或 SHA-256 不一致，已拒绝安装。', { code: 'CHECKSUM_MISMATCH' });
+      }
+      checkAbort(signal);
       if (platform !== 'win32') {
         chmodSync(tmpPath, 0o755);
       }
@@ -302,21 +313,23 @@ export function createBinaryManager({
     }
   }
 
-  async function installMissing({ mirrorUrl, onProgress, signal } = {}) {
+  async function installMissing({ mirrorUrl, force = false, onProgress, signal } = {}) {
+    checkAbort(signal);
     if (installing) return installing;
     installing = (async () => {
+      await Promise.resolve();
       try {
         for (const kind of ['capture', 'transcribe']) {
           const info = resolveBinary(kind);
-          if (!info.ready) {
+          if (force || !info.ready) {
             await installOne(kind, { mirrorUrl, onProgress, signal });
           }
         }
-        return getStatus();
       } finally {
         installProgress = null;
         installing = null;
       }
+      return getStatus(mirrorUrl);
     })();
     return installing;
   }

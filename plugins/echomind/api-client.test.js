@@ -77,3 +77,12 @@ test('api-client calls EchoMind endpoints, maps 401/429/500 errors, and passes t
     server.close();
   }
 });
+
+test('pre-aborted requests cancel without opening a socket, Feishu 401 keeps its own error code', async () => {
+  await assert.rejects(createApiClient().health({ serverUrl: 'http://127.0.0.1:1' }, { signal: AbortSignal.abort() }), { code: 'CANCELLED' });
+  const client = createApiClient({
+    transport: async () => ({ status: 401, text: JSON.stringify({ error: { code: 'feishu_signed_out', message: 'sensitive' } }) }),
+  });
+  await assert.rejects(client.getMe({ serverUrl: 'https://mock.local' }), (error) =>
+    error.code === 'FEISHU_UNAUTHORIZED' && error.serverCode === 'feishu_signed_out' && !error.message.includes('sensitive'));
+});

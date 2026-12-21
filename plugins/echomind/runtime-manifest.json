@@ -1,5 +1,5 @@
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "platforms": {
     "darwin-arm64": {
       "capture": {
@@ -33,14 +33,14 @@
       "capture": {
         "filename": "echomind-capture.exe",
         "artifact": "echomind-capture-x86_64-pc-windows-msvc.exe",
-        "bytes": 0,
-        "sha256": ""
+        "bytes": 977920,
+        "sha256": "9111b1347a2760ae7e65e67e5218c4ffc8c3d4f1602500a5cb0f91d0621de10a"
       },
       "transcribe": {
         "filename": "echomind-transcribe.exe",
         "artifact": "echomind-transcribe-x86_64-pc-windows-msvc.exe",
-        "bytes": 0,
-        "sha256": ""
+        "bytes": 21920256,
+        "sha256": "ccbe785c0f5215aedc7871feb5f44fe21eee2803a951f49e713c904257cff5ce"
       }
     }
   }

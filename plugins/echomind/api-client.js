@@ -87,10 +87,12 @@ export function normalizeMirrorUrl(raw) {
 
 const pinnedAgentCache = new Map();
 
-function httpsAgentFor(url, caPem) {
+export function httpsAgentFor(url, caPem) {
+  if (Buffer.isBuffer(caPem)) caPem = caPem.toString('utf8');
   const customCa = typeof caPem === 'string' && caPem.trim() ? caPem.trim() : '';
-  const shouldPinPilot = !customCa && originOf(url.href) === DEFAULT_PILOT_ORIGIN;
+  const shouldPinPilot = !customCa && originOf(url.href || url) === DEFAULT_PILOT_ORIGIN;
   const effectiveCa = customCa || (shouldPinPilot ? bundledCaPem() : '');
+  if (shouldPinPilot && !effectiveCa) throw new ApiError('缺少内置服务器证书，请重新安装插件。', { code: 'TLS_ERROR' });
   if (!effectiveCa) return undefined;
   let agent = pinnedAgentCache.get(effectiveCa);
   if (!agent) {
@@ -101,8 +103,14 @@ function httpsAgentFor(url, caPem) {
   return agent;
 }
 
+export function isTlsError(code) {
+  return /CERT|TLS|SSL|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER/u.test(String(code));
+}
+
 function sendNodeHttp(url, { method = 'GET', headers = {}, body = null, timeoutMs = DEFAULT_TIMEOUT_MS, signal, caPem } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) throw new ApiError('请求已取消。', { code: 'CANCELLED' });
+    let timer;
     const parsed = new URL(url);
     const isHttps = parsed.protocol === 'https:';
     const requestFn = isHttps ? httpsRequest : httpRequest;
@@ -170,7 +178,7 @@ function sendNodeHttp(url, { method = 'GET', headers = {}, body = null, timeoutM
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       req.destroy();
       finish(new ApiError('连接 EchoMind 服务端超时，请检查网络后重试。', { code: 'TIMEOUT', retryable: true }));
     }, timeoutMs);
@@ -178,7 +186,7 @@ function sendNodeHttp(url, { method = 'GET', headers = {}, body = null, timeoutM
 
     req.on('error', (err) => {
       const errCode = String(err?.code || '');
-      if (errCode === 'DEPTH_ZERO_SELF_SIGNED_CERT' || errCode === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || errCode === 'ERR_TLS_CERT_ALTNAME_INVALID' || errCode === 'CERT_HAS_EXPIRED') {
+      if (isTlsError(errCode)) {
         finish(new ApiError('EchoMind 服务器证书校验未通过，请确认服务器地址与证书配置正确。', { code: 'TLS_ERROR' }));
         return;
       }
@@ -192,47 +200,48 @@ function sendNodeHttp(url, { method = 'GET', headers = {}, body = null, timeoutM
 
 function mapServerError(status, rawText) {
   let serverCode = '';
-  let serverMessage = '';
   try {
     const parsed = JSON.parse(rawText);
     if (parsed?.error && typeof parsed.error === 'object') {
       serverCode = typeof parsed.error.code === 'string' ? parsed.error.code : '';
-      serverMessage = typeof parsed.error.message === 'string' ? parsed.error.message.trim() : '';
     }
   } catch {
     // Non-JSON error page.
   }
 
+  if (status === 401 && serverCode === 'feishu_signed_out') {
+    return new ApiError('飞书授权已失效，请重新连接飞书账户。', { code: 'FEISHU_UNAUTHORIZED', status, serverCode });
+  }
   if (status === 401) {
-    return new ApiError(serverMessage || '登录已过期，请重新用飞书登录。', {
+    return new ApiError('登录已过期，请重新用飞书登录。', {
       code: 'UNAUTHORIZED',
       status,
       serverCode: serverCode || 'unauthorized',
     });
   }
   if (status === 403) {
-    return new ApiError(serverMessage || '当前账号无权执行该操作。', {
+    return new ApiError('当前账号无权执行该操作。', {
       code: 'FORBIDDEN',
       status,
       serverCode: serverCode || 'forbidden',
     });
   }
   if (status === 404) {
-    return new ApiError(serverMessage || '请求的资源不存在。', {
+    return new ApiError('请求的资源不存在。', {
       code: 'NOT_FOUND',
       status,
       serverCode: serverCode || 'not_found',
     });
   }
   if (status === 413) {
-    return new ApiError(serverMessage || '提交内容超过服务端大小限制。', {
+    return new ApiError('提交内容超过服务端大小限制。', {
       code: 'TOO_LARGE',
       status,
       serverCode: serverCode || 'too_large',
     });
   }
   if (status === 429) {
-    return new ApiError(serverMessage || '请求过于频繁，请稍后再试。', {
+    return new ApiError('请求过于频繁，请稍后再试。', {
       code: 'RATE_LIMITED',
       status,
       serverCode: serverCode || 'rate_limited',
@@ -240,14 +249,14 @@ function mapServerError(status, rawText) {
     });
   }
   if (status >= 500) {
-    return new ApiError(serverMessage || 'EchoMind 服务端暂时不可用，请稍后重试。', {
+    return new ApiError('EchoMind 服务端暂时不可用，请稍后重试。', {
       code: 'SERVER_ERROR',
       status,
       serverCode: serverCode || 'server_error',
       retryable: true,
     });
   }
-  return new ApiError(serverMessage || `EchoMind 服务端拒绝了请求（HTTP ${status}）。`, {
+  return new ApiError(`EchoMind 服务端拒绝了请求（HTTP ${status}）。`, {
     code: serverCode ? serverCode.toUpperCase() : 'BAD_REQUEST',
     status,
     serverCode,

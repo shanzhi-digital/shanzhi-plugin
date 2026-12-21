@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { ApiError } from './api-client.js';
 
 const ONE_SHOT_TIMEOUT_MS = 15_000;
 const PERMISSION_PROMPT_TIMEOUT_MS = 120_000;
+const START_TIMEOUT_MS = 20_000;
 const STOP_GRACE_MS = 5000;
 
 export function createCaptureManager({
@@ -18,12 +20,17 @@ export function createCaptureManager({
   paths,
   platform = process.platform,
   spawnImpl = spawn,
+  startTimeoutMs = START_TIMEOUT_MS,
+  getOwner = () => null,
   onRecordingStarted = () => {},
   onRecordingStopped = () => {},
   onStateChange = () => {},
   now = () => Date.now(),
 } = {}) {
+  let starting = false;
+  let disposed = false;
   let child = null;
+  const stopped = new WeakMap();
   let stopPromise = null;
   let active = null;
 
@@ -45,9 +52,10 @@ export function createCaptureManager({
   function runOneShot(args, { timeoutMs = ONE_SHOT_TIMEOUT_MS, signal } = {}) {
     const bin = requireCaptureBinary();
     return new Promise((resolveRun, rejectRun) => {
+      if (signal?.aborted) throw new ApiError('操作已取消。', { code: 'CANCELLED' });
+      let timer;
       const proc = spawnImpl(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
-      let stderr = '';
       let settled = false;
 
       const finish = (err, value) => {
@@ -60,7 +68,7 @@ export function createCaptureManager({
       };
 
       proc.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
-      proc.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+      proc.stderr?.resume?.();
 
       proc.on('error', () => {
         finish(new ApiError('无法启动录音模块，请检查文件权限或重新安装。', { code: 'SPAWN_FAILED' }));
@@ -79,17 +87,17 @@ export function createCaptureManager({
             }
           }
         }
-        if (code === 0 && parsed) {
+        if (code === 0 && parsed && parsed.type !== 'error') {
           finish(null, parsed);
           return;
         }
         if (parsed?.type === 'error' && parsed.message) {
-          finish(new ApiError(parsed.message, { code: String(parsed.code || 'CAPTURE_ERROR').toUpperCase() }));
+          finish(new ApiError('无法执行录音指令，请检查权限和录音设备。', { code: String(parsed.code || 'CAPTURE_ERROR').toUpperCase() }));
           return;
         }
         finish(
           new ApiError(
-            stderr.trim() || `录音模块执行失败（退出码 ${code ?? '未知'}）。`,
+            `录音模块执行失败（退出码 ${code ?? '未知'}）。`,
             { code: 'CAPTURE_ERROR' },
           ),
         );
@@ -107,7 +115,7 @@ export function createCaptureManager({
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         try { proc.kill('SIGTERM'); } catch {}
         finish(new ApiError('录音模块响应超时，请重试。', { code: 'TIMEOUT' }));
       }, timeoutMs);
@@ -131,19 +139,15 @@ export function createCaptureManager({
 
   function openPrivacySettings(kind) {
     if (platform === 'darwin') {
-      const target =
-        kind === 'systemAudio'
-          ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent'
-          : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
-      const url =
-        kind === 'systemAudio'
-          ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture'
-          : target;
+      const url = kind === 'systemAudio'
+        ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+        : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
       const p = spawnImpl('open', [url], { stdio: 'ignore', detached: true });
       p.unref?.();
       return { ok: true, opened: url };
     }
     if (platform === 'win32') {
+      if (kind === 'systemAudio') return { ok: true, notRequired: true };
       const url = 'ms-settings:privacy-microphone';
       const p = spawnImpl('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', detached: true });
       p.unref?.();
@@ -187,7 +191,19 @@ export function createCaptureManager({
     onStateChange(getSnapshot());
   }
 
-  async function startRecording({
+  async function startRecording(options) {
+    if (starting || child || active) {
+      throw new ApiError('当前已有一场会议正在录音或启动中。', { code: 'ALREADY_RECORDING' });
+    }
+    starting = true;
+    try {
+      return await startCapture(options);
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function startCapture({
     title = '',
     source = 'other',
     workspaceDir = '',
@@ -200,36 +216,39 @@ export function createCaptureManager({
     skipPermissionCheck = false,
     signal,
   } = {}) {
-    if (child || active) {
-      throw new ApiError('当前已经有一场会议正在录音中，请先结束当前录音。', { code: 'ALREADY_RECORDING' });
-    }
+    if (disposed || signal?.aborted) throw new ApiError('录音已取消。', { code: 'CANCELLED' });
+    if (noMic && noSystem) throw new ApiError('请至少选择一个录音来源。', { code: 'INVALID_REQUEST' });
+    const owner = getOwner();
     const bin = requireCaptureBinary();
 
     const warnings = [];
-    if (!skipPermissionCheck && !noMic && !noSystem) {
+    if (!skipPermissionCheck) {
       let perms = await checkPermissions(signal);
-      if (perms?.microphone === 'undetermined') {
+      if (!noMic && perms?.microphone === 'undetermined') {
         perms = await requestPermission('mic', signal);
       }
-      if (perms?.microphone === 'denied' || perms?.microphone === 'restricted') {
+      if (!noMic && ['denied', 'restricted'].includes(perms?.microphone)) {
         throw new ApiError(
           '没有麦克风录音权限：请到「系统设置 → 隐私与安全性 → 麦克风」中允许小智办公访问麦克风后重试。',
           { code: 'MIC_PERMISSION_DENIED' },
         );
       }
-      if (perms?.systemAudio === 'undetermined') {
+      if (!noSystem && perms?.systemAudio === 'undetermined') {
         try {
           perms = await requestPermission('systemAudio', signal);
         } catch {
           // Best-effort request.
         }
       }
-      if (perms?.systemAudio === 'denied') {
+      if (!noSystem && platform !== 'win32' && ['denied', 'restricted'].includes(perms?.systemAudio)) {
+        if (noMic) throw new ApiError('系统录音权限未开启，请到隐私设置中允许录制系统音频。', { code: 'SYSTEM_AUDIO_PERMISSION_DENIED' });
         warnings.push('系统录音权限未开启：本次只会录到你的麦克风，线上参会人的声音可能录不到。');
       }
     }
 
-    const meetingId = `rec-${now()}`;
+    if (disposed || signal?.aborted) throw new ApiError('录音已取消。', { code: 'CANCELLED' });
+    let meetingId = 'rec-' + now();
+    if (paths.resolveMeetingDir?.(meetingId, { mustExist: true })) meetingId += '-' + randomUUID().slice(0, 8);
     const recordingsRoot = paths.resolveRecordingsDir({ workspaceDir, ensure: true });
     const outDir = join(recordingsRoot, meetingId);
     mkdirSync(outDir, { recursive: true, mode: 0o755 });
@@ -252,6 +271,8 @@ export function createCaptureManager({
 
     const proc = spawnImpl(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     child = proc;
+    stopPromise = null;
+    proc.stdin?.on?.('error', () => {});
 
     active = {
       meetingId,
@@ -275,13 +296,28 @@ export function createCaptureManager({
     const startedPromise = new Promise((resolveStarted, rejectStarted) => {
       let startedSettled = false;
       let stoppedPayload = null;
-      let lastStderr = '';
+      let started = false;
+      const abort = () => settleStart(new ApiError('录音已取消。', { code: 'CANCELLED' }));
+      const timer = setTimeout(() => settleStart(new ApiError('启动录音超时，请检查权限和录音设备。', { code: 'TIMEOUT' })), startTimeoutMs);
+      timer.unref?.();
 
       const settleStart = (err, val) => {
         if (startedSettled) return;
         startedSettled = true;
-        if (err) rejectStarted(err);
-        else resolveStarted(val);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (err) {
+          if (child === proc) {
+            child = null;
+            active = null;
+            try { proc.kill('SIGKILL'); } catch {}
+            emitChange();
+          }
+          rejectStarted(err);
+        } else {
+          started = true;
+          resolveStarted(val);
+        }
       };
 
       const rl = createInterface({ input: proc.stdout });
@@ -294,15 +330,17 @@ export function createCaptureManager({
         } catch {
           return;
         }
-        if (!active) return;
+        if (!active || child !== proc) return;
 
         switch (event.type) {
           case 'started': {
+            if (startedSettled) return;
             if (typeof event.startedAt === 'string') active.startedAt = event.startedAt;
             active.micDevice = event.mic?.device || '';
             active.systemDevice = event.system?.device || '';
             const snap = getSnapshot();
-            onRecordingStarted(snap);
+            try { onRecordingStarted(snap, owner); }
+            catch { return settleStart(new ApiError('保存录音记录失败，请检查目录权限。', { code: 'IO_ERROR' })); }
             emitChange();
             settleStart(null, snap);
             break;
@@ -344,7 +382,9 @@ export function createCaptureManager({
             break;
           }
           case 'error': {
-            const msg = typeof event.message === 'string' && event.message.trim() ? event.message.trim() : '录音过程出现异常。';
+            const msg = ['output_dir_unwritable', 'write_failed'].includes(event.code)
+              ? '写入录音失败，请检查录音目录权限和磁盘空间。'
+              : '录音过程出现异常，请检查设备和录音权限。';
             active.lastError = { code: event.code || 'capture_error', message: msg };
             if (!startedSettled && ['output_dir_unwritable', 'write_failed', 'resample_failed', 'invalid_arguments'].includes(event.code)) {
               settleStart(new ApiError(msg, { code: String(event.code).toUpperCase() }));
@@ -365,6 +405,7 @@ export function createCaptureManager({
               segments: typeof event.segments === 'number' ? event.segments : active.segments,
               marks: [...active.marks],
             };
+            stopped.set(proc, stoppedPayload);
             break;
           }
           default:
@@ -372,12 +413,10 @@ export function createCaptureManager({
         }
       });
 
-      proc.stderr?.on('data', (chunk) => {
-        const text = chunk.toString('utf8').trim();
-        if (text) lastStderr = text;
-      });
+      proc.stderr?.resume?.();
 
       proc.on('error', () => {
+        if (child !== proc) return;
         child = null;
         active = null;
         emitChange();
@@ -386,6 +425,7 @@ export function createCaptureManager({
 
       proc.on('close', (code) => {
         rl.close();
+        if (child !== proc) return;
         const finalInfo = stoppedPayload || (active
           ? {
               meetingId: active.meetingId,
@@ -399,21 +439,24 @@ export function createCaptureManager({
               abnormalExitCode: code,
             }
           : null);
+        if (finalInfo) stopped.set(proc, finalInfo);
         child = null;
         active = null;
         stopPromise = null;
         emitChange();
         if (!startedSettled) {
           settleStart(
-            new ApiError(lastStderr || `录音进程提前退出（退出码 ${code ?? '未知'}）。`, {
+            new ApiError(`录音进程提前退出（退出码 ${code ?? '未知'}）。`, {
               code: 'CAPTURE_EXITED',
             }),
           );
         }
-        if (finalInfo && startedSettled && (stoppedPayload || finalInfo.durationMs > 0 || finalInfo.segments > 0)) {
-          onRecordingStopped(finalInfo);
+        if (finalInfo && started) {
+          onRecordingStopped(finalInfo, owner);
         }
       });
+      if (signal?.aborted) abort();
+      else signal?.addEventListener('abort', abort, { once: true });
     });
 
     return startedPromise;
@@ -448,29 +491,31 @@ export function createCaptureManager({
 
     stopPromise = new Promise((resolveStop) => {
       let settled = false;
+      let killTimer;
       const done = () => {
         if (settled) return;
         settled = true;
         clearTimeout(killTimer);
-        resolveStop(summaryBefore);
+        resolveStop(stopped.get(targetProc) || summaryBefore);
       };
+      killTimer = setTimeout(() => {
+        try { targetProc.kill('SIGKILL'); } catch {}
+        done();
+      }, STOP_GRACE_MS);
+      killTimer.unref?.();
       targetProc.once('close', done);
       try {
         targetProc.stdin.write('stop\n');
       } catch {
         try { targetProc.kill('SIGTERM'); } catch {}
       }
-      const killTimer = setTimeout(() => {
-        try { targetProc.kill('SIGKILL'); } catch {}
-        done();
-      }, STOP_GRACE_MS);
-      killTimer.unref?.();
     });
 
     return stopPromise;
   }
 
   async function dispose() {
+    disposed = true;
     if (child && active) {
       await stopRecording();
     }

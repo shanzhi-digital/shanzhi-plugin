@@ -72,6 +72,7 @@ export function normalizeAccount(raw) {
     companyName: cleanText(raw.companyName),
     joinCode: cleanText(raw.joinCode).toUpperCase(),
     admin: Boolean(raw.admin),
+    feishuAuthExpired: Boolean(raw.feishuAuthExpired),
     missingScopes,
     expiresAt: cleanIsoDate(raw.expiresAt),
     addedAt: cleanIsoDate(raw.addedAt),
@@ -88,6 +89,7 @@ export function normalizeConfig(raw = {}) {
   }
   const activeAccountId = accounts.some((account) => account.id === src.activeAccountId) ? src.activeAccountId : null;
   return {
+    ...(cleanText(src.configWarning) ? { configWarning: cleanText(src.configWarning) } : {}),
     serverUrl: cleanUrl(src.serverUrl, DEFAULT_CONFIG.serverUrl),
     binaryMirrorUrl: cleanUrl(src.binaryMirrorUrl, DEFAULT_CONFIG.binaryMirrorUrl),
     modelMirrorUrl: cleanUrl(src.modelMirrorUrl, DEFAULT_CONFIG.modelMirrorUrl),
@@ -101,9 +103,16 @@ export function normalizeConfig(raw = {}) {
 function readConfigFile(filePath) {
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    throw new SyntaxError('配置文件格式无效');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
+    const backup = filePath + '.corrupt.' + Date.now();
+    renameSync(filePath, backup);
+    const recovered = { configWarning: '配置文件已损坏，已备份到 ' + backup + '。请检查设置并重新连接账户。' };
+    writePrivateJsonFile(filePath, recovered);
+    return recovered;
   }
 }
 

@@ -42,13 +42,19 @@ window.__ModuleLoader__.load({
     var MINUTES_PRESENTED_RECORD_TYPE = "plugin:echomind/minutes-presented";
     var TODO_DRAFT_RECORD_TYPE = "plugin:echomind/todo-draft";
     var TODO_PUSHED_RECORD_TYPE = "plugin:echomind/todos-pushed";
+    var TODO_CANCELLED_RECORD_TYPE = "echomind/todo-cancelled";
+
+    function isCancelledRecord(type) {
+      return type === TODO_CANCELLED_RECORD_TYPE || type === "plugin:" + TODO_CANCELLED_RECORD_TYPE;
+    }
 
     function isRecordType(type) {
       return (
         type === RECORDING_EVENT_RECORD_TYPE ||
         type === MINUTES_PRESENTED_RECORD_TYPE ||
         type === TODO_DRAFT_RECORD_TYPE ||
-        type === TODO_PUSHED_RECORD_TYPE
+        type === TODO_PUSHED_RECORD_TYPE ||
+        isCancelledRecord(type)
       );
     }
 
@@ -277,7 +283,12 @@ window.__ModuleLoader__.load({
         .then(function () { return rpcCall(connection, method, args, signal); })
         .then(function (res) {
           if (res && res.ok === true) return res.value;
-          throw new Error(extractRpcError(res, "请求失败，请稍后重试。"));
+          var err = new Error(extractRpcError(res, "请求失败，请稍后重试。"));
+          if (res && res.error) {
+            err.code = res.error.code;
+            err.data = res.error.data;
+          }
+          throw err;
         });
     }
 
@@ -302,12 +313,34 @@ window.__ModuleLoader__.load({
       return hVal > 0 ? hVal + ":" + pad(mVal) + ":" + pad(sVal) : pad(mVal) + ":" + pad(sVal);
     }
 
-    function formatBytes(bytes) {
-      var n = Number(bytes) || 0;
-      if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
-      if (n >= 1e6) return Math.max(1, Math.round(n / 1e6)) + " MB";
-      if (n >= 1e3) return Math.max(1, Math.round(n / 1e3)) + " KB";
-      return n + " B";
+    function TransferProgress(props) {
+      var progress = props.progress;
+      if (!progress) return null;
+      var total = Number(progress.total) || 0;
+      var received = Math.max(0, Number(progress.received) || 0);
+      var pct = total > 0 ? Math.min(100, Math.round(received * 100 / total)) : null;
+      var label = props.models ? "离线语音模型" : progress.kind === "capture" ? "录音组件" : progress.kind === "transcribe" ? "转写组件" : "原生组件";
+      return h("div", null,
+        h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+          h("strong", null, "正在下载" + label),
+          h("span", { className: "emu-sub emu-mono" },
+            (received / 1e6).toFixed(1) + " MB" + (pct === null ? "" : " / " + (total / 1e6).toFixed(1) + " MB · " + pct + "%")),
+        ),
+        h("progress", { "aria-label": label, max: total || 1, value: total > 0 ? received : undefined, style: { width: "100%", accentColor: "var(--emu-clay)" } }),
+      );
+    }
+
+    function DownloadProgress(props) {
+      var live = props.live || {};
+      if (!live.binaryInstall && !live.modelDownload) return null;
+      return h("div", { className: "emu-stack" },
+        h(TransferProgress, { progress: live.binaryInstall }),
+        h(TransferProgress, { progress: live.modelDownload, models: true }),
+      );
+    }
+
+    function missingMirror(err) {
+      return isErrorCode(err, "MIRROR_NOT_CONFIGURED", /MIRROR_NOT_CONFIGURED|未配置.*镜像/);
     }
 
     function isHttpUrl(url) {
@@ -316,7 +349,7 @@ window.__ModuleLoader__.load({
 
     function openExternal(url) {
       if (!isHttpUrl(url) || typeof window === "undefined" || !window || typeof window.open !== "function") return;
-      try { window.open(url, "_blank", "noopener"); } catch (_) {}
+      try { return !!window.open(url, "_blank", "noopener"); } catch (_) { return false; }
     }
 
     function ownsSubject(subject) {
@@ -356,26 +389,30 @@ window.__ModuleLoader__.load({
       var listeners = [];
       var inflight = null;
       var fetchedAt = 0;
+      var generation = 0;
 
       function publish(patch) {
         snapshot = Object.assign({}, snapshot, patch);
         listeners.slice().forEach(function (fn) { try { fn(); } catch (_) {} });
       }
 
-      function refresh() {
-        if (inflight) return inflight;
+      function refresh(force) {
+        if (inflight && !force) return inflight;
+        var seq = ++generation;
         if (!snapshot.state) publish({ status: "loading", error: "" });
         inflight = callRpc(getConnection(), "getState", {})
           .then(function (value) {
+            if (seq !== generation) return snapshot.state;
             fetchedAt = Date.now();
             publish({ status: "ready", state: value, error: "" });
             return value;
           })
           .catch(function (err) {
+            if (seq !== generation) return snapshot.state;
             publish({ status: snapshot.state ? "ready" : "error", error: errorText(err, "读取 EchoMind 配置失败。") });
             throw err;
           })
-          .finally(function () { inflight = null; });
+          .finally(function () { if (seq === generation) inflight = null; });
         return inflight;
       }
 
@@ -394,6 +431,8 @@ window.__ModuleLoader__.load({
         },
         refresh: refresh,
         applyState: function (state) {
+          generation += 1;
+          inflight = null;
           fetchedAt = Date.now();
           publish({ status: "ready", state: state, error: "" });
         },
@@ -418,14 +457,18 @@ window.__ModuleLoader__.load({
       var listeners = [];
       var timer = null;
       var activeSubscribers = 0;
+      var requestSeq = 0;
+      var transfers = 0;
+      var startWarnings = null;
+      var statuses = new Map();
 
       function notify() {
         listeners.slice().forEach(function (fn) { try { fn(); } catch (_) {} });
       }
 
       function isBusy(next) {
-        if (next.recording || next.modelDownload || next.binaryInstall) return true;
-        return !!(next.jobs && next.jobs.some(function (j) { return j && j.step !== "models" && !j.error; }));
+        if (transfers || next.recording || next.modelDownload || next.binaryInstall) return true;
+        return !!(next.jobs && next.jobs.some(function (j) { return j && !waitingReason(j) && !j.error; }));
       }
 
       function scheduleNext(busy) {
@@ -437,11 +480,23 @@ window.__ModuleLoader__.load({
 
       function pollOnce() {
         if (activeSubscribers <= 0) return;
+        if (timer) { clearTimeout(timer); timer = null; }
+        var seq = ++requestSeq;
         callRpc(getConnection(), "getLiveSnapshot", {})
           .then(function (val) {
+            if (seq !== requestSeq) return;
             if (val && typeof val === "object") {
+              if (val.recording) statuses.delete(val.recording.meetingId);
+              if (startWarnings && (!val.recording || startWarnings.meetingId !== val.recording.meetingId)) startWarnings = null;
+              var recording = val.recording || null;
+              if (startWarnings) {
+                recording = Object.assign({}, recording, {
+                  warnings: Array.from(new Set(startWarnings.warnings.concat(recording.warnings || []))),
+                });
+              }
+              (val.jobs || []).forEach(function (job) { statuses.delete(job.meetingId); });
               snap = {
-                recording: val.recording || null,
+                recording: recording,
                 jobs: Array.isArray(val.jobs) ? val.jobs : [],
                 modelDownload: val.modelDownload || null,
                 binaryInstall: val.binaryInstall || null,
@@ -451,7 +506,7 @@ window.__ModuleLoader__.load({
             scheduleNext(isBusy(snap));
           })
           .catch(function () {
-            scheduleNext(false);
+            if (seq === requestSeq) scheduleNext(isBusy(snap));
           });
       }
 
@@ -465,10 +520,39 @@ window.__ModuleLoader__.load({
             var idx = listeners.indexOf(fn);
             if (idx >= 0) listeners.splice(idx, 1);
             activeSubscribers = Math.max(0, activeSubscribers - 1);
+            if (activeSubscribers === 0) requestSeq += 1;
             if (activeSubscribers === 0 && timer) { clearTimeout(timer); timer = null; }
           };
         },
-        poke: function () { pollOnce(); },
+        poke: pollOnce,
+        started: function (rec) {
+          if (rec && rec.meetingId) {
+            startWarnings = Array.isArray(rec.warnings) && rec.warnings.length ? rec : null;
+            statuses.delete(rec.meetingId);
+            snap = Object.assign({}, snap, { recording: rec });
+            notify();
+          }
+          pollOnce();
+        },
+        trackTransfer: function (promise) {
+          transfers += 1;
+          pollOnce();
+          return promise.finally(function () {
+            transfers -= 1;
+            pollOnce();
+          });
+        },
+        meetingStatus: function (meetingId) {
+          var cached = statuses.get(meetingId);
+          if (cached && Date.now() < cached.until) return cached.promise;
+          var entry = { until: Infinity };
+          entry.promise = callRpc(getConnection(), "getMeetingDetail", { meetingId: meetingId })
+            .then(function (res) { return res && res.meeting && res.meeting.status; })
+            .finally(function () { entry.until = Date.now() + 8000; });
+          if (statuses.size >= 100) statuses.delete(statuses.keys().next().value);
+          statuses.set(meetingId, entry);
+          return entry.promise;
+        },
       };
     }
 
@@ -562,9 +646,22 @@ window.__ModuleLoader__.load({
       var draftMap = new Map();
       var pushedByDraft = {};
 
+      function rememberMinutes(payload, seq, callId) {
+        if (!payload.meetingId) return;
+        var prev = minutesMap.get(payload.meetingId);
+        if (prev && prev.seq > seq) return;
+        minutesMap.set(payload.meetingId, Object.assign({}, payload, { seq: seq, callId: callId }));
+      }
+
       for (var r = 0; r < state.pluginRecords.length; r++) {
         var rec = state.pluginRecords[r];
-        if (rec.type === TODO_PUSHED_RECORD_TYPE && rec.data && rec.data.draftId) {
+        if (rec.type === MINUTES_PRESENTED_RECORD_TYPE && rec.data) {
+          // 部分旧记录只有标题和 ID，保留工具结果中的完整纪要。
+          var payload = extractToolPayload(rec.data.output) || rec.data;
+          if (payload.minutes || payload.kind === MINUTES_CARD_KIND) rememberMinutes(payload, rec.seq, rec.data.callId);
+        } else if (isCancelledRecord(rec.type) && rec.data && rec.data.draftId) {
+          pushedByDraft[rec.data.draftId] = Object.assign({}, rec.data, { status: "cancelled" });
+        } else if (rec.type === TODO_PUSHED_RECORD_TYPE && rec.data && rec.data.draftId) {
           pushedByDraft[rec.data.draftId] = Object.assign({ status: "pushed" }, rec.data);
         } else if (rec.type === TODO_DRAFT_RECORD_TYPE && rec.data && rec.data.draftId && Array.isArray(rec.data.todos)) {
           draftMap.set(rec.data.draftId, Object.assign({ seq: rec.seq }, rec.data));
@@ -581,8 +678,8 @@ window.__ModuleLoader__.load({
           }
         } else if (p.kind === RECORDING_CARD_KIND) {
           recordingCards.push(Object.assign({ seq: res.seq, callId: callId }, p));
-        } else if (p.kind === MINUTES_CARD_KIND && p.meetingId && !minutesMap.has(p.meetingId)) {
-          minutesMap.set(p.meetingId, Object.assign({ seq: res.seq, callId: callId }, p));
+        } else if (p.kind === MINUTES_CARD_KIND && p.meetingId) {
+          rememberMinutes(p, res.seq, callId);
         } else if (p.kind === TODO_DRAFT_KIND && p.draftId && !draftMap.has(p.draftId)) {
           draftMap.set(p.draftId, Object.assign({ seq: res.seq, callId: callId }, p));
         }
@@ -764,49 +861,57 @@ window.__ModuleLoader__.load({
       var reqIdRef = useRef("");
       var timerRef = useRef(null);
       var closedRef = useRef(false);
+      var expiryRef = useRef(null);
+      var expiresAtRef = useRef(0);
+      var [opened, setOpened] = useState(false);
 
-      function clearPoll() {
-        if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+      function endRequest(cancel) {
+        clearTimeout(timerRef.current);
+        clearTimeout(expiryRef.current);
+        var id = reqIdRef.current;
+        reqIdRef.current = "";
+        if (cancel && id) callRpc(conn, "cancelAuthorization", { requestId: id }).catch(noop);
       }
 
       useEffect(function () {
+        closedRef.current = false;
         return function () {
           closedRef.current = true;
-          clearPoll();
-          if (reqIdRef.current) {
-            callRpc(conn, "cancelAuthorization", { requestId: reqIdRef.current }).catch(noop);
-          }
+          endRequest(true);
         };
       }, []);
 
-      function pollNext(requestId, intervalMs) {
-        clearPoll();
+      function failAuth(message) {
+        endRequest(true);
+        setPhase("error");
+        setError(message);
+      }
+
+      function pollNext(requestId, intervalMs, failures) {
         timerRef.current = setTimeout(function () {
           if (closedRef.current || reqIdRef.current !== requestId) return;
+          if (Date.now() >= expiresAtRef.current) return failAuth("本次授权已过期，请重新发起授权。");
           callRpc(conn, "pollAuthorization", { requestId: requestId })
             .then(function (res) {
               if (closedRef.current || reqIdRef.current !== requestId) return;
-              if (res.status === "approved") {
-                reqIdRef.current = "";
+              if (res.status === "pending") {
+                pollNext(requestId, intervalMs, 0);
+              } else if (res.status === "approved") {
+                endRequest(false);
                 setApprovedAccount(res.account || null);
                 setPhase("approved");
-                if (props.store) props.store.refresh().catch(noop);
+                if (props.store) props.store.refresh(true).catch(noop);
                 if (props.onApproved) props.onApproved(res.account || null);
-                return;
+              } else {
+                failAuth(res.message || (res.status === "denied" ? "你取消了飞书授权。" : "本次授权已过期，请重试。"));
               }
-              if (res.status === "pending") {
-                pollNext(requestId, intervalMs);
-                return;
-              }
-              reqIdRef.current = "";
-              setPhase("error");
-              setError(res.message || (res.status === "denied" ? "你取消了飞书授权。" : "本次授权已过期，请重试。"));
             })
-            .catch(function (err) {
-              if (closedRef.current) return;
-              pollNext(requestId, Math.min(intervalMs * 2, 6000));
+            .catch(function () {
+              if (closedRef.current || reqIdRef.current !== requestId) return;
+              if (failures >= 4) return failAuth("连续 5 次无法获取授权结果，请检查网络后重试。");
+              pollNext(requestId, intervalMs, failures + 1);
             });
-        }, intervalMs || 1500);
+        }, Math.min(intervalMs * Math.pow(2, failures), 6000));
       }
 
       function beginAuth() {
@@ -814,12 +919,23 @@ window.__ModuleLoader__.load({
         setError("");
         callRpc(conn, "startAuthorization", { joinCode: joinCode.trim().toUpperCase() })
           .then(function (res) {
-            if (closedRef.current) return;
+            if (closedRef.current) {
+              callRpc(conn, "cancelAuthorization", { requestId: res.requestId }).catch(noop);
+              return;
+            }
             reqIdRef.current = res.requestId;
-            setAuthData(res);
+            var url = res.verifyUrl || res.authorizeUrl;
+            if (!isHttpUrl(url) || !res.requestId) return failAuth("未取得有效的飞书授权链接，请重试。");
+            var expires = typeof res.expiresAt === "number" ? res.expiresAt : Date.parse(res.expiresAt);
+            var remaining = Number.isFinite(expires) ? expires - Date.now() : 300000;
+            var expired = function () { failAuth("本次授权已过期，请重新发起授权。"); };
+            if (remaining <= 0) return expired();
+            expiresAtRef.current = Date.now() + remaining;
+            expiryRef.current = setTimeout(expired, remaining);
+            setAuthData(Object.assign({}, res, { verifyUrl: url }));
             setPhase("waiting");
-            openExternal(res.verifyUrl);
-            pollNext(res.requestId, res.pollIntervalMs || 1500);
+            setOpened(openExternal(url));
+            pollNext(res.requestId, res.pollIntervalMs || 1500, 0);
           })
           .catch(function (err) {
             if (closedRef.current) return;
@@ -829,12 +945,8 @@ window.__ModuleLoader__.load({
       }
 
       function handleClose() {
-        clearPoll();
-        if (reqIdRef.current) {
-          var id = reqIdRef.current;
-          reqIdRef.current = "";
-          callRpc(conn, "cancelAuthorization", { requestId: id }).catch(noop);
-        }
+        closedRef.current = true;
+        endRequest(true);
         if (props.onClose) props.onClose();
       }
 
@@ -851,10 +963,11 @@ window.__ModuleLoader__.load({
       } else if (phase === "waiting" && authData) {
         body = h("div", { className: "emu-stack" },
           h("p", { style: { margin: 0 } },
-            "已打开浏览器前往飞书授权" + (authData.companyName ? "（" + authData.companyName + "）" : "") +
+            (opened ? "已打开浏览器前往飞书授权" : "如果浏览器没有自动打开，请点击下方链接或复制地址前往飞书授权") + (authData.companyName ? "（" + authData.companyName + "）" : "") +
             "，请在浏览器中点击「允许」，完成后这里会自动更新。"),
+          !opened ? h("input", { className: "emu-input", readOnly: true, "aria-label": "飞书授权地址", value: authData.verifyUrl, onFocus: function (e) { e.target.select(); } }) : null,
           h("div", { className: "emu-row" },
-            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { openExternal(authData.verifyUrl); } }, "重新打开飞书授权页"),
+            h("a", { href: authData.verifyUrl, target: "_blank", rel: "noopener noreferrer" }, "打开飞书授权页"),
             h("span", { className: "emu-sub" }, "正在等待浏览器授权回调…"),
           ),
         );
@@ -872,7 +985,10 @@ window.__ModuleLoader__.load({
               placeholder: "例如 ABC123（留空则使用默认公司）",
               value: joinCode,
               disabled: phase === "starting",
-              onChange: function (e) { setJoinCode(e.target.value); },
+              onChange: function (e) {
+                setJoinCode(e.target.value);
+                if (props.onJoinCodeChange) props.onJoinCodeChange(e.target.value);
+              },
             }),
           ),
           h("p", { className: "emu-sub", style: { margin: 0 } }, "将打开系统浏览器完成飞书 OAuth 授权，会话令牌仅保存在小智办公凭据库，界面不接触明文密钥。"),
@@ -880,7 +996,7 @@ window.__ModuleLoader__.load({
         footer = h("div", { className: "emu-row emu-row-end" },
           h("button", { type: "button", className: "emu-btn emu-btn-outline", onClick: handleClose }, "取消"),
           h("button", { type: "button", className: "emu-btn emu-btn-primary", disabled: phase === "starting", onClick: beginAuth },
-            phase === "starting" ? "正在发起…" : "前往飞书授权"),
+            phase === "starting" ? "正在发起…" : phase === "error" ? "重试授权" : "前往飞书授权"),
         );
       }
 
@@ -909,6 +1025,9 @@ window.__ModuleLoader__.load({
 
     // ---- Full Meeting Detail & Synced Audio Playback Modal ----
     var MEETING_STATUS_LABELS = {
+      waiting_binary: "等待安装组件",
+      waiting_models: "等待下载语音模型",
+      waiting_auth: "等待连接飞书",
       recording: "录音中",
       transcribing: "转写中",
       review: "待确认待办",
@@ -995,11 +1114,30 @@ window.__ModuleLoader__.load({
       return "emu-seg-" + String(meetingId || "") + "-" + String(segId || "");
     }
 
+    // 通讯录按当前账户隔离，远端请求独立于本地会议和音频。
+    function useDirectory(conn, accountState, disabled) {
+      var accountId = accountState && accountState.activeAccountId;
+      var [cache, setCache] = useState(null);
+      useEffect(function () {
+        var current = true;
+        setCache(null);
+        if (disabled || (accountState !== undefined && !accountId)) return;
+        callRpc(conn, "listDirectory", { refresh: false })
+          .then(function (res) {
+            if (current) setCache({ accountId: accountId, people: Array.isArray(res && res.people) ? res.people : [] });
+          })
+          .catch(noop);
+        return function () { current = false; };
+      }, [accountId, disabled]);
+      return cache && cache.accountId === accountId ? cache.people : [];
+    }
+
     function MeetingDetailModal(props) {
       var conn = serviceOf(props.services, "connection");
       var meetingId = props.meetingId;
       var [detail, setDetail] = useState(null);
-      var [directory, setDirectory] = useState([]);
+      var accountState = useStoreSnapshot(props.store, 10000).state;
+      var directory = useDirectory(conn, props.store ? accountState : undefined, false);
       var [transcript, setTranscript] = useState(null);
       var [playback, setPlayback] = useState(null);
       var [fallbackAudioUrl, setFallbackAudioUrl] = useState("");
@@ -1030,7 +1168,18 @@ window.__ModuleLoader__.load({
       var navSeqRef = useRef(0); // 每次跳转播放递增：较早发出的跨页定位、音频切片回来时不再抢播放位置
       var mountedRef = useRef(true);
       var blobUrlRef = useRef("");
+      var sliceRef = useRef(null);
+      var seekRef = useRef(null);
+      var [audioNote, setAudioNote] = useState("");
       var timersRef = useRef([]);
+      var loadSeqRef = useRef(0);
+
+      useEffect(function () {
+        setEditingSpeaker(null);
+        setRenamePersonId("");
+        setRenameLabel("");
+        setRememberVoice(false);
+      }, [accountState && accountState.activeAccountId]);
 
       function later(fn, ms) {
         var t = setTimeout(function () {
@@ -1076,20 +1225,23 @@ window.__ModuleLoader__.load({
       }
 
       function initialLoad() {
+        var seq = ++loadSeqRef.current;
         setLoading(true);
         setError("");
         var focusId = props.initialSegmentId || "";
         Promise.all([
           callRpc(conn, "getMeetingDetail", { meetingId: meetingId }),
           fetchPage({ offset: 0, aroundSegmentId: focusId }).catch(function () { return null; }),
-          callRpc(conn, "listDirectory", { refresh: false }).catch(function () { return { people: [] }; }),
           callRpc(conn, "getPlaybackInfo", { meetingId: meetingId }).catch(function () { return null; }),
         ]).then(function (arr) {
+          if (seq !== loadSeqRef.current) return;
           setDetail(arr[0]);
           setTranscript(arr[1]);
-          setDirectory(Array.isArray(arr[2] && arr[2].people) ? arr[2].people : []);
-          setPlayback(arr[3]);
-          playbackRef.current = arr[3];
+          setPlayback(arr[2]);
+          playbackRef.current = arr[2];
+          if (!arr[2] || !arr[2].url) {
+            if (arr[0] && arr[0].meeting && arr[0].meeting.hasAudio) loadSlice(0, navSeqRef.current, false);
+          }
           setLoading(false);
           // 从纪要卡片的出处点进来：等播放器挂上后跳到那句话。
           var segs = (arr[1] && arr[1].segments) || [];
@@ -1103,6 +1255,7 @@ window.__ModuleLoader__.load({
             }, 60);
           }
         }).catch(function (err) {
+          if (seq !== loadSeqRef.current) return;
           setError(errorText(err, "加载会议详情失败。"));
           setLoading(false);
         });
@@ -1110,9 +1263,14 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         mountedRef.current = true;
+        setFallbackAudioUrl("");
+        setAudioNote("");
+        sliceRef.current = null;
+        seekRef.current = null;
         initialLoad();
         return function () {
           mountedRef.current = false;
+          loadSeqRef.current += 1;
           navSeqRef.current += 1;
           timersRef.current.forEach(function (t) { clearTimeout(t); });
           timersRef.current = [];
@@ -1137,21 +1295,30 @@ window.__ModuleLoader__.load({
         }
         var audio = audioRef.current;
         var info = playbackRef.current;
-        if (audio && info && info.url) {
+        if (audio && info && info.url && !sliceRef.current) {
+          seekRef.current = { nav: nav, ms: ms };
           try {
             audio.currentTime = Math.max(0, (Number(ms) || 0) / 1000);
             audio.playbackRate = rate;
-            var p = audio.play();
-            if (p && typeof p.catch === "function") p.catch(noop);
+            Promise.resolve(audio.play()).then(function () {
+              if (nav === navSeqRef.current) seekRef.current = null;
+            }).catch(function () { loadSlice(ms, nav, true); });
             return;
           } catch (_) {}
         }
-        // Fallback: fetch 30s WAV slice via RPC when HTTP Range playback is unavailable.
+        loadSlice(ms, nav, true);
+      }
+
+      // play() 拒绝与 audio.error 可能同时发生，同一次跳转只取一次切片。
+      function loadSlice(ms, nav, autoplay) {
+        if (!mountedRef.current || nav !== navSeqRef.current) return;
+        if (sliceRef.current && sliceRef.current.nav === nav) return;
+        sliceRef.current = { nav: nav, autoplay: autoplay };
+        setAudioNote("正在读取本地音频片段…");
         callRpc(conn, "getAudioSlice", { meetingId: meetingId, startMs: ms || 0, durationMs: 30000 })
           .then(function (slice) {
-            // 等切片期间用户又点了别的句子，或弹窗已经关了：丢掉这次结果。
             if (nav !== navSeqRef.current || !mountedRef.current) return;
-            if (!slice || !slice.base64) return;
+            if (!slice || !slice.base64) throw new Error("未取得本地音频片段。");
             var bin = atob(slice.base64);
             var bytes = new Uint8Array(bin.length);
             for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -1159,15 +1326,34 @@ window.__ModuleLoader__.load({
             releaseBlobUrl();
             blobUrlRef.current = blobUrl;
             setFallbackAudioUrl(blobUrl);
-            later(function () {
-              if (nav !== navSeqRef.current) return;
-              if (audioRef.current) {
-                audioRef.current.src = blobUrl;
-                audioRef.current.play().catch(noop);
-              }
-            }, 30);
+            setAudioNote("正在使用本地音频片段（最多 30 秒），点击逐字稿可切换位置。");
           })
-          .catch(noop);
+          .catch(function () {
+            if (mountedRef.current && nav === navSeqRef.current) setAudioNote("无法读取本地音频，请点击逐字稿重试。");
+          });
+      }
+
+      useEffect(function () {
+        var slice = sliceRef.current;
+        var audio = audioRef.current;
+        if (!fallbackAudioUrl || !audio || !slice || slice.nav !== navSeqRef.current) return;
+        audio.playbackRate = rate;
+        if (slice.autoplay) {
+          Promise.resolve().then(function () { return audio.play(); }).catch(function () {
+            if (mountedRef.current && slice.nav === navSeqRef.current) setAudioNote("片段已加载，请点击播放。");
+          });
+        }
+      }, [fallbackAudioUrl]);
+
+      function handleAudioError(e) {
+        if (fallbackAudioUrl) {
+          setAudioNote("本地音频片段播放失败，请点击逐字稿重试。");
+          return;
+        }
+        var audio = e.currentTarget;
+        var seek = seekRef.current;
+        loadSlice(seek ? seek.ms : Math.round((audio.currentTime || 0) * 1000),
+          seek ? seek.nav : navSeqRef.current, !!seek || !audio.paused);
       }
 
       /**
@@ -1325,7 +1511,9 @@ window.__ModuleLoader__.load({
           revision: editingSpeaker.revision || "",
         }).then(function (res) {
           setEditingSpeaker(null);
-          setNotice(res && res.voiceprint && res.voiceprint.status === "asked"
+          setNotice(res && res.voiceprintWarning
+            ? "说话人已更新。" + res.voiceprintWarning
+            : res && res.voiceprint && res.voiceprint.status === "asked"
             ? "已更新说话人，并向对方发送了飞书声纹同意卡片。"
             : "已更新说话人名称。");
           reloadDetail();
@@ -1688,6 +1876,17 @@ window.__ModuleLoader__.load({
           : h("div", { className: "emu-stack" },
               error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, error) : null,
               notice ? h("p", { className: "emu-note emu-note-ok", role: "status" }, notice) : null,
+              meeting.minutes ? h(KnowledgeToggle, {
+                conn: conn,
+                meetingId: meetingId,
+                knowledge: Object.assign({}, meeting.knowledge, { status: detail.knowledgeStatus }),
+                onChange: function (kb) {
+                  setDetail(function (prev) {
+                    return Object.assign({}, prev, { meeting: Object.assign({}, prev.meeting, { knowledge: kb }), knowledgeStatus: kb.status });
+                  });
+                  if (props.onKnowledge) props.onKnowledge(kb);
+                },
+              }) : null,
               // Audio player bar
               meeting.hasAudio
                 ? h("div", { className: "emu-card" },
@@ -1711,9 +1910,11 @@ window.__ModuleLoader__.load({
                       ref: audioRef,
                       controls: true,
                       preload: "metadata",
+                      onError: handleAudioError,
                       src: fallbackAudioUrl || (playback && playback.url) || undefined,
                       style: { width: "100%", height: "36px" },
                     }),
+                    audioNote ? h("span", { className: "emu-sub", role: "status" }, audioNote) : null,
                     marksRow,
                   )
                 : marksRow
@@ -1837,12 +2038,22 @@ window.__ModuleLoader__.load({
 
       var [authOpen, setAuthOpen] = useState(false);
       var [runtime, setRuntime] = useState(null);
-      var [voiceprints, setVoiceprints] = useState(null);
-      var [vpColleagues, setVpColleagues] = useState([]);
+      var live = useLiveSnapshot(props.liveStore);
+      var transferring = !!(live.binaryInstall || live.modelDownload);
+      var runtimeSeq = useRef(0);
+      var vpSeq = useRef(0);
+      var [joinCode, setJoinCode] = useState("");
+      var [confirmServer, setConfirmServer] = useState(null);
+      var [focusMirror, setFocusMirror] = useState(props.focusMirror || "");
+      var binaryInput = useRef(null);
+      var modelInput = useRef(null);
+      var [voiceData, setVoiceData] = useState(null);
+      var voiceprints = voiceData && voiceData.accountId === activeId ? voiceData.voiceprints : null;
+      var vpColleagues = voiceprints ? voiceData.colleagues : [];
       var [inviteOpenId, setInviteOpenId] = useState("");
       var [confirmDeleteVp, setConfirmDeleteVp] = useState(null);
       var [companies, setCompanies] = useState(null);
-      var [showAdvanced, setShowAdvanced] = useState(false);
+      var [showAdvanced, setShowAdvanced] = useState(!!props.focusMirror);
       var [showVoiceprints, setShowVoiceprints] = useState(false);
       var [showCompanies, setShowCompanies] = useState(false);
       var [serverUrl, setServerUrl] = useState("");
@@ -1863,10 +2074,52 @@ window.__ModuleLoader__.load({
       }, [state && state.serverUrl, state && state.binaryMirrorUrl, state && state.modelMirrorUrl, state && state.recordingsDir]);
 
       function refreshRuntime() {
-        callRpc(conn, "getRuntimeStatus", {}).then(function (r) { setRuntime(r); }).catch(noop);
+        var seq = ++runtimeSeq.current;
+        callRpc(conn, "getRuntimeStatus", {}).then(function (r) {
+          if (seq === runtimeSeq.current) setRuntime(r);
+        }).catch(function (err) {
+          if (seq !== runtimeSeq.current) return;
+          setRuntime(null);
+          if (missingMirror(err)) {
+            setShowAdvanced(true);
+            setFocusMirror("binary");
+          }
+          setNote({ tone: "err", text: errorText(err, "环境检查失败，请刷新重试。") });
+        });
       }
 
-      useEffect(function () { refreshRuntime(); }, []);
+      useEffect(function () {
+        if (state && !transferring) refreshRuntime();
+        return function () { runtimeSeq.current += 1; };
+      }, [state, transferring]);
+
+      useEffect(function () {
+        setJoinCode((state && state.lastJoinCode) || "");
+      }, [state && state.lastJoinCode]);
+
+      useEffect(function () {
+        setConfirmServer(null);
+        setVoiceData(null);
+        setInviteOpenId("");
+        setConfirmDeleteVp(null);
+        setCompanies(null);
+        setShowCompanies(false);
+        setNewAppId("");
+        setNewAppSecret("");
+        if (activeId && showVoiceprints) loadVoiceprints();
+        return function () { vpSeq.current += 1; };
+      }, [activeId]);
+
+      useEffect(function () {
+        if (!showAdvanced || !focusMirror) return;
+        var el = focusMirror === "models" ? modelInput.current : binaryInput.current;
+        // 原生 dialog 在父组件 effect 中才显示，等弹窗挂载后再定位。
+        var timer = setTimeout(function () {
+          if (el) el.focus();
+          setFocusMirror("");
+        }, 0);
+        return function () { clearTimeout(timer); };
+      }, [showAdvanced, focusMirror]);
 
       function handleSwitch(accountId) {
         setBusy("switch:" + accountId);
@@ -1887,13 +2140,18 @@ window.__ModuleLoader__.load({
       function handleTestConnection() {
         setBusy("test");
         setNote(null);
-        callRpc(conn, "testConnection", { serverUrl: serverUrl.trim(), joinCode: (state && state.lastJoinCode) || "" })
+        callRpc(conn, "testConnection", { serverUrl: serverUrl.trim(), joinCode: joinCode.trim().toUpperCase() })
           .then(function (res) { setNote({ tone: "ok", text: (res && res.message) || "服务器连接正常。" }); })
           .catch(function (err) { setNote({ tone: "err", text: errorText(err, "连接服务器失败。") }); })
           .finally(function () { setBusy(""); });
       }
 
       function handleSaveSettings(disconnectAccounts) {
+        if (accounts.length && serverUrl.trim() !== state.serverUrl && (!disconnectAccounts || confirmServer !== serverUrl.trim())) {
+          setConfirmServer(serverUrl.trim());
+          return;
+        }
+        setConfirmServer(null);
         setBusy("save");
         setNote(null);
         callRpc(conn, "saveSettings", {
@@ -1916,39 +2174,45 @@ window.__ModuleLoader__.load({
           .finally(function () { setBusy(""); });
       }
 
-      function handleInstallBinaries() {
-        setBusy("install-bin");
+      function runTransfer(kind, promise) {
+        setBusy(kind);
         setNote(null);
-        callRpc(conn, "installBinaries", {})
-          .then(function () { setNote({ tone: "ok", text: "原生录音与转写组件已就绪。" }); refreshRuntime(); })
-          .catch(function (err) { setNote({ tone: "err", text: errorText(err) }); })
-          .finally(function () { setBusy(""); });
+        if (props.liveStore) promise = props.liveStore.trackTransfer(promise);
+        promise.then(function () {
+          setNote({ tone: "ok", text: "下载完成，请查看下方环境检查结果。" });
+        }).catch(function (err) {
+          if (missingMirror(err)) {
+            setShowAdvanced(true);
+            setFocusMirror(kind);
+          }
+          setNote({ tone: "err", text: errorText(err) });
+        }).finally(function () {
+          setBusy("");
+          refreshRuntime();
+        });
+      }
+
+      function handleInstallBinaries(force) {
+        runTransfer("binary", callRpc(conn, "installBinaries", { mirrorUrl: binaryMirrorUrl.trim(), force: force }));
       }
 
       function handleDownloadModels() {
-        setBusy("dl-models");
-        setNote({ tone: "warn", text: "正在下载离线语音模型（约 200 MB），请保持网络畅通…" });
-        if (props.liveStore) props.liveStore.poke();
-        callRpc(conn, "downloadModels", {})
-          .then(function () {
-            setNote({ tone: "ok", text: "离线语音模型下载并校验完成，等待中的会议已自动开始转写。" });
-            refreshRuntime();
-            if (props.liveStore) props.liveStore.poke();
-          })
-          .catch(function (err) { setNote({ tone: "err", text: errorText(err) }); })
-          .finally(function () {
-            setBusy("");
-            if (props.liveStore) props.liveStore.poke();
-          });
+        runTransfer("models", callRpc(conn, "downloadModels", { modelMirrorUrl: modelMirrorUrl.trim() }));
       }
 
       function loadVoiceprints() {
+        if (!activeId || store.getSnapshot().state.activeAccountId !== activeId) return;
+        var seq = ++vpSeq.current;
         callRpc(conn, "listVoiceprints", {})
           .then(function (res) {
-            setVoiceprints(Array.isArray(res && res.voiceprints) ? res.voiceprints : []);
-            setVpColleagues(Array.isArray(res && res.colleagues) ? res.colleagues : []);
+            if (seq !== vpSeq.current) return;
+            setVoiceData({
+              accountId: activeId,
+              voiceprints: Array.isArray(res && res.voiceprints) ? res.voiceprints : [],
+              colleagues: Array.isArray(res && res.colleagues) ? res.colleagues : [],
+            });
           })
-          .catch(function (err) { setNote({ tone: "err", text: errorText(err) }); });
+          .catch(function (err) { if (seq === vpSeq.current) setNote({ tone: "err", text: errorText(err) }); });
       }
 
       function handleAskVoiceprint(openId, displayName) {
@@ -1984,19 +2248,53 @@ window.__ModuleLoader__.load({
 
       function loadCompanies() {
         callRpc(conn, "listCompanies", {})
-          .then(function (res) { setCompanies(Array.isArray(res && res.companies) ? res.companies : []); })
+          .then(function (res) { if (store.getSnapshot().state.activeAccountId === activeId) setCompanies(Array.isArray(res && res.companies) ? res.companies : []); })
           .catch(function (err) { setNote({ tone: "err", text: errorText(err) }); });
       }
 
       var activeAccount = state && state.activeAccount;
+      var bins = (runtime && runtime.binaries) || {};
+      var probeFailed = !!(runtime && (runtime.modelsError || runtime.permissionsError));
+      var checks = (runtime && runtime.readiness) || {};
+      var permissions = (runtime && runtime.permissions) || {};
+      var downloadBusy = !!busy || transferring || !!bins.installing;
+
+      function checkRow(key, title, fallbackOk, fallbackLabel, action) {
+        var check = checks[key];
+        var failed = (probeFailed && key === "binaries") ||
+          (key === "models" && runtime && runtime.modelsError) ||
+          ((key === "microphone" || key === "systemAudio") && runtime && runtime.permissionsError);
+        var ok = !failed && (check ? check.ok : fallbackOk);
+        var label = failed ? "检查失败" : ok ? "已就绪" : fallbackLabel || "待准备";
+        var reason = !failed && !ok && check && check.reason;
+        return h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+          h("div", { className: "emu-grow", style: { minWidth: "125px" } },
+            h("div", null, title),
+            reason && !/下方.*卡片/.test(reason) ? h("div", { className: "emu-sub" }, reason) : null,
+          ),
+          h("span", { className: "emu-tag emu-tag-" + (ok ? "ok" : "warn"), style: { whiteSpace: "normal" } }, label),
+          action,
+        );
+      }
+
+      function permissionRow(key, title, kind) {
+        var granted = ["granted", "notRequired", "not_required"].indexOf(permissions[key]) >= 0;
+        return checkRow(key, title, granted, PERMISSION_LABELS[permissions[key]] || "待检查",
+          h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () {
+            callRpc(conn, "openPrivacySettings", { kind: kind }).catch(function (err) { setNote({ tone: "err", text: errorText(err) }); });
+          } }, "系统设置"));
+      }
+
       var storageNote = CREDENTIAL_NOTES[(state && state.credentialStorageKind) || "dsh-credentials"];
 
       return h("div", { className: "emu emu-stack" },
         h("style", null, UI_CSS),
+        snap.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, snap.error) : null,
+        state && state.configWarning ? h("p", { className: "emu-note emu-note-warn", role: "alert" }, state.configWarning) : null,
         note ? h("p", { className: "emu-note emu-note-" + note.tone, role: note.tone === "err" ? "alert" : "status" }, note.text) : null,
 
         // 1. Accounts section
-        h("div", { className: "emu-section" },
+        props.compact ? null : h("div", { className: "emu-section" },
           h("div", { className: "emu-section-head" },
             h("h3", { className: "emu-section-title" }, "飞书账户"),
             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", onClick: function () { setAuthOpen(true); } }, "+ 连接飞书账户"),
@@ -2041,30 +2339,26 @@ window.__ModuleLoader__.load({
           ),
           h("div", { className: "emu-card" },
             h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
-              h("span", null, "原生组件（双轨采集 + 离线转写）"),
-              runtime && runtime.binaries && runtime.binaries.ready
-                ? h("span", { className: "emu-tag emu-tag-ok" }, "已就绪")
-                : h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: busy === "install-bin", onClick: handleInstallBinaries },
-                    busy === "install-bin" ? "正在安装…" : "安装缺失组件"),
+              h("span", { className: "emu-sub" }, "组件和模型默认从 EchoMind 官方服务器下载，无需填写镜像。"),
             ),
-            h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
-              h("span", null, "离线语音模型（SenseVoice + VAD + CAM++，约 200 MB）"),
-              runtime && runtime.models && runtime.models.ready
-                ? h("span", { className: "emu-tag emu-tag-ok" }, "已就绪")
-                : h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: busy === "dl-models" || !(runtime && runtime.binaries && runtime.binaries.transcribe.ready), onClick: handleDownloadModels },
-                    busy === "dl-models" ? "下载中…" : "下载语音模型"),
-            ),
-            runtime && runtime.permissions
-              ? h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
-                  h("span", null,
-                    "系统权限：麦克风 " + (PERMISSION_LABELS[runtime.permissions.microphone] || runtime.permissions.microphone) +
-                    " · 系统录音 " + (PERMISSION_LABELS[runtime.permissions.systemAudio] || runtime.permissions.systemAudio)),
-                  h("div", { className: "emu-row-actions" },
-                    h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { callRpc(conn, "openPrivacySettings", { kind: "mic" }).catch(noop); } }, "麦克风设置"),
-                    h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { callRpc(conn, "openPrivacySettings", { kind: "systemAudio" }).catch(noop); } }, "系统录音设置"),
-                  ),
-                )
-              : null,
+            checkRow("account", "飞书账户", activeAccount && activeAccount.status === "ok", "未连接",
+              !(checks.account ? checks.account.ok : activeAccount && activeAccount.status === "ok")
+                ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", onClick: function () { setAuthOpen(true); } }, "连接飞书账户") : null),
+            checkRow("binaries", "原生录音转写组件", bins.ready, runtime ? "缺少组件" : "待检查",
+              probeFailed || !(checks.binaries ? checks.binaries.ok : bins.ready)
+                ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary",
+                    disabled: downloadBusy || bins.supported === false || !state, onClick: function () { handleInstallBinaries(probeFailed); } },
+                    busy === "binary" ? "安装中…" : probeFailed ? "重新安装/修复" : "安装缺失组件") : null),
+            checkRow("models", "离线语音模型", runtime && runtime.models && runtime.models.ready, "待检查",
+              !(checks.models ? checks.models.ok : runtime && runtime.models && runtime.models.ready)
+                ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: downloadBusy || !state ||
+                    !(bins.transcribe && bins.transcribe.ready) || !!runtime.modelsError, onClick: handleDownloadModels },
+                    busy === "models" ? "下载中…" : "下载模型") : null),
+            permissionRow("microphone", "麦克风权限", "mic"),
+            permissionRow("systemAudio", "系统声音权限", "systemAudio"),
+            runtime && runtime.modelsError ? h("div", { className: "emu-note emu-note-err", role: "alert" }, "模型检查失败，" + runtime.modelsError) : null,
+            runtime && runtime.permissionsError ? h("div", { className: "emu-note emu-note-err", role: "alert" }, "权限检查失败，" + runtime.permissionsError) : null,
+            h(DownloadProgress, { live: live }),
             runtime
               ? h("div", { className: "emu-sub emu-mono" }, "工作区录音目录：" + runtime.recordingsDir + "（共 " + runtime.meetingsCount + " 场会议）")
               : null,
@@ -2072,7 +2366,7 @@ window.__ModuleLoader__.load({
         ),
 
         // 3. Voiceprints collapsible section
-        h("div", { className: "emu-section" },
+        props.compact || !activeId ? null : h("div", { className: "emu-section" },
           h("button", {
             type: "button",
             className: "emu-disclosure",
@@ -2167,7 +2461,7 @@ window.__ModuleLoader__.load({
         ),
 
         // 4. Admin-only company management
-        activeAccount && activeAccount.admin
+        !props.compact && activeAccount && activeAccount.admin
           ? h("div", { className: "emu-section" },
               h("button", {
                 type: "button",
@@ -2227,26 +2521,40 @@ window.__ModuleLoader__.load({
             className: "emu-disclosure",
             "aria-expanded": showAdvanced ? "true" : "false",
             onClick: function () { setShowAdvanced(!showAdvanced); },
-          }, h("span", null, "服务器与镜像高级配置"), h("span", { className: "emu-sub" }, showAdvanced ? "收起" : "展开")),
+          }, h("span", null, "高级设置（服务器与自定义镜像）"), h("span", { className: "emu-sub" }, showAdvanced ? "收起" : "展开")),
           showAdvanced
             ? h("div", { className: "emu-card" },
                 h("div", { className: "emu-field" },
                   h("label", { className: "emu-label", htmlFor: "emu-server-url" }, "EchoMind 服务端地址"),
-                  h("input", { id: "emu-server-url", className: "emu-input", value: serverUrl, onChange: function (e) { setServerUrl(e.target.value); } }),
+                  h("input", { id: "emu-server-url", className: "emu-input", value: serverUrl, onChange: function (e) { setConfirmServer(null); setServerUrl(e.target.value); } }),
                 ),
                 h("div", { className: "emu-field" },
-                  h("label", { className: "emu-label", htmlFor: "emu-bin-mirror" }, "原生二进制镜像地址（可选）"),
-                  h("input", { id: "emu-bin-mirror", className: "emu-input", placeholder: "https://.../echomind-binaries", value: binaryMirrorUrl, onChange: function (e) { setBinaryMirrorUrl(e.target.value); } }),
+                  h("label", { className: "emu-label", htmlFor: "emu-test-code" }, "测试连接与授权的公司加入码（留空使用默认公司）"),
+                  h("input", { id: "emu-test-code", className: "emu-input", value: joinCode, onChange: function (e) { setJoinCode(e.target.value); } }),
+                ),
+                h("div", { className: "emu-sub" },
+                  "默认从 EchoMind 官方服务器下载。仅在自定义下载源时填写，安装或下载会直接使用并保存填入的地址。清空后点「保存配置」可恢复默认。",
+                  bins.effectiveMirrorUrl ? " 当前生效的组件地址为 " + bins.effectiveMirrorUrl : "",
                 ),
                 h("div", { className: "emu-field" },
-                  h("label", { className: "emu-label", htmlFor: "emu-model-mirror" }, "语音模型镜像地址（可选，替换 GitHub Releases）"),
-                  h("input", { id: "emu-model-mirror", className: "emu-input", placeholder: "https://.../sherpa-onnx", value: modelMirrorUrl, onChange: function (e) { setModelMirrorUrl(e.target.value); } }),
+                  h("label", { className: "emu-label", htmlFor: "emu-bin-mirror" }, "自定义录音转写组件镜像（可选）"),
+                  h("input", { id: "emu-bin-mirror", ref: binaryInput, className: "emu-input", placeholder: "https://.../echomind-binaries", value: binaryMirrorUrl, onChange: function (e) { setBinaryMirrorUrl(e.target.value); } }),
                 ),
                 h("div", { className: "emu-field" },
-                  h("label", { className: "emu-label", htmlFor: "emu-rec-dir" }, "自定义录音目录（留空则使用 DSH 工作区默认路径）"),
-                  h("input", { id: "emu-rec-dir", className: "emu-input", placeholder: "留空自动使用 DSH 工作区", value: recordingsDir, onChange: function (e) { setRecordingsDir(e.target.value); } }),
+                  h("label", { className: "emu-label", htmlFor: "emu-model-mirror" }, "自定义语音模型镜像（可选）"),
+                  h("input", { id: "emu-model-mirror", ref: modelInput, className: "emu-input", placeholder: "https://.../sherpa-onnx", value: modelMirrorUrl, onChange: function (e) { setModelMirrorUrl(e.target.value); } }),
                 ),
-                h("div", { className: "emu-row emu-row-end" },
+                h("div", { className: "emu-field" },
+                  h("label", { className: "emu-label", htmlFor: "emu-rec-dir" }, "自定义录音目录（留空则使用小智办公工作区默认路径）"),
+                  h("input", { id: "emu-rec-dir", className: "emu-input", placeholder: "留空自动使用小智办公工作区", value: recordingsDir, onChange: function (e) { setRecordingsDir(e.target.value); } }),
+                ),
+                confirmServer !== null ? h("div", { className: "emu-note emu-note-warn", role: "alert" },
+                  h("p", null, "切换到 " + confirmServer + " 将断开全部 " + accounts.length + " 个飞书账户，之后需重新授权。"),
+                  h("div", { className: "emu-row emu-row-end" },
+                    h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setConfirmServer(null); } }, "取消"),
+                    h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: !!busy, onClick: function () { handleSaveSettings(true); } }, "确认断开并保存"),
+                  ),
+                ) : h("div", { className: "emu-row emu-row-end" },
                   h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: !!busy, onClick: handleTestConnection }, busy === "test" ? "测试中…" : "测试连接"),
                   h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: !!busy, onClick: function () { handleSaveSettings(false); } }, busy === "save" ? "保存中…" : "保存配置"),
                 ),
@@ -2258,7 +2566,8 @@ window.__ModuleLoader__.load({
           ? h(AuthorizeDialog, {
               store: store,
               services: services,
-              initialJoinCode: (state && state.lastJoinCode) || "",
+              initialJoinCode: joinCode,
+              onJoinCodeChange: setJoinCode,
               onClose: function () { setAuthOpen(false); },
             })
           : null,
@@ -2312,7 +2621,7 @@ window.__ModuleLoader__.load({
         manageOpen
           ? h(Modal, {
               title: "EchoMind 会议配置",
-              body: h(AccountPanel, { store: props.store, services: props.services }),
+              body: h(AccountPanel, { store: props.store, liveStore: props.liveStore, services: props.services }),
               dismissOnBackdrop: true,
               onClose: function () { setManageOpen(false); },
             })
@@ -2323,6 +2632,7 @@ window.__ModuleLoader__.load({
     function ExamplesSection(props) {
       return h("div", { className: "emu emx-wrap", style: { background: EXAMPLES_LOOK.fallback[0] } },
         h("style", null, UI_CSS),
+        h(AccountPanel, { compact: true, store: props.store, liveStore: props.liveStore, services: props.services }),
         h("div", { className: "emx-head" },
           h("img", { src: EXAMPLES_LOOK.icon, width: 28, height: 28, alt: "EchoMind", style: { borderRadius: "8px" } }),
           h("strong", { style: { fontSize: "14.5px" } }, "试试这样问 EchoMind"),
@@ -2343,59 +2653,154 @@ window.__ModuleLoader__.load({
       );
     }
 
+    var WAITING_MESSAGES = {
+      binary: "缺少组件，录音已安全保存",
+      models: "缺少语音模型，录音已安全保存",
+      auth: "本地转写已完成，连接飞书后生成纪要",
+    };
+    var WAITING_ACTIONS = { binary: "一键安装并继续", models: "下载模型并继续", auth: "连接飞书账户" };
+
+    function waitingReason(item) {
+      if (!item) return "";
+      var key = String(item.pendingReason || item.step || item.status || "").replace(/^waiting_/, "");
+      return Object.prototype.hasOwnProperty.call(WAITING_MESSAGES, key) ? key : "";
+    }
+
+    function RecordingWarnings(props) {
+      var rec = props.recording || {};
+      var warnings = Array.isArray(rec.warnings) ? rec.warnings.slice() : [];
+      var [error, setError] = useState("");
+      if (rec.lastError) warnings.push(rec.lastError.message || rec.lastError.code || "录音设备异常");
+      if (!warnings.length) return null;
+      function privacy(kind) {
+        callRpc(props.conn, "openPrivacySettings", { kind: kind }).catch(function (err) { setError(errorText(err)); });
+      }
+      return h("div", { className: "emu-note emu-note-" + (rec.lastError ? "err" : "warn"), role: "alert" },
+        warnings.map(function (warning, i) { return h("div", { key: i }, warning); }),
+        h("div", { className: "emu-row" },
+          h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { privacy("systemAudio"); } }, "去系统设置开启系统声音"),
+          h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { privacy("mic"); } }, "麦克风设置"),
+        ),
+        error || null,
+      );
+    }
+
+    // 恢复入口独立于当前浮条，任务切换时仍保留授权或镜像配置窗口。
+    function useMeetingRecovery(props, onRefresh) {
+      var conn = serviceOf(props.services, "connection");
+      var [auth, setAuth] = useState(null);
+      var [mirror, setMirror] = useState("");
+      var [error, setError] = useState("");
+      var [busy, setBusy] = useState(false);
+
+      function run(item, approved) {
+        if (busy) return;
+        var reason = waitingReason(item);
+        var id = item.meetingId || item.id;
+        setError("");
+        if (reason === "auth" && !approved) {
+          var state = props.store && props.store.getSnapshot().state;
+          var active = state && state.activeAccount;
+          if (item.meetingId || !active || active.status !== "ok" || active.feishuAuthExpired ||
+              (item.ownerAccountId && item.ownerAccountId !== active.id)) {
+            setAuth(item);
+            return;
+          }
+          approved = active;
+        }
+        if (approved && item.ownerAccountId && item.ownerAccountId !== approved.id) {
+          setError("请切换到录制这场会议的飞书账户后继续。");
+          return;
+        }
+        setBusy(true);
+        var promise;
+        if (reason === "binary") promise = callRpc(conn, "installBinaries", { force: false });
+        if (reason === "models") promise = callRpc(conn, "downloadModels", {});
+        if (promise && props.liveStore) promise = props.liveStore.trackTransfer(promise);
+        Promise.resolve(promise).then(function (res) {
+          if (!reason) return callRpc(conn, "retryMeeting", { meetingId: id });
+          if (res && Array.isArray(res.resumedMeetingIds) && res.resumedMeetingIds.indexOf(id) >= 0) return;
+          // 优先让后端按原参数自动续跑，只有仍在原等待状态的历史会议才补发重试。
+          return callRpc(conn, "getMeetingDetail", { meetingId: id }).then(function (detail) {
+            if (detail && waitingReason(detail.job || detail.meeting) === reason) {
+              if (approved && detail.meeting && detail.meeting.ownerAccountId && detail.meeting.ownerAccountId !== approved.id) {
+                throw new Error("请切换到录制这场会议的飞书账户后继续。");
+              }
+              return callRpc(conn, "retryMeeting", { meetingId: id });
+            }
+          });
+        }).catch(function (err) {
+          if (missingMirror(err)) setMirror(reason === "models" ? "models" : "binary");
+          setError(errorText(err, "继续处理失败，请重试。"));
+        }).finally(function () {
+          setBusy(false);
+          if (props.liveStore) props.liveStore.poke();
+          if (onRefresh) onRefresh();
+        });
+      }
+
+      return {
+        run: run, busy: busy, error: error, clear: function () { setError(""); },
+        dialog: auth ? h(AuthorizeDialog, {
+          store: props.store, services: props.services,
+          onApproved: function (account) { run(auth, account || {}); },
+          onClose: function () { setAuth(null); },
+        }) : mirror ? h(Modal, {
+          title: "配置下载镜像",
+          body: h(AccountPanel, { compact: true, focusMirror: mirror, store: props.store, services: props.services, liveStore: props.liveStore }),
+          onClose: function () { setMirror(""); setError(""); },
+        }) : null,
+      };
+    }
+
     // ---- Global Floating Recorder Bar (shell.overlay, renders null when completely idle) ----
     function FloatingRecorderBar(props) {
       var conn = serviceOf(props.services, "connection");
       var live = useLiveSnapshot(props.liveStore);
       var [busy, setBusy] = useState(false);
-      var [dlStarting, setDlStarting] = useState(false);
-      var [dlError, setDlError] = useState("");
+      var [cmdError, setCmdError] = useState("");
       var [detailMeetingId, setDetailMeetingId] = useState("");
-
+      var [dismissed, setDismissed] = useState({});
+      var recovery = useMeetingRecovery(props);
       var rec = live && live.recording;
-      var dl = live && live.modelDownload;
-      var activeJob = live && live.jobs && live.jobs.length > 0 ? live.jobs[0] : null;
-      if (!rec && !dl && !activeJob && !detailMeetingId) return null;
+      var dl = live && (live.modelDownload || live.binaryInstall);
+      var activeJob = (live.jobs || []).find(function (job) {
+        return !dismissed[job.meetingId] || dismissed[job.meetingId] !== waitingReason(job);
+      });
+      var reason = waitingReason(activeJob);
+      var jobKey = (live.jobs || []).map(function (j) { return j.meetingId + ":" + waitingReason(j); }).join(",");
+      useEffect(function () {
+        // 仅在当前等待阶段隐藏提示，保留后端的会议和续跑参数。
+        setDismissed(function (prev) {
+          var next = {};
+          (live.jobs || []).forEach(function (j) {
+            if (prev[j.meetingId] && prev[j.meetingId] === waitingReason(j)) next[j.meetingId] = prev[j.meetingId];
+          });
+          return next;
+        });
+      }, [jobKey]);
+
+      if (!rec && !dl && !activeJob && !detailMeetingId && !recovery.dialog) return null;
 
       function sendCmd(cmd) {
         if (busy) return;
         setBusy(true);
+        setCmdError("");
         callRpc(conn, "controlRecording", { command: cmd })
           .then(function () { if (props.liveStore) props.liveStore.poke(); })
-          .catch(noop)
+          .catch(function (err) { setCmdError(errorText(err)); })
           .finally(function () { setBusy(false); });
       }
 
-      function handleDownloadNow() {
-        if (dlStarting) return;
-        setDlStarting(true);
-        setDlError("");
-        if (props.liveStore) props.liveStore.poke();
-        callRpc(conn, "downloadModels", {})
-          .then(function () {
-            if (props.liveStore) props.liveStore.poke();
-          })
-          .catch(function (err) {
-            setDlError(errorText(err, "下载语音模型失败，请检查网络或在「EchoMind 会议配置 → 高级配置」设置镜像地址。"));
-          })
-          .finally(function () {
-            setDlStarting(false);
-            if (props.liveStore) props.liveStore.poke();
-          });
-      }
-
       function handleDismiss(meetingId) {
-        setDlError("");
+        recovery.clear();
+        if (reason) {
+          setDismissed(function (prev) { return Object.assign({}, prev, { [meetingId]: reason }); });
+          return;
+        }
         callRpc(conn, "dismissJob", { meetingId: meetingId })
           .then(function () { if (props.liveStore) props.liveStore.poke(); })
-          .catch(noop);
-      }
-
-      function handleRetry(meetingId) {
-        setDlError("");
-        callRpc(conn, "retryMeeting", { meetingId: meetingId })
-          .then(function () { if (props.liveStore) props.liveStore.poke(); })
-          .catch(function (err) { setDlError(errorText(err, "重试失败。")); });
+          .catch(function (err) { setCmdError(errorText(err)); });
       }
 
       var cardNode = null;
@@ -2409,6 +2814,9 @@ window.__ModuleLoader__.load({
             ),
             h("span", { className: "emu-mono", style: { fontSize: "16px", fontWeight: 600 } }, formatClockMs(rec.elapsedMs)),
           ),
+          h(RecordingWarnings, { conn: conn, recording: rec }),
+          cmdError ? h("p", { className: "emu-note emu-note-err", role: "alert" }, cmdError) : null,
+          h(DownloadProgress, { live: live }),
           h("div", { className: "emu-meters" },
             h(LevelMeter, { label: "我", db: rec.micDb }),
             h(LevelMeter, { label: "远端", db: rec.systemDb }),
@@ -2421,32 +2829,17 @@ window.__ModuleLoader__.load({
             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: busy || rec.stopping, onClick: function () { sendCmd("stop"); } }, rec.stopping ? "收尾中…" : "结束记录"),
           ),
         );
-      } else if (dl || dlStarting) {
-        var total = (dl && dl.total) || 198886319;
-        var received = (dl && dl.received) || 0;
-        var pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0;
-        cardNode = h("div", { className: "emu-floating-rec", role: "status" },
-          h("div", { className: "emu-row", style: { justifyContent: "space-between", marginBottom: "6px" } },
-            h("strong", { style: { fontSize: "13px" } }, "正在下载离线语音模型"),
-            h("span", { className: "emu-mono emu-sub" }, pct + "%"),
-          ),
-          h("div", { className: "emu-progress-track" },
-            h("div", { className: "emu-progress-fill", style: { width: pct + "%" } }),
-          ),
-          h("div", { className: "emu-sub", style: { marginTop: "6px" } },
-            formatBytes(received) + " / " + formatBytes(total) + " · 下载完成后将自动开始转写"),
-        );
-      } else if (activeJob && activeJob.step === "models") {
-        cardNode = h("div", { className: "emu-floating-rec", role: "status" },
-          h("div", { className: "emu-row", style: { justifyContent: "space-between", marginBottom: "6px" } },
-            h("strong", { style: { fontSize: "13px" } }, "需要下载本机语音模型（约 200 MB）"),
-            h("button", { type: "button", className: "emu-icon-btn", "aria-label": "关闭", onClick: function () { handleDismiss(activeJob.meetingId); } }, "✕"),
-          ),
-          h("p", { className: "emu-sub", style: { margin: "0 0 8px" } }, "录音已保存在本地。离线模型只需下载一次，完成后会自动继续转写并生成纪要。"),
-          dlError ? h("p", { className: "emu-note emu-note-err", style: { marginBottom: "8px" }, role: "alert" }, dlError) : null,
+      } else if (dl) {
+        cardNode = h("div", { className: "emu-floating-rec", role: "status" }, h(DownloadProgress, { live: live }));
+      } else if (reason) {
+        cardNode = h("div", { className: "emu-floating-rec emu-stack", role: "status" },
+          h("strong", null, WAITING_MESSAGES[reason]),
+          activeJob.error && !/下方.*卡片/.test(activeJob.error) ? h("div", { className: "emu-sub" }, activeJob.error) : null,
+          recovery.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, recovery.error) : null,
           h("div", { className: "emu-row emu-row-end" },
-            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { handleDismiss(activeJob.meetingId); } }, "稍后"),
-            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: dlStarting, onClick: handleDownloadNow }, dlStarting ? "准备下载…" : "立即下载并转写"),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { handleDismiss(activeJob.meetingId); } }, "稍后处理"),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: recovery.busy, onClick: function () { recovery.run(activeJob); } },
+              recovery.busy ? "正在处理…" : WAITING_ACTIONS[reason]),
           ),
         );
       } else if (activeJob && activeJob.error) {
@@ -2455,10 +2848,10 @@ window.__ModuleLoader__.load({
             h("strong", { style: { fontSize: "13px" } }, "会议处理未完成"),
             h("button", { type: "button", className: "emu-icon-btn", "aria-label": "关闭", onClick: function () { handleDismiss(activeJob.meetingId); } }, "✕"),
           ),
-          h("p", { className: "emu-note emu-note-err", style: { marginBottom: "8px" } }, activeJob.error),
+          h("p", { className: "emu-note emu-note-err", style: { marginBottom: "8px" } }, recovery.error || cmdError || activeJob.error),
           h("div", { className: "emu-row emu-row-end" },
             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setDetailMeetingId(activeJob.meetingId); } }, "查看详情"),
-            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", onClick: function () { handleRetry(activeJob.meetingId); } }, "重试"),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: recovery.busy, onClick: function () { recovery.run(activeJob); } }, "重试"),
           ),
         );
       } else if (activeJob) {
@@ -2476,8 +2869,10 @@ window.__ModuleLoader__.load({
       return h("div", { className: "emu" },
         h("style", null, UI_CSS),
         cardNode,
+        recovery.dialog,
         detailMeetingId
           ? h(MeetingDetailModal, {
+              store: props.store,
               meetingId: detailMeetingId,
               services: props.services,
               onClose: function () { setDetailMeetingId(""); },
@@ -2498,13 +2893,47 @@ window.__ModuleLoader__.load({
       var [error, setError] = useState("");
       var [starting, setStarting] = useState(false);
       var [inspectId, setInspectId] = useState("");
+      var [runtime, setRuntime] = useState(null);
+      var [checking, setChecking] = useState(false);
+      var [setupOpen, setSetupOpen] = useState(false);
+      var account = useStoreSnapshot(props.store, 10000).state;
+      var recovery = useMeetingRecovery(props, refreshMeetings);
+      var listSeq = useRef(0);
+      var jobsKey = (live.jobs || []).map(function (j) { return j.meetingId + ":" + (waitingReason(j) || j.error || "busy"); }).join(",");
+      var transferring = !!(live.binaryInstall || live.modelDownload);
+
+      function refreshMeetings() {
+        var seq = ++listSeq.current;
+        callRpc(conn, "listMeetings", { query: { limit: 12 } })
+          .then(function (r) { if (seq === listSeq.current) setMeetings((r && r.meetings) || []); })
+          .catch(function (err) { if (seq === listSeq.current) setError(errorText(err)); });
+      }
+
+      useEffect(function () {
+        if (!open) return;
+        refreshMeetings();
+        return function () { listSeq.current += 1; };
+      }, [open, jobsKey, account && account.activeAccountId]);
+
+      useEffect(function () {
+        if (!open || setupOpen) return;
+        var current = true;
+        setChecking(true);
+        callRpc(conn, "getRuntimeStatus", {})
+          .then(function (res) { if (current) setRuntime(res); })
+          .catch(function () { if (current) setError("暂时无法检查录音环境，请确认麦克风与系统声音权限。"); })
+          .finally(function () { if (current) setChecking(false); });
+        return function () { current = false; };
+      }, [open, setupOpen, account && account.activeAccountId, transferring]);
 
       function openLauncher() {
         setOpen(true);
         setError("");
-        callRpc(conn, "listMeetings", { query: { limit: 12 } })
-          .then(function (r) { setMeetings((r && r.meetings) || []); })
-          .catch(noop);
+        setRuntime(null);
+        setChecking(true);
+        setMeetings([]);
+        setDetected([]);
+        recovery.clear();
         callRpc(conn, "detectMeetings", {})
           .then(function (arr) {
             var list = Array.isArray(arr) ? arr : [];
@@ -2518,8 +2947,8 @@ window.__ModuleLoader__.load({
         setStarting(true);
         setError("");
         callRpc(conn, "startRecording", { options: { title: title.trim(), source: source } })
-          .then(function () {
-            if (props.liveStore) props.liveStore.poke();
+          .then(function (started) {
+            if (props.liveStore) props.liveStore.started(started);
             setOpen(false);
           })
           .catch(function (err) { setError(errorText(err, "开始录音失败。")); })
@@ -2527,6 +2956,10 @@ window.__ModuleLoader__.load({
       }
 
       var rec = live && live.recording;
+      var missingCapture = runtime && runtime.binaries && runtime.binaries.capture && !runtime.binaries.capture.ready;
+      var denied = runtime && runtime.permissions && runtime.permissions.systemAudio === "denied";
+      var loggedIn = runtime && runtime.readiness && runtime.readiness.account
+        ? runtime.readiness.account.ok : account && account.activeAccount && account.activeAccount.status === "ok";
       var jobCount = (live && live.jobs && live.jobs.length) || 0;
 
       return h("div", { className: "emu" },
@@ -2543,8 +2976,18 @@ window.__ModuleLoader__.load({
               onClose: function () { setOpen(false); },
               body: h("div", { className: "emu-stack" },
                 error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, error) : null,
+                recovery.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, recovery.error) : null,
+                h(DownloadProgress, { live: live }),
                 !rec
                   ? h("div", { className: "emu-card" },
+                      missingCapture || (runtime && runtime.permissionsError)
+                        ? h("div", { className: "emu-row emu-note emu-note-warn" },
+                            missingCapture ? "需要先安装本机录音组件。" : "录音组件检查失败。",
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setSetupOpen(true); } }, "检查与安装"),
+                          ) : null,
+                      denied ? h(RecordingWarnings, { conn: conn, recording: { warnings: ["系统声音权限已拒绝，线上会议可能录不到远端参会人的声音。"] } }) : null,
+                      !checking && !loggedIn ? h("p", { className: "emu-note emu-note-warn" }, "尚未连接飞书。录音会保存在本机，之后连接飞书账户即可生成纪要。") : null,
+                      runtime && runtime.permissionsError ? h("p", { className: "emu-note emu-note-err" }, runtime.permissionsError) : null,
                       detected.length > 0
                         ? h("p", { className: "emu-note emu-note-ok" }, "检测到正在运行：" + detected.map(function (d) { return d.name; }).join("、"))
                         : null,
@@ -2559,7 +3002,7 @@ window.__ModuleLoader__.load({
                         ),
                       ),
                       h("div", { className: "emu-row emu-row-end" },
-                        h("button", { type: "button", className: "emu-btn emu-btn-clay", disabled: starting, onClick: handleStart }, starting ? "正在启动…" : "开始双轨记录"),
+                        h("button", { type: "button", className: "emu-btn emu-btn-clay", disabled: starting || checking || !!missingCapture, onClick: handleStart }, checking ? "检查录音环境…" : starting ? "正在启动…" : "开始双轨记录"),
                       ),
                     )
                   : h("div", { className: "emu-card" },
@@ -2571,11 +3014,18 @@ window.__ModuleLoader__.load({
                     ? h("p", { className: "emu-sub", style: { margin: 0 } }, "暂无本地会议记录。")
                     : h("ul", { className: "emu-list" },
                         meetings.map(function (m) {
-                          return h("li", { key: m.id, className: "emu-row-item" },
-                            h("div", { className: "emu-grow" },
-                              h("div", { className: "emu-title-line" }, m.title || m.id),
-                              h("div", { className: "emu-sub" }, (SOURCE_LABELS[m.source] || "会议") + " · " + formatClockMs(m.durationMs) + " · " + (MEETING_STATUS_LABELS[m.status] || m.status)),
+                          var reason = waitingReason(m);
+                          var retryable = !!reason || m.status === "failed";
+                          return h("li", { key: m.id, className: "emu-row-item", style: { flexWrap: "wrap" } },
+                            h("div", { className: "emu-grow", style: { minWidth: "150px" } },
+                              h("div", { className: "emu-title-line" }, m.title || m.id,
+                                h("span", { className: "emu-tag emu-tag-" + (retryable ? "warn" : "neutral") }, MEETING_STATUS_LABELS[m.status] || m.status)),
+                              h("div", { className: "emu-sub" }, (SOURCE_LABELS[m.source] || "会议") + " · " + formatClockMs(m.durationMs)),
+                              reason ? h("div", { className: "emu-sub" }, WAITING_MESSAGES[reason]) : null,
                             ),
+                            retryable ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary",
+                              title: WAITING_ACTIONS[reason] || "重试", disabled: recovery.busy || transferring,
+                              onClick: function () { recovery.run(m); } }, "继续处理") : null,
                             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setOpen(false); setInspectId(m.id); } }, "查看与回放"),
                           );
                         }),
@@ -2584,8 +3034,14 @@ window.__ModuleLoader__.load({
               ),
             })
           : null,
+        recovery.dialog,
+        setupOpen ? h(Modal, {
+          title: "本机录音与离线转写环境",
+          body: h(AccountPanel, { compact: true, store: props.store, services: props.services, liveStore: props.liveStore }),
+          onClose: function () { setSetupOpen(false); },
+        }) : null,
         inspectId
-          ? h(MeetingDetailModal, { meetingId: inspectId, services: props.services, onClose: function () { setInspectId(""); } })
+          ? h(MeetingDetailModal, { store: props.store, meetingId: inspectId, services: props.services, onClose: function () { setInspectId(""); } })
           : null,
       );
     }
@@ -2617,29 +3073,104 @@ window.__ModuleLoader__.load({
       var live = useLiveSnapshot(props.liveStore);
       var [openDetail, setOpenDetail] = useState(false);
       var job = (live && live.jobs || []).find(function (j) { return j.meetingId === item.meetingId; });
+      var rec = live.recording && live.recording.meetingId === item.meetingId ? live.recording : null;
+      var conn = serviceOf(props.services, "connection");
+      var [status, setStatus] = useState("");
+      var active = !!(rec || job);
+
+      useEffect(function () {
+        if (active || !item.meetingId) return;
+        var current = true;
+        var timer;
+        setStatus("");
+        function refreshStatus() {
+          var request = props.liveStore && props.liveStore.meetingStatus
+            ? props.liveStore.meetingStatus(item.meetingId)
+            : callRpc(conn, "getMeetingDetail", { meetingId: item.meetingId }).then(function (res) { return res.meeting.status; });
+          request.then(function (next) {
+            if (!current) return;
+            setStatus(next || "unknown");
+            if ((next === "recording" || next === "transcribing") && props.liveStore && props.liveStore.poke) {
+              props.liveStore.poke();
+            }
+            if (next === "recording" || next === "transcribing" || waitingReason({ status: next })) {
+              timer = setTimeout(refreshStatus, 8100);
+            }
+          }).catch(function () { if (current) setStatus("unknown"); });
+        }
+        refreshStatus();
+        return function () { current = false; clearTimeout(timer); };
+      }, [item.meetingId, active, props.liveStore]);
+
+      var reason = waitingReason(job);
+      var label = rec ? (rec.paused ? "录音已暂停" : "录音中")
+        : job ? MEETING_STATUS_LABELS["waiting_" + reason] || (job.error ? "处理失败" : job.label || "处理中")
+        : MEETING_STATUS_LABELS[status] || (status || !item.meetingId ? "状态未知" : "正在查询状态…");
 
       return h("div", { className: "emu emu-card" },
         h("style", null, UI_CSS),
         h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
           h("strong", null, item.title || item.meetingId || "EchoMind 会议"),
-          job
-            ? h("span", { className: "emu-tag emu-tag-clay" }, job.label)
-            : h("span", { className: "emu-tag emu-tag-neutral" }, item.action === "started" ? "录音进行中" : "已入队处理"),
+          h("span", { className: "emu-tag emu-tag-" + (active ? "clay" : "neutral") }, label),
         ),
-        job
+        rec || (!active && (!status || status === "recording") && item.warnings)
+          ? h(RecordingWarnings, { conn: conn, recording: rec || item }) : null,
+        job && !reason && !job.error
           ? h("div", { className: "emu-progress-track" },
               h("div", { className: "emu-progress-fill", style: { width: Math.round((job.overallProgress || 0) * 100) + "%" } }),
             )
           : null,
-        h("p", { className: "emu-sub", style: { margin: 0 } }, item.message || ""),
+        reason || (job && job.error) || (rec && item.message)
+          ? h("p", { className: "emu-sub", style: { margin: 0 } }, WAITING_MESSAGES[reason] || (job && job.error) || item.message) : null,
         item.meetingId
           ? h("div", { className: "emu-row emu-row-end" },
               h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setOpenDetail(true); } }, "打开会议详情与回放"),
             )
           : null,
         openDetail
-          ? h(MeetingDetailModal, { meetingId: item.meetingId, services: props.services, onClose: function () { setOpenDetail(false); } })
+          ? h(MeetingDetailModal, { store: props.store, meetingId: item.meetingId, services: props.services, onClose: function () { setOpenDetail(false); } })
           : null,
+      );
+    }
+
+    function KnowledgeToggle(props) {
+      var kb = props.knowledge || {};
+      var [busy, setBusy] = useState(false);
+      var [failure, setFailure] = useState(null);
+      var error = failure ? failure.message : (kb.status && kb.status.error);
+      useEffect(function () {
+        if (failure && failure.status !== kb.status) setFailure(null);
+      }, [kb.status]);
+
+      function toggleKnowledge(nextOn) {
+        if (busy) return;
+        setBusy(true);
+        setFailure(null);
+        callRpc(props.conn, "setKnowledgeSync", { meetingId: props.meetingId, enabled: nextOn })
+          .then(function (res) {
+            var mismatch = res && typeof res.off === "boolean" && res.off === nextOn;
+            var failed = !res || res.error || res.ok === false || mismatch;
+            var message = failed ? extractRpcError(res, "知识库同步状态未按请求更新，请重试。") : "";
+            var off = res && typeof res.off === "boolean" ? res.off : (failed ? !!kb.off : !nextOn);
+            var status = { error: message, sync: res && res.sync };
+            props.onChange({ off: off, status: status });
+            if (failed) setFailure({ nextOn: nextOn, message: message, status: status });
+          })
+          .catch(function (err) { setFailure({ nextOn: nextOn, message: errorText(err), status: kb.status }); })
+          .finally(function () { setBusy(false); });
+      }
+
+      return h("div", { className: "emu-row", style: { justifyContent: "space-between", paddingTop: "6px" } },
+        h("label", { className: "emu-row", style: { fontSize: "12px", cursor: "pointer" } },
+          h("input", { type: "checkbox", disabled: busy, checked: !kb.off, onChange: function (e) { toggleKnowledge(e.target.checked); } }),
+          "放进 DataHub「会议纪要」知识库",
+        ),
+        busy ? h("span", { className: "emu-sub" }, "正在更新…")
+          : error ? h("div", { className: "emu-row emu-note emu-note-err", role: "alert" },
+              error,
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { toggleKnowledge(failure ? failure.nextOn : !kb.off); } }, "重试"),
+            )
+          : h("span", { className: "emu-sub" }, kb.off ? "已关闭同步" : "仅同步纪要与确认待办"),
       );
     }
 
@@ -2649,17 +3180,7 @@ window.__ModuleLoader__.load({
       var [detailOpen, setDetailOpen] = useState(false);
       var [detailTab, setDetailTab] = useState("minutes");
       var [detailSegId, setDetailSegId] = useState("");
-      var [kbOn, setKbOn] = useState(!(item.knowledge && item.knowledge.off));
-      var [kbNote, setKbNote] = useState("");
-
-      function toggleKnowledge(nextOn) {
-        setKbOn(nextOn);
-        callRpc(conn, "setKnowledgeSync", { meetingId: item.meetingId, enabled: nextOn })
-          .then(function (st) {
-            setKbNote(nextOn ? "已提交同步至 DataHub 会议纪要知识库。" : "已请求从知识库撤下。");
-          })
-          .catch(function (err) { setKbNote(errorText(err)); });
-      }
+      var [knowledge, setKnowledge] = useState(item.knowledge || {});
 
       var minutes = item.minutes;
       return h("div", { className: "emu emu-card" },
@@ -2697,17 +3218,13 @@ window.__ModuleLoader__.load({
               ),
             )
           : null,
-        h("div", { className: "emu-row", style: { justifyContent: "space-between", paddingTop: "6px", borderTop: "var(--emu-hair) solid var(--emu-line)" } },
-          h("label", { className: "emu-row", style: { fontSize: "12px", cursor: "pointer" } },
-            h("input", { type: "checkbox", checked: kbOn, onChange: function (e) { toggleKnowledge(e.target.checked); } }),
-            "放进 DataHub「会议纪要」知识库",
-          ),
-          h("span", { className: "emu-sub" }, kbNote || (kbOn ? "仅同步纪要与确认待办，逐字稿不出本机" : "已关闭同步")),
-        ),
+        h(KnowledgeToggle, { conn: conn, meetingId: item.meetingId, knowledge: knowledge, onChange: setKnowledge }),
         detailOpen
           ? h(MeetingDetailModal, {
+              store: props.store,
               meetingId: item.meetingId,
               initialTab: detailTab,
+              onKnowledge: setKnowledge,
               initialSegmentId: detailSegId,
               services: props.services,
               onClose: function () { setDetailOpen(false); },
@@ -2722,26 +3239,18 @@ window.__ModuleLoader__.load({
       var [rows, setRows] = useState(function () {
         return (Array.isArray(item.todos) ? item.todos : []).map(function (t) { return Object.assign({ selected: true }, t); });
       });
-      var [directory, setDirectory] = useState([]);
-      var [outcome, setOutcome] = useState(props.outcome || null);
+      var [localOutcome, setOutcome] = useState(null);
+      var persisted = props.outcome;
+      var outcome = persisted && (persisted.status === "pushed" || persisted.status === "cancelled")
+        ? persisted : localOutcome || persisted;
       var [busy, setBusy] = useState(false);
       var [error, setError] = useState("");
-
-      useEffect(function () {
-        if (props.outcome && (!outcome || outcome.status !== "pushed")) {
-          setOutcome(props.outcome);
-        }
-      }, [props.outcome]);
-
-      useEffect(function () {
-        callRpc(conn, "listDirectory", { refresh: false })
-          .then(function (res) { setDirectory(Array.isArray(res && res.people) ? res.people : []); })
-          .catch(noop);
-      }, []);
 
       var pushedDone = outcome && outcome.status === "pushed";
       var cancelled = outcome && outcome.status === "cancelled";
       var locked = !!(pushedDone || cancelled || busy);
+      var accountState = useStoreSnapshot(props.store, 10000).state;
+      var directory = useDirectory(conn, props.store ? accountState : undefined, !!(pushedDone || cancelled));
 
       function patchRow(idx, patch) {
         setRows(function (prev) {
@@ -2848,15 +3357,16 @@ window.__ModuleLoader__.load({
       if (!data) return null;
       var cards = [];
       (data.recordingCards || []).forEach(function (item) {
-        cards.push(h(RecordingProgressCard, { key: "rec-" + item.callId, item: item, services: props.services, liveStore: props.liveStore }));
+        cards.push(h(RecordingProgressCard, { key: "rec-" + item.callId, item: item, store: props.store, services: props.services, liveStore: props.liveStore }));
       });
       (data.minutesCards || []).forEach(function (item) {
-        cards.push(h(MeetingMinutesCard, { key: "min-" + item.meetingId, item: item, services: props.services }));
+        cards.push(h(MeetingMinutesCard, { key: "min-" + item.meetingId + "-" + item.seq, item: item, store: props.store, services: props.services }));
       });
       (data.todoDrafts || []).forEach(function (item) {
         cards.push(h(TodoConfirmCard, {
           key: "todo-" + item.draftId,
           item: item,
+          store: props.store,
           outcome: (data.pushedByDraft && data.pushedByDraft[item.draftId]) || null,
           services: props.services,
         }));
@@ -2942,7 +3452,7 @@ window.__ModuleLoader__.load({
 
       slots.inject("plugins.bundle.config", function () {
         var Examples = function (props) {
-          return props && props.view === "page" ? h(ExamplesSection, { store: store, services: services }) : null;
+          return props && props.view === "page" ? h(ExamplesSection, { store: store, liveStore: liveStore, services: services }) : null;
         };
         return slots.register({ name: "plugins.bundle.config", key: PACKAGE_NAME }, Examples);
       });
@@ -2950,14 +3460,14 @@ window.__ModuleLoader__.load({
       // 3. Global recording overlay (shell.overlay: list slot) & sidebar quick launcher (sidebar.footer.action: list slot)
       slots.inject("shell.overlay", function () {
         var OverlayEntry = function () {
-          return h(FloatingRecorderBar, { services: services, liveStore: liveStore });
+          return h(FloatingRecorderBar, { store: store, services: services, liveStore: liveStore });
         };
         return slots.register({ name: "shell.overlay", id: "echomind-recorder-bar" }, OverlayEntry);
       });
 
       slots.inject("sidebar.footer.action", function () {
         var FooterEntry = function () {
-          return h(SidebarRecorderTrigger, { services: services, liveStore: liveStore });
+          return h(SidebarRecorderTrigger, { store: store, services: services, liveStore: liveStore });
         };
         return slots.register({ name: "sidebar.footer.action", id: "echomind-recorder-trigger" }, FooterEntry);
       });
