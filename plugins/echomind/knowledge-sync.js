@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { defaultApiClient, safeErrorMessage } from './api-client.js';
+import { expectedOwner, ownerFor, ownsMeeting } from './accounts.js';
+import { directoryCacheKey } from './meeting-store.js';
+import { ApiError, defaultApiClient, safeErrorMessage } from './api-client.js';
 
 // DataHub「会议纪要」知识库自动同步器（完整移植自 apps/desktop/src/lib/knowledge.ts）：
 // - 只上传纪要正文与已确认（非 draft）待办，绝不上传逐字稿、原话出处 evidence 与待办完成态；
@@ -83,6 +85,7 @@ export function createKnowledgeSync({
 } = {}) {
   const statuses = new Map();
   const turns = new Map();
+  const closing = new Set();
   const debounceTimers = new Map();
   let retryTimer = null;
   let disposed = false;
@@ -99,66 +102,69 @@ export function createKnowledgeSync({
     const prev = turns.get(meetingId) || Promise.resolve();
     const next = prev.then(work, work);
     turns.set(meetingId, next);
-    void next.finally(() => {
+    void next.catch(() => {}).finally(() => {
       if (turns.get(meetingId) === next) turns.delete(meetingId);
     });
     return next;
   }
 
-  async function settleOne(meetingId) {
-    if (disposed) return getStatus(meetingId);
-    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: false });
-    if (!meeting?.minutes || !SENDABLE_STATUSES.has(meeting.status)) return getStatus(meetingId);
+  const mismatchMessage = '该会议属于其他账户，切换回原账户后可继续同步。';
+  const readMeeting = (id) => meetingStore.getMeeting(id, { includeTranscript: false });
 
-    const flags = meeting.knowledge || { off: false };
-    if (flags.off) {
-      if (flags.sentHash) {
-        return withdrawOne(meetingId);
+  async function withOwner(meeting, fn) {
+    const result = await accounts.runBackend((cfg, account) => {
+      if (!ownsMeeting(meeting, account, cfg.serverUrl)) {
+        throw new ApiError(mismatchMessage, { code: 'ACCOUNT_MISMATCH' });
       }
-      return getStatus(meetingId);
-    }
-
-    const dirCache = meetingStore.loadDirectoryCache({ allowStale: true });
-    const people = dirCache?.people || [];
-    const lookup = (pid) => people.find((p) => p.id === pid);
-
-    const res = await accounts.runBackend(async (cfg, account) => {
-      const upload = buildMinutesUpload(meeting, meeting.todos, lookup, account?.name || '');
-      if (!upload) return null;
-      const hash = fingerprintUpload(upload);
-      if (hash === flags.sentHash) {
-        const cur = getStatus(meetingId);
-        if (cur.error) setStatus(meetingId, { ...cur, error: undefined });
-        return { skipped: true, sync: cur.sync || null };
+      const owner = meeting.owner || ownerFor(account, cfg.serverUrl);
+      if (!meeting.owner && owner) {
+        const bound = meetingStore.patchMeeting(meeting.id, { owner });
+        if (!bound || !ownsMeeting(bound, account, cfg.serverUrl)) {
+          throw new ApiError(mismatchMessage, { code: 'ACCOUNT_MISMATCH' });
+        }
       }
-      const reply = await apiClient.putMeetingMinutes(cfg, meetingId, upload);
-      const sync = reply?.sync || null;
-      meetingStore.patchMeeting(meetingId, {
-        knowledge: { off: false, sentHash: hash },
-      });
-      setStatus(meetingId, { sync });
-      return { skipped: false, sync };
-    });
-
-    if (!res.ok) {
-      setStatus(meetingId, { ...getStatus(meetingId), error: res.authRequired.message });
-    }
-    return getStatus(meetingId);
+      return fn(cfg, account, owner);
+    }, expectedOwner(meeting.owner));
+    if (!result.ok) throw new ApiError(result.mismatch ? mismatchMessage : result.authRequired.message);
+    return result.value;
   }
 
-  async function withdrawOne(meetingId) {
-    const res = await accounts.runBackend(async (cfg) => {
-      const reply = await apiClient.withdrawMeetingMinutes(cfg, meetingId);
-      const sync = reply?.sync || { meetingId, state: 'removed' };
-      meetingStore.patchMeeting(meetingId, {
-        knowledge: { off: true },
-      });
-      setStatus(meetingId, { sync });
-      return sync;
-    });
-    if (!res.ok) {
-      setStatus(meetingId, { ...getStatus(meetingId), error: res.authRequired.message });
+  async function settleOne(meetingId, signal) {
+    if (disposed) return getStatus(meetingId);
+    const meeting = readMeeting(meetingId);
+    if (!meeting) return getStatus(meetingId);
+    const flags = meeting.knowledge || { off: false };
+    if (flags.off || closing.has(meetingId)) {
+      if (flags.sentHash) return withdrawOne(meetingId, signal);
+      return getStatus(meetingId);
     }
+    if (!meeting.minutes || !SENDABLE_STATUSES.has(meeting.status)) return getStatus(meetingId);
+    let withdraw = false;
+    await withOwner(meeting, async (cfg, account, owner) => {
+      const accountKey = directoryCacheKey(owner);
+      const people = accountKey ? meetingStore.loadDirectoryCache({ allowStale: true, accountKey })?.people || [] : [];
+      const upload = buildMinutesUpload(meeting, meeting.todos, (id) => people.find((p) => p.id === id), account?.name || '');
+      const hash = fingerprintUpload(upload);
+      if (hash === flags.sentHash) {
+        setStatus(meetingId, { sync: getStatus(meetingId).sync || null });
+        return;
+      }
+      if (closing.has(meetingId) || readMeeting(meetingId)?.knowledge?.off) return;
+      const reply = await apiClient.putMeetingMinutes(cfg, meetingId, upload, { signal });
+      withdraw = closing.has(meetingId) || Boolean(readMeeting(meetingId)?.knowledge?.off);
+      meetingStore.patchMeeting(meetingId, { knowledge: { off: withdraw, sentHash: hash } });
+      setStatus(meetingId, { sync: reply?.sync || null });
+    });
+    return withdraw ? withdrawOne(meetingId) : getStatus(meetingId);
+  }
+
+  async function withdrawOne(meetingId, signal) {
+    const meeting = readMeeting(meetingId);
+    await withOwner(meeting, async (cfg) => {
+      const reply = await apiClient.withdrawMeetingMinutes(cfg, meetingId, { signal });
+      meetingStore.patchMeeting(meetingId, { knowledge: { off: true } });
+      setStatus(meetingId, { sync: reply?.sync || { meetingId, state: 'removed' } });
+    });
     return getStatus(meetingId);
   }
 
@@ -185,30 +191,39 @@ export function createKnowledgeSync({
     });
   }
 
-  async function setKnowledgeOn(meetingId, on) {
-    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: false });
-    if (!meeting) return null;
-    const prevHash = meeting.knowledge?.sentHash;
-    meetingStore.patchMeeting(meetingId, {
-      knowledge: prevHash ? { off: !on, sentHash: prevHash } : { off: !on },
-    });
-    setStatus(meetingId, { ...getStatus(meetingId), error: undefined });
+  function resultFor(meetingId) {
+    const status = getStatus(meetingId);
+    return {
+      ok: !status.error, off: Boolean(readMeeting(meetingId)?.knowledge?.off),
+      sync: status.sync || null, error: status.error || null,
+    };
+  }
+
+  function setOff(meetingId, off, signal) {
+    if (off) closing.add(meetingId);
     return inTurn(meetingId, async () => {
+      if (off) closing.delete(meetingId);
+      const meeting = readMeeting(meetingId);
+      if (!meeting) return null;
+      const previous = meeting.knowledge || {};
+      meetingStore.patchMeeting(meetingId, { knowledge: { ...previous, off: Boolean(off) } });
+      setStatus(meetingId, { sync: getStatus(meetingId).sync || null });
       try {
-        if (on) return await settleOne(meetingId);
-        return await withdrawOne(meetingId);
+        if (!off) await settleOne(meetingId, signal);
+        else if (previous.sentHash || !previous.off) await withdrawOne(meetingId, signal);
       } catch (error) {
-        const fallback = on ? '没连上服务器，联网后会自动放进知识库。' : '没连上服务器，联网后会自动从知识库撤下。';
-        setStatus(meetingId, { ...getStatus(meetingId), error: safeErrorMessage(error, fallback) });
-        return getStatus(meetingId);
+        setStatus(meetingId, { ...getStatus(meetingId), error: safeErrorMessage(error, '知识库同步失败，请联网后重试。') });
       }
+      return resultFor(meetingId);
     });
   }
 
   function refreshStatus(meetingId) {
     return inTurn(meetingId, async () => {
+      const meeting = readMeeting(meetingId);
+      if (!meeting) return { ok: false, off: false, sync: null, error: '找不到指定的会议记录。' };
       try {
-        const res = await accounts.runBackend(async (cfg) => {
+        const sync = await withOwner(meeting, async (cfg) => {
           try {
             const reply = await apiClient.getMeetingMinutes(cfg, meetingId);
             return reply?.sync || null;
@@ -217,16 +232,11 @@ export function createKnowledgeSync({
             throw error;
           }
         });
-        if (!res.ok) {
-          setStatus(meetingId, { ...getStatus(meetingId), unseen: res.authRequired.message });
-          return getStatus(meetingId);
-        }
-        setStatus(meetingId, { ...getStatus(meetingId), sync: res.value, unseen: undefined });
-        return getStatus(meetingId);
+        setStatus(meetingId, { sync });
       } catch (error) {
-        setStatus(meetingId, { ...getStatus(meetingId), unseen: safeErrorMessage(error, '暂时查不到知识库状态。') });
-        return getStatus(meetingId);
+        setStatus(meetingId, { ...getStatus(meetingId), error: safeErrorMessage(error, '暂时查不到知识库状态。') });
       }
+      return resultFor(meetingId);
     });
   }
 
@@ -262,7 +272,8 @@ export function createKnowledgeSync({
     getStatus,
     scheduleSync,
     syncMeeting,
-    setKnowledgeOn,
+    setOff,
+    setKnowledgeOn: (meetingId, on, signal) => setOff(meetingId, !on, signal),
     refreshStatus,
     sendAll,
     dispose,

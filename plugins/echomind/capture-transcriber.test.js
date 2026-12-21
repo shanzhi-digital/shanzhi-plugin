@@ -95,7 +95,7 @@ test('captureManager streams JSONL events, handles mark/pause/resume/stop, and t
       await new Promise((r) => setTimeout(r, 60));
       assert.equal(cap.getSnapshot().marks.length, 1);
 
-      await cap.stopRecording();
+      assert.equal((await cap.stopRecording()).durationMs, 4200);
     })().catch((e) => { throw e; });
   });
 
@@ -243,4 +243,176 @@ test('audioImporter slices standard 16kHz PCM WAV into manifest + 60s segments a
   const badFile = join(dir, 'notes.txt');
   writeFileSync(badFile, 'not audio');
   await assert.rejects(() => importer.importAudio({ filePath: badFile }), (err) => err.code === 'UNSUPPORTED_FORMAT');
+});
+
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+
+function stubChild() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  child.kill = (signal) => {
+    child.killed = signal;
+    setImmediate(() => child.emit('close', null));
+  };
+  child.finish = (event, code = 0) => {
+    child.stdout.end(JSON.stringify(event) + '\n');
+    setImmediate(() => child.emit('close', code));
+  };
+  return child;
+}
+const stubBinary = { resolveBinary: () => ({ ready: true, path: 'test', supported: true }) };
+
+test('single-track permissions, concurrent start lock, live cancellation, timeout and privacy destinations', async (t) => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'record-lock') });
+  const children = [];
+  const options = {
+    binaryManager: stubBinary, paths, platform: 'darwin', startTimeoutMs: 30,
+    spawnImpl(_cmd, args) {
+      const child = stubChild();
+      children.push(child);
+      if (args[0] === 'permissions') {
+        setImmediate(() => child.finish({ microphone: 'denied', systemAudio: 'denied' }));
+      }
+      return child;
+    },
+  };
+  const cap = createCaptureManager(options);
+  await assert.rejects(cap.checkPermissions(AbortSignal.abort()), { code: 'CANCELLED' });
+  assert.equal(children.length, 0);
+  const first = cap.startRecording({ noSystem: true });
+  await assert.rejects(cap.startRecording(), { code: 'ALREADY_RECORDING' });
+  await assert.rejects(first, { code: 'MIC_PERMISSION_DENIED' });
+  await assert.rejects(cap.startRecording({ noMic: true }), { code: 'SYSTEM_AUDIO_PERMISSION_DENIED' });
+  const controller = new AbortController();
+  const pending = cap.startRecording({ skipPermissionCheck: true, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { code: 'CANCELLED' });
+  assert.ok(children.at(-1).killed);
+  assert.equal(cap.isRecording(), false);
+  const keepAlive = setTimeout(() => {}, 1000);
+  t.after(() => clearTimeout(keepAlive));
+  await assert.rejects(cap.startRecording({ skipPermissionCheck: true }), { code: 'TIMEOUT' });
+  assert.ok(children.at(-1).killed);
+  assert.equal(cap.isRecording(), false);
+  assert.match(cap.openPrivacySettings('systemAudio').opened, /Privacy_ScreenCapture$/u);
+  assert.deepEqual(createCaptureManager({ ...options, platform: 'win32' }).openPrivacySettings('systemAudio'), { ok: true, notRequired: true });
+});
+
+test('models reject nonzero probes, incomplete done events, pre-aborts and stalls, dispose cancels downloads', async (t) => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'model-probe') });
+  const keepAlive = setTimeout(() => {}, 3000);
+  t.after(() => clearTimeout(keepAlive));
+  let mode = 'bad-probe';
+  let last;
+  let notify;
+  const mgr = createTranscriberManager({
+    binaryManager: stubBinary, paths, extraModelsDirs: [], downloadStallMs: 20, transcribeStallMs: 20,
+    spawnImpl(_cmd, args) {
+      const child = stubChild();
+      last = child;
+      setImmediate(() => {
+        if (args[0] === 'models') child.finish({ ready: mode === 'bad-probe' }, mode === 'bad-probe' ? 1 : 0);
+        else if (mode === 'incomplete') child.finish({ type: 'done', status: { ready: false } });
+        else notify?.();
+      });
+      return child;
+    },
+  });
+  await assert.rejects(mgr.checkModels(AbortSignal.abort()), { code: 'CANCELLED' });
+  assert.equal(last, undefined);
+  await assert.rejects(mgr.checkModels(), { code: 'TRANSCRIBE_ERROR' });
+  mode = 'incomplete';
+  await assert.rejects(mgr.downloadModels(), { code: 'MODELS_INCOMPLETE' });
+  mode = 'stall';
+  await assert.rejects(mgr.downloadModels(), { code: 'TIMEOUT' });
+  assert.ok(last.killed);
+  writeFileSync(join(paths.modelsDir, 'manifest.json'), '{}');
+  await assert.rejects(mgr.transcribe('rec-stall', paths.modelsDir), { code: 'TIMEOUT' });
+  assert.ok(last.killed);
+  const downloading = new Promise((resolve) => { notify = resolve; });
+  const work = mgr.downloadModels();
+  await downloading;
+  mgr.dispose();
+  await assert.rejects(work, { code: 'CANCELLED' });
+  assert.ok(last.killed);
+});
+
+test('Windows model discovery seeds only complete model folders into the explicit target', async (t) => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'win-data') });
+  const target = join(dir, 'explicit-target');
+  for (const [key, value] of [['LOCALAPPDATA', join(dir, 'win-local')], ['ProgramFiles', join(dir, 'win-program')], ['ECHOMIND_MODELS_DIR', target]]) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  for (const [id, root] of [['asr', process.env.LOCALAPPDATA], ['vad', process.env.ProgramFiles], ['embedding', process.env.ProgramFiles], ['segmentation', process.env.LOCALAPPDATA]]) {
+    const model = join(root, 'EchoMind', 'models', id);
+    mkdirSync(model, { recursive: true });
+    writeFileSync(join(model, '.ready'), id === 'embedding' ? 'bad-pin' : 'a'.repeat(64) + '\nmetadata');
+    writeFileSync(join(model, 'model.onnx'), id === 'segmentation' ? '' : 'ok');
+  }
+  const mgr = createTranscriberManager({
+    binaryManager: stubBinary, paths, platform: 'win32',
+    spawnImpl(_cmd, args, opts) {
+      const child = stubChild();
+      assert.equal(opts.env.ECHOMIND_MODELS_DIR, target);
+      assert.equal(args.at(-1), target);
+      setImmediate(() => child.finish(args[0] === 'models' ? { ready: false } : { type: 'done', status: { ready: true } }));
+      return child;
+    },
+  });
+  await mgr.downloadModels();
+  assert.ok(existsSync(join(target, 'asr', 'model.onnx')));
+  assert.ok(existsSync(join(target, 'vad', 'model.onnx')));
+  assert.ok(!existsSync(join(target, 'embedding')));
+  assert.ok(!existsSync(join(target, 'segmentation')));
+});
+
+test('import respects original recording time and explains missing Windows ffmpeg', async () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'win-import') });
+  const importer = createAudioImporter({
+    paths, platform: 'win32', spawnImpl() { throw Object.assign(new Error(), { code: 'ENOENT' }); },
+  });
+  const startedAt = '2025-12-24T14:25:11+08:00';
+  const filePath = join(dir, 'original.wav');
+  writeFileSync(filePath, makeStandardWav());
+  const imported = await importer.importAudio({ filePath, startedAt });
+  assert.equal(JSON.parse(readFileSync(join(imported.outDir, 'manifest.json'))).startedAt, startedAt);
+  writeFileSync(filePath, 'bad');
+  await assert.rejects(importer.importAudio({ filePath }), /ffmpeg.*16kHz.*PCM WAV/u);
+});
+
+test('rediarization passes a staging --out and voices sees the new transcript without touching the active one', async () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'staging') });
+  const meetingDir = paths.resolveMeetingDir('rec-staging');
+  mkdirSync(meetingDir, { recursive: true });
+  writeFileSync(join(meetingDir, 'manifest.json'), '{}');
+  writeFileSync(join(meetingDir, 'mic-0001.wav'), makeStandardWav());
+  writeFileSync(join(meetingDir, 'transcript.json'), 'old');
+  let scratch;
+  const tr = createTranscriberManager({
+    paths, binaryManager: stubBinary,
+    spawnImpl(_bin, args) {
+      const child = stubChild();
+      if (args[0] === 'run') {
+        const out = args[args.indexOf('--out') + 1];
+        assert.equal(out, join(meetingDir, 'transcript.staging.json'));
+        writeFileSync(out, 'new');
+        setImmediate(() => child.finish({ type: 'done', transcript: { segments: [] } }));
+      } else {
+        scratch = args[1];
+        assert.equal(readFileSync(join(scratch, 'transcript.json'), 'utf8'), 'new');
+        assert.ok(existsSync(join(scratch, 'mic-0001.wav')));
+        assert.equal(readFileSync(join(meetingDir, 'transcript.json'), 'utf8'), 'old');
+        setImmediate(() => child.finish({ type: 'done', voices: [] }));
+      }
+      return child;
+    },
+  });
+  await tr.transcribe('rec-staging', meetingDir, { staging: true });
+  await tr.extractVoices(meetingDir, { staging: true });
+  assert.ok(scratch && !existsSync(scratch));
 });

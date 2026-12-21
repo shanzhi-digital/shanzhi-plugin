@@ -8,6 +8,7 @@ export const TODO_DRAFT_KIND = 'echomind-todo-draft';
 export const RECORDING_EVENT_RECORD_TYPE = 'plugin:echomind/recording-event';
 export const MINUTES_PRESENTED_RECORD_TYPE = 'plugin:echomind/minutes-presented';
 export const TODO_DRAFT_RECORD_TYPE = 'plugin:echomind/todo-draft';
+export const TODO_CANCELLED_RECORD_TYPE = 'echomind/todo-cancelled';
 export const TODO_PUSHED_RECORD_TYPE = 'plugin:echomind/todos-pushed';
 
 export const ALL_RECORD_TYPES = Object.freeze([
@@ -15,6 +16,7 @@ export const ALL_RECORD_TYPES = Object.freeze([
   MINUTES_PRESENTED_RECORD_TYPE,
   TODO_DRAFT_RECORD_TYPE,
   TODO_PUSHED_RECORD_TYPE,
+  TODO_CANCELLED_RECORD_TYPE,
 ]);
 
 export function parseToolPayload(raw) {
@@ -29,4 +31,28 @@ export function parseToolPayload(raw) {
     }
   }
   return null;
+}
+
+// 按会话事件顺序重建指定回合的卡片。终态也独立记录，避免后到的工具输出复活旧草稿。
+export function projectTurnEvents(events, turn) {
+  const minutesMap = new Map();
+  const drafts = new Map();
+  const outcomes = new Map();
+  for (const event of events) {
+    const data = parseToolPayload(event.data);
+    if (!data || (turn !== undefined && data.turn !== turn)) continue;
+    const type = event.type?.replace(/^plugin:/u, '');
+    const payload = parseToolPayload(data.output) || data;
+    if ((event.type === MINUTES_PRESENTED_RECORD_TYPE || payload.kind === MINUTES_CARD_KIND) && payload.meetingId) {
+      minutesMap.set(payload.meetingId, payload);
+    }
+    if (!payload.draftId) continue;
+    if (type === TODO_CANCELLED_RECORD_TYPE) outcomes.set(payload.draftId, 'cancelled');
+    else if (event.type === TODO_PUSHED_RECORD_TYPE) outcomes.set(payload.draftId, 'pushed');
+    else if (event.type === TODO_DRAFT_RECORD_TYPE || payload.kind === TODO_DRAFT_KIND) drafts.set(payload.draftId, payload);
+  }
+  return {
+    minutes: [...minutesMap.values()],
+    drafts: [...drafts.values()].map((draft) => ({ ...draft, status: outcomes.get(draft.draftId) || draft.status || 'pending' })),
+  };
 }

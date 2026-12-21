@@ -124,3 +124,85 @@ test('full browser PKCE loopback authorization, multi-company switch, 401 expiry
     mgr.dispose();
   }
 });
+
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { loadConfig } from './config-store.js';
+
+test('config corruption is backed up with a durable warning, missing config is normal', () => {
+  const configPath = join(dir, 'corrupt.json');
+  assert.equal(loadConfig({ configPath }).configWarning, undefined);
+  writeFileSync(configPath, '{broken');
+  const warning = loadConfig({ configPath }).configWarning;
+  assert.match(warning, /备份/u);
+  assert.equal(loadConfig({ configPath }).configWarning, warning);
+  const backup = readdirSync(dir).find((name) => name.startsWith('corrupt.json.corrupt.'));
+  assert.equal(readFileSync(join(dir, backup), 'utf8'), '{broken');
+});
+
+function completeLogin(started) {
+  const state = new URL(started.verifyUrl).searchParams.get('state');
+  return fetch(started.redirectUri + '?code=code_test&state=' + state);
+}
+
+test('default company is explicit, appId is required, cancellation during exchange revokes without writing', async (t) => {
+  const api = makeFakeApi();
+  const exchange = api.exchangeFeishuCode;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  api.exchangeFeishuCode = async (...args) => {
+    started.resolve();
+    await release.promise;
+    return exchange(...args);
+  };
+  const credentialsPath = join(dir, 'cancel-creds.json');
+  const mgr = createAccountManager(null, { apiClient: api, callbackPort: 0, configPath: join(dir, 'cancel.json'), credentialsPath });
+  t.after(() => mgr.dispose());
+  let completed = 0;
+  mgr.onAuthCompleted(() => { completed++; });
+  await mgr.saveSettings({ lastJoinCode: 'COMP2' });
+  await mgr.testConnection(undefined, '');
+  assert.equal(api.calls.at(-1).joinCode, '');
+  const previous = await mgr.startAuthorization({});
+  assert.equal(previous.joinCode, 'COMP2');
+  const login = await mgr.startAuthorization({ joinCode: '' });
+  assert.equal(api.calls.at(-1).joinCode, '');
+  const callback = completeLogin(login);
+  await started.promise;
+  await mgr.cancelAuthorization(login.requestId);
+  release.resolve();
+  await callback;
+  assert.equal(completed, 0);
+  assert.equal((await mgr.pollAuthorization(login.requestId)).status, 'cancelled');
+  assert.equal((await mgr.getState()).accounts.length, 0);
+  assert.equal(existsSync(credentialsPath), false);
+  assert.ok(api.calls.some((call) => call.op === 'logout' && call.token === 'tok_code_test'));
+  api.getFeishuConfig = async () => ({ appId: ' ' });
+  await assert.rejects(mgr.testConnection(undefined, ''), { code: 'INVALID_RESPONSE' });
+});
+
+test('account and origin checks fail closed, Feishu expiry keeps the session intact', async (t) => {
+  const api = makeFakeApi();
+  const credentialsPath = join(dir, 'isolation-creds.json');
+  const mgr = createAccountManager(null, { apiClient: api, callbackPort: 0, configPath: join(dir, 'isolation.json'), credentialsPath });
+  t.after(() => mgr.dispose());
+  let completed = 0;
+  mgr.onAuthCompleted(() => { completed++; });
+  await completeLogin(await mgr.startAuthorization({ joinCode: 'COMP2' }));
+  assert.equal(completed, 1);
+  for (const expected of [{ expectedAccountId: 'other' }, { expectedServerOrigin: 'https://other.example' }]) {
+    const result = await mgr.runBackend(() => assert.fail('mismatched callback'), expected);
+    assert.equal(result.mismatch, true);
+    assert.ok(!JSON.stringify(result).includes('tok_code_test'));
+  }
+  const feishu = await mgr.runBackend(() => { throw new ApiError('失效', { code: 'FEISHU_UNAUTHORIZED' }); });
+  assert.match(feishu.authRequired.message, /飞书授权/u);
+  const state = await mgr.getState();
+  assert.equal(state.activeAccount.feishuAuthExpired, true);
+  assert.equal(state.activeAccount.status, 'ok');
+  assert.equal((await mgr.getActiveBackend()).ok, true);
+  const credentials = JSON.parse(readFileSync(credentialsPath));
+  Object.values(credentials.records)[0].payload.serverUrl = 'https://other.example';
+  writeFileSync(credentialsPath, JSON.stringify(credentials));
+  const refused = await mgr.runBackend(() => assert.fail('wrong origin'));
+  assert.equal(refused.authRequired.reason, 'revoked');
+});

@@ -1,13 +1,18 @@
 import { DeepSeekProvider, runPipeline, titleSimilarity } from './lib/minutes-engine.mjs';
 import { ApiError, defaultApiClient, safeErrorMessage } from './api-client.js';
 import { ModelsMissingError } from './transcriber-manager.js';
-import { isDefaultMeetingTitle, minutesRevision } from './meeting-store.js';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { expectedOwner, ownerFor, matchesOwner, ownsMeeting } from './accounts.js';
+import { directoryCacheKey, isDefaultMeetingTitle, minutesRevision } from './meeting-store.js';
 
 // 录后全自动处理流水线（完整移植自 apps/desktop/src/lib/process.ts）：
 // 本机转写（VAD / 说话人分离 / SenseVoice）→ 声纹自动认人 → 通讯录 & 飞书日历参会人 →
 // DeepSeek 确定性纪要与待办提取（@echomind/minutes-engine）→ 落盘待确认 → 触发知识库同步。
 
 export const STAGE_LABEL = Object.freeze({
+  auth: '等待连接会议所属的飞书账户',
+  binary: '等待安装本机转写组件',
   models: '等待下载本机语音模型（约 200 MB）',
   prepare: '正在读取录音',
   speech: '正在找出说话的片段',
@@ -305,10 +310,12 @@ export function createPipelineRunner({
   meetingStore,
   transcriberManager,
   voiceprintManager,
+  stagedVoiceprintManager = null,
   knowledgeSync,
   paths,
   apiClient = defaultApiClient,
   createProvider = null,
+  isRecordingMeeting = () => false,
   onJobChange = () => {},
   onMeetingUpdated = () => {},
   now = () => Date.now(),
@@ -320,13 +327,14 @@ export function createPipelineRunner({
    * 推送和重新生成也互斥，避免两边拿着旧快照互相覆盖待办。
    */
   const pushing = new Set();
-  /**
-   * 等语音模型下载的任务原来的处理参数（重新分离的场景、人数、覆盖许可），模型就绪后照原样续跑。
-   * 覆盖许可绑定在用户同意时的纪要版本上（consentRevision），等待期间纪要变了就不再算数。
-   */
-  const waitingOpts = new Map();
-  /** 模型已就绪、但因为正在推送没能续跑的会议：推送结束时补跑。 */
+  const retryOptions = new Map();
   const resumeAfterPush = new Set();
+
+  function assertNotRecording(meetingId) {
+    if (isRecordingMeeting(meetingId)) {
+      throw new ApiError('正在录音，请先结束录音再处理这场会议。', { code: 'RECORDING_ACTIVE' });
+    }
+  }
 
   function busyError() {
     return new ApiError('这场会议正在处理或推送待办，请等完成后再操作。', { code: 'MEETING_BUSY' });
@@ -349,14 +357,15 @@ export function createPipelineRunner({
    * 正在处理或推送的报忙；在等语音模型下载的任务不能被顶掉（下载完会按原来的做法自动接着处理）；没有逐字稿的生成不了。
    */
   function assertCanRegenerate(meetingId) {
+    assertNotRecording(meetingId);
     if (running.has(meetingId) || pushing.has(meetingId)) throw busyError();
     const job = jobs.get(meetingId);
-    if (job && !job.error && job.step === 'models') {
-      throw new ApiError('这场会议在等本机语音模型下载，下载完会自动接着处理；要换别的做法，请先取消等待。', {
+    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    if (['binary', 'models'].includes(meeting?.pendingProcess?.reason || (job && !job.error && job.step))) {
+      throw new ApiError('这场会议正在等待转写组件或语音模型，安装完成后会自动继续。', {
         code: 'MEETING_BUSY',
       });
     }
-    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
     if (!meeting) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
     if (!meeting.transcript?.segments?.length) {
       throw new ApiError('这场会议还没有逐字稿，不能重新生成纪要。', { code: 'NO_TRANSCRIPT' });
@@ -372,7 +381,7 @@ export function createPipelineRunner({
       if (released) return;
       released = true;
       pushing.delete(meetingId);
-      if (resumeAfterPush.delete(meetingId) && jobs.get(meetingId)?.step === 'models') resumeWaiting(meetingId);
+      if (resumeAfterPush.delete(meetingId)) resumeWaiting(meetingId);
     };
   }
 
@@ -386,6 +395,7 @@ export function createPipelineRunner({
         progress: Number(job.progress) || 0,
         overallProgress: overallProgressFor(job.step, job.stage || job.step, job.progress),
         label: STAGE_LABEL[job.stage || job.step] || '正在处理会议',
+        ...(job.code ? { code: job.code } : {}),
         ...(job.error ? { error: job.error } : {}),
       });
     }
@@ -396,20 +406,42 @@ export function createPipelineRunner({
     return [...jobs.values()];
   }
 
-  async function loadDirectory(forceRefresh = false, signal) {
-    const cached = !forceRefresh ? meetingStore.loadDirectoryCache({ allowStale: false }) : null;
+  function requireBackend(res) {
+    if (!res.ok) throw new ApiError(res.authRequired?.message || '请重新连接会议所属的飞书账户。', {
+      code: res.mismatch ? 'ACCOUNT_MISMATCH' : 'UNAUTHORIZED',
+    });
+    return res;
+  }
+
+  function checkOwner(meeting, active) {
+    if (!ownsMeeting(meeting, active.account, active.cfg.serverUrl)) {
+      throw new ApiError('该会议属于其他账户，请切换回原账户。', { code: 'ACCOUNT_MISMATCH' });
+    }
+  }
+
+  async function loadDirectory(forceRefresh = false, signal, owner = null) {
+    const active = await accounts.getActiveBackend(expectedOwner(owner));
+    if (!active.ok && !owner) return [];
+    requireBackend(active);
+    const bound = owner || ownerFor(active.account, active.cfg.serverUrl);
+    checkOwner({ owner: bound }, active);
+    const accountKey = directoryCacheKey(bound);
+    if (!accountKey) return [];
+    const cached = !forceRefresh && meetingStore.loadDirectoryCache({ accountKey });
     if (cached) return cached.people;
     try {
-      const res = await accounts.runBackend((cfg) => apiClient.getDirectory(cfg, { refresh: forceRefresh }, { signal }));
-      if (res.ok && Array.isArray(res.value)) {
-        meetingStore.saveDirectoryCache(res.value);
+      const res = await accounts.runBackend((cfg) => apiClient.getDirectory(cfg, { refresh: forceRefresh }, { signal }), expectedOwner(bound));
+      requireBackend(res);
+      if (Array.isArray(res.value)) {
+        meetingStore.saveDirectoryCache(res.value, { accountKey });
+        checkOwner({ owner: bound }, requireBackend(await accounts.getActiveBackend(expectedOwner(bound))));
         return res.value;
       }
-    } catch {
-      // Offline fallback below.
+    } catch (error) {
+      if (['ACCOUNT_MISMATCH', 'UNAUTHORIZED', 'CANCELLED'].includes(error.code)) throw error;
     }
-    const stale = meetingStore.loadDirectoryCache({ allowStale: true });
-    return stale?.people || [];
+    checkOwner({ owner: bound }, requireBackend(await accounts.getActiveBackend(expectedOwner(bound))));
+    return meetingStore.loadDirectoryCache({ allowStale: true, accountKey })?.people || [];
   }
 
   async function lookupCalendarAttendees(meeting, signal) {
@@ -420,8 +452,10 @@ export function createPipelineRunner({
     try {
       const res = await accounts.runBackend((cfg) =>
         apiClient.getCalendarAttendees(cfg, { start: meeting.startedAt, end: endIso }, { signal }),
+        expectedOwner(meeting.owner),
       );
-      if (!res.ok || !res.value) return null;
+      requireBackend(res);
+      if (!res.value) return null;
       return {
         eventTitle: res.value.eventTitle || '',
         participantIds: [
@@ -432,18 +466,25 @@ export function createPipelineRunner({
           ]),
         ],
       };
-    } catch {
+    } catch (error) {
+      if (['ACCOUNT_MISMATCH', 'UNAUTHORIZED', 'CANCELLED'].includes(error.code)) throw error;
       return null;
     }
   }
 
-  function buildProxiedProvider(cfg, model) {
+  function buildProxiedProvider(cfg, model, owner, authAbort) {
     if (typeof createProvider === 'function') {
       return createProvider({ cfg, model, apiClient });
     }
     const proxiedFetch = async (_url, init) => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body || {});
-      const reply = await apiClient.proxyLlmChat(cfg, body, { signal: init?.signal });
+      const response = await accounts.runBackend(
+        (current) => apiClient.proxyLlmChat(current, body, { signal: init?.signal }), expectedOwner(owner),
+      );
+      if (!response.ok) {
+        try { requireBackend(response); } catch (error) { authAbort.abort(error); throw error; }
+      }
+      const reply = response.value;
       return new Response(reply.body, {
         status: reply.status,
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
@@ -456,118 +497,117 @@ export function createPipelineRunner({
     });
   }
 
+  function pendingFor(reason, mode, hints, overwriteEdits, consentRevision) {
+    return {
+      reason, mode, scene: hints?.scene || null, speakers: hints?.speakers ?? null,
+      overwriteEdits: Boolean(overwriteEdits), consentRevision: consentRevision ?? '', updatedAt: new Date(now()).toISOString(),
+    };
+  }
+
+  function markWaiting(meetingId, pendingProcess, error) {
+    const step = pendingProcess.reason;
+    const waiting = meetingStore.patchMeeting(meetingId, { status: 'waiting_' + step, pendingProcess });
+    setJob(meetingId, { step, code: error?.code, error: step === 'auth' ? safeErrorMessage(error, STAGE_LABEL.auth) : null });
+    onMeetingUpdated(waiting);
+    return waiting;
+  }
+
   async function run(meetingId, { hints = null, regenerateOnly = false, overwriteEdits = false, consentRevision, signal } = {}) {
-    if (running.has(meetingId)) return meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    assertNotRecording(meetingId);
+    if (running.has(meetingId)) return meetingStore.getMeeting(meetingId);
     if (pushing.has(meetingId)) throw busyError();
-    const before = meetingStore.getMeeting(meetingId, { includeTranscript: true });
-    if (!before) {
-      throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+    const before = meetingStore.getMeeting(meetingId);
+    if (!before) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+    const revision = minutesRevision(before.minutes);
+    if (before.minutes?.editedAt && !(overwriteEdits === true && (consentRevision === undefined || consentRevision === revision))) {
+      throw new ApiError('该会议的纪要人工修订过，请先确认是否覆盖修订。', { code: 'MINUTES_EDITED' });
     }
-    // 所有入口（界面、模型工具、重试、模型下载后续跑）都在这里统一校验：人工修订过的纪要要用户同意才覆盖。
-    // 续跑带着用户当时同意覆盖的纪要版本；等待期间纪要又被改过，就不能拿旧的同意覆盖新内容。
-    const consented = overwriteEdits === true
-      && (consentRevision === undefined || consentRevision === minutesRevision(before.minutes));
-    if (before.minutes?.editedAt && !consented) {
-      throw new ApiError('这场会议的纪要人工修订过，重新生成会覆盖这些修订，需要先得到用户同意。', {
-        code: 'MINUTES_EDITED',
-      });
-    }
-    running.add(meetingId);
-    waitingOpts.delete(meetingId);
+    const needTranscribe = !regenerateOnly && (!before.transcript?.segments?.length || Boolean(hints));
+    const staging = needTranscribe && Boolean(before.minutes || before.transcript);
+    const mode = staging ? 'rediarize' : needTranscribe ? 'full' : 'minutes_only';
+    const authAbort = new AbortController();
+    let stageFile;
     let step = 'transcribe';
     let transcribed = false;
-
+    running.add(meetingId);
     try {
-      let meeting = meetingStore.patchMeeting(meetingId, { status: 'transcribing' }) || before;
-      onMeetingUpdated(meeting);
-
-      const activeState = await accounts.getActiveBackend();
-      const meOpenId = activeState.ok ? activeState.account.openId : '';
-      if (meOpenId && !meeting.recorderId) {
-        meeting = meetingStore.patchMeeting(meetingId, {
-          recorderId: meOpenId,
-          participantIds: [...new Set([meOpenId, ...(meeting.participantIds || [])])],
-        }) || meeting;
+      let meeting = before;
+      const initial = await accounts.getActiveBackend(expectedOwner(before.owner));
+      if (initial.ok) {
+        checkOwner(before, initial);
+        if (!before.owner) {
+          meeting = meetingStore.patchMeeting(meetingId, { owner: ownerFor(initial.account, initial.cfg.serverUrl) });
+          checkOwner(meeting, initial);
+        }
+      } else if (initial.mismatch && (!needTranscribe || !accounts.currentOwner || accounts.currentOwner())) {
+        requireBackend(initial);
       }
-
-      const needTranscribe = !regenerateOnly && (!meeting.transcript?.segments?.length || Boolean(hints));
+      const meOpenId = meeting.owner?.openId || meeting.recorderId || '';
+      if (!staging) meeting = meetingStore.patchMeeting(meetingId, { status: 'transcribing' });
+      onMeetingUpdated(meeting);
       if (needTranscribe) {
         const models = await transcriberManager.checkModels(signal);
-        if (!models?.ready) {
-          waitingOpts.set(meetingId, { hints, regenerateOnly, overwriteEdits, consentRevision: minutesRevision(before.minutes) });
-          setJob(meetingId, { step: 'models', stage: 'models', progress: 0 });
-          meeting = meetingStore.patchMeeting(meetingId, { status: before.minutes ? before.status : 'failed' }) || meeting;
-          return meeting;
-        }
-        setJob(meetingId, { step: 'transcribe', stage: 'prepare', progress: 0 });
+        if (models?.ready !== true) throw new ModelsMissingError();
+        setJob(meetingId, { step, stage: 'prepare' });
         const dir = paths.resolveMeetingDir(meetingId, { mustExist: true });
-        let transcript = await transcriberManager.transcribe(meetingId, dir, {
-          scene: hints?.scene,
-          speakers: hints?.speakers,
-          signal,
-          onProgress: ({ stage, progress }) => setJob(meetingId, { step: 'transcribe', stage, progress }),
+        if (staging) stageFile = join(dir, 'transcript.staging.json');
+        const transcript = await transcriberManager.transcribe(meetingId, dir, {
+          scene: hints?.scene, speakers: hints?.speakers, staging, signal,
+          onProgress: ({ stage, progress }) => setJob(meetingId, { step, stage, progress }),
         });
-        transcript = claimMicSpeaker(transcript, meOpenId);
-
-        const people = await loadDirectory(false, signal);
-        if (activeState.ok && voiceprintManager) {
-          setJob(meetingId, { step: 'transcribe', stage: 'voices', progress: 0.5 });
-          try {
-            const matches = await voiceprintManager.matchMeetingVoices(meetingId, { signal });
-            transcript = applyVoiceprintMatches(transcript, matches, people);
-          } catch {
-            // Best-effort voiceprint recognition.
-          }
-        }
-        // 转写可能跑了好几分钟：以磁盘上的最新版本为底只换逐字稿，别把期间关掉的知识库同步等改动写回去。
-        const current = meetingStore.getMeeting(meetingId, { includeTranscript: true }) || meeting;
-        meeting = meetingStore.saveMeeting({ ...current, transcript });
+        if (!transcript?.segments?.length) throw new ApiError('录音里没有识别到说话声，请检查录音权限。', { code: 'EMPTY_TRANSCRIPT' });
         transcribed = true;
+        meeting = staging ? { ...meeting, transcript } : meetingStore.patchMeeting(meetingId, { transcript });
       }
 
-      if (!meeting.transcript?.segments?.length) {
-        throw new ApiError('录音里没有识别到说话声。请确认麦克风与系统录音权限都已开启后再录一次。', {
-          code: 'EMPTY_TRANSCRIPT',
+      if (!meeting.transcript?.segments?.length) throw new ApiError('这场会议还没有逐字稿。', { code: 'NO_TRANSCRIPT' });
+      const backend = requireBackend(await accounts.getActiveBackend(expectedOwner(meeting.owner)));
+      checkOwner(meeting, backend);
+      const owner = meeting.owner || ownerFor(backend.account, backend.cfg.serverUrl);
+      const recorderId = meOpenId || owner.openId;
+      if (!meeting.owner || !meeting.recorderId) {
+        const saved = meetingStore.patchMeeting(meetingId, {
+          owner, recorderId, participantIds: [...new Set([recorderId, ...(meeting.participantIds || [])])],
         });
+        checkOwner(saved, backend);
+        meeting = { ...saved, transcript: meeting.transcript };
       }
-
+      let transcript = claimMicSpeaker(meeting.transcript, recorderId);
+      const people = await loadDirectory(false, signal, owner);
+      const voiceMatcher = staging ? stagedVoiceprintManager : voiceprintManager;
+      if (transcribed && voiceMatcher) {
+        setJob(meetingId, { step, stage: 'voices', progress: 0.5 });
+        const match = () => voiceMatcher.matchMeetingVoices(meetingId, { signal, ...expectedOwner(owner) });
+        try {
+          const matches = await (accounts.withOwner ? accounts.withOwner(owner, match) : match());
+          transcript = applyVoiceprintMatches(transcript, matches, people);
+        } catch (error) {
+          if (['ACCOUNT_MISMATCH', 'UNAUTHORIZED', 'CANCELLED'].includes(error.code)) throw error;
+        }
+      }
+      meeting = { ...meeting, transcript };
       step = 'minutes';
-      const backend = await accounts.getActiveBackend();
-      if (!backend.ok) {
-        throw new ApiError(backend.authRequired.message, { code: 'UNAUTHORIZED' });
-      }
-
-      const people = await loadDirectory(false, signal);
-      setJob(meetingId, { step: 'minutes', stage: 'attendees', progress: 0.3 });
+      setJob(meetingId, { step, stage: 'attendees', progress: 0.3 });
       const calendar = await lookupCalendarAttendees(meeting, signal);
       const titled = !isDefaultMeetingTitle(meeting) ? meeting.title : (calendar?.eventTitle || '');
-      if (calendar) {
-        meeting = meetingStore.patchMeeting(meetingId, {
-          participantIds: calendar.participantIds,
-          ...(titled ? { title: titled } : {}),
-        }) || meeting;
-      }
-
-      const llmRes = await accounts.runBackend((cfg) => apiClient.getLlmStatus(cfg, { signal }));
-      if (!llmRes.ok) {
-        throw new ApiError(llmRes.authRequired.message, { code: 'UNAUTHORIZED' });
-      }
+      if (calendar) meeting = { ...meeting, participantIds: calendar.participantIds, ...(titled ? { title: titled } : {}) };
+      const llmRes = requireBackend(await accounts.runBackend((cfg) => apiClient.getLlmStatus(cfg, { signal }), expectedOwner(owner)));
       if (!llmRes.value?.configured) {
         throw new ApiError('EchoMind 服务端尚未配置 DeepSeek 模型密钥，请联系管理员。', { code: 'LLM_NOT_CONFIGURED' });
       }
-
-      const provider = buildProxiedProvider(backend.cfg, llmRes.value.model);
+      checkOwner(meeting, requireBackend(await accounts.getActiveBackend(expectedOwner(owner))));
+      const provider = buildProxiedProvider(backend.cfg, llmRes.value.model, owner, authAbort);
       let doneSteps = 0;
       const result = await runPipeline(meeting, {
-        provider,
-        directory: people,
-        signal,
+        provider, directory: people,
+        signal: signal ? AbortSignal.any([signal, authAbort.signal]) : authAbort.signal,
         onProgress: (stage, state) => {
           if (state === 'done') doneSteps += 1;
-          setJob(meetingId, { step: 'minutes', stage, progress: doneSteps / 3 });
+          setJob(meetingId, { step, stage, progress: doneSteps / 3 });
         },
       });
-
+      if (authAbort.signal.aborted) throw authAbort.signal.reason;
+      checkOwner(meeting, requireBackend(await accounts.getActiveBackend(expectedOwner(owner))));
       const batch = now().toString(36);
       const fresh = (result.todos || []).map((t) => ({
         ...t,
@@ -583,10 +623,10 @@ export function createPipelineRunner({
       // 逐字稿重新转写过的，把保留待办的旧出处按时间换算到新句子。
       const todos = keepPushedTodos(latest.todos, fresh, {
         remapEvidence: transcribed
-          ? evidenceRemapper(before.transcript?.segments, latest.transcript?.segments)
+          ? evidenceRemapper(before.transcript?.segments, transcript.segments)
           : null,
         remapOwnerSpeaker: transcribed
-          ? ownerSpeakerRemapper(before.transcript?.segments, latest.transcript?.segments)
+          ? ownerSpeakerRemapper(before.transcript?.segments, transcript.segments)
           : null,
         speakersComparable: !transcribed,
       });
@@ -595,73 +635,105 @@ export function createPipelineRunner({
       meeting = meetingStore.saveMeeting({
         ...latest,
         title: finalTitle,
+        participantIds: meeting.participantIds,
+        transcript,
+        pendingProcess: null,
         status: statusForTodos(todos),
         minutes: result.minutes,
         todos,
       });
 
+      retryOptions.delete(meetingId);
       setJob(meetingId, null);
       onMeetingUpdated(meeting);
       if (knowledgeSync) knowledgeSync.scheduleSync(meetingId);
       return meeting;
-    } catch (error) {
-      if (error instanceof ModelsMissingError) {
-        waitingOpts.set(meetingId, { hints, regenerateOnly, overwriteEdits, consentRevision: minutesRevision(before.minutes) });
-        setJob(meetingId, { step: 'models', stage: 'models', progress: 0 });
-        return meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    } catch (caught) {
+      const error = authAbort.signal.reason || caught;
+      let reason;
+      if (['BINARY_MISSING', 'UNSUPPORTED_PLATFORM'].includes(error.code)) reason = 'binary';
+      if (error instanceof ModelsMissingError || ['MODELS_MISSING', 'MODELS_INCOMPLETE'].includes(error.code)) reason = 'models';
+      if (['ACCOUNT_MISMATCH', 'UNAUTHORIZED', 'FEISHU_UNAUTHORIZED'].includes(error.code)) reason = 'auth';
+      if (reason) {
+        const resumeMode = transcribed && !staging ? 'minutes_only' : mode;
+        return markWaiting(meetingId, pendingFor(reason, resumeMode, hints, overwriteEdits, revision), error);
       }
-      const msg = safeErrorMessage(error, error?.message || '处理会议失败，请重试。');
-      if (before.minutes) {
-        const restored = meetingStore.patchMeeting(meetingId, { status: before.status }) || before;
-        setJob(meetingId, null);
-        onMeetingUpdated(restored);
-        throw new ApiError(
-          transcribed ? `说话人已重新区分，但纪要更新失败：${msg}` : msg,
-          { code: error?.code || 'PIPELINE_FAILED' },
-        );
-      }
-      const failed = meetingStore.patchMeeting(meetingId, { status: 'failed' });
-      setJob(meetingId, { step, stage: step, progress: 0, error: msg });
+      retryOptions.set(meetingId, {
+        hints: transcribed && !staging ? null : hints,
+        regenerateOnly: regenerateOnly || (transcribed && !staging), overwriteEdits, consentRevision: revision,
+      });
+      const failed = meetingStore.patchMeeting(meetingId, {
+        status: staging || before.minutes ? before.status : 'failed',
+        pendingProcess: staging || before.minutes ? before.pendingProcess || null : null,
+      });
+      setJob(meetingId, { step, error: safeErrorMessage(error, '处理会议失败，请重试。'), code: error.code || 'PIPELINE_FAILED' });
       if (failed) onMeetingUpdated(failed);
       throw error;
     } finally {
       running.delete(meetingId);
+      if (stageFile) {
+        try { rmSync(stageFile, { force: true }); } catch {}
+      }
     }
   }
 
   function dismissJob(meetingId) {
-    if (!meetingId || !jobs.has(meetingId)) return false;
-    jobs.delete(meetingId);
-    waitingOpts.delete(meetingId);
-    resumeAfterPush.delete(meetingId);
+    if (running.has(meetingId) || !jobs.delete(meetingId)) return false;
     onJobChange(listJobs());
     return true;
   }
 
-  /** 照等待前的参数续跑：重新分离的场景和人数、用户给过的覆盖许可（连同当时的纪要版本）都保留。 */
-  function resumeWaiting(meetingId) {
-    const opts = waitingOpts.get(meetingId) || {};
-    setJob(meetingId, null);
-    void run(meetingId, opts).catch(() => {});
+  function optionsFor(meetingId) {
+    const pending = meetingStore.getMeeting(meetingId, { includeTranscript: false })?.pendingProcess;
+    if (!pending) return retryOptions.get(meetingId) || {};
+    const { mode, scene, speakers, overwriteEdits, consentRevision } = pending;
+    return {
+      hints: mode === 'minutes_only' ? null : { scene, speakers },
+      regenerateOnly: mode === 'minutes_only', overwriteEdits, consentRevision,
+    };
   }
 
-  function resumeWaitingModelsJobs() {
+  function restorePendingJobs(meetingId) {
+    const restored = [];
+    const records = meetingId ? [meetingStore.getMeeting(meetingId, { includeTranscript: false })] : meetingStore.listAllMeetings();
+    for (const meeting of records) {
+      if (!meeting) continue;
+      const step = meeting.pendingProcess?.reason;
+      if (!step || running.has(meeting.id)) continue;
+      setJob(meeting.id, { step });
+      restored.push(meeting.id);
+    }
+    return restored;
+  }
+
+  function resumeWaiting(meetingId) {
+    const opts = optionsFor(meetingId);
+    setJob(meetingId, null);
+    void run(meetingId, opts).catch((error) => {
+      if (!jobs.get(meetingId)?.error) setJob(meetingId, { step: 'prepare', error: safeErrorMessage(error), code: error.code });
+    });
+  }
+
+  function resumeWaitingJobs(reason) {
     const waiting = [];
-    for (const job of listJobs()) {
-      if (job.step !== 'models') continue;
-      if (pushing.has(job.meetingId)) {
-        resumeAfterPush.add(job.meetingId);
+    for (const meeting of meetingStore.listAllMeetings()) {
+      if (meeting.pendingProcess?.reason !== reason || running.has(meeting.id)) continue;
+      if (reason === 'auth' && accounts.currentOwner) {
+        const owner = accounts.currentOwner();
+        if (!owner || !matchesOwner(meeting, owner)) continue;
+      }
+      if (pushing.has(meeting.id)) {
+        resumeAfterPush.add(meeting.id);
         continue;
       }
-      waiting.push(job.meetingId);
-      resumeWaiting(job.meetingId);
+      waiting.push(meeting.id);
+      resumeWaiting(meeting.id);
     }
     return waiting;
   }
 
-  /** 已经在跑的会议不清进度、不重复启动；调用方应先用 isBusy 判断并提示用户。 */
   function restart(meetingId, opts) {
-    if (running.has(meetingId)) return Promise.resolve(meetingStore.getMeeting(meetingId, { includeTranscript: true }));
+    if (running.has(meetingId)) return Promise.resolve(meetingStore.getMeeting(meetingId));
     setJob(meetingId, null);
     return run(meetingId, opts);
   }
@@ -672,13 +744,16 @@ export function createPipelineRunner({
     isRunning,
     isPushing: (meetingId) => pushing.has(meetingId),
     isBusy,
+    assertNotRecording,
     assertCanRegenerate,
     beginPush,
     dismissJob,
-    resumeWaitingModelsJobs,
+    restorePendingJobs,
+    resumeWaitingJobs,
+    resumeWaitingModelsJobs: () => resumeWaitingJobs('models'),
     loadDirectory,
     start: (meetingId, opts) => run(meetingId, opts),
-    retry: (meetingId, opts) => restart(meetingId, opts),
+    retry: (meetingId, opts) => restart(meetingId, { ...optionsFor(meetingId), ...opts }),
     rediarize: (meetingId, hints, opts = {}) => restart(meetingId, { ...opts, hints }),
     regenerateMinutes: (meetingId, opts = {}) => restart(meetingId, { ...opts, regenerateOnly: true }),
   };

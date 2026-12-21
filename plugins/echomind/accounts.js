@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
 import { hostname } from 'node:os';
 import {
@@ -11,6 +12,8 @@ import {
 import {
   isHeaderSafeSecret,
   loadConfig,
+  originOf,
+  resolveConfigPath,
   saveConfig,
 } from './config-store.js';
 import { createCredentialStore, credentialsFilePath } from './credential-store.js';
@@ -62,10 +65,37 @@ export function credentialRecordIdFor(accountId) {
   return `acct-${hex || 'default'}`;
 }
 
+export function ownerFor(account, serverUrl) {
+  if (!account) return null;
+  return {
+    serverOrigin: originOf(serverUrl), accountId: account.id, openId: account.openId,
+    companyName: account.companyName || '', joinCode: account.joinCode || '',
+  };
+}
+
+export function expectedOwner(owner) {
+  return owner ? { expectedAccountId: owner.accountId || '', expectedServerOrigin: owner.serverOrigin || '' } : {};
+}
+
+export function matchesOwner(meeting, activeOwner) {
+  if (!activeOwner) return false;
+  return ownsMeeting(meeting, { id: activeOwner.accountId, openId: activeOwner.openId }, activeOwner.serverOrigin);
+}
+
+export function ownsMeeting(meeting, account, serverUrl) {
+  const owner = meeting?.owner;
+  if (!owner) return !meeting?.recorderId || meeting.recorderId === account?.openId;
+  return Boolean(owner.accountId && owner.serverOrigin && owner.accountId === account?.id && owner.serverOrigin === originOf(serverUrl));
+}
+
 export function authRequiredOutput(reason, serverUrl, account = null) {
   const who = account ? `「${account.name || account.openId}」` : '';
   let message = '需要先连接 EchoMind 飞书账户：请点下方卡片的「连接飞书账户」，在浏览器完成飞书授权后回复「继续」。';
-  if (reason === 'expired') {
+  if (reason === 'account-mismatch') {
+    message = '该会议属于其他账户，请切换回原账户后继续。';
+  } else if (reason === 'feishu-expired') {
+    message = '飞书授权已失效，请重新连接飞书账户。';
+  } else if (reason === 'expired') {
     message = `EchoMind 账户${who}的登录已过期：请点下方卡片的「连接飞书账户」，重新完成飞书授权后回复「继续」。`;
   } else if (reason === 'revoked') {
     message = `EchoMind 账户${who}的登录已失效：请点下方卡片的「连接飞书账户」，重新完成飞书授权后回复「继续」。`;
@@ -117,7 +147,7 @@ function callbackHtml(title, detail, ok) {
 
 export function createAccountManager(ctx, deps = {}) {
   const apiClient = deps.apiClient || defaultApiClient;
-  const configPath = deps.configPath;
+  const configPath = resolveConfigPath(deps);
   const configOptions = { configPath };
   const store =
     deps.credentialStore ||
@@ -129,6 +159,8 @@ export function createAccountManager(ctx, deps = {}) {
   const deviceLabel = deviceHost ? `${CLIENT_DEVICE_PREFIX} · ${deviceHost}` : CLIENT_DEVICE_PREFIX;
   const onAccountChange = typeof deps.onAccountChange === 'function' ? deps.onAccountChange : () => {};
 
+  const ownerScope = new AsyncLocalStorage();
+  const authListeners = new Set();
   const authorizations = new Map();
   let activeLoopback = null;
   let disposed = false;
@@ -155,6 +187,7 @@ export function createAccountManager(ctx, deps = {}) {
     companyName: account.companyName || '',
     joinCode: account.joinCode || '',
     admin: Boolean(account.admin),
+    feishuAuthExpired: Boolean(account.feishuAuthExpired),
     missingScopes: Array.isArray(account.missingScopes) ? [...account.missingScopes] : [],
     expiresAt: account.expiresAt || '',
     addedAt: account.addedAt || '',
@@ -164,6 +197,8 @@ export function createAccountManager(ctx, deps = {}) {
   async function readGrant(accountId) {
     const record = await store.read(credentialRecordIdFor(accountId));
     if (record?.kind !== 'grant' || !isPlainObject(record.payload)) return null;
+    const origin = originOf(record.payload.serverUrl);
+    if (!origin || origin !== originOf(readConfig().serverUrl)) return null;
     const token = cleanText(record.payload.token);
     if (!token || !isHeaderSafeSecret(token)) return null;
     return record.payload;
@@ -217,7 +252,11 @@ export function createAccountManager(ctx, deps = {}) {
     }
   }
 
-  async function storeApprovedAccount({ serverUrl, data, joinCode }) {
+  async function storeApprovedAccount({ serverUrl, data, joinCode, entry }) {
+    const checkPending = () => {
+      if (entry.cancelRequested || disposed) throw new ApiError('授权已取消。', { code: 'CANCELLED' });
+    };
+    checkPending();
     const token = cleanText(data?.token);
     const profile = isPlainObject(data?.profile) ? data.profile : {};
     const openId = cleanText(profile.open_id || profile.openId);
@@ -246,7 +285,9 @@ export function createAccountManager(ctx, deps = {}) {
 
     const id = accountIdFor(resolvedJoinCode, openId);
     const recordId = credentialRecordIdFor(id);
+    checkPending();
     const previous = await readGrant(id);
+    checkPending();
 
     await store.write(recordId, {
       kind: 'grant',
@@ -276,11 +317,12 @@ export function createAccountManager(ctx, deps = {}) {
     };
 
     try {
+      checkPending();
       const idx = config.accounts.findIndex((item) => item.id === id);
       if (idx >= 0) config.accounts[idx] = account;
       else config.accounts.push(account);
       config.activeAccountId = id;
-      if (resolvedJoinCode) config.lastJoinCode = resolvedJoinCode;
+      config.lastJoinCode = resolvedJoinCode;
       writeConfig(config);
     } catch (error) {
       try {
@@ -294,7 +336,9 @@ export function createAccountManager(ctx, deps = {}) {
 
     const replaced = previous && previous.token !== token ? previous : null;
     if (replaced) void revokeRemote(replaced.serverUrl || serverUrl, replaced.token);
-    onAccountChange('connected', publicAccount(account));
+    entry.status = 'approved';
+    entry.account = publicAccount(account);
+    onAccountChange('connected', entry.account);
     return { account, token };
   }
 
@@ -357,8 +401,9 @@ export function createAccountManager(ctx, deps = {}) {
             sendHtml(409, '服务器地址已变更', SERVER_CHANGED_MESSAGE, false);
             return;
           }
+          let data;
           try {
-            const data = await apiClient.exchangeFeishuCode(
+            data = await apiClient.exchangeFeishuCode(
               { serverUrl: entry.serverUrl },
               {
                 code,
@@ -372,18 +417,20 @@ export function createAccountManager(ctx, deps = {}) {
               serverUrl: entry.serverUrl,
               data,
               joinCode: entry.joinCode,
+              entry,
             });
+            for (const listener of authListeners) {
+              void Promise.resolve().then(() => listener(entry.account)).catch(() => {});
+            }
+            entry.message = '';
+            sendHtml(200, `已连接 ${stored.account.name}`, '飞书授权成功，现在可以关闭此页面并返回小智办公。', true);
+          } catch (error) {
+            if (data?.token) await revokeRemote(entry.serverUrl, data.token);
             if (entry.cancelRequested || disposed) {
-              void revokeRemote(entry.serverUrl, stored.token);
               entry.status = 'cancelled';
               sendHtml(200, '本次授权已取消', '你可以关闭此页面并返回小智办公。', false);
               return;
             }
-            entry.status = 'approved';
-            entry.account = publicAccount(stored.account);
-            entry.message = '';
-            sendHtml(200, `已连接 ${stored.account.name}`, '飞书授权成功，现在可以关闭此页面并返回小智办公。', true);
-          } catch (error) {
             entry.status = 'error';
             entry.message = safeErrorMessage(error, '换取飞书登录会话失败，请回到小智办公重试。');
             sendHtml(500, '连接失败', entry.message, false);
@@ -425,6 +472,7 @@ export function createAccountManager(ctx, deps = {}) {
       modelMirrorUrl: config.modelMirrorUrl,
       recordingsDir: config.recordingsDir,
       lastJoinCode: config.lastJoinCode,
+      configWarning: config.configWarning || null,
       credentialStorageKind: store.kind(),
       activeAccountId: activeAccount ? activeAccount.id : null,
       accounts,
@@ -493,7 +541,7 @@ export function createAccountManager(ctx, deps = {}) {
 
   async function testConnection(serverUrl, joinCode, signal) {
     const targetUrl = normalizeServerUrl(serverUrl || readConfig().serverUrl);
-    const code = cleanText(joinCode).toUpperCase();
+    const code = cleanText(joinCode === undefined ? readConfig().lastJoinCode : joinCode).toUpperCase();
     let health = null;
     try {
       health = await apiClient.health({ serverUrl: targetUrl }, { signal });
@@ -503,7 +551,10 @@ export function createAccountManager(ctx, deps = {}) {
         throw error;
       }
     }
-    const feishuConfig = await apiClient.getFeishuConfig({ serverUrl: targetUrl }, code || undefined, { signal });
+    const feishuConfig = await apiClient.getFeishuConfig({ serverUrl: targetUrl }, code, { signal });
+    if (!cleanText(feishuConfig?.appId)) {
+      throw new ApiError('EchoMind 服务端未返回有效的飞书应用 appId，请检查公司配置。', { code: 'INVALID_RESPONSE' });
+    }
     return {
       ok: true,
       serverUrl: targetUrl,
@@ -519,11 +570,11 @@ export function createAccountManager(ctx, deps = {}) {
     const opts = isPlainObject(options) ? options : {};
     const config = readConfig();
     const serverUrl = config.serverUrl;
-    const requestedJoinCode = cleanText(opts.joinCode || config.lastJoinCode).toUpperCase();
+    const requestedJoinCode = cleanText(opts.joinCode === undefined ? config.lastJoinCode : opts.joinCode).toUpperCase();
 
     const feishuConfig = await apiClient.getFeishuConfig(
       { serverUrl },
-      requestedJoinCode || undefined,
+      requestedJoinCode,
       { signal },
     );
     const appId = cleanText(feishuConfig?.appId);
@@ -627,7 +678,7 @@ export function createAccountManager(ctx, deps = {}) {
     if (!entry) return { ok: true };
     entry.cancelRequested = true;
     closeLoopback(entry);
-    if (entry.status === 'pending') entry.status = 'cancelled';
+    if (['pending', 'committing'].includes(entry.status)) entry.status = 'cancelled';
     return { ok: true };
   }
 
@@ -668,18 +719,35 @@ export function createAccountManager(ctx, deps = {}) {
     });
   }
 
-  async function markAccountStatus(accountId, status) {
+  async function markAccountStatus(accountId, status, token) {
     return serialize(async () => {
       const config = readConfig();
       const target = config.accounts.find((item) => item.id === accountId);
       if (!target) return;
-      target.status = status;
+      if (token && (await readGrant(accountId))?.token !== token) return;
+      if (status === 'feishu-expired') target.feishuAuthExpired = true;
+      else target.status = status;
       writeConfig(config);
     });
   }
 
-  async function getActiveBackend() {
+  function currentOwner() {
     const config = readConfig();
+    return ownerFor(config.accounts.find((a) => a.id === config.activeAccountId), config.serverUrl);
+  }
+
+  function mismatch(config, { expectedAccountId, expectedServerOrigin }) {
+    if ((expectedAccountId !== undefined && expectedAccountId !== config.activeAccountId) ||
+        (expectedServerOrigin !== undefined && expectedServerOrigin !== originOf(config.serverUrl))) {
+      return { ok: false, mismatch: true, authRequired: authRequiredOutput('account-mismatch', config.serverUrl) };
+    }
+    return null;
+  }
+
+  async function getActiveBackend(expected = ownerScope.getStore() || {}) {
+    const config = readConfig();
+    const refusal = mismatch(config, expected);
+    if (refusal) return refusal;
     const account = config.accounts.find((item) => item.id === config.activeAccountId) || null;
     if (!account) {
       return { ok: false, authRequired: authRequiredOutput('no-account', config.serverUrl, null) };
@@ -689,7 +757,10 @@ export function createAccountManager(ctx, deps = {}) {
       return { ok: false, authRequired: authRequiredOutput(status, config.serverUrl, account) };
     }
     const grant = await readGrant(account.id);
-    if (!grant?.token) {
+    const changed = mismatch(readConfig(), expectedOwner(ownerFor(account, config.serverUrl)));
+    if (changed) return changed;
+    if (!grant?.token || (grant.openId && grant.openId !== account.openId) ||
+        (grant.joinCode && account.joinCode && cleanText(grant.joinCode).toUpperCase() !== account.joinCode)) {
       await markAccountStatus(account.id, 'revoked');
       return { ok: false, authRequired: authRequiredOutput('revoked', config.serverUrl, account) };
     }
@@ -705,18 +776,21 @@ export function createAccountManager(ctx, deps = {}) {
    * - 未登录或 401 时返回 { ok: false, authRequired }（约定 C）；
    * - 5xx/超时/网络故障按普通异常抛出，绝不误标账户失效。
    */
-  async function runBackend(fn) {
-    const active = await getActiveBackend();
+  async function runBackend(fn, expected = ownerScope.getStore() || {}) {
+    const active = await getActiveBackend(expected);
     if (!active.ok) return active;
+    const changed = mismatch(readConfig(), expectedOwner(ownerFor(active.account, active.cfg.serverUrl)));
+    if (changed) return changed;
     try {
       const value = await fn(active.cfg, active.account);
       return { ok: true, value, account: active.account };
     } catch (error) {
-      if (error instanceof ApiError && error.code === 'UNAUTHORIZED') {
-        await markAccountStatus(active.account.id, 'expired');
+      if (error instanceof ApiError && ['UNAUTHORIZED', 'FEISHU_UNAUTHORIZED'].includes(error.code)) {
+        const reason = error.code === 'FEISHU_UNAUTHORIZED' ? 'feishu-expired' : 'expired';
+        await markAccountStatus(active.account.id, reason, active.cfg.token);
         return {
           ok: false,
-          authRequired: authRequiredOutput('expired', active.cfg.serverUrl, active.account),
+          authRequired: authRequiredOutput(reason, active.cfg.serverUrl, active.account),
         };
       }
       throw error;
@@ -747,10 +821,17 @@ export function createAccountManager(ctx, deps = {}) {
     epoch += 1;
     cancelAllAuthorizations();
     authorizations.clear();
+    authListeners.clear();
   }
 
   return {
     getState,
+    currentOwner,
+    withOwner: (owner, fn) => ownerScope.run(expectedOwner(owner), fn),
+    onAuthCompleted(listener) {
+      authListeners.add(listener);
+      return () => authListeners.delete(listener);
+    },
     saveSettings,
     testConnection,
     startAuthorization,

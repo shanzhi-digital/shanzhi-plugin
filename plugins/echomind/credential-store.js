@@ -93,6 +93,13 @@ function writeFileRecords(filePath, records) {
 }
 
 export function createCredentialStore(ctx, { filePath }) {
+  function removeFallback(key) {
+    const records = readFileRecords(filePath);
+    if (!Object.hasOwn(records, key)) return;
+    delete records[key];
+    writeFileRecords(filePath, records);
+  }
+
   return {
     kind() {
       return hostCredentialService(ctx) ? 'dsh-credentials' : 'file';
@@ -103,7 +110,15 @@ export function createCredentialStore(ctx, { filePath }) {
       const host = hostCredentialService(ctx);
       if (host) {
         try {
-          return (await host.readRecord(key)) ?? undefined;
+          const current = await host.readRecord(key);
+          if (current != null) return current;
+          const fallback = readFileRecords(filePath)[key];
+          if (!fallback) return undefined;
+          await host.modifyRecord(key, async (existing) => existing ?? fallback);
+          const migrated = await host.readRecord(key);
+          if (!migrated) throw writeFailed();
+          removeFallback(key);
+          return migrated;
         } catch {
           throw readFailed();
         }
@@ -117,6 +132,7 @@ export function createCredentialStore(ctx, { filePath }) {
       if (host) {
         try {
           await host.modifyRecord(key, async () => record);
+          removeFallback(key);
         } catch {
           throw writeFailed();
         }
@@ -132,6 +148,7 @@ export function createCredentialStore(ctx, { filePath }) {
       const host = hostCredentialService(ctx);
       if (host) {
         try {
+          removeFallback(key);
           await host.deleteRecord(key);
         } catch {
           throw writeFailed();

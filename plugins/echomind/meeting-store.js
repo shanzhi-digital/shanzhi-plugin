@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dateParts, dayLabel, timeOfDay } from './lib/minutes-engine.mjs';
 import { validMeetingId } from './workspace-paths.js';
 import { ApiError } from './api-client.js';
@@ -201,8 +201,13 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
 
 function writeAtomicJson(filePath, value, mode = 0o644) {
   const tmp = `${filePath}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
-  renameSync(tmp, filePath);
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode });
+    renameSync(tmp, filePath);
+  } catch (error) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw error;
+  }
 }
 
 function parseTimestamp(iso) {
@@ -252,6 +257,10 @@ export function buildFeishuTaskPayload(todo, meeting, meOpenId, nameOf) {
   };
 }
 
+export function directoryCacheKey(owner) {
+  return owner?.accountId && owner.serverOrigin ? owner.serverOrigin + '|' + owner.accountId : '';
+}
+
 export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
   function readJsonIfExists(filePath) {
     try {
@@ -264,7 +273,7 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
   function loadMeetingFromDir(meetingId, dir, { includeTranscript = true } = {}) {
     const meeting = readJsonIfExists(join(dir, 'meeting.json'));
     if (!meeting || typeof meeting !== 'object') return null;
-    const normalized = { ...meeting, id: meetingId };
+    const normalized = { owner: null, pendingProcess: null, ...meeting, id: meetingId };
     if (includeTranscript && !normalized.transcript) {
       const tr = readJsonIfExists(join(dir, 'transcript.json'));
       if (tr && typeof tr === 'object') normalized.transcript = tr;
@@ -351,7 +360,7 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     return loadMeetingFromDir(meetingId, dir, { includeTranscript });
   }
 
-  function saveMeeting(meeting, { workspaceDir = '' } = {}) {
+  function saveMeeting(meeting, { workspaceDir = '', writeTranscript = true } = {}) {
     if (!meeting || !validMeetingId(meeting.id)) {
       throw new RangeError('保存会议失败：会议编号不合法。');
     }
@@ -360,21 +369,38 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     // 同时登记其父目录到工作区索引，确保跨会话可检索。
     const parentRoot = join(dir, '..');
     paths.registerRecordingsRoot(parentRoot);
-    writeAtomicJson(join(dir, 'meeting.json'), meeting);
-    if (meeting.transcript && typeof meeting.transcript === 'object') {
-      writeAtomicJson(join(dir, 'transcript.json'), meeting.transcript);
+    const record = { owner: null, pendingProcess: null, ...meeting };
+    const file = join(dir, 'meeting.json');
+    const previous = readJsonIfExists(file);
+    if (previous?.owner) record.owner = previous.owner;
+    // meeting.json 内嵌完整逐字稿，是最终提交点。单独的逐字稿供原生声纹模块使用。
+    const transcriptFile = join(dir, 'transcript.json');
+    const replace = writeTranscript && record.transcript && typeof record.transcript === 'object';
+    const backup = transcriptFile + '.' + randomUUID() + '.bak';
+    const hadTranscript = replace && existsSync(transcriptFile);
+    if (hadTranscript) copyFileSync(transcriptFile, backup);
+    try {
+      if (replace) writeAtomicJson(transcriptFile, record.transcript);
+      writeAtomicJson(file, record);
+    } catch (error) {
+      if (hadTranscript) renameSync(backup, transcriptFile);
+      else if (replace) rmSync(transcriptFile, { force: true });
+      throw error;
     }
-    return meeting;
+    if (hadTranscript) {
+      try { rmSync(backup, { force: true }); } catch {}
+    }
+    return record;
   }
 
   function patchMeeting(meetingId, patch, { workspaceDir = '' } = {}) {
     const existing = getMeeting(meetingId, { workspaceDir, includeTranscript: true });
     if (!existing) return null;
     const updated = { ...existing, ...patch, id: meetingId };
-    return saveMeeting(updated, { workspaceDir });
+    return saveMeeting(updated, { workspaceDir, writeTranscript: Object.hasOwn(patch, 'transcript') });
   }
 
-  function ensureMeetingSkeleton({ meetingId, outDir, title, source, startedAt, durationMs = 0, recorderId = '' }) {
+  function ensureMeetingSkeleton({ meetingId, outDir, title, source, startedAt, durationMs = 0, owner = null, recorderId = owner?.openId || '' }) {
     const existing = getMeeting(meetingId, { includeTranscript: true });
     if (existing) return existing;
     const meeting = {
@@ -384,6 +410,8 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
       startedAt: startedAt || new Date(now()).toISOString(),
       durationMs: Math.max(0, Number(durationMs) || 0),
       status: 'recording',
+      owner,
+      pendingProcess: null,
       recorderId: recorderId || '',
       participantIds: recorderId ? [recorderId] : [],
       todos: [],
@@ -479,6 +507,7 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     maxChars = MAX_SEARCH_CHARS,
     workspaceDir = '',
     people = [],
+    directoryOwner = null,
   } = {}) {
     const kw = String(keyword || '').trim().toLowerCase();
     const spFilter = String(speakerName || '').trim().toLowerCase();
@@ -497,9 +526,12 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     for (const meeting of targets) {
       const tr = meeting.transcript;
       if (!tr || !Array.isArray(tr.segments) || tr.segments.length === 0) continue;
+      const useDirectory = !directoryOwner || (meeting.owner
+        ? directoryCacheKey(meeting.owner) === directoryCacheKey(directoryOwner)
+        : !meeting.recorderId || meeting.recorderId === directoryOwner.openId);
       const speakerMap = new Map(
         (tr.speakers || []).map((sp) => {
-          const resolvedName = (sp.personId && personById.get(sp.personId)) || sp.label || sp.id;
+          const resolvedName = (useDirectory && sp.personId && personById.get(sp.personId)) || sp.label || sp.id;
           return [sp.id, { ...sp, displayName: resolvedName }];
         }),
       );
@@ -549,8 +581,13 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     };
   }
 
-  function loadDirectoryCache({ allowStale = false } = {}) {
-    const cached = readJsonIfExists(paths.directoryCachePath);
+  function cachePath(accountKey) {
+    if (!accountKey) return paths.directoryCachePath;
+    return paths.directoryCachePath + '.' + createHash('sha256').update(accountKey).digest('hex');
+  }
+
+  function loadDirectoryCache({ allowStale = false, accountKey = '' } = {}) {
+    const cached = readJsonIfExists(cachePath(accountKey));
     if (!cached || !Array.isArray(cached.people)) return null;
     const ageMs = now() - (Number(cached.fetchedAt) || 0) * 1000;
     if (!allowStale && ageMs > DIRECTORY_TTL_MS) return null;
@@ -561,9 +598,9 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     };
   }
 
-  function saveDirectoryCache(people) {
+  function saveDirectoryCache(people, { accountKey = '' } = {}) {
     paths.ensureDir(paths.dataRoot);
-    writeAtomicJson(paths.directoryCachePath, {
+    writeAtomicJson(cachePath(accountKey), {
       fetchedAt: Math.floor(now() / 1000),
       people: Array.isArray(people) ? people : [],
     }, 0o600);

@@ -4,12 +4,13 @@ import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ApiError, defaultApiClient, safeErrorMessage } from './api-client.js';
 import { createWorkspacePaths } from './workspace-paths.js';
-import { createAccountManager } from './accounts.js';
+import { loadConfig } from './config-store.js';
+import { createAccountManager, expectedOwner, ownerFor, matchesOwner, ownsMeeting } from './accounts.js';
 import { createBinaryManager } from './binary-manager.js';
 import { createCaptureManager } from './capture-manager.js';
 import { createTranscriberManager } from './transcriber-manager.js';
 import { createAudioImporter } from './audio-importer.js';
-import { buildFeishuTaskPayload, createMeetingStore, describeMarks, minutesRevision, normalizeMarks } from './meeting-store.js';
+import { directoryCacheKey, buildFeishuTaskPayload, createMeetingStore, describeMarks, minutesRevision, normalizeMarks } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
 import { createPipelineRunner, isTrackedPush, pushedTitleScore, statusForTodos } from './pipeline-runner.js';
@@ -25,6 +26,7 @@ import {
   TODO_DRAFT_KIND,
   TODO_DRAFT_RECORD_TYPE,
   TODO_PUSHED_RECORD_TYPE,
+  TODO_CANCELLED_RECORD_TYPE,
 } from './event-projection.js';
 
 // 动态按需加载可选 DSH 宿主包，保证独立 Node 单测在零三方依赖下可直接执行。
@@ -86,6 +88,9 @@ const SOURCE_LABELS = Object.freeze({
 
 const STATUS_LABELS = Object.freeze({
   recording: '录音中',
+  waiting_binary: '等待安装组件',
+  waiting_models: '等待下载模型',
+  waiting_auth: '等待连接账户',
   transcribing: '转写中',
   review: '待确认待办',
   ready: '已生成',
@@ -242,19 +247,15 @@ export function createSkillProvider({
 }
 
 function getHostService(ctx, svcName) {
-  if (!ctx) return undefined;
-  if (typeof ctx.get === 'function') return ctx.get(svcName);
-  return ctx[svcName];
+  return ctx?.get?.(svcName);
 }
 
 function resolveSessionContext(ctx, sessionId, callId) {
   const sessions = getHostService(ctx, 'sessions');
   if (!sessions || !sessionId) return { session: null, turn: null, callSeq: null, workspaceDir: '' };
   const session = sessions.get?.(sessionId) || null;
-  const workspaceDir =
-    typeof session?.cwd === 'string' && session.cwd.trim()
-      ? session.cwd.trim()
-      : (typeof session?.workspace === 'string' && session.workspace.trim() ? session.workspace.trim() : '');
+  const workspaceDir = [session?.header?.cwd, session?.cwd, session?.workspace]
+    .find((value) => typeof value === 'string' && value.trim())?.trim() || '';
   if (!session || typeof session.snapshotEvents !== 'function') {
     return { session, turn: null, callSeq: null, workspaceDir };
   }
@@ -320,6 +321,7 @@ export function setupEchoMind(ctx, deps = {}) {
   const configPath = deps.configPath || paths.configPath;
   const credentialsPath = deps.credentialsPath || paths.credentialsPath;
 
+  currentConfigCache = loadConfig({ configPath });
   const accounts = createAccountManager(ctx, {
     apiClient,
     configPath,
@@ -329,30 +331,32 @@ export function setupEchoMind(ctx, deps = {}) {
     callbackPort: deps.callbackPort,
     hostname: deps.hostname,
     now,
-    onAccountChange: () => {
-      void refreshConfigCache();
+    onAccountChange: (event) => {
+      currentConfigCache = loadConfig({ configPath });
+      if (event === 'switched') pipelineRunner.resumeWaitingJobs?.('auth');
     },
   });
   disposers.push(() => accounts.dispose());
 
-  async function refreshConfigCache() {
-    try {
-      const state = await accounts.getState();
-      currentConfigCache = {
-        recordingsDir: state.recordingsDir || '',
-        binaryMirrorUrl: state.binaryMirrorUrl || '',
-        modelMirrorUrl: state.modelMirrorUrl || '',
-      };
-    } catch {
-      // Keep previous cache.
-    }
+  function cachedPeople(meeting) {
+    const owner = accounts.currentOwner();
+    if (!owner || (meeting && !matchesOwner(meeting, owner))) return [];
+    return meetingStore.loadDirectoryCache({ allowStale: true, accountKey: directoryCacheKey(owner) })?.people || [];
   }
-  void refreshConfigCache();
+
+  function ownerAtConfirmation(meeting, active) {
+    if (!ownsMeeting(meeting, active.account, active.cfg.serverUrl)) {
+      throw new ApiError('该会议属于其他账户，请切换回原账户后重新核对。', { code: 'ACCOUNT_MISMATCH' });
+    }
+    return meeting.owner || ownerFor(active.account, active.cfg.serverUrl);
+  }
 
   const binaryManager =
     deps.binaryManager ||
     createBinaryManager({
       paths,
+      getServerUrl: () => currentConfigCache.serverUrl,
+      caPem: deps.caPem,
       getMirrorUrl: () => currentConfigCache.binaryMirrorUrl,
       manifestPath: deps.manifestPath,
       platform: deps.platform,
@@ -369,6 +373,9 @@ export function setupEchoMind(ctx, deps = {}) {
     createTranscriberManager({
       binaryManager,
       paths,
+      getServerUrl: () => currentConfigCache.serverUrl,
+      caPem: deps.caPem,
+      platform: deps.platform,
       getModelMirrorUrl: () => currentConfigCache.modelMirrorUrl,
       spawnImpl: deps.spawnImpl,
     });
@@ -378,12 +385,37 @@ export function setupEchoMind(ctx, deps = {}) {
     deps.voiceprintManager ||
     createVoiceprintManager({
       accounts,
-      meetingStore,
+      meetingStore: {
+        getMeeting(id, options) {
+          const meeting = meetingStore.getMeeting(id, options);
+          const active = accounts.currentOwner();
+          if (meeting && (!active || !matchesOwner(meeting, active))) {
+            throw new ApiError('请切换回会议所属账户再操作声纹。', { code: 'ACCOUNT_MISMATCH', retryable: true });
+          }
+          return meeting;
+        },
+      },
       transcriberManager,
       paths,
       apiClient,
-      enableBackgroundTimer: deps.enableBackgroundTimers !== false,
+      enableBackgroundTimer: false,
     });
+  // 原生 voices 只识别目录内的正式文件名，暂存稿使用隔离的音频目录。
+  const stagedVoiceprintManager = deps.voiceprintManager || createVoiceprintManager({
+    accounts, paths, apiClient, enableBackgroundTimer: false,
+    transcriberManager: {
+      extractVoices: (dir, options) => transcriberManager.extractVoices(dir, { ...options, staging: true }),
+    },
+  });
+  // 后台声纹续传跨越多次异步调用，整轮绑定启动时的账户，防止提取后切换账户。
+  if (!deps.voiceprintManager && deps.enableBackgroundTimers !== false) {
+    const timer = setInterval(() => {
+      const owner = accounts.currentOwner();
+      if (owner) void accounts.withOwner(owner, () => voiceprintManager.flushPending()).catch(() => {});
+    }, 300_000);
+    timer.unref?.();
+    disposers.push(() => clearInterval(timer));
+  }
   disposers.push(() => voiceprintManager.dispose());
 
   const knowledgeSync =
@@ -403,10 +435,12 @@ export function setupEchoMind(ctx, deps = {}) {
       meetingStore,
       transcriberManager,
       voiceprintManager,
+      stagedVoiceprintManager,
       knowledgeSync,
       paths,
       apiClient,
       createProvider: deps.createProvider,
+      isRecordingMeeting: (id) => captureManager.getSnapshot()?.meetingId === id,
       now,
     });
 
@@ -427,18 +461,21 @@ export function setupEchoMind(ctx, deps = {}) {
       platform: deps.platform,
       spawnImpl: deps.spawnImpl,
       now,
-      onRecordingStarted: (snap) => {
+      getOwner: accounts.currentOwner,
+      onRecordingStarted: (snap, owner) => {
         meetingStore.ensureMeetingSkeleton({
           meetingId: snap.meetingId,
+          owner,
           outDir: snap.outDir,
           title: snap.title,
           source: snap.source,
           startedAt: snap.startedAt,
         });
       },
-      onRecordingStopped: (info) => {
+      onRecordingStopped: (info, owner) => {
         meetingStore.ensureMeetingSkeleton({
           meetingId: info.meetingId,
+          owner,
           outDir: info.outDir,
           title: info.title,
           source: info.source,
@@ -457,6 +494,9 @@ export function setupEchoMind(ctx, deps = {}) {
   disposers.push(() => {
     void captureManager.dispose();
   });
+
+  pipelineRunner.restorePendingJobs?.();
+  disposers.push(accounts.onAuthCompleted(() => pipelineRunner.resumeWaitingJobs?.('auth')));
 
   const playbackServer = deps.playbackServer || createPlaybackServer({ paths });
   disposers.push(() => playbackServer.dispose());
@@ -493,7 +533,8 @@ export function setupEchoMind(ctx, deps = {}) {
     if (!active.ok) {
       throw new ApiError(active.authRequired.message, { code: 'UNAUTHORIZED' });
     }
-    if (draft.accountId && draft.accountId !== active.account.id) {
+    const owner = ownerAtConfirmation(meeting, active);
+    if ((draft.accountId && draft.accountId !== active.account.id) || (draft.serverOrigin && draft.serverOrigin !== owner.serverOrigin)) {
       throw new ApiError('当前账户已切换，请重新核对待办后再推送。', { code: 'ACCOUNT_SWITCHED' });
     }
 
@@ -521,14 +562,19 @@ export function setupEchoMind(ctx, deps = {}) {
     // 推送期间不许重新生成纪要（反过来也一样），两边才不会拿着旧快照互相覆盖待办。
     const releasePush = typeof pipelineRunner.beginPush === 'function' ? pipelineRunner.beginPush(meeting.id) : () => {};
     try {
-      return await pushSelectedTodos({ draft, meeting, active, selected, signal });
+      if (stagedTodoDrafts.get(draftId) !== draft) throw new ApiError('待办草稿已取消。', { code: 'DRAFT_NOT_FOUND' });
+      if (!meeting.owner) {
+        const bound = meetingStore.patchMeeting(meeting.id, { owner });
+        ownerAtConfirmation(bound, active);
+      }
+      return await pushSelectedTodos({ draft, meeting, active, owner, selected, signal });
     } finally {
       releasePush();
     }
   }
 
   /** 逐条创建飞书任务；每成功一条就按最新待办合并落盘，会议状态跟着全量待办算。 */
-  async function pushSelectedTodos({ draft, meeting, active, selected, signal }) {
+  async function pushSelectedTodos({ draft, meeting, active, owner, selected, signal }) {
     const { draftId } = draft;
     const readTodos = () => {
       const latest = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
@@ -543,7 +589,7 @@ export function setupEchoMind(ctx, deps = {}) {
       });
     }
 
-    const people = await pipelineRunner.loadDirectory(false, signal);
+    const people = await pipelineRunner.loadDirectory(false, signal, owner);
     const nameOf = (pid) => people.find((p) => p.id === pid)?.name;
     const meOpenId = active.account.openId;
 
@@ -581,9 +627,10 @@ export function setupEchoMind(ctx, deps = {}) {
 
       const payload = buildFeishuTaskPayload(todoObj, meeting, meOpenId, nameOf);
       try {
-        const res = await accounts.runBackend((cfg) => apiClient.createFeishuTask(cfg, payload, { signal }));
+        if (draft.status === 'cancelled') throw new ApiError('推送已取消，尚未推送的待办保留为草稿。', { code: 'CANCELLED' });
+        const res = await accounts.runBackend((cfg) => apiClient.createFeishuTask(cfg, payload, { signal }), expectedOwner(owner));
         if (!res.ok) {
-          failed = { id: todoObj.id, title: todoObj.title, message: res.authRequired.message };
+          failed = { id: todoObj.id, title: todoObj.title, message: res.mismatch ? '账户已切换，推送已停止。请切换回原账户后继续。' : res.authRequired.message };
           break;
         }
         const created = res.value || {};
@@ -615,6 +662,10 @@ export function setupEchoMind(ctx, deps = {}) {
       }
     }
 
+    if (failed) {
+      const todos = readTodos().map((todo) => todo.feishuTaskId ? todo : { ...todo, status: 'draft' });
+      meetingStore.patchMeeting(meeting.id, { todos, status: 'review' });
+    }
     if (pushed.length > 0 && knowledgeSync) {
       knowledgeSync.scheduleSync(meeting.id);
     }
@@ -642,12 +693,18 @@ export function setupEchoMind(ctx, deps = {}) {
       status: failed ? 'partial' : 'pushed',
       pushed,
       failed,
+      ...(failed ? { error: failed.message } : {}),
     };
   }
 
   function cancelTodoDraft({ draftId }) {
     const draft = stagedTodoDrafts.get(draftId);
-    if (draft) {
+    if (draft && draft.status !== 'pushed') {
+      const { session, turn, callSeq } = resolveSessionContext(ctx, draft.sessionId, draft.callId);
+      emitPluginRecord(appendPluginRecord, session, TODO_CANCELLED_RECORD_TYPE, {
+        version: 1, turn: turn ?? draft.turn ?? null, callId: draft.callId || null,
+        callSeq, draftId, meetingId: draft.meetingId, status: 'cancelled',
+      });
       draft.status = 'cancelled';
       stagedTodoDrafts.delete(draftId);
     }
@@ -713,17 +770,18 @@ export function setupEchoMind(ctx, deps = {}) {
       const state = await accounts.getState();
       const binaries = binaryManager.getStatus();
       let models = null;
+      let modelsError = null;
       if (binaries.transcribe.ready) {
         try {
           models = await transcriberManager.checkModels(exec.signal);
-        } catch {
-          models = null;
+        } catch (error) {
+          modelsError = safeErrorMessage(error, '无法检查本机语音模型。');
         }
       }
       const { workspaceDir } = resolveSessionContext(ctx, exec.agent?.id || null, exec.callId);
       const recording = captureManager.getSnapshot();
       const jobs = pipelineRunner.listJobs();
-      const connected = Boolean(state.activeAccount && state.activeAccount.status === 'ok');
+      const connected = Boolean(state.activeAccount && state.activeAccount.status === 'ok' && !state.activeAccount.feishuAuthExpired);
       return {
         connected,
         serverUrl: state.serverUrl,
@@ -732,6 +790,7 @@ export function setupEchoMind(ctx, deps = {}) {
               name: state.activeAccount.name,
               companyName: state.activeAccount.companyName,
               status: state.activeAccount.status,
+              feishuAuthExpired: state.activeAccount.feishuAuthExpired,
               missingScopes: state.activeAccount.missingScopes,
             }
           : null,
@@ -743,6 +802,7 @@ export function setupEchoMind(ctx, deps = {}) {
           transcribeReady: binaries.transcribe.ready,
         },
         modelsReady: Boolean(models?.ready),
+        modelsError,
         modelsDownloadBytes: models?.downloadBytes ?? null,
         recording: recording
           ? {
@@ -888,6 +948,7 @@ export function setupEchoMind(ctx, deps = {}) {
       properties: {
         filePath: { type: 'string', description: '本机音频文件绝对路径。' },
         title: { type: 'string', description: '可选：会议标题，默认取文件名。' },
+        startedAt: { type: 'string', description: '录音开始时间，使用带时区的 ISO 日期时间。' },
         source: {
           type: 'string',
           enum: ['offline', 'tencent', 'feishu', 'zoom', 'other'],
@@ -911,7 +972,9 @@ export function setupEchoMind(ctx, deps = {}) {
     async execute(args, exec) {
       const sessionId = exec.agent?.id || null;
       const { session, turn, callSeq, workspaceDir } = resolveSessionContext(ctx, sessionId, exec.callId);
+      const owner = accounts.currentOwner();
       const imported = await audioImporter.importAudio({
+        startedAt: args.startedAt,
         filePath: args.filePath,
         title: args.title || '',
         source: args.source || 'offline',
@@ -919,18 +982,40 @@ export function setupEchoMind(ctx, deps = {}) {
       });
       meetingStore.ensureMeetingSkeleton({
         meetingId: imported.meetingId,
+        owner,
         outDir: imported.outDir,
         title: imported.title,
         source: imported.source,
         startedAt: imported.startedAt,
         durationMs: imported.durationMs,
       });
-      meetingStore.patchMeeting(imported.meetingId, { status: 'transcribing' });
       const hints = {
         scene: args.scene || 'in-person',
         ...(args.speakers ? { speakers: args.speakers } : {}),
       };
-      void pipelineRunner.rediarize(imported.meetingId, hints).catch(() => {});
+      let reason = null;
+      let detail = '';
+      try {
+        if (!binaryManager.getStatus().transcribe.ready) reason = 'binary';
+        else if ((await transcriberManager.checkModels(exec.signal))?.ready !== true) reason = 'models';
+        else if (!(await accounts.getActiveBackend(expectedOwner(owner))).ok) reason = 'auth';
+      } catch (error) {
+        reason = ['BINARY_MISSING', 'UNSUPPORTED_PLATFORM'].includes(error.code) ? 'binary' : 'models';
+        detail = safeErrorMessage(error, '检查转写环境失败，请在设置中重试。');
+      }
+      const status = reason ? 'waiting_' + reason : 'transcribing';
+      const instructions = {
+        binary: '请先在设置中安装转写组件。',
+        models: '请先在设置中下载语音模型。',
+        auth: '已安排本机转写，请连接会议所属的飞书账户以生成纪要。',
+      };
+      const pendingProcess = reason ? {
+        reason, mode: 'full', scene: hints.scene, speakers: hints.speakers ?? null,
+        overwriteEdits: false, consentRevision: '', updatedAt: new Date(now()).toISOString(),
+      } : null;
+      meetingStore.patchMeeting(imported.meetingId, { status, pendingProcess });
+      if (!reason || reason === 'auth') void pipelineRunner.rediarize(imported.meetingId, hints).catch(() => {});
+      else pipelineRunner.restorePendingJobs?.(imported.meetingId);
 
       const card = {
         kind: RECORDING_CARD_KIND,
@@ -939,7 +1024,9 @@ export function setupEchoMind(ctx, deps = {}) {
         title: imported.title,
         durationMs: imported.durationMs,
         segments: imported.segments,
-        message: `已导入音频并创建会议「${imported.title}」（${imported.meetingId}），正在后台本机离线转写并生成纪要。`,
+        status,
+        pendingReason: reason,
+        message: '已导入音频并创建会议「' + imported.title + '」。' + (detail || instructions[reason] || '正在后台本机离线转写并生成纪要。'),
       };
       emitPluginRecord(appendPluginRecord, session, RECORDING_EVENT_RECORD_TYPE, {
         version: 1,
@@ -964,7 +1051,7 @@ export function setupEchoMind(ctx, deps = {}) {
         keyword: { type: 'string', description: '按会议标题、纪要概要、议题或待办关键词筛选。' },
         status: {
           type: 'string',
-          enum: ['recording', 'transcribing', 'review', 'ready', 'pushed', 'failed'],
+          enum: ['recording', 'waiting_binary', 'waiting_models', 'waiting_auth', 'transcribing', 'review', 'ready', 'pushed', 'failed'],
           description: '按处理状态筛选。',
         },
         source: {
@@ -1029,7 +1116,7 @@ export function setupEchoMind(ctx, deps = {}) {
           code: 'NOT_FOUND',
         });
       }
-      const people = meetingStore.loadDirectoryCache({ allowStale: true })?.people || [];
+      const people = cachedPeople(meeting);
       const personName = (id) => people.find((p) => p.id === id)?.name || null;
 
       const speakers = (meeting.transcript?.speakers || []).map((sp) => ({
@@ -1136,8 +1223,8 @@ export function setupEchoMind(ctx, deps = {}) {
         });
       }
       const { workspaceDir } = resolveSessionContext(ctx, exec.agent?.id || null, exec.callId);
-      const people = meetingStore.loadDirectoryCache({ allowStale: true })?.people || [];
-      return meetingStore.searchTranscript({ ...args, workspaceDir, people });
+      const people = cachedPeople();
+      return meetingStore.searchTranscript({ ...args, workspaceDir, people, directoryOwner: accounts.currentOwner() });
     },
   });
 
@@ -1192,9 +1279,13 @@ export function setupEchoMind(ctx, deps = {}) {
             message: '这场会议正在处理，请等处理完再修改说话人名称。',
           };
         }
+        const activeOwner = accounts.currentOwner();
+        if (args.personId && activeOwner && !matchesOwner(meeting, activeOwner)) {
+          throw new ApiError('请切换回会议所属账户后再关联通讯录成员。', { code: 'ACCOUNT_MISMATCH' });
+        }
         let resolvedPersonId = args.personId || null;
         if (!resolvedPersonId) {
-          const people = meetingStore.loadDirectoryCache({ allowStale: true })?.people || [];
+          const people = cachedPeople(meeting);
           const exact = people.filter((p) => p.name === args.speakerName.trim());
           if (exact.length === 1) resolvedPersonId = exact[0].id;
         }
@@ -1221,6 +1312,7 @@ export function setupEchoMind(ctx, deps = {}) {
       if (!active.ok) return active.authRequired;
 
       if (args.action === 'rediarize' || args.action === 'regenerate_minutes') {
+        pipelineRunner.assertNotRecording?.(args.meetingId);
         if (pipelineRunner.isRunning?.(args.meetingId) || pipelineRunner.isPushing?.(args.meetingId)) {
           return {
             action: args.action,
@@ -1322,7 +1414,8 @@ export function setupEchoMind(ctx, deps = {}) {
         };
       }
 
-      const people = await pipelineRunner.loadDirectory(false, exec.signal);
+      const owner = ownerAtConfirmation(meeting, active);
+      const people = await pipelineRunner.loadDirectory(false, exec.signal, owner);
       const nameOf = (pid) => people.find((p) => p.id === pid)?.name || null;
 
       const draftId = `em_draft_${randomUUID().slice(0, 12)}`;
@@ -1353,6 +1446,7 @@ export function setupEchoMind(ctx, deps = {}) {
         draftId,
         meetingId: meeting.id,
         accountId: active.account.id,
+        serverOrigin: owner.serverOrigin,
         sessionId,
         turn,
         callId: exec.callId || null,
