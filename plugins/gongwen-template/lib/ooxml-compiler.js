@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { check, sha256, MASTER_LIMIT, humanOnly, validKey } from './common.js';
 import { el, txt, child, all, textOf, walk, serializeXml, parseXml } from './xml.js';
-import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints } from './ooxml-parser.js';
+import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints, flowSpacer } from './ooxml-parser.js';
 import { writeZip, readZip } from './zip.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -38,9 +38,13 @@ function replaceSpans(p, spans) {
     check(inserted, 'BAD_SLOT', '字段定位失败，请重新检查段落。');
   }
 }
+function firstTextFormat(p) {
+  const textRuns = all(p,'w:r').filter(r => child(r,'w:t'));
+  return child(textRuns.find(r => textOf(r).trim()) || textRuns[0], 'w:rPr');
+}
 function prototype(p, numbering) {
   const props = child(p,'w:pPr');
-  const fmt = child(all(p,'w:r').find(r => child(r,'w:t')), 'w:rPr');
+  const fmt = firstTextFormat(p);
   const clean = el('w:p', {}, [...(props ? [structuredClone(props)] : []), el('w:r',{},fmt ? [structuredClone(fmt)] : [])]);
   walk(clean,n => {
     if (n.children) n.children = n.children.filter(c => !/^(?:w:(?:sectPr|drawing|pict|bookmark.*|t|object)|mc:AlternateContent)$/.test(c.name));
@@ -163,8 +167,28 @@ export function verifyBindings(anchors, bindings) {
   }
   check(anchors.size === expected.size && [...expected].every(([k,v]) => anchors.get(k) === v), 'BAD_BINDINGS','槽位与母版不一致。');
 }
+function checkFlow(body, blocks) {
+  check(body,'INVALID_DOCX','缺少正文结构。');
+  const top = new Set(body.children);
+  for (const b of blocks) if (b.disposition === 'FLOW') {
+    check(top.has(b.node),'BAD_FLOW','正文区仅支持主文档内无分节符的普通段落。');
+  }
+  const byNode = new Map(blocks.map(b => [b.node,b]));
+  let started = false, ended = false;
+  for (const node of body.children) {
+    const b = byNode.get(node);
+    if (b?.disposition === 'FLOW') {
+      check(!ended,'BAD_FLOW','正文区段落须连续排列，不能跨越表格或固定段落，请调整分段归属。');
+      started = true;
+    } else if (started && !ended) {
+      if (b && (b.disposition === 'REMOVE' || flowSpacer(b))) continue;
+      if (b || node.name === 'w:tbl' || all(node,'w:p').length) ended = true;
+    }
+  }
+}
 export function compileTemplate(parsed) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
+  checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   // 样式显示名可由用户填写，沿用独立的敏感信息检查。
   for (const style of all(docs.get('word/styles.xml'),'w:style')) {
     const name = child(style,'w:name')?.attrs['w:val'];
@@ -186,7 +210,8 @@ export function compileTemplate(parsed) {
         check(validKey(s.key));
         const previous = fields.get(s.key);
         const policy = humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
-        fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind:s.kind });
+        const kind = b.cell && previous ? previous.kind : s.kind;
+        fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind });
         anchors.push({ key:s.key, part:b.part });
       }
       replaceSpans(p,b.slots);
@@ -207,7 +232,9 @@ export function compileTemplate(parsed) {
           check(!parsed.images.some(i=>i.keep && i.blockId===b.id), 'BAD_FLOW','正文首段含保留图片，请单独放置图片。');
         }
         anchors.push({ part:MAIN,key:'BODY_FLOW' });
-        p.children = [...p.children.filter(n => n.name === 'w:pPr'),el('w:r',{},[el('w:t',{},[txt(token('BODY_FLOW'))])])];
+        const fmt = firstTextFormat(p);
+        const anchor = el('w:r',{},[...(fmt ? [fmt] : []),el('w:t',{},[txt(token('BODY_FLOW'))])]);
+        p.children = [...p.children.filter(n => n.name === 'w:pPr'),anchor];
         continue;
       }
     }

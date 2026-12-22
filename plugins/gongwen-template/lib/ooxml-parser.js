@@ -15,11 +15,13 @@ const val = n => n?.attrs?.['w:val'];
 const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
   red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
 const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
-for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 发文机关:'signer', 日期:'date', 主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
+for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
+  发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
+  主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
 function slot(label, start, end, kind = 'single') {
-  label = label.trim().replace(/[:：]$/, '');
+  label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
   check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
-  const key = aliases.get(label) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
+  const key = aliases.get(label.replace(/\s+/g,'')) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
   return { key, label: labels[key] || label, start, end, kind, required: true, policy: humanOnly(key, label) ? 'user_only' : 'model' };
 }
 export function fieldBlock(block, label) {
@@ -61,7 +63,6 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         const props = child(n,'w:rPr');
         if (hiddenParagraph || props?.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle')))) return [];
       }
-      if (n.name === 'w:txbxContent') warnings.add('请分别核对文本框的主显示和兼容分支。');
       if (['v:textpath','w:background','a:extLst','w:docPartObj','w:smartTagPr','w:customXmlPr'].includes(n.name)) return [];
       if (n.name === 'w:fldChar') n.children = [];
       if (n.name === 'w:bookmarkStart') n.attrs['w:name'] = 'GwtMark' + String(n.attrs['w:id'] || '0').replace(/\D/g,'');
@@ -168,14 +169,22 @@ function bindPair(b, first, second, ranges, required) {
   }));
 }
 function pageNumber(b) {
-  if (/^[—\-–\s]*\d+[—\-–\s]*$/.test(b.text)) return true;
-  // sanitize 已限定域类型，文本框内的独立段落单独判定。
-  let found = false;
+  if (b.slots.length) return false;
+  // sanitize 已限定域类型。只忽略完整页码域的结果，独立文本框另行判定。
+  let found = false, depth = 0, outside = '';
   walk(b.node,n => {
     if (n !== b.node && n.name === 'w:p') return false;
-    if (n.name === 'w:instrText' || n.name === 'w:fldSimple') found = true;
+    if (n.name === 'w:fldSimple') { found = true; return false; }
+    if (n.name === 'w:instrText') found = true;
+    if (n.name === 'w:fldChar') {
+      const type = n.attrs['w:fldCharType'];
+      if (type === 'begin') depth++;
+      if (type === 'end' && depth) depth--;
+    }
+    if (!depth && n.name === 'w:t') outside += textOf(n);
   });
-  return found;
+  if (found) return !depth && /^[—\-–－\s第页共/\d·.]*$/.test(outside);
+  return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
 }
 function inferType(title, lines, redHead) {
   const type = text => /(请示|报告|批复|通知|函|纪要)$/.exec(text.replace(/\s/g,''))?.[1];
@@ -198,7 +207,7 @@ function classify(blocks, styles) {
   let redHead = '', afterCc = false;
   for (const b of blocks) {
     if (b.part !== MAIN) {
-      if (pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page',slots:[]});
+      if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
       continue;
     }
     const t = b.text.trim();
@@ -231,7 +240,7 @@ function classify(blocks, styles) {
 
   classifySignature(lines,formats);
   const {title,start} = classifyTitle(lines,formats);
-  if (start) classifyBody(main,lines,formats,start);
+  if (start) classifyBody(main,formats,start);
   return inferType(title,lines,redHead);
 }
 function classifySignature(lines,formats) {
@@ -273,26 +282,26 @@ function classifyTitle(lines,formats) {
   }
   return {title:''};
 }
-function classifyBody(main,lines,formats,start) {
-  const next = lines[lines.indexOf(start)+1];
-  if (next?.disposition === 'REVIEW' && formats.get(next).align !== 'center' &&
+export function flowSpacer(b) {
+  return !b.text.trim() && !b.slots.length && b.role === 'body' && b.disposition === 'KEEP' &&
+    !['w:drawing','w:pict','w:br','w:txbxContent'].some(key => all(b.node,key).length);
+}
+function classifyBody(main,formats,start) {
+  const region = [];
+  for (const b of main.slice(main.indexOf(start)+1)) {
+    if (b.cell || b.readOnly || (b.disposition !== 'REVIEW' && !flowSpacer(b))) break;
+    region.push(b);
+  }
+  const next = region.find(b => b.disposition === 'REVIEW');
+  if (next && formats.get(next).align !== 'center' &&
       /^.{1,60}[:：]$/.test(next.text.trim()) && !/如下[:：]$/.test(next.text.trim())) {
     bind(next,'addressee');
-    start = next;
   }
   if (main.some(b => b.disposition === 'FLOW')) return;
-  const region = main.slice(main.indexOf(start)+1);
-  const end = region.findIndex(b => ['signer','date','note','cc','print_info'].includes(b.role));
-  const body = end < 0 ? region : region.slice(0,end);
-  const candidate = b => !b.cell && b.disposition === 'REVIEW';
-  const first = body.findIndex(candidate);
+  const candidate = b => b.disposition === 'REVIEW';
+  const first = region.findIndex(candidate);
   if (first < 0) return;
-  for (const b of body.slice(first,body.findLastIndex(candidate)+1)) {
-    if (b.cell || b.readOnly) continue;
-    const blank = !b.text.trim() && b.role === 'body' &&
-      !['w:drawing','w:pict','w:br','w:txbxContent'].some(key => all(b.node,key).length);
-    if (b.disposition === 'REVIEW' || blank) b.disposition = 'FLOW';
-  }
+  for (const b of region.slice(first,region.findLastIndex(candidate)+1)) b.disposition = 'FLOW';
 }
 function formRows(doc, byNode) {
   for (const row of all(doc, 'w:tr')) {
@@ -385,11 +394,15 @@ export function parseDocx(bytes) {
       if (n.name === 'w:p') {
         const cell = parents.some(a => a.name === 'w:tc'), box = parents.some(a => a.name === 'w:txbxContent');
         const text = logical(n), slots = explicit(n, text, cell, warnings);
-        const flow = slots.length === 1 && slots[0].key === 'body' && slots[0].policy === 'model' && !cell && part === MAIN && !box;
+        const flow = slots.length === 1 && slots[0].key === 'body' && slots[0].policy === 'model' && !cell && part === MAIN && !box &&
+          !text.slice(0,slots[0].start).trim() && !text.slice(slots[0].end).trim();
         const divider = all(n,'w:pBdr').length || all(n,'v:line').length;
         const disposition = flow ? 'FLOW' : slots.length ? 'FIELD' : text.trim() ? 'REVIEW' : 'KEEP';
         const block = { id:'b' + (blocks.length+1), part, cell, box, text, node:n, slots: flow ? [] : slots,
           disposition, role: divider ? 'divider' : 'body', numbering:'manual' };
+        if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
+          warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
+        }
         blocks.push(block);
         byNode.set(n, block);
       }

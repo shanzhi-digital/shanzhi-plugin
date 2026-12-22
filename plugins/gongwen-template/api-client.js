@@ -1,5 +1,7 @@
 import { check, safeError, TemplateError, MASTER_LIMIT, sha256 } from './lib/common.js';
 export { safeError };
+const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+const unwrap = value => (value && typeof value === 'object' ? (value[CORDIS_ORIGINAL] ?? value) : value);
 const root = '/api/client/gongwen-templates';
 const errors = {
   400:'模板参数无效或个人模板数量已达上限。', 401:'请重新登录小智办公。', 403:'当前账号无权限。',
@@ -36,7 +38,7 @@ function validateOrigin(origin, allowTestHttp) {
 
 // 每次操作临时取 grant。状态与返回结果中均不保留 bearer。
 export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch, invalidate = () => {} } = {}) {
-  let account, unsubscribe, controller = new AbortController(), issuer, owner;
+  let account, accountRaw, unsubscribe, controller = new AbortController(), issuer, owner;
   function reset() {
     controller.abort(switched());
     controller = new AbortController();
@@ -45,13 +47,19 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
   }
   function connect() {
     const current = ctx.get('deepseekAccount');
-    if (current !== account) {
-      if (account) reset();
+    // Cordis 每次读取可能返回新代理，订阅跟随底层服务，调用使用最新代理。
+    const currentRaw = unwrap(current);
+    if (currentRaw !== accountRaw) {
+      if (accountRaw) reset();
       if (typeof unsubscribe === 'function') unsubscribe();
-      account = current;
-      unsubscribe = account?.onAiReadyAccountChange(reset);
+      unsubscribe = undefined;
+      accountRaw = currentRaw;
+      if (typeof current?.onAiReadyAccountChange === 'function') unsubscribe = current.onAiReadyAccountChange(reset);
     }
-    check(account?.getAiReadyDeviceGrant && account.verifyAiReadyDeviceGrant && account.onAiReadyAccountChange,'AUTH','请登录小智办公。');
+    account = current;
+    check(typeof account?.getAiReadyDeviceGrant === 'function' &&
+      typeof account?.verifyAiReadyDeviceGrant === 'function' &&
+      typeof account?.onAiReadyAccountChange === 'function','AUTH','请登录小智办公。');
   }
   async function open(signal) {
     connect();
@@ -69,7 +77,8 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
       verify();
     } catch (e) {
       verify();
-      throw new TemplateError('AUTH','请登录小智办公。');
+      if (e instanceof TemplateError) throw e;
+      throw new TemplateError('NETWORK','无法连接在线模板库，请检查网络后重试。');
     }
     const origin = validateOrigin(grant.origin, allowTestHttp);
     const identity = grant.issuer || origin;
@@ -131,5 +140,9 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
       }
     };
   }
-  return { open, dispose() { reset(); if (typeof unsubscribe === 'function') unsubscribe(); account = undefined; } };
+  return { open, dispose() {
+    reset();
+    if (typeof unsubscribe === 'function') unsubscribe();
+    account = accountRaw = unsubscribe = undefined;
+  } };
 }
