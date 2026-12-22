@@ -106,6 +106,41 @@ test('multiple tags retain intervening text and footer page fields',()=>{
   assert.match(xml(docx,'word/footer1.xml'),/w:fldSimple w:instr=" PAGE "/);
 });
 
+test('unsupported Word fields identify only the instruction category and never show operands',()=>{
+  const fallback='仅支持页码域，请在 Word 中将其他域转成普通文字。';
+  for(const [instr,category] of [
+    ['  TOC \\o 1-3','目录域（TOC/PAGEREF）'],['pageref 书签','目录域（TOC/PAGEREF）'],
+    ...['date','Time','CREATEDATE','SAVEDATE'].map(k=>[k+' \\@ yyyy','自动日期域（DATE）']),
+    ['hyperlink https://private.invalid/正文','不受支持的域（HYPERLINK）'],
+    ['INCLUDETEXT C:\\private\\个人资料.docx','不受支持的域（INCLUDETEXT）'],
+    ['AcmeCorp\\Contracts\\employee.docx'],['InternalOnly hidden'],['PAGE \\@ 私有格式'],
+    ['https://private.invalid/正文'],['/Users/private/路径'],['正文内容'],['']
+  ]){
+    const message=category?'检测到'+category+'，目前仅支持页码域，请在 Word 中将其他域转成普通文字后重试。':fallback;
+    for(const field of ['<w:fldSimple w:instr="'+instr+'"/>','<w:r><w:instrText>'+instr+'</w:instrText></w:r>']){
+      assert.throws(()=>parseDocx(fixture('<w:p>'+field+'</w:p>')),{code:'UNSUPPORTED_FIELD',message});
+    }
+  }
+});
+
+test('complex fields validate complete instructions and never disclose arbitrary fragments',()=>{
+  const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
+  const field=(parts,separate=true)=>mark('begin')+parts.map(t=>'<w:r><w:instrText>'+t+'</w:instrText></w:r>').join('')+
+    (separate?mark('separate')+run('1'):'')+mark('end');
+  const parse=content=>parseDocx(fixture(p('{{标题}}'),{'word/footer1.xml':'<w:ftr '+ns+'><w:p>'+content+'</w:p></w:ftr>'}));
+  const generic='仅支持页码域，请在 Word 中将其他域转成普通文字。';
+  for(const separate of [true,false]){
+    assert.throws(()=>parse(field(['TO','C \\o 1-3'],separate)),{code:'UNSUPPORTED_FIELD',message:/目录域（TOC\/PAGEREF）/});
+    for(const parts of [['PAGE ','InternalOnly'],['AcmeCorp','\\Contracts\\employee.docx'],['PAGE ','PAGE']]){
+      assert.throws(()=>parse(field(parts,separate)),{code:'UNSUPPORTED_FIELD',message:generic});
+    }
+    const c=compileTemplate(parse(field([' PA','GE \\* MERGE','FORMAT '],separate)+field(['NUM','PAGES'])));
+    assert.match(xml(c.cleanDocx,'word/footer1.xml'),/w:instrText/);
+  }
+  assert.throws(()=>parse(mark('begin')+'<w:r><w:instrText>InternalOnly</w:instrText></w:r>'),
+    {code:'UNSUPPORTED_FIELD',message:generic});
+});
+
 test('table and drawing metadata and nested runs of a hidden paragraph never reach the master',()=>{
   const parsed=parseDocx(hiddenSample());
   assert.doesNotMatch(parsed.blocks.map(b=>b.text).join(''),/旧/);
@@ -152,6 +187,147 @@ const aligned = (align,size,color) => '<w:pPr><w:jc w:val="'+align+'"/><w:rPr><w
 const centered = aligned('center',44);
 const right = aligned('right',32);
 const table = content => '<w:tbl><w:tr><w:tc>'+content+'</w:tc></w:tr></w:tbl>';
+const formRow = (...cells) => '<w:tr>'+cells.map(content=>'<w:tc>'+content+'</w:tc>').join('')+'</w:tr>';
+const form = (...rows) => '<w:tbl>'+rows.join('')+'</w:tbl>';
+
+test('fixed form headings survive around a table without consuming the writable title',()=>{
+  for(const suffix of ['发文稿纸','发文审批单','审批单','签发单','请 示 报 告 卡 片','审批表','登记表','处理单','呈批表','会签单']){
+    const heading='广西自然资源职业技术学院'+suffix;
+    const body=p(heading,centered), rows=form(formRow(p('标题'),p('旧标题')));
+    for(const sample of [body+rows,rows+body,table(body)+rows]){
+      const parsed=parseDocx(fixture(sample));
+      const head=parsed.blocks.find(b=>b.text===heading);
+      assert.deepEqual([head.role,head.disposition],['red_head','KEEP']);
+      const c=compileTemplate(parsed);
+      assert.deepEqual(c.manifest.fields.map(s=>[s.key,s.kind]),[['title','cell']]);
+      assert.equal(textOf(parseXml(xml(c.cleanDocx))).split(heading).length,2);
+    }
+  }
+  const variable=parseDocx(fixture(p('×××单位审批单',centered)));
+  assert.equal(variable.blocks[0].slots[0].key,'title');
+});
+
+test('two-column form fields keep their labels, including spaced cc and printing time next to a real imprint',()=>{
+  const labels=['主送','主送机关','抄 送','抄送机关','附件','文件名称','文件标题','文件编号','拟稿部门','拟稿单位','拟稿人',
+    '填报部门','填报单位','填报人','填报时间','编印时间','印发时间','校对','密级','缓急','紧急程度','份数','印数',
+    '用印部门','用印时间','用印内容','处理情况','报告内容','请示事项'];
+  for(const label of labels){
+    const parsed=parseDocx(fixture(form(formRow(p(label),p(label==='抄 送'?'':'旧内容')))));
+    const [name,value]=parsed.blocks;
+    assert.equal(name.disposition,'KEEP',label);
+    assert.equal(value.disposition,'FIELD',label);
+    assert.equal(value.slots[0].kind,'cell');
+    const c=compileTemplate(parsed);
+    assert.ok(textOf(parseXml(xml(c.cleanDocx))).startsWith(label));
+    assert.doesNotMatch(xml(c.cleanDocx),/旧内容/);
+    if (['密级','缓急','紧急程度'].includes(label)) {
+      assert.equal(value.slots[0].policy,'user_only');
+      assert.equal(value.slots[0].required,false);
+    }
+  }
+  const parsed=parseDocx(fixture(form(formRow(p('抄送'),p('')),formRow(p('文件标题'),p('关于印发旧文件的通知')),
+    formRow(p('旧机关'),p('2024年5月7日印发')),formRow(p('抄送：某单位。')),formRow(p('旧机关印制')))));
+  assert.deepEqual(parsed.blocks.map(b=>b.disposition),['KEEP','FIELD','KEEP','FIELD','REMOVE','FIELD','FIELD','REMOVE']);
+  assert.doesNotMatch(data(compileTemplate(parsed).cleanDocx),/旧机关|旧文件|某单位|2024/);
+});
+
+test('approval columns discard decisions and explicit tags, including two-line college labels',()=>{
+  const names=['审核意见','领导签字','审批意见','签章','签名','签发','会签','核稿','复核','领导批示','批示意见',
+    '院长意见','书记意见','校领导意见','负责人意见','分管领导意见','主要领导意见','会签意见','核稿意见','部门意见',
+    '签字','拟稿部门|负责人','分管院领导|意见','党委书记|意见','办公室核稿','部门会签'];
+  const rows=names.map(name=>formRow(name.split('|').map(t=>p(t)).join(''),p('历史批示')+p('{{历史签名}}')));
+  const parsed=parseDocx(fixture(form(...rows,formRow(p('拟稿')+p('部门'),p('原部门')))));
+  const decisions=parsed.blocks.filter(b=>b.readOnly);
+  assert.equal(decisions.length,2*names.length);
+  assert.ok(decisions.every(b=>b.disposition==='REMOVE' && !b.slots.length));
+  const c=compileTemplate(parsed);
+  assert.deepEqual(c.manifest.fields.map(s=>s.label),['拟稿部门']);
+  const clean=textOf(parseXml(xml(c.cleanDocx)));
+  assert.ok(clean.startsWith(names.join('').replaceAll('|','')));
+  assert.doesNotMatch(clean,/历史|原部门/);
+  decisions[0].disposition='KEEP';
+  assert.throws(()=>compileTemplate(parsed),{code:'READ_ONLY'});
+});
+
+test('combined and adjacent sign-off cells retain just their printed labels across runs',()=>{
+  const signed='<w:p>'+run('领 导')+run('批 示：同意')+run('旧方案13800001111')+'</w:p>';
+  const parsed=parseDocx(fixture(p('{{标题}}')+form(
+    formRow(signed+p('历史领导')+p('{{签章}}')),formRow(p('核稿：{{旧人}}')),formRow(p('签字')+p('旧人')),
+    formRow(p('签发：')+p('旧签发'),p('会签：')+p('旧会签')),
+    formRow(p('分管院领导')+p('意见：')+p('同意。')),formRow(p('复核:')),
+    formRow(p('审核意见未通过')))));
+  assert.ok(parsed.blocks.slice(1).every(b=>b.readOnly && !b.slots.length));
+  const c=compileTemplate(parsed);
+  assert.equal(textOf(parseXml(xml(c.cleanDocx))),'⟦GWT:title⟧领 导批 示：核稿：签字签发：会签：分管院领导意见：复核:');
+  assert.doesNotMatch(data(c.cleanDocx),/旧|同意|历史|13800001111/);
+  assert.ok(parsed.historical.has('13800001111'));
+});
+
+test('split and odd-column approvals strip inline decisions and their explicit slots before imprint handling',()=>{
+  const parsed=parseDocx(fixture(p('{{标题}}')+form(
+    formRow(p('分管院领导')+p('意 见：同意{{旧签名}}')+p('历史决定')),
+    formRow(p('抄送：'),p('校对签字：{{签字人}}')))));
+  const protectedRows=parsed.blocks.filter(b=>b.readOnly);
+  assert.deepEqual(protectedRows.map(b=>[b.text,b.disposition]),[
+    ['分管院领导','KEEP'],['意 见：','KEEP'],['历史决定','REMOVE'],['校对签字：','KEEP']]);
+  assert.ok(protectedRows.every(b=>!b.slots.length));
+  const c=compileTemplate(parsed);
+  assert.doesNotMatch(data(c.cleanDocx),/签字人|旧签名|同意|历史决定/);
+  assert.match(textOf(parseXml(xml(c.cleanDocx))),/分管院领导意 见：.*校对签字：/);
+});
+
+test('approval labels retain styled text only through the colon even when trailing marks contain no text',()=>{
+  const marks='<w:sym w:font="Wingdings" w:char="F0FE"/><w:br/><w:pict><v:shape id="signature"/></w:pict>'+
+    '<w:drawing/><mc:AlternateContent><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent>';
+  for(const suffix of ['','旧决定']){
+    const label='<w:p>'+centered+run('审批')+'<w:r><w:rPr><w:b/></w:rPr><w:t>意见：'+suffix+'</w:t>'+
+      marks+'</w:r><w:r>'+marks+'</w:r></w:p>';
+    const c=compileTemplate(parseDocx(fixture(p('{{标题}}')+table(label))));
+    assert.match(xml(c.cleanDocx),/w:jc.*审批.*w:b\/>.*意见：/);
+    assert.doesNotMatch(xml(c.cleanDocx),/旧决定|w:sym|w:pict|w:drawing|mc:AlternateContent|w:br|signature/);
+  }
+});
+
+test('names in approval values never become fixed labels, even when followed by a signature keyword',()=>{
+  const parsed=parseDocx(fixture(p('{{标题}}')+form(
+    formRow(p('审核意见'),p('张三签字：同意')+p('签字')),
+    formRow(p('复核'),p('留档签名')+p('李四')),
+    formRow(p('会签'),p('签名：王五')))));
+  const c=compileTemplate(parsed);
+  assert.equal(textOf(parseXml(xml(c.cleanDocx))),'⟦GWT:title⟧审核意见复核会签');
+  assert.ok(parsed.blocks.filter(b=>b.disposition==='REMOVE').every(b=>b.readOnly));
+});
+
+test('legacy qualified approval columns stay locked even if a decision mentions printing',()=>{
+  const parsed=parseDocx(fixture(p('{{标题}}')+form(
+    formRow(p('财务处审核意见'),p('{{历史签名}}')),
+    formRow(p('未知栏目'),p('其他'),p('领导签字确认'),p('同意印发')))));
+  const decisions=parsed.blocks.filter(b=>b.readOnly);
+  assert.deepEqual(decisions.map(b=>b.text),['{{历史签名}}','同意印发']);
+  assert.ok(decisions.every(b=>b.disposition==='REMOVE' && !b.slots.length));
+});
+
+test('manual form labels lock conflicting explicit value slots through compilation',()=>{
+  const parsed=parseDocx(fixture(form(formRow(p('密级'),p('{{内容}}')),formRow(p('缓急'),p('{{事项}}')),
+    formRow(p('份号'),p('{{编号}}')))));
+  const slots=parsed.blocks.flatMap(b=>b.slots);
+  assert.equal(slots.length,3);
+  assert.ok(slots.every(s=>s.policyLocked && s.policy==='user_only' && !s.required));
+  assert.ok(compileTemplate(parsed).manifest.fields.every(s=>s.policy==='user_only' && !s.required));
+});
+
+test('side-by-side form labels cannot consume each other or turn a signature into a writable value',()=>{
+  const parsed=parseDocx(fixture(form(
+    formRow(p('密级：'),p('紧急程度： ')),formRow(p('主送：'),p('校对签字：')+p('旧签名')),
+    formRow(p('报告内容：')+p('')),formRow(p('抄送：')+p(''),p('共印：    份')))));
+  assert.ok(parsed.blocks[3].readOnly && parsed.blocks[4].readOnly);
+  const c=compileTemplate(parsed);
+  assert.deepEqual(c.manifest.fields.map(s=>[s.label,s.kind]),[
+    ['密级和保密期限','cell'],['紧急程度','cell'],['主送机关','cell'],['报告内容','cell'],['抄送机关','cell']]);
+  const values={secret_level:'机密★2年',urgency:'加急',addressee:'综合办',[c.manifest.fields[3].key]:'新内容'};
+  const {docx}=renderDocument({...c,fields:values});
+  assert.equal(textOf(parseXml(xml(docx))).replace(/\s/g,''),'密级：机密★2年紧急程度：加急主送：综合办校对签字：报告内容：新内容');
+});
 
 test('zero numId cancels inherited numbering and ilvl without numbering.xml',()=>{
   const numbering = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
@@ -249,6 +425,143 @@ test('placeholder and concrete number variants, dates and document type fallback
   assert.equal(parseDocx(fixture(p('项目安排',centered)+p('妥否，请批示。'))).docType,'请示');
   assert.equal(parseDocx(fixture(p('示例机关',aligned('distribute',56,'FF0000')))).docType,'红头文件');
   assert.equal(parseDocx(fixture(p('{{标题}}'))).docType,'公文');
+});
+
+test('placeholder dates and manually indented signatures stay outside the body',()=>{
+  for(const [number,date,indent] of [
+    ['成体××〔20××〕×号','20××年×月×日','      '],
+    ['校办【20__】__号','20__年__月__日','　'.repeat(6)],
+    ['校办〔××××〕××号','××××年××月××日','  　　  ']
+  ]){
+    const parsed=parseDocx(fixture(p(number)+p('关于项目的通知',centered)+p('工作安排。')+
+      p(indent+'校办公室')+p(indent+date)));
+    assert.deepEqual(parsed.blocks.map(b=>b.slots[0]?.key || b.disposition),['doc_no','title','FLOW','signer','date']);
+    const c=compileTemplate(parsed);
+    assert.deepEqual(c.manifest.fields.filter(s=>!s.required).map(s=>s.key),['signer','date']);
+    const {docx}=renderDocument({...c,fields,bodyMarkdown:'新正文'});
+    assert.deepEqual(all(parseXml(xml(docx)),'w:p').slice(-2).map(textOf),[indent+fields.signer,indent+fields.date]);
+  }
+  const invalid=parseDocx(fixture(p('校办〔    〕×号')+p('关于项目的通知')+p('     旧正文')+p('20__年__月__日')));
+  assert.equal(invalid.blocks[0].disposition,'REVIEW');
+  assert.equal(invalid.blocks[2].disposition,'FLOW');
+});
+
+test('only numbered, entirely placeholder attachment examples after a template signature are cleared',()=>{
+  const letter=p('工作通知',centered)+p('旧正文。')+p('附件：1.×××××')+p('示例学院',right)+p('20××年×月×日',right);
+  const samples=p('附件1')+p('×(2号小标宋）×××',centered)+p('一、黑体3号×××××')+p('（一）楷体3号××××。')+
+    p('1.仿宋3号××××')+p('附件2')+p('关于××××××',centered)+p('一、××××（一级标题）')+p('××××。');
+  const parsed=parseDocx(fixture(letter+samples+table(p('抄送：原单位。'))));
+  assert.ok(parsed.blocks.slice(5,-1).every(b=>b.disposition==='REMOVE' && !b.readOnly));
+  const c=compileTemplate(parsed);
+  assert.doesNotMatch(data(c.cleanDocx),/附件|×××|黑体3号|原单位/);
+  for(const extra of [p('实际费用×××元'),p('{{项目}}'),table(p('数据')),p('','<w:r><w:drawing/></w:r>')]){
+    const mixed=parseDocx(fixture(letter+samples+extra));
+    assert.equal(mixed.blocks[5].disposition,'REVIEW');
+    assert.throws(()=>compileTemplate(mixed),{code:'REVIEW'});
+  }
+});
+
+test('front table numbers retain cell slots and standalone issuers replace only the name',()=>{
+  const number='成体××〔20××〕×号';
+  const split='<w:p>'+centered+run('  签发')+run('人： ')+run('郝某')+run('某  ')+'</w:p>';
+  for(const [head,kind,prefix] of [
+    [table(p(number))+split,'single','  签发人： '],
+    [table(p(number+'   签发人:张三')),'cell','   签发人:'],
+    [table(p(number)+p('签发人：郝某某')),'cell','签发人：']
+  ]){
+    const parsed=parseDocx(fixture(head+p('关于工作安排的请示',centered)+p('旧正文。')));
+    const c=compileTemplate(parsed);
+    assert.deepEqual(c.manifest.fields.slice(0,2).map(s=>[s.key,s.kind,s.required,s.policy]),[
+      ['doc_no','cell',true,'user_only'],['issuer_person',kind,true,'user_only']]);
+    assert.equal(c.manifest.fields[2].key,'title');
+    const master=textOf(parseXml(xml(c.cleanDocx)));
+    assert.ok(master.includes(prefix+'⟦GWT:issuer_person⟧'));
+    assert.doesNotMatch(master,/郝某某|张三|成体/);
+    const {docx}=renderDocument({...c,fields:{...fields,issuer_person:'签发人：李四'},bodyMarkdown:'新正文'});
+    assert.ok(textOf(parseXml(xml(docx))).includes(prefix+'李四'));
+  }
+  for (const start of [p('工作通知'),p('{{正文}}')]){
+    const parsed=parseDocx(fixture(start+table(p(number))));
+    assert.equal(parsed.blocks.at(-1).disposition,'REVIEW');
+  }
+});
+
+test('only opening text boxes with masthead features become fixed or fillable agency marks',()=>{
+  const box=(value,props)=>'<w:p><w:r><w:pict><w:txbxContent>'+p(value,props)+'</w:txbxContent></w:pict></w:r></w:p>';
+  const red=aligned('left',36,'FF0000');
+  const heads=box('沈 阳 医 学 院 文 件',aligned('center',32,'FF0000'))+box('沈  阳  医  学  院',red)+
+    box('中共示例市教育工作指导委员会',aligned('distribute',80,'C00000'))+box('× × × 大 学',red);
+  const parsed=parseDocx(fixture(heads+p('关于工作的通知')+p('正文。')));
+  assert.deepEqual(parsed.blocks.filter(b=>b.box).map(b=>[b.role,b.disposition]),[
+    ['red_head','KEEP'],['red_head','KEEP'],['red_head','KEEP'],['red_head','FIELD']]);
+  const c=compileTemplate(parsed);
+  assert.match(xml(c.cleanDocx),/沈 阳 医 学 院 文 件.*中共示例市教育工作指导委员会.*⟦GWT:red_head⟧/);
+  const strong=aligned('center',72,'FF0000');
+  for(const body of [box('普通文字'),box('关于归档的文件',centered),p('工作通知')+box('某学院文件',red),
+    box('某学院文件'),box('某学院文件',aligned('left',32,'FF0000')),box('本周五前，提交文件',strong),
+    ...['请','各','根据','关于','为','经'].map(start=>box(start+'报送文件',strong)),
+    p('未分类').repeat(12)+box('某学院文件',red)]){
+    assert.equal(parseDocx(fixture(body)).blocks.find(b=>b.box).disposition,'REVIEW');
+  }
+  assert.throws(()=>compileTemplate(parseDocx(fixture(box('联系13800001111文件',red)+p('{{标题}}')))),{code:'RESIDUE'});
+  const prose='请各部门于本周五前报送预算调整文件';
+  const ambiguous=parseDocx(fixture(box(prose)+p('{{标题}}')));
+  const line=ambiguous.blocks.find(b=>b.box);
+  assert.equal(line.disposition,'REVIEW');
+  assert.ok(ambiguous.historical.has(prose));
+  line.disposition='KEEP';
+  assert.throws(()=>compileTemplate(ambiguous),{code:'RESIDUE'});
+});
+
+test('explicit header patterns take priority over red type and do not crowd out a fixed masthead',()=>{
+  const red=aligned('center',72,'FF0000');
+  const parsed=parseDocx(fixture(p('000001',red)+p('绝密★长期',red)+p('特急',red)+p('某高校办公室文件')+
+    table(p('校办〔20__〕_号',red))+p('签发人：张三',red)+p('工作通知',centered)+p('旧正文。')));
+  assert.deepEqual(parsed.blocks.slice(0,7).map(b=>b.role),['copy_no','secret_level','urgency','red_head','doc_no','issuer_person','title']);
+  const c=compileTemplate(parsed);
+  assert.doesNotMatch(data(c.cleanDocx),/张三|000001|绝密|特急|20__/);
+  assert.match(xml(c.cleanDocx),/某高校办公室文件/);
+});
+
+test('copy number, secrecy including headers and urgency are optional manual fields in both previews',()=>{
+  const header='word/header1.xml';
+  const parsed=parseDocx(fixture(p('000036')+p('秘密 ★ 1年')+p('特急')+p('工作通知')+p('123456')+p('机密★2月')+p('加急'),
+    {[header]:'<w:hdr '+ns+'>'+p('绝密☆长期')+'</w:hdr>'},
+    '<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'));
+  assert.deepEqual(parsed.blocks.slice(4,7).map(b=>b.disposition),['FLOW','FLOW','FLOW']);
+  const c=compileTemplate(parsed);
+  assert.deepEqual(c.manifest.fields.slice(0,3).map(s=>[s.key,s.label,s.policy,s.required]),[
+    ['copy_no','份号','user_only',false],['secret_level','密级和保密期限','user_only',false],['urgency','紧急程度','user_only',false]]);
+  assert.equal(c.bindings.anchors.filter(a=>a.key==='secret_level').length,2);
+  assert.doesNotMatch(data(c.cleanDocx),/000036|绝密|秘密|特急/);
+  for(const mode of ['annotated','clean']){
+    const bytes=previewDocument(c,mode);
+    assert.match(textOf(parseXml(xml(bytes))),/000001.*秘密★1年.*特急/);
+    assert.ok(textOf(parseXml(xml(bytes,header))).includes('秘密★1年'));
+  }
+  const blank=renderDocument({...c,fields:{title:'新通知'},bodyMarkdown:'新正文'}).docx;
+  assert.equal(textOf(parseXml(xml(blank))),'新通知新正文');
+  assert.equal(textOf(parseXml(xml(blank,header))),'');
+  const filled=renderDocument({...c,fields:{title:'新通知',secret_level:'机密★3年'},bodyMarkdown:'新正文'}).docx;
+  assert.equal(textOf(parseXml(xml(filled,header))),'机密★3年');
+  for(const [copy,secret,urgency] of [['XXXXXX','机密*××月','加急'],['××××××','绝密☆2日','特提'],['______','秘密★__','平急']]){
+    const head=parseDocx(fixture(p(copy)+p(secret)+p(urgency)+p('{{标题}}')));
+    assert.deepEqual(head.blocks.slice(0,3).map(b=>b.slots[0].key),['copy_no','secret_level','urgency']);
+  }
+  const other=parseDocx(fixture(p('12345')+p('秘密资料')+p('普通')+p('{{标题}}'),{
+    [header]:'<w:hdr '+ns+'>'+p('加急')+'</w:hdr>','word/footer2.xml':'<w:ftr '+ns+'>'+p('机密★1年')+'</w:ftr>'}));
+  assert.equal(other.blocks.filter(b=>b.disposition==='REVIEW').length,4);
+  assert.equal(other.blocks.find(b=>b.part===header).role,'urgency');
+});
+
+test('header copy number and urgency take precedence over fixed page numbers',()=>{
+  const header='word/header1.xml';
+  const parsed=parseDocx(fixture(p('{{标题}}'),{[header]:'<w:hdr '+ns+'>'+p('000036')+p('特急')+p('— 2 —')+'</w:hdr>'}));
+  const rows=parsed.blocks.filter(b=>b.part===header);
+  assert.deepEqual(rows.map(b=>[b.disposition,b.role]),[['FIELD','copy_no'],['FIELD','urgency'],['KEEP','page']]);
+  assert.ok(rows.slice(0,2).every(b=>b.slots[0].required===false && b.slots[0].policy==='user_only'));
+  const c=compileTemplate(parsed);
+  assert.equal(textOf(parseXml(xml(renderDocument({...c,fields:{title:'通知'}}).docx,header))),'— 2 —');
 });
 
 test('OLE2 signature and legacy file extensions share the conversion message',async t=>{

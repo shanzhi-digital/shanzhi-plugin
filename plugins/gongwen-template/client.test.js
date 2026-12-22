@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {writeFile} from 'node:fs/promises';
+import {fixture,p} from './fixtures.js';
 import vm from 'node:vm';
 import {harness} from './test-support.js';
 
@@ -239,6 +241,56 @@ test('pending items stay visible, fixed rows collapse, page numbers merge and bl
   assert.match(card.text(),/已自动识别/);
   assert.equal(mode(card,9).props.value,'model');
 });
+test('bulk removal stays local until preview, allows single-row undo and refresh, and keeps other edits',async()=>{
+  const blocks=[...draft.blocks,block('b6','REVIEW','body','原段落'),block('b7','REVIEW','body','原表格',{cell:true})];
+  const data={...draft,blocks,total:7,reviewCount:2};
+  const card=await mountCard(review,{openFile:()=>{},respond:(m,a)=>m==='getImportDraft'?data:m==='updateImportDraft'?{draftRevision:2}:preview(a)});
+  await card.click('全部设为清除历史');
+  assert.doesNotMatch(card.text(),/待确认段落|全部设为清除历史/);
+  assert.equal(card.calls.length,1);
+  await card.click('已自动锁定 2 项固定版式（红头、页码等） ▸');
+  assert.equal(mode(card,6).props.value,'REMOVE');
+  assert.ok(options(mode(card,6)).includes('待确认'));
+  card.change(mode(card,6),{value:'REVIEW'});
+  assert.match(card.text(),/待确认段落（1 项）/);
+  await card.click('刷新');
+  assert.match(card.text(),/待确认段落（2 项）/);
+  assert.deepEqual(card.calls.map(c=>c.method),['getImportDraft','getImportDraft']);
+  card.change(control(card,'模板名称'),{value:'本次模板'});
+  card.change(mode(card,2),{value:'user_only'});
+  await card.click('全部设为清除历史');
+  card.change(mode(card,6),{value:'FLOW'});
+  await card.click('预览模板效果');
+  const edits=card.calls.filter(c=>c.method==='updateImportDraft');
+  assert.equal(edits.length,1);
+  const {patch}=edits[0].args;
+  assert.equal(patch.name,'本次模板');
+  assert.equal(patch.blocks[0].slots[0].policy,'user_only');
+  assert.deepEqual(Array.from(patch.blocks.slice(1),b=>({...b})),[{id:'b6',disposition:'FLOW'},{id:'b7',disposition:'REMOVE'}]);
+});
+
+test('bulk removal submits only writable pending rows on this page and leaves the next page for review',async t=>{
+  const {rpc,call,filePath,server}=await harness(t);
+  await writeFile(filePath,fixture(p('{{标题}}')+'<w:tbl><w:tr><w:tc>'+p('领导签字')+p('旧签名')+
+    '</w:tc></w:tr></w:tbl>'+p('历史文字').repeat(48)));
+  const item=await call('gwt_import',{filePath});
+  const card=await mountCard(item,{openFile:()=>{},respond:(method,args)=>rpc[method](...structuredClone(Object.values(args)))});
+  await card.click('本页待确认全部清除');
+  assert.match(card.text(),/待确认段落（1 项）.*其他页还有待确认段落/s);
+  assert.ok(!card.button('本页待确认全部清除') && !card.button('全部设为清除历史'));
+  await card.click('下一页');
+  const patch=card.calls.find(c=>c.method==='updateImportDraft').args.patch;
+  assert.deepEqual(Array.from(patch.blocks,b=>({...b})),Array.from({length:47},(_,i)=>({id:'b'+(i+4),disposition:'REMOVE'})));
+  assert.equal(mode(card,51).props.value,'REVIEW');
+  await card.click('全部设为清除历史');
+  await card.click('预览模板效果');
+  assert.ok(card.button('确认并保存模板'));
+  assert.equal(server.uploads.length,0);
+  const locked=await mountCard(review,{respond:()=>({...draft,reviewCount:1,
+    blocks:[...draft.blocks,block('b6','REVIEW','protected','签批',{readOnly:true})]})});
+  assert.ok(!locked.button('本页待确认全部清除') && !locked.button('全部设为清除历史'));
+});
+
 test('unified field modes respect locked policies, table cells and paragraph eligibility, and submit fine tuning',async()=>{
   const extra=[block('b6','FIELD','cell','单位',{cell:true,slots:[{...title,key:'unit',label:'单位',policy:'user_only',policyLocked:true}]}),
     block('b7','FIELD','title','旧标题',{slots:[title],part:'word/header1.xml'}),
@@ -392,6 +444,39 @@ test('Review edits a real draft and previews both modes before the single explic
   assert.equal(server.uploads[0].metadata.manifest.fields.find(f=>f.key==='title').policy,'user_only');
   assert.match(card.text(),/已保存/);
 });
+test('a failed reload after save and preview blocks undo and confirmation until a successful refresh',async()=>{
+  let saved=false,offline=true;
+  const card=await mountCard(review,{openFile:()=>{},respond(method,args){
+    if(method==='getImportDraft'){
+      if(saved && offline) throw Error('offline');
+      return {...draft,draftRevision:saved?2:1,total:6,reviewCount:saved?0:1,removeCount:saved?1:0,
+        blocks:[...draft.blocks,block('b6',saved?'REMOVE':'REVIEW','body','旧段落')]};
+    }
+    if(method==='updateImportDraft'){saved=true;return {draftRevision:2};}
+    if(method==='previewImportDraft') return preview(args);
+    if(method==='confirmImportDraft') return {status:'SAVED',name:'模板',version:1};
+  }});
+  await card.click('全部设为清除历史');
+  await card.click('预览模板效果');
+  assert.deepEqual(card.calls.map(c=>c.method),['getImportDraft','updateImportDraft','previewImportDraft','getImportDraft']);
+  assert.match(card.text(),/请点击「刷新」/);
+  await card.click('已自动锁定 1 项固定版式（红头、页码等） ▸');
+  assert.ok(!options(mode(card,6)).includes('待确认'));
+  card.change(mode(card,6),{value:'REVIEW'});
+  assert.equal(mode(card,6).props.value,'REMOVE');
+  assert.ok(!card.button('确认并保存模板'));
+  assert.ok(card.button('预览模板效果').props.disabled);
+  await card.click('刷新');
+  assert.match(card.text(),/请点击「刷新」/);
+  offline=false;
+  await card.click('刷新');
+  assert.doesNotMatch(card.text(),/请点击「刷新」|待确认段落/);
+  await card.click('预览模板效果');
+  await card.click('确认并保存模板');
+  assert.equal(card.calls.at(-1).args.expectedRevision,2);
+  assert.equal(card.calls.filter(c=>c.method==='updateImportDraft').length,1);
+});
+
 test('a failed preview after a successful edit retries with the saved revision without a second update',async()=>{
   let revision=1, fail=true;
   const card=await mountCard(review,{openFile:()=>{},respond(method,args){
@@ -437,6 +522,63 @@ test('Review synchronizes repeated edits, live samples, policy tint and logo hin
     const toggles=card.nodes.filter(n=>n.type==='label' && n.children.includes(label));
     assert.equal(toggles.length,2);
     assert.ok(toggles.every(n=>n.children[0].props.checked===(label==='多行')));
+  }
+});
+
+test('renaming an existing field to a normalized English manual key locks its selector',async()=>{
+  const blocks=[block('b1','FIELD','body','{{事项}}',{slots:[{...title,key:'item',label:'事项'}]})];
+  const card=await mountCard(review,{respond:()=>({...draft,blocks,fieldSummary:[],total:1})});
+  await card.click('查看详情 事项');
+  for(const value of ['secret_level',' COPY_no ：','urgency','doc_no','issuer_person','date','signer','note','print_info']){
+    card.change(control(card,'字段名称'),{value});
+    assert.equal(mode(card,1).props.value,'user_only',value);
+    assert.ok(!options(mode(card,1)).includes('AI 撰写'));
+    assert.equal(control(card,'必填').props.checked,true);
+  }
+});
+
+test('a second secrecy field inherits the required flag from the current or another page',async()=>{
+  const secret={...docNo,key:'secret_level',label:'密级和保密期限',required:true};
+  for(const offPage of [false,true]){
+    const blocks=[block('b1','REVIEW','body','旧内容')];
+    if(!offPage) blocks.push(block('b2','FIELD','secret_level','秘密★1年',{slots:[secret]}));
+    const data={...draft,blocks,reviewCount:1,total:offPage?51:2,fieldSummary:[{...secret,id:offPage?'b51':'b2',index:1}]};
+    const card=await mountCard(review,{openFile:()=>{},respond:(m,a)=>m==='getImportDraft'?data:m==='updateImportDraft'?{draftRevision:2}:preview(a)});
+    card.change(mode(card,1),{value:'model'});
+    await card.click('查看详情 字段1');
+    card.change(control(card,'字段名称'),{value:'密级'});
+    assert.equal(control(card,'必填').props.checked,true);
+    await card.click('预览模板效果');
+    const [edit]=card.calls.find(c=>c.method==='updateImportDraft').args.patch.blocks;
+    assert.equal(edit.required,true);
+    assert.equal(edit.policy,'user_only');
+  }
+});
+
+test('Review locks header keys and aliases, shows matching samples and defaults new header fields to optional',async()=>{
+  const fields=[
+    ['copy_no','份号','000001',['份 号：']],
+    ['secret_level','密级和保密期限','秘密★1年',['密级','密级和保密期限','密级与保密期限','保 密 期 限：']],
+    ['urgency','紧急程度','特急',['紧急程度','缓急','缓急程度']]
+  ];
+  const blocks=fields.map(([key,label],i)=>block('b'+(i+1),'FIELD',key,'旧值',
+    {slots:[{key,label,required:false,policy:'user_only',kind:'single'}]}));
+  blocks.push(block('b4','REVIEW','body','未识别'));
+  const card=await mountCard(review,{respond:()=>({...draft,blocks,reviewCount:1,total:4,fieldSummary:[]})});
+  for(const [i,[,label,sample]] of fields.entries()){
+    assert.ok(mode(card,i+1).props['aria-label'].endsWith(label+' · #'+(i+1)));
+    assert.ok(!options(mode(card,i+1)).includes('AI 撰写'));
+    assert.ok(card.text().includes('例：'+sample));
+  }
+  card.change(mode(card,4),{value:'model'});
+  await card.click('查看详情 字段4');
+  for(const [key,,sample,aliases] of fields) for(const value of [key,...aliases]){
+    card.change(control(card,'字段名称'),{value});
+    assert.match(card.text(),/字段 3\/12.*人工填写 3/s);
+    assert.equal(card.text().split('例：'+sample).length,3);
+    assert.equal(mode(card,4).props.value,'user_only');
+    assert.ok(!options(mode(card,4)).includes('AI 撰写'));
+    assert.equal(control(card,'必填').props.checked,false);
   }
 });
 

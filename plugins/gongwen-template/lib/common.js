@@ -17,8 +17,9 @@ export function safeError(error) {
 export const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 export const validKey = key => typeof key === 'string' && /^[a-zA-Z][\w]{0,63}$/.test(key)
   && !Object.hasOwn(Object.prototype, key) && key !== 'BODY_FLOW' && key !== 'bodyMarkdown';
+const manualKey = /^(doc_no|issuer_person|date|signer|note|print_info|copy_no|secret_level|urgency)$/i;
 export function humanOnly(key, label) {
   const name = String(label || '').normalize('NFKC').replace(/\s+/g, '').replace(/[:：]+$/, '');
-  return /^(doc_no|issuer_person|date|signer|note|print_info)$/i.test(key) ||
-    /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期)$/.test(name);
+  return manualKey.test(key) || manualKey.test(name) ||
+    /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期|份号|密级|密级和保密期限|密级与保密期限|保密期限|紧急程度|缓急|缓急程度)$/.test(name);
 }

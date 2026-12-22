@@ -64,12 +64,14 @@ function flowParagraphs(doc, prototypes, lines) {
   });
 }
 const samples = {
+  copy_no:'000001', secret_level:'秘密★1年', urgency:'特急',
   doc_no:'示例政发〔2026〕12号', issuer_person:'张明', title:'关于开展重点工作专项督查的通知',
   addressee:'各县（区）人民政府，市政府各部门：', signer:'示例市人民政府办公室',
   date:'2026年5月18日', note:'（此件公开发布）', cc:'抄送：市委各部门，市人大常委会办公室。',
   print_info:'示例市人民政府办公室　2026年5月18日印发', red_head:'示例市人民政府文件'
 };
 const labelSamples = [
+  [/份号/,samples.copy_no], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
   [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
   [/抄送/,samples.cc], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
   [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],

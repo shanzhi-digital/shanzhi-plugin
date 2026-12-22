@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {harness,assertLossless} from './test-support.js';
 import {toToolOutput} from './tool-output.js';
 import {readZip} from './lib/zip.js';
-import {fixture,run} from './fixtures.js';
+import {fixture,run,p} from './fixtures.js';
 
 test('exact surface, import summary without sample, realpath guard, unknown parameters and online errors',async t=>{
   const {call,filePath,tools,server,dir}=await harness(t);
@@ -109,6 +109,47 @@ test('restricted SDT keeps an overlapping explicit tag human-only through review
   const result=assertLossless(await rpc.submitSupplementAndRender(jobId,waiting.jobRevision,{[key]:'新发〔2026〕1号'},'','s'));
   assert.equal(result.status,'GENERATED');
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/新发〔2026〕1号/);
+});
+
+test('renaming an existing slot to secret_level prevents model writes through the original key',async t=>{
+  const {call,rpc,filePath,server}=await harness(t);
+  await writeFile(filePath,fixture(p('{{事项}}')));
+  const {draftId}=await call('gwt_import',{filePath});
+  const [item]=(await rpc.getImportDraft(draftId,1,10)).fieldSummary;
+  await rpc.updateImportDraft(draftId,1,{blocks:[{id:item.id,label:'secret_level',policy:'model'}]});
+  const [renamed]=(await rpc.getImportDraft(draftId,1,10)).fieldSummary;
+  assert.deepEqual([renamed.key,renamed.label,renamed.policy,renamed.required],[item.key,'secret_level','user_only',true]);
+  const {cleanHash}=await rpc.previewImportDraft(draftId,2);
+  await rpc.confirmImportDraft(draftId,2,cleanHash,'s');
+  Object.assign(server.detail,server.uploads[0].metadata);
+  server.cleanDocx=server.uploads[0].bytes;
+  const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+  assert.equal((await call('gwt_render',{jobId,fields:{[item.key]:'擅填'}})).code,'USER_ONLY');
+});
+
+test('header aliases stay optional and human-only from import to model and human render',async t=>{
+  const {call,filePath,rpc,server}=await harness(t);
+  const labels=['份 号：','密级','密级和保密期限','密 级 与 保 密 期 限','保密期限','紧急程度','缓急','缓急程度'];
+  await writeFile(filePath,fixture(labels.map(label=>p('{{'+label+'}}')).join('')+p('{{标题}}')));
+  const {draftId}=await call('gwt_import',{filePath});
+  const {fieldSummary}=assertLossless(await rpc.getImportDraft(draftId,1,20));
+  assert.deepEqual(fieldSummary.slice(0,-1).map(s=>s.key),['copy_no','secret_level','secret_level','secret_level',
+    'secret_level','urgency','urgency','urgency']);
+  assert.ok(fieldSummary.slice(0,-1).every(s=>s.policy==='user_only' && !s.required));
+  const {cleanHash}=await rpc.previewImportDraft(draftId,1);
+  await rpc.confirmImportDraft(draftId,1,cleanHash,'s');
+  const [{metadata,bytes}]=server.uploads;
+  Object.assign(server.detail,metadata);
+  server.cleanDocx=bytes;
+  const {jobId,bodyGuide}=await call('gwt_prepare',{templateId:server.item.id});
+  assert.deepEqual(bodyGuide.userOnlyFields,['copy_no','secret_level','urgency']);
+  for(const key of [...bodyGuide.userOnlyFields,'份号','密级和保密期限','紧急程度']){
+    assert.equal((await call('gwt_render',{jobId,fields:{[key]:'擅填'}})).code,'USER_ONLY');
+  }
+  const result=await call('gwt_render',{jobId,fields:{title:'新通知'}});
+  assert.equal(result.status,'GENERATED');
+  const manual=await rpc.submitSupplementAndRender(jobId,result.jobRevision,{copy_no:'000123',secret_level:'秘密★2年',urgency:'平急'},'','s');
+  assert.match(readZip(await readFile(manual.outputPath)).get('word/document.xml').toString(),/000123.*秘密★2年.*平急.*新通知/);
 });
 
 test('body guide mirrors field permissions and available styles and gives precise validation errors',async t=>{

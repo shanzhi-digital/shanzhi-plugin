@@ -1,6 +1,6 @@
 {
   "name": "@local/gongwen-template",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "description": "小智办公 · 公文模板写作",
