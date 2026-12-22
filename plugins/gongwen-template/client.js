@@ -519,6 +519,7 @@ body[data-ds-dark-theme] .gwt {
     }
     const PAGE_SIZE = 50;
     const roleLabels = {
+      copy_no:"份号",secret_level:"密级和保密期限",urgency:"紧急程度",
       red_head:"版头红头",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
       h1:"一级标题",h2:"二级标题",h3:"三级标题",body:"正文",signer:"落款单位",date:"成文日期",note:"附注",
       cc:"抄送",print_info:"印发信息",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
@@ -536,19 +537,22 @@ body[data-ds-dark-theme] .gwt {
       return h("span",{style:{...tones[manual?"amber":"blue"],borderRadius:"50%",width:20,lineHeight:"20px",
         fontSize:12,fontWeight:600,textAlign:"center",flexShrink:0}},String(value));
     }
+    const manualKey = /^(doc_no|issuer_person|date|signer|note|print_info|copy_no|secret_level|urgency)$/i;
     function humanOnly(s) {
       const name = String(s.label || "").normalize("NFKC").replace(/\s+/g,"").replace(/[:：]+$/,"");
-      return s.policyLocked || /^(doc_no|issuer_person|date|signer|note|print_info)$/i.test(s.key) ||
-        /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期)$/.test(name);
+      return s.policyLocked || manualKey.test(s.key) || manualKey.test(name) ||
+        /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期|份号|密级|密级和保密期限|密级与保密期限|保密期限|紧急程度|缓急|缓急程度)$/.test(name);
     }
     // 客户端独立加载，示例规则与 lib/ooxml-renderer.js 保持一致。
     const samples = {
+      copy_no:'000001', secret_level:'秘密★1年', urgency:'特急',
       doc_no:'示例政发〔2026〕12号', issuer_person:'张明', title:'关于开展重点工作专项督查的通知',
       addressee:'各县（区）人民政府，市政府各部门：', signer:'示例市人民政府办公室',
       date:'2026年5月18日', note:'（此件公开发布）', cc:'抄送：市委各部门，市人大常委会办公室。',
       print_info:'示例市人民政府办公室　2026年5月18日印发', red_head:'示例市人民政府文件'
     };
     const labelSamples = [
+      [/份号/,samples.copy_no], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
       [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
       [/抄送/,samples.cc], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
       [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],
@@ -565,6 +569,7 @@ body[data-ds-dark-theme] .gwt {
     // 新转换的字段尚无宿主 key，别名与 lib/ooxml-parser.js 保持一致。
     const fieldAliases = new Map();
     for (const [key,names] of Object.entries({
+      copy_no:["份号"], secret_level:["密级和保密期限","密级","密级与保密期限","保密期限"], urgency:["紧急程度","缓急","缓急程度"],
       title:["公文标题","标题"], date:["成文日期","日期","成文时间"], doc_no:["发文字号","文号"],
       signer:["落款机关","署名","落款","落款单位","发文机关","发文单位"], addressee:["主送机关","主送"],
       body:["正文","正文区","BODY_FLOW"], red_head:["发文机关标志"], issuer_person:["签发人","签发","签署人"],
@@ -572,8 +577,8 @@ body[data-ds-dark-theme] .gwt {
     })) for (const name of [key,...names]) fieldAliases.set(name,key);
     const normalizedLabel = s=>s.label.normalize("NFKC").trim().replace(/[:：]+$/,"").trim();
     // 其他页沿用全局摘要，本页按编辑后的段落顺序重排编号。
-    function reviewView(d,changes) {
-      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id]}));
+    function reviewView(d,changes,stale) {
+      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id],wasPending:!stale && b.disposition==="REVIEW"}));
       const count = (total,match)=>(total || 0)+blocks.filter(match).length-d.blocks.filter(match).length;
       const fixed = b=>b.disposition==="REMOVE" || (b.disposition==="KEEP" && !isBlankSpacer(b));
       const currentIds = new Set(blocks.map(b=>b.id));
@@ -602,7 +607,8 @@ body[data-ds-dark-theme] .gwt {
         const index = previous?.index ?? (changes.blocks ? byKey.size+1 : saved.get(key)?.index ?? byKey.size+1);
         const ids = previous?.ids || new Set();
         ids.add(s.id);
-        byKey.set(key,{index,manual,locked,ids,sample:sampleValueForSlot(s)});
+        const required = !!previous?.required || s.required===true;
+        byKey.set(key,{index,manual,locked,required,ids,sample:sampleValueForSlot({...s,key})});
       }
       const manual = [...byKey.values()].filter(s=>s.manual).length;
       return {blocks,byKey,infoFor:(s,id)=>byKey.get(fieldKey(s,id)),manual,model:byKey.size-manual,
@@ -615,6 +621,9 @@ body[data-ds-dark-theme] .gwt {
       const flow = b.flowEligible ?? (b.part==="word/document.xml" && !b.cell && !b.box);
       function editSlot(index,patch) {
         const key = slots[index].key;
+        if (!key && patch.label && ["copy_no","secret_level","urgency"].includes(fieldAliases.get(normalizedLabel(patch).replace(/\s+/g,"")))) {
+          patch = {...patch,required:infoFor(patch,b.id)?.required ?? false,policy:"user_only"};
+        }
         const updated = slots.map((s,i)=>i===index || (key && s.key===key) ? {...s,...patch} : s);
         const {label,required,policy,kind} = updated[index];
         change({disposition:"FIELD",slots:updated,...(!updated[0].key ? updated[0] : {})},key,
@@ -634,7 +643,7 @@ body[data-ds-dark-theme] .gwt {
           ["model","FLOW"].includes(mode) ? {...tones.blue,borderColor:"#3980f475"} : {};
         return h("select",{style:{...input,...tint,width:90,fontSize:12,padding:"5px 3px",flexShrink:0},
           "aria-label":(active?s.label+" · ":"")+blockLabel(b),value:mode,onChange:e=>select(e.target.value)},
-          mode==="REVIEW" && h("option",{value:"REVIEW",disabled:true},"待确认"),
+          (mode==="REVIEW" || (mode==="REMOVE" && b.wasPending)) && h("option",{value:"REVIEW",disabled:mode==="REVIEW"},"待确认"),
           !locked && h("option",{value:"model"},"AI 撰写"),
           h("option",{value:"user_only"},"每次填写"),
           (flow || mode==="FLOW") && h("option",{value:"FLOW",disabled:!flow},"正文区"),
@@ -668,13 +677,21 @@ body[data-ds-dark-theme] .gwt {
       const [expanded,expand] = useState({}), [showFlow,setFlow] = useState(false);
       const [showFixed,setFixed] = useState(false), [showPages,setPages] = useState(false), [showBlanks,setBlanks] = useState(false);
       const {blocks,infoFor} = view;
-      const pending = blocks.filter(b=>b.disposition==="REVIEW");
+      const reviews = blocks.filter(b=>b.disposition==="REVIEW");
+      const pending = reviews.filter(b=>!b.readOnly);
       const flows = blocks.filter(b=>b.disposition==="FLOW");
       const fixed = blocks.filter(b=>["KEEP","REMOVE"].includes(b.disposition));
       const pages = fixed.filter(b=>b.role==="page" && b.disposition==="KEEP" && !b.slots?.length && !changes.blocks?.[b.id]);
       const merged = pages.length>1;
+      function clearPending() {
+        const updates = {...changes.blocks};
+        for (const {id} of pending) updates[id] = {id,disposition:"REMOVE"};
+        edit({blocks:updates});
+      }
       function changeBlock(b,patch,key,fieldPatch) {
         const updates = {...changes.blocks,[b.id]:{id:b.id,...changes.blocks?.[b.id],...patch}};
+        // 退回待确认只撤销本地改动，宿主不接受 REVIEW 补丁。
+        if (b.wasPending && patch.disposition==="REVIEW") delete updates[b.id];
         // 仅提交本页段落，其他页的同键字段由宿主同步。
         if (key && fieldPatch) for (const other of blocks) {
           const id = other.id;
@@ -688,8 +705,12 @@ body[data-ds-dark-theme] .gwt {
         change:(patch,key,fieldPatch)=>changeBlock(b,patch,key,fieldPatch)});
       return h("div",null,
         view.review>0 && h("div",{style:{...tones.amber,padding:8,borderRadius:8,marginTop:8}},
-          h("strong",null,"待确认段落（"+view.review+" 项）"),
-          pending.map(block),pending.length<view.review && h("div",{style:muted},"其他页还有待确认段落，请翻页核对。")),
+          h("div",{style:{...row,margin:0,justifyContent:"space-between"}},
+            h("strong",null,"待确认段落（"+view.review+" 项）"),
+            pending.length>0 && h("button",{type:"button",onClick:clearPending,
+              style:{...link,border,padding:"3px 8px",fontSize:12,marginLeft:"auto"}},
+              pending.length===view.review?"全部设为清除历史":"本页待确认全部清除")),
+          reviews.map(block),reviews.length<view.review && h("div",{style:muted},"其他页还有待确认段落，请翻页核对。")),
         h("div",{style:group},h("strong",null,"需要填写 / 生成的区域"),
           blocks.filter(b=>b.disposition==="FIELD").map(block),
           view.flow>0 && h("div",{style:{borderTop:border,paddingTop:4}},
@@ -721,6 +742,7 @@ body[data-ds-dark-theme] .gwt {
       const {draftId} = item;
       const viewer = {openFile,sidebarRight,sessionId};
       const [d,setDraft] = useState(null), [page,setPage] = useState(1), [preview,setPreview] = useState(null);
+      const [stale,setStale] = useState(false);
       const [changes,setChanges] = useState({}), [done,setDone] = useState(null), [details,setDetails] = useState(false);
       const {run,busy,notice} = useAction();
       const dirty = Object.keys(changes).length>0;
@@ -731,14 +753,23 @@ body[data-ds-dark-theme] .gwt {
         setDraft(data);
         setPage(target);
         setChanges({});
+        setStale(false);
       }
       useEffect(()=>{run(()=>load(1));},[draftId]);
-      function edit(patch) { setChanges(prev=>({...prev,...patch})); }
+      function edit(patch) {
+        if (stale) return;
+        setChanges(prev=>{
+          const next = {...prev,...patch};
+          if (next.blocks && !Object.keys(next.blocks).length) delete next.blocks;
+          return next;
+        });
+      }
       async function persist() {
         if (!dirty) return d.draftRevision;
         const patch = {...changes};
         for (const key of ["blocks","images"]) if (patch[key]) patch[key] = Object.values(patch[key]);
         const {draftRevision} = await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision:d.draftRevision,patch});
+        setStale(true);
         setPreview(null);
         setDraft(prev=>({...prev,draftRevision}));
         return draftRevision;
@@ -763,9 +794,9 @@ body[data-ds-dark-theme] .gwt {
       if (done) return h(Result,{item:done,connection,...viewer});
       if (!d) return h("section",{style},h("strong",null,"模板识别核对卡"),notice,
         h("div",{style:row},button("重新加载",()=>run(()=>load(page)),busy),cancel));
-      const current = {...d,...changes}, view = reviewView(d,changes);
+      const current = {...d,...changes}, view = reviewView(d,changes,stale);
       const overLimit = view.byKey.size>12;
-      const ready = !!preview && !dirty && preview.draftRevision===d.draftRevision;
+      const ready = !stale && !!preview && !dirty && preview.draftRevision===d.draftRevision;
       function confirm() {
         return run(async()=>{
           setDone(await rpcCall(connection,"confirmImportDraft",{
@@ -778,6 +809,8 @@ body[data-ds-dark-theme] .gwt {
           h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
             view.review ? pill("待确认 "+view.review+" 项","amber") : pill("已自动识别","green"),
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
+          stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
+          h("fieldset",{disabled:stale,style:fieldset},
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
           disclosure("模板详情与保存方式",details,setDetails),
@@ -806,13 +839,13 @@ body[data-ds-dark-theme] .gwt {
                 alt:img.id,style:{width:62,height:46,objectFit:"contain"}}),
               toggle("保留 "+({header:"版头",body:"正文",footer:"页脚"})[img.placement]+" · "+(img.blockId || img.id)+" · "+img.format,
                 changes.images?.[img.id]?.keep ?? img.keep,keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported)))),
-          preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || busy,
+          !stale && preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || busy,
             view:()=>run(()=>showDocument(preview.previewPath,viewer)),
-            open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))}),
+            open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))})),
           notice,
           h("div",{style:{...line,...group,justifyContent:"space-between"}},cancel,
             ready ? button(current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy,true) :
-              button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || overLimit,true))));
+              button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit,true))));
     }
     function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {
       const {jobId} = item;

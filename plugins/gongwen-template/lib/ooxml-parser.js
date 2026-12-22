@@ -13,16 +13,25 @@ export const relPath = part => posix.join(posix.dirname(part), '_rels', posix.ba
 export const token = key => '⟦GWT:' + key + '⟧';
 const val = n => n?.attrs?.['w:val'];
 const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
+  copy_no: '份号', secret_level: '密级和保密期限', urgency: '紧急程度',
   red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
 const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
 for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
+  密级:'secret_level', 密级与保密期限:'secret_level', 保密期限:'secret_level', 缓急:'urgency', 缓急程度:'urgency',
   发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
   主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
+const optionalHead = {
+  copy_no:/^(?:\d{6}|[X×_]{6})$/,
+  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)$/,
+  urgency:/^(?:特急|加急|特提|平急)$/
+};
+const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optionalHead[key].test(text));
 function slot(label, start, end, kind = 'single') {
   label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
   check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
   const key = aliases.get(label.replace(/\s+/g,'')) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
-  return { key, label: labels[key] || label, start, end, kind, required: true, policy: humanOnly(key, label) ? 'user_only' : 'model' };
+  return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
+    policy: humanOnly(key, label) ? 'user_only' : 'model' };
 }
 export function fieldBlock(block, label) {
   return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
@@ -45,7 +54,23 @@ export const logical = p => runs(p).map(textOf).join('');
 // 先剥离不可复用容器，再确定文本偏移。保留页码域，拒绝带外部数据的域。
 const drop = /^(?:w:(?:del|delText|delInstrText|moveFrom|move(?:From|To)Range\w+|comment\w+|annotationRef|footnoteReference|endnoteReference|object|control|altChunk|customXml\w*Range\w+|proofErr|rsids?|docVars|sdtPr|sdtEndPr|subDoc|attachedTemplate|people|embed\w*|.*PrChange|numberingChange|cellIns|cellDel|cellMerge|tblGridChange)|o:OLEObject|v:signatureline|w14:conflictDel)$/;
 export const unsafeMarkup = name => drop.test(name) || ['w:ins','w:moveTo','w:vanish','w:webHidden','w:dataBinding','w:sdt'].includes(name);
+const namedFields = new Set([
+  'TOC','PAGEREF','DATE','TIME','CREATEDATE','SAVEDATE','HYPERLINK','REF','SEQ','MERGEFIELD','DOCPROPERTY',
+  'DOCVARIABLE','INCLUDETEXT','INCLUDEPICTURE','AUTHOR','FILENAME','TITLE','IF','STYLEREF','QUOTE','ASK','FILLIN','SET'
+]);
+function unsupportedFieldMessage(instr) {
+  const key = /^\s*([A-Z]{2,20})(?=\s|$|\\)/i.exec(instr || '')?.[1].toUpperCase();
+  if (!namedFields.has(key)) return '仅支持页码域，请在 Word 中将其他域转成普通文字。';
+  const type = ['TOC','PAGEREF'].includes(key) ? '目录域（TOC/PAGEREF）' :
+    ['DATE','TIME','CREATEDATE','SAVEDATE'].includes(key) ? '自动日期域（DATE）' : '不受支持的域（'+key+'）';
+  return '检测到'+type+'，目前仅支持页码域，请在 Word 中将其他域转成普通文字后重试。';
+}
 function sanitize(doc, warnings, isStory, hiddenStyles) {
+  const fields = [];
+  function validateField(instr) {
+    check(/^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+(?:MERGEFORMAT|Arabic))*\s*$/i.test(instr),
+      'UNSUPPORTED_FIELD', unsupportedFieldMessage(instr));
+  }
   const hidden = n => ['w:vanish','w:webHidden','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
   function visit(parent, control, hiddenParagraph = false) {
     if (parent.name === 'w:p') {
@@ -64,7 +89,19 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         if (hiddenParagraph || props?.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle')))) return [];
       }
       if (['v:textpath','w:background','a:extLst','w:docPartObj','w:smartTagPr','w:customXmlPr'].includes(n.name)) return [];
-      if (n.name === 'w:fldChar') n.children = [];
+      if (n.name === 'w:fldChar') {
+        n.children = [];
+        const type = n.attrs['w:fldCharType'];
+        if (type === 'begin') fields.push({parts:[]});
+        else if (type === 'separate' || type === 'end') {
+          const field = fields.at(-1);
+          if (field?.parts) {
+            validateField(field.parts.join(''));
+            field.parts = null;
+          }
+          if (type === 'end') fields.pop();
+        }
+      }
       if (n.name === 'w:bookmarkStart') n.attrs['w:name'] = 'GwtMark' + String(n.attrs['w:id'] || '0').replace(/\D/g,'');
       if (n.name === 'w:dataBinding') return [];
       if (n.name === 'w:sdt') {
@@ -78,10 +115,12 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         return content.children;
       }
       if (control && n.name === 'w:t') n.control = control;
-      if (n.name === 'w:instrText' || n.name === 'w:fldSimple') {
-        const instr = n.name === 'w:instrText' ? textOf(n) : n.attrs['w:instr'];
-        check(/^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+(?:MERGEFORMAT|Arabic))*\s*$/i.test(instr),
-          'UNSUPPORTED_FIELD', '仅支持页码域，请在 Word 中将其他域转成普通文字。');
+      if (n.name === 'w:fldSimple') validateField(n.attrs['w:instr']);
+      if (n.name === 'w:instrText') {
+        // Word 可在指令中间换 run，拼接时不能自行插入空格。
+        const parts = fields.at(-1)?.parts;
+        if (parts) parts.push(textOf(n));
+        else validateField(textOf(n));
       }
       for (const key of Object.keys(n.attrs)) {
         if (/^(?:w:rsid\w*|w:author|w:date|w:initials|w:tblDescription|w:tblCaption|alt|w:tooltip|w:anchor|w:history|w:docLocation)$/.test(key)
@@ -96,6 +135,8 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
   if (all(doc, 'w:dataBinding').length) warnings.add('已移除数据绑定，请核对内容控件。');
   if (all(doc, 'w:object').length || all(doc,'w:altChunk').length) warnings.add('已移除不支持的嵌入对象。');
   visit(doc, null);
+  for (const field of fields) if (field.parts) validateField(field.parts.join(''));
+  check(!fields.length,'UNSUPPORTED_FIELD',unsupportedFieldMessage(''));
 }
 function explicit(p, text, cell, warnings) {
   const type = cell ? 'cell' : 'single';
@@ -144,7 +185,7 @@ function paragraphFormat(b, styles) {
   const auto = /^0*[1-9]\d*$/.test(id);
   const level = auto ? val(child(num,'w:ilvl')) ?? val(child(base,'w:ilvl')) : null;
   b.numbering = auto ? 'auto' : 'manual';
-  b.role = heading(b.text.trim(), props, inherited, level);
+  if (!b.cell) b.role = heading(b.text.trim(), props, inherited, level);
 
   const run = child(b.node.children.find(n => n.name === 'w:r' && child(n,'w:t')), 'w:rPr');
   const font = key => val(child(run,key)) ?? val(child(child(props,'w:rPr'),key)) ?? val(child(child(style,'w:rPr'),key));
@@ -155,11 +196,12 @@ function paragraphFormat(b, styles) {
   return { align, red, size, titleLine:align === 'center' && size >= 40 && !red };
 }
 const placeholder = /X{3,}|×{3,}|_{3,}/;
-const datePattern = /^(?:[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20XX|XXXX)年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
-const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40})?[〔【]\s*(?:20\d{2}|20XX|XXXX)\s*[〕】][\dX×]+号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
-function bind(b, role, required = true) {
+const datePattern = /^(?:[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20[X×_]{2}|[X×_]{4})年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
+const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40})?[〔【]\s*(?:20\d{2}|20[X×_]{2}|[X×_]{4})\s*[〕】][\dX×_]+号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
+function bind(b, role, required = true, range) {
   Object.assign(b, fieldBlock(b,role), {role});
   b.slots[0].required = required;
+  if (range) [b.slots[0].start,b.slots[0].end] = range;
 }
 function bindPair(b, first, second, ranges, required) {
   b.role = first;
@@ -198,32 +240,41 @@ function inferType(title, lines, redHead) {
   }
   return type(redHead) || (redHead ? '红头文件' : '公文');
 }
+function classifyMasthead(b,{align,red,size,titleLine},opening) {
+  const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
+  if (b.box && (!(red && (size >= 36 || align === 'center' || align === 'distribute')) ||
+      /[，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)/.test(t))) return false;
+  const masthead = red && size >= 56 && (align === 'center' || align === 'distribute');
+  const short = opening && t.length <= (b.box ? 30 : 40) && !titleLine &&
+    (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
+  if (!masthead && !short) return false;
+  if (placeholder.test(t) || (b.box && /[X×_]/.test(t))) bind(b,'red_head');
+  else Object.assign(b,{disposition:'KEEP',role:'red_head'});
+  return true;
+}
 function classify(blocks, styles) {
   const main = blocks.filter(b => b.part === MAIN && !b.box);
-  const lines = main.filter(b => !b.cell && b.text.trim());
+  const content = blocks.filter(b => b.part === MAIN && b.text.trim());
+  const lines = content.filter(b => !b.cell && !b.box);
   const formats = new Map();
-  const opening = lines.slice(0,3);
   const hasPlaceholders = main.some(b => placeholder.test(b.text));
-  let redHead = '', afterCc = false;
+  let afterCc = false;
   for (const b of blocks) {
+    const t = b.text.trim();
     if (b.part !== MAIN) {
-      if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
+      if (b.readOnly || b.role === 'label') continue;
+      const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
+      if (optional) bind(b,optional,false);
+      else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
       continue;
     }
-    const t = b.text.trim();
-    if (!t || b.box || b.readOnly || b.role === 'label') continue;
+    if (!t || b.readOnly || b.role === 'label') continue;
     const format = paragraphFormat(b,styles);
     formats.set(b,format);
-    if (b.slots.length || b.disposition === 'FLOW') continue;
-    const {align,red,size} = format;
-    const masthead = red && size >= 56 && (align === 'center' || align === 'distribute');
-    const legacyHead = opening.includes(b) && t.length <= 40 && !format.titleLine &&
-      (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|公司|中心|厅|局|院|办|署|部)$/.test(t)));
-    if (masthead || legacyHead) {
-      redHead = t;
-      if (placeholder.test(t)) bind(b,'red_head');
-      else Object.assign(b,{disposition:'KEEP',role:'red_head'});
-    } else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
+    if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
+    const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text);
+    if (issuer && b.disposition === 'REVIEW') bind(b,'issuer_person',true,issuer.indices[1]);
+    else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
     else if (/^(?:抄送|送)[:：]/.test(t)) {
       bind(b,'cc',false);
       afterCc = true;
@@ -238,33 +289,59 @@ function classify(blocks, styles) {
     afterCc = false;
   }
 
+  const {title,start} = classifyTitle(content,formats);
   classifySignature(lines,formats);
-  const {title,start} = classifyTitle(lines,formats);
-  if (start) classifyBody(main,formats,start);
-  return inferType(title,lines,redHead);
+  if (start) {
+    classifyBody(main,formats,start);
+    classifyAttachmentSamples(main);
+  }
+  return inferType(title,lines,content.findLast(b=>b.role==='red_head')?.text || '');
 }
 function classifySignature(lines,formats) {
   const date = lines.findLastIndex(b => datePattern.test(b.text.replace(/\s/g,'')));
   if (date >= 0) {
     const b = lines[date], prev = lines[date-1];
-    const right = formats.get(prev)?.align === 'right';
+    const indent = line => /^[\s\u3000]{6,}/.exec(line?.text)?.[0].length || 0;
+    const right = formats.get(prev)?.align === 'right' || indent(prev) > 0;
     const optional = right || /[X×_]/.test(b.text);
-    if (b.disposition === 'REVIEW') bind(b,'date',!optional);
+    if (b.disposition === 'REVIEW') bind(b,'date',!optional,[indent(b),b.text.length]);
     if (prev?.disposition === 'REVIEW' && (right || (prev.role === 'body' && prev.text.trim().length <= 40 &&
-        !/[。；！？：:]$/.test(prev.text.trim()) && !optional))) bind(prev,'signer',!optional);
+        !/[。；！？：:]$/.test(prev.text.trim()) && !optional))) bind(prev,'signer',!optional,[indent(prev),prev.text.length]);
   }
 }
+const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
 function classifyTitle(lines,formats) {
+  let inHead = true, opening = 0;
   for (const [i,b] of lines.entries()) {
     const t = b.text.trim(), format = formats.get(b);
-    if (b.slots.some(s => s.key === 'title')) return {title:t,start:b};
+    if (b.disposition === 'FLOW') break;
+    if (b.slots.some(s => s.key === 'title')) {
+      if (!b.cell && !b.box) return {title:t,start:b};
+      inHead = false;
+    }
     if (b.disposition !== 'REVIEW') continue;
+    // 有的稿纸把固定表头放在表格之后，标题值格不能遮住它。
+    if (!b.box && (format.align === 'center' || (b.cell && format.align === 'distribute')) &&
+        formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
+      Object.assign(b,{disposition:'KEEP',role:'red_head'});
+      continue;
+    }
+    if (!inHead || ((b.cell || b.box) && i >= 12)) continue;
+    if (b.box) {
+      classifyMasthead(b,format,true);
+      continue;
+    }
+    const optional = optionalHeadKey(t);
+    if (optional) { bind(b,optional,false); continue; }
     const number = headPattern.exec(b.text);
     if (number) {
       if (number[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
       else bind(b,'doc_no');
       continue;
     }
+    if (classifyMasthead(b,format,!b.cell && ++opening <= 3)) continue;
+    if (b.cell) continue;
+    if (datePattern.test(t.replace(/\s/g,''))) continue;
     // 纪要的刊头下常有同排的机关和日期，保留两者之间的排版空白。
     const masthead = /^\s*(\S+)\s+(\S+)\s*$/d.exec(b.text);
     if (format.align === 'center' && masthead && datePattern.test(masthead[2])) {
@@ -274,7 +351,7 @@ function classifyTitle(lines,formats) {
     if (format.align !== 'center' && !/(?:通知|报告|请示|批复|通报|决定|意见|公告|函|纪要)$/.test(t)) continue;
     bind(b,'title');
     const next = lines[i+1];
-    if (format.titleLine && next?.disposition === 'REVIEW' && formats.get(next).titleLine) {
+    if (format.titleLine && next?.disposition === 'REVIEW' && !next.cell && !next.box && formats.get(next).titleLine) {
       Object.assign(next,{disposition:'REMOVE',role:'title_continuation'});
       return {title:t+next.text.trim(),start:next};
     }
@@ -303,20 +380,132 @@ function classifyBody(main,formats,start) {
   if (first < 0) return;
   for (const b of region.slice(first,region.findLastIndex(candidate)+1)) b.disposition = 'FLOW';
 }
+// 识别落款后的编号附件样例。正文须有占位附件说明，整组只有编号、占位符和排版提示才可清除。
+function classifyAttachmentSamples(main) {
+  const date = main.findLastIndex(b=>b.role==='date' && /[X×_]/.test(b.text));
+  if (date < 1 || !main.some(b=>b.disposition==='FLOW' && /^\s*附件[:：]/.test(b.text) && placeholder.test(b.text))) return;
+  const examples = [];
+  let lines = 0;
+  for (const b of main.slice(date+1)) {
+    if (['cc','print_info','banji'].includes(b.role)) break;
+    if (!examples.length && b.role === 'note') continue;
+    if (b.cell || b.slots.length) return;
+    if (flowSpacer(b)) continue;
+    if (b.disposition !== 'REVIEW' || ['w:txbxContent','w:pict','w:drawing','w:sectPr'].some(k=>all(b.node,k).length)) return;
+    const t = b.text.replace(/\s/g,'');
+    if (/^附件\d+$/.test(t)) {
+      if (examples.length && lines < 2) return;
+      lines = 0;
+    } else {
+      const sample = t.replace(/^(?:关于|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.．])/,'')
+        .replace(/[一二三]级标题|[23]号小标宋|(?:黑体|楷体|仿宋)3号/g,'');
+      if (!examples.length || !placeholder.test(sample) || !/^[X×_()（） 。]+$/.test(sample)) return;
+      lines++;
+    }
+    examples.push(b);
+  }
+  if (lines >= 2) for (const b of examples) b.disposition = 'REMOVE';
+}
+const formFields = new Set([
+  '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
+  '申请日期','填表人','职务','性别','年龄','工作单位','申请事由','申请内容','联系电话','文号','发文字号','时间','地点',
+  '主送','主送机关','抄送','抄送机关','附件','文件名称','文件标题','文件编号','拟稿部门','拟稿单位','拟稿人','拟稿部门拟稿人',
+  '填报部门','填报单位','填报人','填报时间','编印时间','印发时间','校对','份数','印数','用印部门','用印时间','用印内容',
+  '处理情况','报告内容','请示事项','份号','密级','密级和保密期限','密级与保密期限','保密期限','缓急','缓急程度','紧急程度'
+]);
+const approvalLabels = new Set([
+  '审核意见','领导签字','审批意见','签章','签名','签发','会签','核稿','复核','领导批示','批示意见','院长意见','书记意见',
+  '校领导意见','负责人意见','分管领导意见','主要领导意见','会签意见','核稿意见','部门意见','签字','负责人',
+  '负责人审查意见','分管院领导意见','分管院领导审签意见','主要领导意见及签字','分管领导意见及签字',
+  '经办人签字','负责人签字','拟稿人（签字）','校对签字','收文签字'
+]);
+function isApprovalLabel(name) {
+  // 只允许已知栏目和机构前缀，不能把「某人签字」当成应保留的栏目名。
+  return approvalLabels.has(name) || approvalLabels.has(name.replace(/^(?:办公室|党政办|党委|学院|拟稿部门|拟稿单位|移交部门|接收部门|部门(?:（系部）)?)/,''));
+}
+function clearApproval(b) {
+  Object.assign(b,{disposition:'REMOVE',readOnly:true,role:'protected',slots:[]});
+}
+function formLabel(group) {
+  if (!group.length || group.length > 2 || group.some(b=>b.slots.length || b.box)) return '';
+  const name = group.map(b=>b.text).join('').replace(/\s/g,'').replace(/[：:]$/,'');
+  return name.length <= (group.length === 2 ? 12 : 16) && !/[：:]/.test(name) ? name : '';
+}
+function approvalLines(group) {
+  const [first,second] = group;
+  if (!first || first.box) return 0;
+  const prefix = first.text.split(/[：:]/,1)[0];
+  const name = prefix.replace(/\s/g,'');
+  if (second && !second.box && !first.slots.length && prefix === first.text) {
+    const tail = second.text.split(/[：:]/,1)[0];
+    const combined = name + tail.replace(/\s/g,'');
+    if (name && tail.trim() && combined.length <= 16 && isApprovalLabel(combined) &&
+        !second.slots.some(s=>s.start<tail.length)) return 2;
+  }
+  if (name.length <= 16 && isApprovalLabel(name) && !first.slots.some(s=>s.start<prefix.length)) return 1;
+  return 0;
+}
+function protectApproval(group, count, merged) {
+  for (const [i,b] of group.entries()) {
+    if (i >= count) {
+      clearApproval(b);
+      continue;
+    }
+    Object.assign(b,{disposition:'KEEP',role:'label',slots:[]});
+    if (merged) b.readOnly = true;
+    // 同段签批只保留冒号及其之前的文字，沿用原有各 run 的格式。
+    const end = b.text.search(/[：:]/) + 1;
+    if (end) {
+      // 即使冒号已经是最后一个字符，也要去除后面的勾选符号和图形签名。
+      let remaining = end;
+      b.node.children = b.node.children.filter(run=>{
+        if (run.name === 'w:pPr') return true;
+        if (!remaining || run.name !== 'w:r') return false;
+        run.children = run.children.filter(node=>{
+          if (node.name === 'w:rPr') return true;
+          if (!remaining || node.name !== 'w:t') return false;
+          const prefix = textOf(node).slice(0,remaining);
+          node.children = [txt(prefix)];
+          remaining -= prefix.length;
+          return true;
+        });
+        return !!child(run,'w:t');
+      });
+      b.text = b.text.slice(0,end);
+    }
+  }
+}
+// 并排的独立栏目只在纯标签以冒号结尾时绑定，不能把右边的另一个栏目当作值覆盖。
+function bindStandaloneCell(group,name) {
+  if (!formFields.has(name)) return;
+  const last = group.at(-1);
+  if (group.length === 2 && !last.text.trim() && /[:：]\s*$/.test(group[0].text)) {
+    Object.assign(group[0],{disposition:'KEEP',role:'label'});
+    Object.assign(last,fieldBlock(last,name),{role:'cell'});
+  } else if (/[:：]\s*$/.test(last.text)) {
+    if (group.length === 2) Object.assign(group[0],{disposition:'KEEP',role:'label'});
+    // 在标签原有 run 的末尾留一个空文本节点，供编译器定位零长度槽位。
+    const run = last.node.children.findLast(n=>n.name==='w:r' && child(n,'w:t'));
+    if (run) run.children.push(el('w:t'));
+    else last.node.children.push(el('w:r',{},[el('w:t')]));
+    const end = last.text.length;
+    Object.assign(last,{disposition:'FIELD',role:'cell',slots:[slot(name,end,end,'cell')]});
+  }
+}
 function formRows(doc, byNode) {
   for (const row of all(doc, 'w:tr')) {
     const cells = row.children.filter(n => n.name === 'w:tc');
     const groups = cells.map(c => all(c, 'w:p').map(p => byNode.get(p)).filter(Boolean));
-    const banji = /抄送|印发|印制|分送/.test(groups.flat().map(b => b.text).join(''));
-    // 单格合并的签批栏保留栏目名，清空其余段落。
-    if (groups.length === 1 && /^(?:审核意见|领导签字|审批意见|签章|签名)[：:]?/.test(groups[0][0]?.text.replace(/\s/g,''))) {
-      const [label,...rest] = groups[0];
-      if (/^(审核意见|领导签字|审批意见|签章|签名)[：:]?$/.test(label.text.replace(/\s/g,''))) {
-        Object.assign(label,{ disposition:'KEEP',role:'label',readOnly:true });
-      } else rest.unshift(label);
-      for (const b of rest) Object.assign(b,{ disposition:'REMOVE',readOnly:true,role:'protected',slots:[] });
-      continue;
-    }
+    const names = groups.map(formLabel);
+    const approvals = groups.map((group,i)=>{
+      // 原有双列签批词还允许部门前缀或「确认」等后缀，只对标签列沿用宽匹配。
+      if (i%2 === 0 && groups[i+1] && group.length === 1 && /审核意见|领导签字|审批意见|签章|签名/.test(names[i])) return 1;
+      return approvalLines(group);
+    });
+    const rowText = groups.flat().map(b=>b.text).join('').replace(/\s/g,'');
+    const paired = names.some((name,i)=>i%2 === 0 && groups[i+1] && formFields.has(name));
+    const banji = !approvals.some(Boolean) &&
+      (/^(?:抄送|分送|送)[:：]/.test(rowText) || (!paired && /印发|印制/.test(rowText)));
     if (banji) {
       for (const b of groups.flat()) {
         b.role = 'banji';
@@ -324,16 +513,38 @@ function formRows(doc, byNode) {
       }
       continue;
     }
-    for (let i = 0; i + 1 < groups.length; i += 2) {
-      const [label] = groups[i], values = groups[i+1];
-      const t = label?.text.replace(/\s/g,'').replace(/[：:]$/, '');
-      if (!t || t.length > 16 || label.slots.length || groups[i].length !== 1 || !values.length) continue;
-      const locked = /审核意见|领导签字|审批意见|签章|签名/.test(t);
-      if (!locked && !/^(?:姓名|部门|单位|申请人|事项|事由|标题|电话|联系方式|日期|金额|地址|编号|备注|内容|项目名称|申请日期|填表人|职务|性别|年龄|工作单位|申请事由|申请内容|联系电话|文号|发文字号|时间|地点)$/.test(t) && !values[0].slots.length) continue;
-      Object.assign(label, { disposition: 'KEEP', role: 'label' });
-      for (const [index,b] of values.entries()) {
-        if (locked) Object.assign(b, { disposition:'REMOVE', readOnly:true, role:'protected', slots:[] });
-        else if (!index && !b.slots.length) Object.assign(b, fieldBlock(b,t), { role:'cell' });
+    for (let i = 0; i < groups.length; i += 2) {
+      const t = names[i], group = groups[i], values = groups[i+1];
+      const adjacent = approvals[i+1] && (!approvals[i] || /[：:]/.test(group[0].text) || group.length > 1) &&
+        (/[：:]/.test(values[0].text) || values.length > 1);
+      if (approvals[i]) {
+        // 并排的「签发：」「会签：」各自带有意见区。
+        protectApproval(group,approvals[i],!values || adjacent || group.length > approvals[i]);
+        if (adjacent) protectApproval(values,approvals[i+1],true);
+        else values?.forEach(clearApproval);
+        continue;
+      }
+      if (!values && /^(?:审核意见|领导签字|审批意见|签章|签名)/.test(group[0]?.text.replace(/\s/g,''))) {
+        group.forEach(clearApproval);
+        continue;
+      }
+      if (!values?.length || adjacent || /^[^：:]{1,16}[：:]\s*$/.test(values[0].text)) {
+        bindStandaloneCell(group,t);
+        if (adjacent) protectApproval(values,approvals[i+1],true);
+        else if (values) bindStandaloneCell(values,names[i+1]);
+        continue;
+      }
+      if (!t || (!formFields.has(t) && (group.length > 1 || !values[0].slots.length))) continue;
+      for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
+      if (!values[0].slots.length) Object.assign(values[0],fieldBlock(values[0],t),{role:'cell'});
+      // 表单标签与值格的显式字段名冲突时，沿用更严格的填写权限。
+      const key = aliases.get(t);
+      if (humanOnly(key,t)) for (const b of values) for (const s of b.slots) {
+        if (s.key !== key) {
+          s.policy = 'user_only';
+          s.policyLocked = true;
+          if (Object.hasOwn(optionalHead,key)) s.required = false;
+        }
       }
     }
   }
@@ -347,7 +558,7 @@ export function parseDocx(bytes) {
   const files = readZip(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
   check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '请使用未加密的标准 .docx 文件。');
   parseXml(files.get(TYPES));
-  const images = [], blocks = [], byNode = new Map();
+  const images = [], blocks = [], byNode = new Map(), originalTexts = [];
   const hiddenStyles = new Set(), thumbnails = new Map();
   if (files.has('word/styles.xml')) {
     const styles = all(parseXml(files.get('word/styles.xml')),'w:style');
@@ -404,6 +615,7 @@ export function parseDocx(bytes) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
         }
         blocks.push(block);
+        originalTexts.push(text);
         byNode.set(n, block);
       }
       for (const attr of ['r:embed','r:id','o:relid']) {
@@ -434,14 +646,16 @@ export function parseDocx(bytes) {
   const styles = new Map(all(docs.get('word/styles.xml'),'w:style').map(n => [n.attrs['w:styleId'], n]));
   const docType = classify(blocks, styles);
   const historical = new Set();
-  for (const b of blocks) {
-    for (const item of fingerprints(b.text)) historical.add(item);
-    const normalized = b.text.replace(/\s/g,'');
+  // 保留同段签批清理前的历史指纹。
+  for (const [i,b] of blocks.entries()) {
+    const text = originalTexts[i];
+    for (const item of fingerprints(text)) historical.add(item);
+    const normalized = text.replace(/\s/g,'');
     if (datePattern.test(normalized) || headPattern.test(normalized)) historical.add(normalized);
     if (b.role !== 'red_head') {
       let offset = 0;
-      for (const span of [...b.slots, {start:b.text.length,end:b.text.length}]) {
-        const fixed = b.text.slice(offset,span.start).replace(/\s/g,'');
+      for (const span of [...b.slots, {start:text.length,end:text.length}]) {
+        const fixed = text.slice(offset,span.start).replace(/\s/g,'');
         for (const sentence of fixed.split(/[。！？；]/)) if (sentence.length >= 12) historical.add(sentence);
         offset = span.end;
       }
