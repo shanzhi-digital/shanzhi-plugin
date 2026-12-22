@@ -5,6 +5,68 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {auth,service,base} from './test-support.js';
 import {createApiClient} from './api-client.js';
+import {TemplateError} from './lib/common.js';
+
+function cordisProxy(service){
+  return new Proxy(service,{get(target,key,receiver){
+    return key===Symbol.for('cordis.original') ? target : Reflect.get(target,key,receiver);
+  }});
+}
+test('fresh Cordis proxies use the latest handle without invalidating or resubscribing',async t=>{
+  const account=auth(), invalidate=t.mock.fn();
+  const subscribe=t.mock.method(account,'onAiReadyAccountChange');
+  const grant=t.mock.method(account,'getAiReadyDeviceGrant');
+  const api=createApiClient({get:()=>cordisProxy(account)},{invalidate});
+  t.after(()=>api.dispose());
+  const first=await api.open();
+  await api.open();
+  await api.open();
+  assert.equal(invalidate.mock.callCount(),0);
+  assert.equal(subscribe.mock.callCount(),1);
+  assert.equal(new Set(grant.mock.calls.map(call=>call.this)).size,3);
+  first.verify();
+});
+test('replacing the underlying account invalidates old requests and moves the subscription',async t=>{
+  const previous=auth(), next=auth(), invalidate=t.mock.fn();
+  const subscribe=t.mock.method(next,'onAiReadyAccountChange');
+  let current=previous;
+  const api=createApiClient({get:()=>cordisProxy(current)},{invalidate});
+  const first=await api.open();
+  current=next;
+  const second=await api.open();
+  assert.equal(invalidate.mock.callCount(),1);
+  assert.throws(first.verify,{code:'ACCOUNT_CHANGED'});
+  assert.equal(subscribe.mock.callCount(),1);
+  previous.switch();
+  assert.equal(invalidate.mock.callCount(),1);
+  second.verify();
+  next.switch();
+  assert.equal(invalidate.mock.callCount(),2);
+  api.dispose();
+  next.switch();
+  assert.equal(invalidate.mock.callCount(),3);
+});
+test('hosts without the account grant and change APIs report AUTH',async ()=>{
+  for(const account of [{},{...auth(),onAiReadyAccountChange:true},{...auth(),getAiReadyDeviceGrant:null},
+    {...auth(),verifyAiReadyDeviceGrant:null}]){
+    const api=createApiClient({get:()=>account});
+    await assert.rejects(api.open(),e=>e instanceof TemplateError && e.code==='AUTH' && e.message==='请登录小智办公。');
+    api.dispose();
+  }
+});
+
+test('missing or invalid grants require login, unavailable verification reports NETWORK',async t=>{
+  const account=auth(), api=createApiClient({get:()=>account});
+  t.after(()=>api.dispose());
+  for(const value of [undefined,null,{}, {token:''},{token:'invalid',origin:'wrong'}]){
+    account.getAiReadyDeviceGrant=async()=>value;
+    await assert.rejects(api.open(),{code:'AUTH',message:'请登录小智办公。'});
+  }
+  for(const error of [Error('AIReady login verification is unavailable (503)'),TypeError('fetch failed'),Error('timeout')]){
+    account.getAiReadyDeviceGrant=async()=>{throw error;};
+    await assert.rejects(api.open(),{code:'NETWORK',message:'无法连接在线模板库，请检查网络后重试。'});
+  }
+});
 
 async function mock(t){
   const state=service(), requests=[];

@@ -110,3 +110,44 @@ test('restricted SDT keeps an overlapping explicit tag human-only through review
   assert.equal(result.status,'GENERATED');
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/新发〔2026〕1号/);
 });
+
+test('body guide mirrors field permissions and available styles and gives precise validation errors',async t=>{
+  const {call,server}=await harness(t);
+  server.detail.manifest.maxHeadingLevel=1;
+  const {jobId,bodyGuide}=await call('gwt_prepare',{templateName:'通知模板'});
+  assert.deepEqual(bodyGuide,{outline:'缘由、事项、要求',tone:'正式、准确、简洁',maxHeadingLevel:1,hasBody:true,
+    availableStyles:Object.keys(JSON.parse(server.detail.prototypes)),maxParagraphs:2000,
+    modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date']});
+  for(const title of ['标题\n换行','字'.repeat(501),'{{标记}}']){
+    const error=await call('gwt_render',{jobId,fields:{title}});
+    assert.equal(error.code,'BAD_VALUE');
+    assert.equal(error.message,'字段「公文标题」不符合要求（单行上限 500 字且不可换行，多行上限 8000 字，且不可含模板标记）。');
+  }
+  const error=await call('gwt_render',{jobId,bodyMarkdown:'段落\n'.repeat(2001)});
+  assert.equal(error.code,'BAD_BODY');
+  assert.equal(error.message,'正文段落数超过上限 2000 段，请合并精简后重试。');
+  server.detail.manifest.flow=false;
+  server.detail.prototypes={};
+  const guide=(await call('gwt_prepare',{templateName:'通知模板'})).bodyGuide;
+  assert.deepEqual(guide,{...bodyGuide,outline:'仅填字段',maxHeadingLevel:0,hasBody:false,availableStyles:[]});
+});
+
+test('generated jobs allow human completion of optional fields and later changes to protected body',async t=>{
+  const {call,rpc,server}=await harness(t);
+  for(const field of server.detail.manifest.fields) if(field.policy==='user_only') field.required=false;
+  const {jobId}=await call('gwt_prepare',{templateName:'通知模板'});
+  const first=await call('gwt_render',{jobId,fields:{title:'通知',addressee:'各单位'},bodyMarkdown:'原稿'});
+  assert.equal(first.status,'GENERATED');
+  const before=assertLossless(await rpc.getWritingJob(jobId));
+  assert.equal(before.hasBody,true);
+  assert.equal(before.bodyMarkdown,'原稿');
+  assert.deepEqual(before.missing,[]);
+  await rpc.submitSupplementAndRender(jobId,2,{date:'2026年8月1日',signer:'市政府',bodyMarkdown:'人工修订'},'','s');
+  const job=await rpc.getWritingJob(jobId);
+  assert.ok(job.protected.includes('bodyMarkdown'));
+  assert.equal(job.bodyMarkdown,'人工修订');
+  assert.equal((await call('gwt_render',{jobId,expectedRevision:3,bodyMarkdown:'替换'})).code,'USER_ONLY');
+  const final=await rpc.submitSupplementAndRender(jobId,3,{bodyMarkdown:'人工定稿'},'','s');
+  assert.equal(final.jobRevision,4);
+  assert.match(readZip(await readFile(final.outputPath)).get('word/document.xml').toString(),/人工定稿.*市政府.*2026年8月1日/);
+});

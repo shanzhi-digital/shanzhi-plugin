@@ -6,23 +6,70 @@ window.__ModuleLoader__.load({
     const react = require("react");
     const {createElement:h, useState, useEffect, useRef} = react.default || react;
     const PACKAGE_NAME = "@local/gongwen-template", KEY = "gongwenTemplate";
-    const style = {
-      border:"1px solid #93836e50", borderRadius:14, padding:16, margin:"10px 0", lineHeight:1.65,
-      overflowWrap:"anywhere", background:"linear-gradient(120deg,#ac633108,transparent)"
+    const FILE_ADDRESS_PREFIX = "dsh-resource://file/";
+    function encodeSegment(s) { return encodeURIComponent(s).replace(/%3A/gi, ":"); }
+    function encodePath(p) { return String(p || "").replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").split("/").map(encodeSegment).join("/"); }
+    function fileAddressFor(sessionId, absolutePath) {
+      return FILE_ADDRESS_PREFIX + "session/" + encodeSegment(sessionId) + "/" + encodePath(absolutePath);
+    }
+    async function openInSidebar(filePath, {openFile,sidebarRight,sessionId}) {
+      if (typeof openFile === "function") {
+        await Promise.resolve(openFile(filePath));
+        return true;
+      }
+      if (typeof sidebarRight?.openResource === "function") {
+        const activeSession = (typeof sidebarRight.mounted?.getSnapshot === "function" ? sidebarRight.mounted.getSnapshot() : null) || sessionId;
+        if (activeSession) {
+          await sidebarRight.openResource(fileAddressFor(activeSession,filePath),{destination:"sidebar"});
+          return true;
+        }
+      }
+      return false;
+    }
+    async function showDocument(filePath, context) {
+      if (await openInSidebar(filePath,context).catch(()=>false)) return;
+      const error = new Error("右侧 Word 预览暂不可用，请用本机 Word/WPS 打开或查看下方文件路径。");
+      error.local = true;
+      throw error;
+    }
+    const border = "1px solid #8994a544";
+    const style = {border,borderRadius:12,padding:12,margin:"10px 0",fontSize:13,lineHeight:1.5,
+      background:"#8994a507",overflowWrap:"anywhere",boxSizing:"border-box",minWidth:0,maxWidth:"100%"};
+    const row = {display:"flex",alignItems:"center",flexWrap:"wrap",gap:6,margin:"7px 0"};
+    const line = {...row,margin:0,flexWrap:"nowrap"};
+    const muted = {fontSize:12,opacity:0.72};
+    const truncate = {whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"};
+    const group = {borderTop:border,marginTop:9,paddingTop:9};
+    const input = {font:"inherit",color:"inherit",background:"transparent",border,borderRadius:7,
+      padding:"5px 8px",boxSizing:"border-box",minWidth:0,maxWidth:"100%"};
+    const link = {...input,border:0,cursor:"pointer",padding:"3px 0",textAlign:"left"};
+    const tones = {
+      blue:{color:"color-mix(in srgb, #3980f4 62%, currentColor)",background:"#3980f41a"},
+      amber:{color:"color-mix(in srgb, #dd9116 62%, currentColor)",background:"#e5a3221c"},
+      green:{color:"color-mix(in srgb, #12a776 65%, currentColor)",background:"#14ad751a"},
+      neutral:{background:"#8994a51a"}
     };
-    const row = {display:"flex",alignItems:"center",flexWrap:"wrap",gap:8,margin:"8px 0"};
-    const input = {font:"inherit",color:"inherit",background:"transparent",border:"1px solid #93836e80",borderRadius:7,padding:"5px 9px",maxWidth:"100%"};
-    function button(text, onClick, disabled, primary) {
+    function pill(text,tone="neutral") {
+      return h("span",{style:{...tones[tone],fontSize:12,fontWeight:550,padding:"2px 7px",borderRadius:12}},text);
+    }
+    function button(text,onClick,disabled,primary) {
       return h("button",{type:"button",disabled,onClick,style:{...input,cursor:disabled?"default":"pointer",opacity:disabled?0.55:1,
-        ...(primary ? {background:"#963931",color:"white"} : {})}},text);
+        ...(primary ? {background:"#235ec4",color:"white",borderColor:"transparent",fontWeight:600} : {})}},text);
     }
-    function field(label, value, change, multi) {
-      return h("label",{style:{display:"grid",gap:3,margin:"6px 0"}}, label,
-        h(multi ? "textarea" : "input",{value:value ?? "",style:input,onChange:e=>change(e.target.value)}));
+    function disclosure(label,open,toggle) {
+      return h("button",{type:"button",style:{...link,width:"100%",fontWeight:550},"aria-expanded":open,
+        onClick:()=>toggle(!open)},label+(open?" ▾":" ▸"));
     }
-    function toggle(label, checked, change, disabled) {
-      return h("label",null,h("input",{type:"checkbox",checked,disabled,onChange:e=>change(e.target.checked)})," "+label);
+    function field(label,value,change,multi) {
+      return h("label",{style:{display:"grid",minWidth:0,gap:3,margin:"5px 0",fontSize:12}},label,
+        h(multi ? "textarea" : "input",{value:value ?? "",style:{...input,width:"100%",fontSize:13,
+          ...(multi ? {minHeight:76,resize:"vertical"} : {})},onChange:e=>change(e.target.value)}));
     }
+    function toggle(label,checked,change,disabled) {
+      return h("label",{style:{...line,fontSize:12}},h("input",{type:"checkbox",checked,disabled,
+        style:{margin:0,accentColor:"#326bcc"},onChange:e=>change(e.target.checked)}),label);
+    }
+    const fieldset = {margin:0,border:0,padding:0,minWidth:0};
     async function rpcCall(connection, method, args) {
       if (Object.hasOwn(args,"sessionId") && (typeof args.sessionId!=="string" || !args.sessionId.trim())) {
         const error = new Error("无法确认当前会话，请重新打开原对话后重试。");
@@ -32,6 +79,7 @@ window.__ModuleLoader__.load({
       const res = await connection.rpc.call("/api","gongwenTemplate/"+method,{args});
       if (res?.ok) return res.value;
       const error = new Error(res?.error?.message || "操作失败，请刷新后重试。");
+      error.code = res?.error?.code;
       error.local = true;
       throw error;
     }
@@ -48,134 +96,798 @@ window.__ModuleLoader__.load({
       }
       return {run,busy,notice:error ? h("p",{role:"alert",style:{color:"#c44c38"}},error) : busy ? h("small",null,"处理中…") : null};
     }
-    function Library({connection}) {
-      const [items,setItems] = useState([]), [query,setQuery] = useState(""), [pending,setPending] = useState(null);
-      const {run,busy,notice} = useAction();
-      const refresh = async () => {
-        setPending(null);
-        setItems(await rpcCall(connection,"listTemplates",{query}));
-      };
-      useEffect(()=>{run(refresh);},[]);
-      return h("section",{style},h("strong",null,"公文模板库")," · 个人模板",
-        h("div",{style:row},field("按名称、文种或摘要查找",query,setQuery),button("查询",()=>run(refresh),busy)),
-        notice,!notice && !items.length && h("small",null,"暂无匹配的模板。可在对话中导入单位来样。"),
-        items.map(t=>h("div",{key:t.id,style:{...row,borderTop:"1px solid #93836e40",paddingTop:10}},
-          h("div",{style:{flex:1}},h("strong",null,t.name)," · "+t.docType+" · v"+t.currentVersion+" · "+t.slotCount+" 项",
-            h("div",null,t.summary)),
-          pending === t.id ? h("div",{style:row},"删除全部版本？",
-            button("取消",()=>setPending(null),busy),
-            button("确认删除",()=>run(async()=>{
-              await rpcCall(connection,"deleteTemplate",{templateId:t.id,expectedVersion:t.currentVersion});
-              await refresh();
-            }),busy,true)) : button("删除",()=>setPending(t.id),busy))));
+    const UI_CSS = `
+.gwt {
+  --gwt-text:var(--dsw-alias-label-primary,#1f1f1f);
+  --gwt-muted:var(--dsw-alias-label-secondary,#5c5c5c);
+  --gwt-subtle:var(--dsw-alias-label-tertiary,#8a8a8a);
+  --gwt-line:var(--dsw-alias-border-l2,rgba(0,0,0,.08));
+  --gwt-line-strong:var(--dsw-alias-border-l3,rgba(0,0,0,.14));
+  --gwt-surface:var(--dsw-alias-bg-layer-2,#f7f7f7);
+  --gwt-raised:var(--dsw-alias-bg-layer-3,#fff);
+  --gwt-input-bg:var(--dsw-alias-bg-layer-1,rgba(0,0,0,.03));
+  --gwt-hover:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));
+  --gwt-primary-bg:var(--dsw-alias-button-primary-fill,#1f1f1f);
+  --gwt-primary-fg:var(--dsw-alias-label-primary-foreground,#fff);
+  --gwt-red:var(--dsw-alias-state-error-primary,#d94848);
+  --gwt-blue:var(--dsw-alias-state-business-primary,#3b82f6);
+  --gwt-amber:var(--dsw-alias-state-warn-primary,#d97706);
+  --gwt-green:var(--dsw-alias-state-success-primary,#16a34a);
+  --gwt-tone:var(--gwt-muted);
+  color:var(--gwt-text);font:13px/1.5 system-ui,-apple-system,"PingFang SC",sans-serif;
+  font-variant-numeric:tabular-nums;min-width:0;text-align:left;
+}
+body[data-ds-dark-theme] .gwt {
+  --gwt-text:var(--dsw-alias-label-primary,#f3f4f6);
+  --gwt-muted:var(--dsw-alias-label-secondary,#9ca3af);
+  --gwt-subtle:var(--dsw-alias-label-tertiary,#71717a);
+  --gwt-line:var(--dsw-alias-border-l2,rgba(255,255,255,.08));
+  --gwt-line-strong:var(--dsw-alias-border-l3,rgba(255,255,255,.12));
+  --gwt-surface:var(--dsw-alias-bg-layer-2,#1f1f21);
+  --gwt-raised:var(--dsw-alias-bg-layer-3,#27272a);
+  --gwt-input-bg:var(--dsw-alias-bg-layer-1,rgba(0,0,0,.22));
+  --gwt-hover:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.06));
+  --gwt-primary-bg:var(--dsw-alias-button-primary-fill,#f3f4f6);
+  --gwt-primary-fg:var(--dsw-alias-label-primary-foreground,#1f1f1f);
+}
+.gwt,.gwt *{box-sizing:border-box}
+.gwt.gwt-settings{max-width:720px;padding:6px 0 12px}
+.gwt .gwt-library{display:flex;flex-direction:column;gap:16px;container-type:inline-size;min-width:0;white-space:normal}
+.gwt .gwt-flex,.gwt .gwt-head,.gwt .gwt-toolbar,.gwt .gwt-note,.gwt .gwt-fields,.gwt .gwt-preview{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0
+}
+.gwt .gwt-head,.gwt .gwt-note{justify-content:space-between}
+.gwt .gwt-heading{font-size:17px;font-weight:600;line-height:24px;margin:0;color:inherit;overflow-wrap:anywhere}
+.gwt svg{flex:none}
+.gwt button,.gwt input{font:inherit;color:inherit;margin:0;border:0;background:transparent;min-width:0;padding:0;
+  transition:background-color .15s,color .15s,box-shadow .15s,opacity .15s}
+.gwt button{cursor:pointer;border-radius:6px}
+.gwt button:disabled,.gwt input:disabled{opacity:.5;cursor:not-allowed}
+.gwt button:focus-visible,.gwt .gwt-search:focus-within,.gwt .gwt-path:focus-visible{
+  outline:2px solid var(--dsw-focus-ring-color,var(--gwt-blue));outline-offset:2px
+}
+.gwt .gwt-btn{display:inline-flex;justify-content:center;align-items:center;gap:5px;height:32px;padding:0 11px;
+  border-radius:7px;white-space:nowrap;box-shadow:inset 0 0 0 1px var(--gwt-line-strong)}
+.gwt .gwt-btn:hover:enabled,.gwt .gwt-segment button:hover:enabled{background-color:var(--gwt-hover)}
+.gwt .gwt-primary,.gwt .gwt-danger{background:var(--gwt-primary-bg);color:var(--gwt-primary-fg);font-weight:550;box-shadow:none}
+.gwt .gwt-primary:hover:enabled{background-color:color-mix(in srgb,var(--gwt-primary-bg) 90%,var(--gwt-primary-fg))}
+.gwt .gwt-danger{background:color-mix(in srgb,var(--gwt-red) 82%,black);color:white}
+.gwt .gwt-danger:hover:enabled{background-color:color-mix(in srgb,var(--gwt-red) 74%,black)}
+.gwt .gwt-icon{height:28px;width:28px;padding:0;color:var(--gwt-muted);box-shadow:none}
+.gwt .gwt-trash:hover:enabled{background-color:color-mix(in srgb,var(--gwt-red) 12%,transparent);color:var(--gwt-red)}
+.gwt .gwt-toolbar{gap:10px 14px}
+.gwt .gwt-search,.gwt .gwt-segment{display:flex;align-items:center;height:32px;border-radius:8px;
+  box-shadow:inset 0 0 0 1px var(--gwt-line-strong);color:var(--gwt-muted);background:var(--gwt-input-bg)}
+.gwt .gwt-search{flex:1;min-width:min(200px,100%);gap:7px;padding:0 2px 0 10px;transition:box-shadow .15s}
+.gwt .gwt-search:hover{box-shadow:inset 0 0 0 1px var(--gwt-subtle)}
+.gwt .gwt-search input{outline:none;box-shadow:none;flex:1;height:100%;color:var(--gwt-text)}
+.gwt .gwt-search input::placeholder{color:var(--gwt-muted);opacity:1}
+.gwt .gwt-segment{padding:3px;max-width:100%;overflow-x:auto;scrollbar-width:none;background:var(--gwt-surface)}
+.gwt .gwt-segment button{padding:0 11px;height:100%;white-space:nowrap;flex:none}
+.gwt .gwt-segment button[aria-pressed=true]{background:var(--gwt-raised);color:var(--gwt-text);font-weight:550;box-shadow:0 1px 4px #0001}
+.gwt .gwt-segment button:focus-visible{outline-offset:-2px}
+.gwt .gwt-list{list-style:none;margin:0;padding:0;background:var(--gwt-raised);border-radius:12px;border:1px solid var(--gwt-line-strong)}
+.gwt .gwt-row{list-style:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0;padding:14px}
+.gwt .gwt-row+.gwt-row{border-top:1px solid var(--gwt-line)}
+.gwt .gwt-main{flex:1;display:flex;align-items:flex-start;gap:11px;text-align:left}
+.gwt .gwt-main:hover:enabled .gwt-row-title{ text-decoration:underline;text-underline-offset:3px}
+.gwt .gwt-tile,.gwt .gwt-tag,.gwt .gwt-chip{display:inline-flex;align-items:center;justify-content:center;
+  background:color-mix(in srgb,var(--gwt-tone) 11%,transparent);color:color-mix(in srgb,var(--gwt-tone) 50%,var(--gwt-text))}
+.gwt .gwt-tile{width:34px;height:34px;border-radius:8px;flex:none;margin-top:4px;color:color-mix(in srgb,var(--gwt-tone) 83%,var(--gwt-text))}
+.gwt .gwt-red,.gwt .gwt-note-err{--gwt-tone:var(--gwt-red)}
+.gwt .gwt-blue{--gwt-tone:var(--gwt-blue)}
+.gwt .gwt-amber{--gwt-tone:var(--gwt-amber)}
+.gwt .gwt-tag-ok{--gwt-tone:var(--gwt-green)}
+.gwt .gwt-tag{padding:1px 7px;gap:5px;font-size:12px;line-height:18px;border-radius:99px;white-space:nowrap}
+.gwt .gwt-tag-neutral{color:color-mix(in srgb,var(--gwt-muted) 80%,var(--gwt-text))}
+.gwt .gwt-tag-dot::before{content:"";width:6px;height:6px;background:var(--gwt-tone);border-radius:50%}
+.gwt .gwt-info{flex:1;min-width:0;display:grid;gap:3px;color:var(--gwt-muted);font-size:12px}
+.gwt .gwt-title-line{display:flex;align-items:center;gap:7px;white-space:nowrap;min-width:0}
+.gwt .gwt-row-title,.gwt .gwt-summary,.gwt .gwt-type{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gwt .gwt-row-title{font-size:14px;font-weight:600;color:var(--gwt-text);line-height:21px;min-width:0}
+.gwt .gwt-type{display:block;max-width:24%;flex:none}
+.gwt .gwt-version{font:11px/18px var(--dsw-font-mono,ui-monospace,monospace)}
+.gwt .gwt-title-line svg{transition:transform .15s}
+.gwt .gwt-main[aria-expanded=true] .gwt-title-line svg{transform:rotate(180deg)}
+.gwt .gwt-tools{gap:6px}
+.gwt .gwt-tools .gwt-btn,.gwt .gwt-preview .gwt-btn,.gwt .gwt-note .gwt-btn{height:28px;font-size:12px;padding:0 9px;border-radius:6px}
+.gwt .gwt-tools .gwt-icon{padding:0}
+.gwt .gwt-draft{background:color-mix(in srgb,var(--gwt-text) 9%,transparent);font-weight:550;box-shadow:none}
+.gwt .gwt-draft:hover:enabled{background-color:color-mix(in srgb,var(--gwt-text) 15%,transparent)}
+.gwt .gwt-fields,.gwt .gwt-preview{flex-basis:100%;padding-left:45px;gap:6px;font-size:12px;color:var(--gwt-muted)}
+.gwt .gwt-chip{padding:1px 6px;border-radius:5px;border:1px solid color-mix(in srgb,var(--gwt-tone) 20%,transparent);
+  background:color-mix(in srgb,var(--gwt-tone) 5%,transparent);overflow-wrap:anywhere}
+.gwt .gwt-preview .gwt-segment{height:28px}
+.gwt .gwt-path{flex-basis:100%;user-select:all;overflow-wrap:anywhere;white-space:normal;font:12px/18px ui-monospace,monospace}
+.gwt .gwt-foot{display:flex;align-items:flex-start;gap:6px;color:var(--gwt-muted);font-size:12px;margin:0}
+.gwt .gwt-foot svg{margin-top:2px}
+.gwt .gwt-note{padding:8px 10px;white-space:normal;overflow-wrap:anywhere;border-radius:8px;font-size:12px;
+  background:color-mix(in srgb,var(--gwt-tone) 9%,transparent);color:color-mix(in srgb,var(--gwt-tone) 45%,var(--gwt-text))}
+.gwt .gwt-empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:26px 10px;gap:9px;color:var(--gwt-muted)}
+.gwt .gwt-empty strong{color:var(--gwt-text);font-size:14px}
+.gwt .gwt-empty .gwt-btn{margin-top:6px}
+.gwt .gwt-skeleton{height:12px;border-radius:5px;background:linear-gradient(105deg,var(--gwt-line) 30%,var(--gwt-line-strong) 50%,var(--gwt-line) 70%);
+  background-size:220% 100%;animation:gwt-shimmer 1.5s linear infinite}
+.gwt .gwt-skeleton.gwt-tile{height:34px;margin:0}
+.gwt .gwt-info .gwt-skeleton:first-child{width:48%}
+.gwt .gwt-info .gwt-skeleton:last-child{width:72%;margin-top:4px}
+@keyframes gwt-shimmer{from{background-position:115% 0}to{background-position:-115% 0}}
+.gwt.gwt-actions{display:inline-flex;align-items:center;gap:8px}
+.gwt .gwt-modal{margin:auto;padding:24px;width:min(768px,calc(100vw - 32px));max-height:85vh;overflow:auto;
+  border:1px solid var(--gwt-line);border-radius:16px;color:var(--gwt-text);background:var(--gwt-surface);
+  box-shadow:var(--dsw-elevation-prominent,0 16px 48px #0003);font:inherit;white-space:normal;text-align:left}
+.gwt .gwt-modal::backdrop{background:var(--dsw-alias-bg-mask-1,#0006);backdrop-filter:blur(4px)}
+.gwt .gwt-compact .gwt-head{gap:12px}
+.gwt .gwt-confirm{width:min(400px,calc(100vw - 32px));overflow-wrap:anywhere}
+.gwt .gwt-confirm p{margin:10px 0 20px;color:var(--gwt-muted)}
+.gwt .gwt-end{justify-content:flex-end}
+.gwt .gwt-examples{margin-top:28px}
+.gwt .gwt-cards{margin-top:12px;display:flex;gap:12px;flex-wrap:wrap}
+.gwt .gwt-card{flex:1 1 220px;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:76px;
+  padding:16px;border:1px solid var(--gwt-line-strong);border-radius:12px;text-align:left;font-weight:500;backdrop-filter:blur(14px);
+  background-color:color-mix(in srgb,var(--gwt-surface) 75%,transparent);
+  background-image:var(--gwt-paper,none),radial-gradient(circle at var(--gwt-x,20%) var(--gwt-y,50%),#da802822,transparent 110px),linear-gradient(120deg,#db804510,#ce4a4010);
+  background-size:auto 100%,cover,cover;background-position:right center;background-repeat:no-repeat}
+.gwt .gwt-card:hover:enabled{background-color:var(--gwt-raised);box-shadow:0 4px 14px #0001}
+.gwt button:enabled:active{opacity:.74;transition-duration:0s}
+@container (max-width:550px){
+  .gwt .gwt-row>.gwt-main{flex-basis:100%}
+  .gwt .gwt-tools{padding-left:45px}
+}
+@container (max-width:360px){
+  .gwt .gwt-row{padding:12px 10px}
+  .gwt .gwt-tools,.gwt .gwt-preview,.gwt .gwt-fields{padding-left:0}
+  .gwt .gwt-title-line{flex-wrap:wrap;gap:4px 6px}
+  .gwt .gwt-row-title{flex-basis:100%}
+  .gwt .gwt-type{max-width:45%}
+}
+@media (prefers-reduced-motion:reduce){.gwt *{transition:none!important;animation:none!important}}
+`;
+    const paths = {
+      search:"M13 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 12l5 5",
+      refresh:"M17 3v5h-5M3 17v-5h5M17 8a7.2 7.2 0 0 0-13-2M3 12a7.2 7.2 0 0 0 13 2",
+      plus:"M10 3v14M3 10h14",
+      document:"M11 2H5a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 5 18h10a1.5 1.5 0 0 0 1.5-1.5V7.5L11 2Zm0 0v5.5h5.5M7 14h5",
+      pen:"M3 17l1-4L14.5 2.5l3 3L7 16l-4 1Zm9-12 3 3M5 2v5M2.5 4.5h5M15 13v4M13 15h4",
+      eye:"M1 10Q10-3 19 10Q10 23 1 10Zm12 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+      trash:"M2.5 5h15M7 5V2h6v3M4 5l1 12h10l1-12M8 8v6M12 8v6",
+      chevron:"m5 8 5 5 5-5",
+      cloud:"M8 15H5a4 4 0 0 1-1-7.9A6 6 0 0 1 15 6M11 12h7v6h-7zM12.5 12v-2a2 2 0 0 1 4 0v2",
+      close:"M5 5l10 10M15 5 5 15",
+      external:"M11 3h6v6M17 3l-8 8M7 4H3v13h13v-4",
+      arrow:"M3 10h14m-6-6 6 6-6 6"
+    };
+    function icon(name,size=16) {
+      return h("svg",{width:size,height:size,viewBox:"0 0 20 20",fill:"none",stroke:"currentColor",strokeWidth:1.6,
+        strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":"true"},h("path",{d:paths[name]}),
+        name==="document" && h("path",{d:"M7 10.5h6",stroke:"var(--gwt-red)",opacity:.85}));
     }
-    const dispositions = {REVIEW:"待确认",KEEP:"固定保留",FIELD:"可填字段",FLOW:"正文区",REMOVE:"历史清除"};
-    function Block({block:b, change}) {
-      const slots = b.slots.length ? b.slots : [{label:"字段"+b.id.slice(1),required:true,policy:"model"}];
-      function editSlot(index,patch) {
-        const updated = slots.map((s,i)=>i===index ? {...s,...patch} : s);
-        change(b.slots[0]?.key ? {slots:updated} : {...updated[0],slots:updated});
+    function control(label,onClick,{glyph,variant="",disabled=false,...attrs}={}) {
+      return h("button",{type:"button",className:"gwt-btn "+variant,onClick,disabled,...attrs},
+        glyph && icon(glyph,14),label);
+    }
+    function segments(label,choices,selected,change,disabled=false) {
+      return h("div",{className:"gwt-segment",role:"group","aria-label":label},choices.map(([key,text])=>
+        h("button",{key,type:"button","aria-pressed":key===selected,disabled,onClick:()=>change(key)},text)));
+    }
+    function useLaunch(ctx,onStarted) {
+      const [fallback,setFallback] = useState(""), [starting,setStarting] = useState(false);
+      async function launch(prompt) {
+        setStarting(true);
+        setFallback("");
+        try {
+          const workspace = ctx?.get("uiWorkspace");
+          if (!workspace?.startSession) return setFallback(prompt);
+          await workspace.startSession(undefined,{prompt,whenDraftExists:"append"});
+          onStarted?.();
+        } catch { setFallback(prompt); }
+        finally { setStarting(false); }
       }
-      return h("div",{style:{borderTop:"1px solid #93836e40",padding:"10px 0"}},
-        h("small",null,b.id+" · "+b.part+(b.box?" · 文本框":"")),
-        h("div",{style:row},h("div",{style:{flex:1,minWidth:120,whiteSpace:"pre-wrap"}},b.text || "（空行或图形）"),
-          b.readOnly ? h("strong",null,b.role==="label"?"固定栏目":"签字审核栏 · 留空") :
-          h("select",{style:input,"aria-label":"块归属 "+b.id,value:b.disposition,onChange:e=>change({disposition:e.target.value})},
-            Object.entries(dispositions).map(([key,title])=>h("option",{key,value:key,disabled:key==="REVIEW" ||
-              (key==="FLOW" && (b.cell || b.box || b.part!=="word/document.xml"))},title)))),
-        b.disposition==="FIELD" && slots.map((s,i)=>h("div",{style:row,key:i},
-          field("字段名称",s.label,label=>editSlot(i,{label})),
-          toggle("必填",s.required,required=>editSlot(i,{required})),
-          toggle("仅人工填写",s.policy==="user_only",v=>editSlot(i,{policy:v?"user_only":"model"}),s.policyLocked || ["doc_no","issuer_person","date","signer","note","print_info"].includes(s.key)),
-          !b.cell && toggle("多行",s.kind==="multi",v=>editSlot(i,{kind:v?"multi":"single"})))));
+      const hint = fallback && h("div",{className:"gwt-note",role:"status"},"请复制到对话中使用",
+        h("span",{className:"gwt-path",tabIndex:0},fallback));
+      return {launch,starting,hint};
     }
-    function Review({connection,item,sessionId}) {
+    function Modal({label,onDismiss,small,children}) {
+      const ref = useRef(null);
+      const native = typeof window.HTMLDialogElement?.prototype?.showModal==="function";
+      useEffect(()=>{
+        const dialog = ref.current;
+        if (native && dialog) {
+          dialog.showModal();
+          return ()=>dialog.close();
+        }
+      },[]);
+      const attrs = {"aria-label":label,className:"gwt-modal"+(small?" gwt-confirm":"")};
+      if (small && !native) return h("div",{...attrs,role:"dialog"},children);
+      return h("dialog",{...attrs,ref,open:native?undefined:true,onCancel:e=>{
+        e.preventDefault();
+        e.stopPropagation();
+        onDismiss();
+      }},children);
+    }
+    function ConfirmDialog({item,onDismiss,onConfirm,busy,error}) {
+      const label = "删除「"+item.name+"」？";
+      return h(Modal,{label,small:true,onDismiss},
+        h("h3",{className:"gwt-heading"},label),
+        h("p",null,"将删除该模板的全部版本（当前 v"+item.currentVersion+"），已生成的历史公文文件不受影响。"),
+        error && h("p",{role:"alert",className:"gwt-note gwt-note-err"},error),
+        h("div",{className:"gwt-flex gwt-end"},
+          control("取消",onDismiss,{disabled:busy,autoFocus:true}),
+          control(busy?"删除中…":"确认删除",onConfirm,{disabled:busy,variant:"gwt-danger"})));
+    }
+    function tone(type) {
+      if (/纪要|决定|通报|批复/.test(type)) return "gwt-red";
+      if (/通知|函|公告/.test(type)) return "gwt-blue";
+      if (/请示|报告|意见/.test(type)) return "gwt-amber";
+      return "gwt-tag-neutral";
+    }
+    function updated(value) {
+      if (typeof value!=="string" || !/^\d{4}-\d\d-\d\d(?:T|$)/.test(value) || !Number.isFinite(Date.parse(value))) return "";
+      const day = new Date(value.slice(0,10));
+      if (day.toISOString().slice(0,10)!==value.slice(0,10)) return "";
+      return " · 更新于 "+(day.getUTCMonth()+1)+"月"+day.getUTCDate()+"日";
+    }
+    function skeleton() {
+      return h("ul",{className:"gwt-list","aria-label":"正在加载模板","aria-busy":true},[0,1].map(key=>
+        h("li",{key,className:"gwt-row","aria-hidden":"true"},h("span",{className:"gwt-skeleton gwt-tile"}),
+          h("span",{className:"gwt-info"},h("span",{className:"gwt-skeleton"}),h("span",{className:"gwt-skeleton"})))));
+    }
+    function chips(detail) {
+      if (!detail) return h("div",{className:"gwt-fields","aria-label":"正在加载字段","aria-busy":true},
+        h("span",{className:"gwt-skeleton",style:{width:"65%"}}));
+      return h("div",{className:"gwt-fields"},detail.fields.map(f=>{
+        const manual = f.policy==="user_only";
+        return h("span",{key:f.key,className:"gwt-chip "+(manual?"gwt-amber":"gwt-blue")},f.label+(manual?"（人工）":""));
+      }),detail.hasBody && h("span",{className:"gwt-chip"},"正文区"),
+      !detail.fields.length && !detail.hasBody && "没有可填写的字段");
+    }
+    const importPrompt = "请把我的公文文档保存为个人公文模板（可直接拖入或 @ 指定本机 .docx 文件）";
+    const itemKey = t=>t.id+":"+t.currentVersion;
+    const message = e=>e.local ? e.message : "无法连接小智办公，请重试。";
+    const libraryListeners = new Set();
+    function notifyLibraries() {
+      return Promise.all([...libraryListeners].map(reload=>reload()));
+    }
+    function Library({connection,ctx,sidebarRight,compact=false,onDismiss}) {
+      const [items,setItems] = useState(null), [query,setQuery] = useState(""), [type,setType] = useState("");
+      const [filtered,setFiltered] = useState(null), [loading,setLoading] = useState(true);
+      const [expanded,setExpanded] = useState(""), [details,setDetails] = useState({});
+      const [preview,setPreview] = useState(null), [working,setWorking] = useState("");
+      const [pending,setPending] = useState(null), [deleting,setDeleting] = useState(false);
+      const [failure,setFailure] = useState(null), [deleteError,setDeleteError] = useState("");
+      const revision = useRef(0);
+      const {launch,starting,hint} = useLaunch(ctx,onDismiss);
+      const list = filtered?.items || items || [];
+      const types = [...new Set([...list.map(t=>t.docType),type].filter(v=>v?.trim()))];
+      const keyword = query.trim().toLowerCase();
+      const visible = list.filter(t=>(!type || t.docType===type) &&
+        [t.name,t.docType,t.summary].some(value=>value?.toLowerCase().includes(keyword)));
+
+      async function refresh(search="") {
+        const id = ++revision.current;
+        setLoading(true);
+        setFailure(null);
+        setFiltered(null);
+        setPreview(null);
+        setExpanded("");
+        if (!search) setDetails({});
+        setWorking("");
+        try {
+          const rows = await rpcCall(connection,"listTemplates",{query:search});
+          if (id!==revision.current) return;
+          if (search) {
+            setItems(null);
+            setFiltered({items:rows});
+          } else {
+            setItems(rows);
+            setType(old=>rows.some(t=>t.docType===old)?old:"");
+          }
+        } catch(e) {
+          if (id===revision.current) setFailure({text:message(e),retry:()=>refresh(search)});
+        } finally { if (id===revision.current) setLoading(false); }
+      }
+      useEffect(()=>{
+        const reload = ()=>refresh();
+        reload();
+        libraryListeners.add(reload);
+        return ()=>{revision.current++;libraryListeners.delete(reload);};
+      },[connection]);
+      async function expand(t) {
+        const key = itemKey(t), id = revision.current;
+        if (expanded===key) return setExpanded("");
+        setExpanded(key);
+        if (details[key]) return;
+        setFailure(null);
+        try {
+          const detail = await rpcCall(connection,"getTemplateDetail",{templateId:t.id,version:t.currentVersion});
+          if (id===revision.current) setDetails(prev=>({...prev,[key]:detail}));
+        } catch(e) {
+          if (id!==revision.current) return;
+          setExpanded(old=>old===key?"":old);
+          setFailure({text:message(e),retry:()=>expand(t)});
+        }
+      }
+      function sidebarReady() {
+        return !!(sidebarRight?.openResource && sidebarRight.mounted?.getSnapshot?.());
+      }
+      async function show(t,mode="annotated",openExternal=!sidebarReady()) {
+        const id = revision.current, key = itemKey(t);
+        const request = external=>rpcCall(connection,"previewTemplate",{
+          templateId:t.id,version:t.currentVersion,mode,openExternal:external});
+        setWorking(key);
+        setFailure(null);
+        try {
+          const result = await request(openExternal);
+          if (id!==revision.current) return;
+          setPreview({...result,key});
+          if (!openExternal) await showDocument(result.previewPath,{sidebarRight});
+        } catch(e) {
+          if (id!==revision.current) return;
+          setFailure({text:message(e),retry:()=>show(t,mode,openExternal)});
+          // 本机应用未启动时仍提供已经生成的文件路径。
+          if (openExternal && e.code==="OPEN_FAILED") {
+            const result = await request(false).catch(()=>null);
+            if (result && id===revision.current) setPreview({...result,key});
+          }
+        } finally { if (id===revision.current) setWorking(""); }
+      }
+      async function confirmDelete() {
+        setDeleting(true);
+        setDeleteError("");
+        try {
+          await rpcCall(connection,"deleteTemplate",{templateId:pending.id,expectedVersion:pending.currentVersion});
+          setPending(null);
+          setItems(prev=>prev?.filter(t=>t.id!==pending.id));
+          await notifyLibraries();
+        } catch(e) { setDeleteError(message(e)); }
+        finally { setDeleting(false); }
+      }
+      function previewBar(t) {
+        return h("div",{className:"gwt-preview"},
+          segments("预览模式",[["annotated","标注模式"],["clean","成稿效果"]],preview.mode,
+            mode=>show(t,mode),!!working),
+          control("右侧查看",()=>show(t,preview.mode,false),{glyph:"eye",disabled:!!working || !sidebarReady()}),
+          control("用 Word/WPS 打开",()=>show(t,preview.mode,true),{glyph:"external",disabled:!!working}),
+          h("code",{className:"gwt-path",tabIndex:0},preview.previewPath));
+      }
+      function templateRow(t) {
+        const key = itemKey(t), color = tone(t.docType), open = expanded===key;
+        const summary = t.summary || "无摘要", date = updated(t.updatedAt);
+        const removeLabel = "删除 "+t.name;
+        return h("li",{key,className:"gwt-row"},
+          h("button",{type:"button",className:"gwt-main","aria-expanded":open,onClick:()=>expand(t),
+            disabled:loading || (open && !details[key])},
+            h("span",{className:"gwt-tile "+color},icon("document")),
+            h("span",{className:"gwt-info"},
+              h("span",{className:"gwt-title-line"},
+                h("span",{className:"gwt-row-title",title:t.name},t.name),
+                t.docType && h("span",{className:"gwt-tag gwt-type "+color,title:t.docType},t.docType),
+                h("span",{className:"gwt-tag gwt-tag-neutral gwt-version"},"v"+t.currentVersion),
+                h("span",null,t.slotCount+" 字段"),icon("chevron",14)),
+              h("span",{className:"gwt-summary",title:summary+date},summary+date))),
+          h("div",{className:"gwt-flex gwt-tools"},
+            control("起草",()=>launch("请使用我的「"+t.name+"」模板起草一份公文："),{glyph:"pen",variant:"gwt-draft",disabled:starting}),
+            control(working===key?"预览中…":"预览",()=>show(t),{glyph:"eye",disabled:!!working || loading}),
+            control(null,()=>{setDeleteError("");setPending(t);},{glyph:"trash",variant:"gwt-icon gwt-trash",
+              "aria-label":removeLabel,title:removeLabel,disabled:loading || deleting || !!working})),
+          open && chips(details[key]),preview?.key===key && previewBar(t));
+      }
+      function add(label) {
+        return control(label,()=>launch(importPrompt),{glyph:"plus",variant:"gwt-primary",disabled:starting});
+      }
+      function changeQuery(value) {
+        setQuery(value);
+        if (!value && (items===null || loading)) return refresh("");
+      }
+      function clearFilters() {
+        setType("");
+        return changeQuery("");
+      }
+      function results() {
+        if (!items && loading) return skeleton();
+        if (visible.length) return h("ul",{className:"gwt-list","aria-busy":loading},visible.map(templateRow));
+        if (!items && !filtered) return null;
+        if (keyword || type) return h("div",{className:"gwt-empty"},
+          h("strong",null,"没有找到匹配的模板"),control("清除筛选",clearFilters));
+        return h("div",{className:"gwt-empty"},
+          h("span",{className:"gwt-tile gwt-red"},icon("document")),
+          h("strong",null,"还没有个人公文模板"),
+          "在对话中发送一份单位红头或历史公文 .docx，即可自动提取版式并保存。",add("导入第一个模板"));
+      }
+      return h("section",{className:"gwt-library"+(compact?" gwt-compact":""),"aria-label":"公文模板库"},
+        h("div",{className:"gwt-head"},
+          h("div",{className:"gwt-flex"},h("h2",{className:"gwt-heading"},"公文模板库"),
+            items && h("span",{className:"gwt-tag gwt-tag-neutral"},items.length+" 个个人模板")),
+          h("div",{className:"gwt-flex"},
+            control(loading && items?"刷新中…":"刷新",()=>refresh(),{glyph:"refresh",disabled:loading || deleting}),
+            add("导入新模板"),
+            onDismiss && control(null,onDismiss,{glyph:"close",variant:"gwt-icon","aria-label":"关闭模板库"}))),
+        h("div",{className:"gwt-toolbar"},
+          h("div",{className:"gwt-search"},icon("search"),
+            h("input",{value:query,"aria-label":"搜索模板",placeholder:"搜索模板名称、文种或摘要…",
+              onChange:e=>changeQuery(e.target.value),
+              onKeyDown:e=>{if (e.key==="Enter" && !e.nativeEvent?.isComposing && !loading && (items || filtered)) return refresh(query);}}),
+            query && control(null,()=>changeQuery(""),{glyph:"close",variant:"gwt-icon","aria-label":"清空搜索"})),
+          (list.length>0 || !!type) && segments("文种",[["","全部"],...types.map(v=>[v,v])],type,setType)),
+        hint,
+        failure && h("div",{role:"alert",className:"gwt-note gwt-note-err"},failure.text,
+          control("重试",failure.retry,{disabled:loading || !!working})),
+        results(),
+        h("p",{className:"gwt-foot"},icon("cloud",14),"模板安全保存在当前小智办公个人云端，历史来样正文已脱敏清理。"),
+        pending && h(ConfirmDialog,{item:pending,busy:deleting,error:deleteError,
+          onDismiss:()=>{if (!deleting) setPending(null);},onConfirm:confirmDelete}));
+    }
+    const PAGE_SIZE = 50;
+    const roleLabels = {
+      red_head:"版头红头",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
+      h1:"一级标题",h2:"二级标题",h3:"三级标题",body:"正文",signer:"落款单位",date:"成文日期",note:"附注",
+      cc:"抄送",print_info:"印发信息",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
+      protected:"签字审核栏",cell:"表格单元格",divider:"分隔线",title_continuation:"公文标题（续）"
+    };
+    function isBlankSpacer(b) {
+      return !String(b.text || "").trim() && b.disposition==="KEEP" && !b.slots?.length && !b.readOnly;
+    }
+    function blockLabel(b) {
+      const role = isBlankSpacer(b) ? "排版空行" : roleLabels[b.role] || "段落";
+      const part = b.part?.includes("header") ? " · 页眉" : b.part?.includes("footer") ? " · 页脚" : "";
+      return role+" · #"+b.id.slice(1)+part+(b.box?" · 文本框":"");
+    }
+    function badge(value,manual=false) {
+      return h("span",{style:{...tones[manual?"amber":"blue"],borderRadius:"50%",width:20,lineHeight:"20px",
+        fontSize:12,fontWeight:600,textAlign:"center",flexShrink:0}},String(value));
+    }
+    function humanOnly(s) {
+      const name = String(s.label || "").normalize("NFKC").replace(/\s+/g,"").replace(/[:：]+$/,"");
+      return s.policyLocked || /^(doc_no|issuer_person|date|signer|note|print_info)$/i.test(s.key) ||
+        /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期)$/.test(name);
+    }
+    // 客户端独立加载，示例规则与 lib/ooxml-renderer.js 保持一致。
+    const samples = {
+      doc_no:'示例政发〔2026〕12号', issuer_person:'张明', title:'关于开展重点工作专项督查的通知',
+      addressee:'各县（区）人民政府，市政府各部门：', signer:'示例市人民政府办公室',
+      date:'2026年5月18日', note:'（此件公开发布）', cc:'抄送：市委各部门，市人大常委会办公室。',
+      print_info:'示例市人民政府办公室　2026年5月18日印发', red_head:'示例市人民政府文件'
+    };
+    const labelSamples = [
+      [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
+      [/抄送/,samples.cc], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
+      [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],
+      [/部门|处室|科室/,'综合协调处'], [/金额|预算|经费/,'12,800.00 元'], [/单位|机关|落款|署名/,samples.signer],
+      [/附注/,samples.note], [/事项|事由|项目名称/,'重点工作专项督查']
+    ];
+    function sampleValueForSlot({key,label}) {
+      const name = label?.normalize('NFKC').replace(/\s+/g,'');
+      return labelSamples.find(([pattern]) => pattern.test(name))?.[1] ?? (Object.hasOwn(samples,key) ? samples[key] : '示例·'+label);
+    }
+    function slotsFor(b) {
+      return b.slots?.length ? b.slots : [{label:"字段"+b.id.slice(1),required:true,policy:"model"}];
+    }
+    // 新转换的字段尚无宿主 key，别名与 lib/ooxml-parser.js 保持一致。
+    const fieldAliases = new Map();
+    for (const [key,names] of Object.entries({
+      title:["公文标题","标题"], date:["成文日期","日期","成文时间"], doc_no:["发文字号","文号"],
+      signer:["落款机关","署名","落款","落款单位","发文机关","发文单位"], addressee:["主送机关","主送"],
+      body:["正文","正文区","BODY_FLOW"], red_head:["发文机关标志"], issuer_person:["签发人","签发","签署人"],
+      note:["附注"], cc:["抄送机关"], print_info:["印发机关及日期"]
+    })) for (const name of [key,...names]) fieldAliases.set(name,key);
+    const normalizedLabel = s=>s.label.normalize("NFKC").trim().replace(/[:：]+$/,"").trim();
+    // 其他页沿用全局摘要，本页按编辑后的段落顺序重排编号。
+    function reviewView(d,changes) {
+      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id]}));
+      const count = (total,match)=>(total || 0)+blocks.filter(match).length-d.blocks.filter(match).length;
+      const fixed = b=>b.disposition==="REMOVE" || (b.disposition==="KEEP" && !isBlankSpacer(b));
+      const currentIds = new Set(blocks.map(b=>b.id));
+      const summary = d.fieldSummary || [];
+      const saved = new Map(summary.map(s=>[s.key,s]));
+      const shared = new Map();
+      for (const b of blocks) if (b.disposition==="FIELD" && changes.blocks?.[b.id]?.slots) {
+        for (const s of b.slots) if (s.key) shared.set(s.key,{label:s.label,required:s.required,policy:s.policy});
+      }
+      const fields = summary.filter(s=>!currentIds.has(s.id)).map(s=>({...s,...shared.get(s.key)}));
+      for (const b of blocks) if (b.disposition==="FIELD") {
+        for (const s of slotsFor(b)) fields.push({...s,id:b.id});
+      }
+      fields.sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
+      const known = new Map(fields.filter(s=>s.key).map(s=>[normalizedLabel(s),s.key]));
+      function fieldKey(s,id) {
+        if (s.key) return s.key;
+        const label = normalizedLabel(s);
+        return fieldAliases.get(label.replace(/\s+/g,"")) || known.get(label) || label || id;
+      }
+      const byKey = new Map();
+      for (const s of fields) {
+        const key = fieldKey(s,s.id), previous = byKey.get(key);
+        const locked = previous?.locked || humanOnly({...s,key});
+        const manual = previous?.manual || locked || s.policy==="user_only";
+        const index = previous?.index ?? (changes.blocks ? byKey.size+1 : saved.get(key)?.index ?? byKey.size+1);
+        const ids = previous?.ids || new Set();
+        ids.add(s.id);
+        byKey.set(key,{index,manual,locked,ids,sample:sampleValueForSlot(s)});
+      }
+      const manual = [...byKey.values()].filter(s=>s.manual).length;
+      return {blocks,byKey,infoFor:(s,id)=>byKey.get(fieldKey(s,id)),manual,model:byKey.size-manual,
+        review:count(d.reviewCount,b=>b.disposition==="REVIEW"), flow:count(d.flowCount,b=>b.disposition==="FLOW"),
+        blank:count(d.blankCount,isBlankSpacer), keep:count(d.keepCount,b=>b.disposition==="KEEP" && !isBlankSpacer(b)),
+        fixed:count((d.keepCount || 0)+(d.removeCount || 0),fixed)};
+    }
+    function Block({block:b,infoFor,change,expanded,expand}) {
+      const slots = slotsFor(b), active = b.disposition==="FIELD";
+      const flow = b.flowEligible ?? (b.part==="word/document.xml" && !b.cell && !b.box);
+      function editSlot(index,patch) {
+        const key = slots[index].key;
+        const updated = slots.map((s,i)=>i===index || (key && s.key===key) ? {...s,...patch} : s);
+        const {label,required,policy,kind} = updated[index];
+        change({disposition:"FIELD",slots:updated,...(!updated[0].key ? updated[0] : {})},key,
+          {label,required,policy,...(!b.cell && kind ? {kind} : {})});
+      }
+      function modeSelect(s,i) {
+        if (b.readOnly) return pill(b.role==="label"?"固定栏目":"签字审核栏 · 留空");
+        const info = infoFor(s,b.id);
+        const locked = humanOnly(s) || info?.locked;
+        const mode = active ? (info.manual ? "user_only" : "model") : b.disposition;
+        function select(value) {
+          if (value==="model" || value==="user_only") {
+            if (!locked || value!=="model") editSlot(i,{policy:value});
+          } else change({disposition:value});
+        }
+        const tint = mode==="user_only" ? {...tones.amber,borderColor:"#dd911680"} :
+          ["model","FLOW"].includes(mode) ? {...tones.blue,borderColor:"#3980f475"} : {};
+        return h("select",{style:{...input,...tint,width:90,fontSize:12,padding:"5px 3px",flexShrink:0},
+          "aria-label":(active?s.label+" · ":"")+blockLabel(b),value:mode,onChange:e=>select(e.target.value)},
+          mode==="REVIEW" && h("option",{value:"REVIEW",disabled:true},"待确认"),
+          !locked && h("option",{value:"model"},"AI 撰写"),
+          h("option",{value:"user_only"},"每次填写"),
+          (flow || mode==="FLOW") && h("option",{value:"FLOW",disabled:!flow},"正文区"),
+          h("option",{value:"KEEP"},"固定保留"),h("option",{value:"REMOVE"},"清除历史"));
+      }
+      return (active ? slots : slots.slice(0,1)).map((s,i)=>{
+        const id = b.id+"-"+i, open = !!expanded[id];
+        const info = active && infoFor(s,b.id);
+        const title = active ? s.label : isBlankSpacer(b) ? "排版空行" : roleLabels[b.role] || "段落";
+        const sample = info?.sample ? "例："+info.sample : b.text || "（空行或图形）";
+        return h("div",{key:id,style:{borderTop:border,padding:"7px 0"}},
+          h("div",{style:line},
+            info && badge(info.index,info.manual),
+            h("div",{style:{flex:1,minWidth:0}},
+              h("div",{style:line},h("span",{title,style:{...truncate,fontWeight:550}},title),
+                active && s.required && h("span",{style:{color:"#de4646"}},"*")),
+              h("div",{title:sample,style:{...muted,...truncate}},sample)),
+            modeSelect(s,i),
+            h("button",{type:"button","aria-label":"查看详情 "+title,"aria-expanded":open,
+              style:{...link,padding:"5px 4px"},onClick:()=>expand({...expanded,[id]:!open})},open?"▴":"▾")),
+          open && h("div",{style:{...tones.neutral,padding:8,borderRadius:7,marginTop:6}},
+            active && field("字段名称",s.label,label=>editSlot(i,{label})),
+            active && h("div",{style:row},toggle("必填",s.required,required=>editSlot(i,{required})),
+              !b.cell && toggle("多行",s.kind==="multi",v=>editSlot(i,{kind:v?"multi":"single"}))),
+            info?.ids?.size>1 && h("div",{style:muted},"同编号字段共用填写方式。"),
+            active && slots.length>1 && h("div",{style:muted},"正文区、固定保留和清除历史会作用于整段。"),
+            h("div",{style:muted},"原始定位："+blockLabel(b)+" · 原文「"+(b.text || "空行或图形")+"」")));
+      });
+    }
+    function ReviewGroups({view,changes,edit}) {
+      const [expanded,expand] = useState({}), [showFlow,setFlow] = useState(false);
+      const [showFixed,setFixed] = useState(false), [showPages,setPages] = useState(false), [showBlanks,setBlanks] = useState(false);
+      const {blocks,infoFor} = view;
+      const pending = blocks.filter(b=>b.disposition==="REVIEW");
+      const flows = blocks.filter(b=>b.disposition==="FLOW");
+      const fixed = blocks.filter(b=>["KEEP","REMOVE"].includes(b.disposition));
+      const pages = fixed.filter(b=>b.role==="page" && b.disposition==="KEEP" && !b.slots?.length && !changes.blocks?.[b.id]);
+      const merged = pages.length>1;
+      function changeBlock(b,patch,key,fieldPatch) {
+        const updates = {...changes.blocks,[b.id]:{id:b.id,...changes.blocks?.[b.id],...patch}};
+        // 仅提交本页段落，其他页的同键字段由宿主同步。
+        if (key && fieldPatch) for (const other of blocks) {
+          const id = other.id;
+          if (id===b.id || other.disposition!=="FIELD" || !other.slots?.some(s=>s.key===key)) continue;
+          const slots = other.slots.map(s=>s.key===key ? {...s,...fieldPatch,...(other.cell ? {kind:"cell"} : {})} : s);
+          updates[id] = {id,...updates[id],slots};
+        }
+        edit({blocks:updates});
+      }
+      const block = b=>h(Block,{key:b.id,block:b,infoFor,expanded,expand,
+        change:(patch,key,fieldPatch)=>changeBlock(b,patch,key,fieldPatch)});
+      return h("div",null,
+        view.review>0 && h("div",{style:{...tones.amber,padding:8,borderRadius:8,marginTop:8}},
+          h("strong",null,"待确认段落（"+view.review+" 项）"),
+          pending.map(block),pending.length<view.review && h("div",{style:muted},"其他页还有待确认段落，请翻页核对。")),
+        h("div",{style:group},h("strong",null,"需要填写 / 生成的区域"),
+          blocks.filter(b=>b.disposition==="FIELD").map(block),
+          view.flow>0 && h("div",{style:{borderTop:border,paddingTop:4}},
+            h("div",{style:line},badge("正"),disclosure("正文内容 · "+view.flow+" 段样式原型 · AI 撰写",showFlow,setFlow)),
+            showFlow && flows.map(block),
+            showFlow && flows.length<view.flow && h("div",{style:muted},"其他正文段落可翻页查看。"))),
+        (view.fixed>0 || view.blank>0 || fixed.length>0) && h("div",{style:group},
+          disclosure("已自动锁定 "+view.fixed+" 项固定版式（红头、页码等）",showFixed,setFixed),
+          showFixed && h("div",null,
+            merged && disclosure("页脚页码（已合并 "+pages.length+" 处）",showPages,setPages),
+            merged && showPages && pages.map(block),
+            fixed.filter(b=>!(merged && pages.includes(b)) && (showBlanks || !isBlankSpacer(b))).map(block),
+            view.blank>0 && toggle("显示排版空行（"+view.blank+" 个）",showBlanks,setBlanks))));
+    }
+    function PreviewBar({preview,current,generate,view,open,disabled}) {
+      return h("div",{style:{...group,...tones.neutral,padding:8,borderRadius:9,borderTop:0}},
+        h("div",{style:line},[["annotated","标注模式"],["clean","成稿效果"]].map(([mode,label])=>{
+          const selected = current && preview.mode===mode;
+          return h("button",{key:mode,type:"button","aria-pressed":selected,disabled,onClick:()=>generate(mode),
+            style:{...link,flex:1,textAlign:"center",padding:5,...(selected?{...tones.blue,fontWeight:600}:{})}},label);
+        })),
+        current ? h("div",null,
+          h("div",{style:muted},"✓ 预览已生成（侧栏使用通用字体防乱码，母版与成品保留原字体）"),
+          h("div",{style:{...row,justifyContent:"center"}},button("右侧查看",view),button("Word/WPS 打开",open)),
+          h("div",{style:{...muted,...truncate,userSelect:"text"},title:preview.previewPath},preview.previewPath)) :
+          h("div",{style:muted},"内容已修改，选择模式可重新预览。"));
+    }
+    function Review({connection,item,sessionId,openFile,sidebarRight}) {
       const {draftId} = item;
+      const viewer = {openFile,sidebarRight,sessionId};
       const [d,setDraft] = useState(null), [page,setPage] = useState(1), [preview,setPreview] = useState(null);
-      const [changes,setChanges] = useState({}), [done,setDone] = useState(null);
+      const [changes,setChanges] = useState({}), [done,setDone] = useState(null), [details,setDetails] = useState(false);
       const {run,busy,notice} = useAction();
+      const dirty = Object.keys(changes).length>0;
       async function load(target) {
-        const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:10});
+        const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE});
         if (data.status==="SAVED") return setDone(data);
+        if (data.overwriteTemplateId) setDetails(true);
         setDraft(data);
         setPage(target);
         setChanges({});
       }
       useEffect(()=>{run(()=>load(1));},[draftId]);
-      function edit(patch) {
+      function edit(patch) { setChanges(prev=>({...prev,...patch})); }
+      async function persist() {
+        if (!dirty) return d.draftRevision;
+        const patch = {...changes};
+        for (const key of ["blocks","images"]) if (patch[key]) patch[key] = Object.values(patch[key]);
+        const {draftRevision} = await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision:d.draftRevision,patch});
         setPreview(null);
-        setChanges(prev=>({...prev,...patch}));
+        setDraft(prev=>({...prev,draftRevision}));
+        return draftRevision;
       }
-      async function save(target) {
-        if (Object.keys(changes).length) {
-          const patch = {...changes};
-          for (const key of ["blocks","images"]) if (patch[key]) patch[key] = Object.values(patch[key]);
-          await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision:d.draftRevision,patch});
-        }
-        await load(target);
+      function generate(mode) {
+        return run(async()=>{
+          const expectedRevision = await persist();
+          try {
+            const p = await rpcCall(connection,"previewImportDraft",{draftId,expectedRevision,mode});
+            setPreview(p);
+            await showDocument(p.previewPath,viewer);
+          } finally {
+            // 保存成功后即使预览失败，也要同步规范化后的字段、编号和修订号。
+            if (dirty) await load(page);
+          }
+        });
       }
-      if (done) return h(Result,{item:done});
-      const current = {...d,...changes};
-      return h("section",{style},h("strong",null,"模板识别核对卡"),notice,
-        !d && h("div",{style:row},button("重新加载",()=>run(()=>load(page)),busy),
-          button("取消导入",()=>run(async()=>setDone(await rpcCall(connection,"cancelImportDraft",{draftId}))),busy)),
-        d && h("fieldset",{disabled:busy,style:{border:0,padding:0,minWidth:0}},
-          button("刷新核对卡",()=>run(()=>{setPreview(null);return load(page);}),busy),
-          h("small",null,"第 "+d.draftRevision+" 次修订 · 请核对所有固定文字及图片，确认后仅上传干净母版和模板描述。"),
-          d.warnings.map(w=>h("p",{key:w},w)),
-          h("div",{style:row},field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
-          field("摘要",current.summary,summary=>edit({summary})),
-          h("label",null,"保存方式 ",h("select",{style:input,value:current.overwriteTemplateId || "",onChange:e=>edit({overwriteTemplateId:e.target.value || null,expectedVersion:d.templates.find(t=>t.id===e.target.value)?.currentVersion ?? null})},
-            h("option",{value:""},"新建个人模板"),d.templates.map(t=>h("option",{key:t.id,value:t.id},"升级 "+t.name+" · v"+t.currentVersion)))),
-          h("h4",null,"段落归属 · 共 "+d.total+" 块"),
-          d.blocks.map(b=>h(Block,{key:b.id,block:{...b,...changes.blocks?.[b.id]},
-            change:patch=>edit({blocks:{...changes.blocks,[b.id]:{id:b.id,...changes.blocks?.[b.id],...patch}}})})),
-          h("div",{style:row},button("上一页",()=>run(()=>save(page-1)),page===1),page+" / "+Math.ceil(d.total/10),
-            button("下一页",()=>run(()=>save(page+1)),page*10>=d.total),"翻页时保存本页修改"),
-          d.images.length>0 && h("h4",null,"固定图片 · 请勿勾选公章或签名"),
-          d.images.map(img=>h("div",{key:img.id,style:row},
-            (img.thumbnail || img.thumbnailId) && h("img",{src:img.thumbnail || d.images.find(other=>other.id===img.thumbnailId)?.thumbnail,alt:img.id,style:{width:86,height:60,objectFit:"contain"}}),
-            toggle("保留 "+({header:"版头",body:"正文",footer:"页脚"})[img.placement]+" · "+(img.blockId || img.id)+" · "+img.format,
-              changes.images?.[img.id]?.keep ?? img.keep, keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported))),
-          h("div",{style:row},button("取消导入",()=>run(async()=>setDone(await rpcCall(connection,"cancelImportDraft",{draftId})))),
-            button("保存修改",()=>run(()=>save(page))),
-            button("生成本机预览",()=>run(async()=>setPreview(await rpcCall(connection,"previewImportDraft",{draftId,expectedRevision:d.draftRevision}))),
-              !!Object.keys(changes).length,true)),
-          Object.keys(changes).length>0 && h("small",null,"请先保存修改，再生成预览。"),
-          preview && h("div",null,h("p",null,"历史残留检查通过。请用 Word 或 WPS 查看预览文件。"),
-            h("code",null,preview.previewPath),h("div",{style:row},button(current.overwriteTemplateId?"确认发布新版本":"确认保存到个人模板库",
-              ()=>run(async()=>setDone(await rpcCall(connection,"confirmImportDraft",{draftId,expectedRevision:preview.draftRevision,expectedCleanHash:preview.cleanHash,sessionId}))),false,true)))));
+      function changePage(target) {
+        return run(async()=>{await persist();await load(target);});
+      }
+      const cancel = button("取消导入",()=>run(async()=>setDone(await rpcCall(connection,"cancelImportDraft",{draftId}))),busy);
+      if (done) return h(Result,{item:done,connection,...viewer});
+      if (!d) return h("section",{style},h("strong",null,"模板识别核对卡"),notice,
+        h("div",{style:row},button("重新加载",()=>run(()=>load(page)),busy),cancel));
+      const current = {...d,...changes}, view = reviewView(d,changes);
+      const overLimit = view.byKey.size>12;
+      const ready = !!preview && !dirty && preview.draftRevision===d.draftRevision;
+      function confirm() {
+        return run(async()=>{
+          setDone(await rpcCall(connection,"confirmImportDraft",{
+            draftId,expectedRevision:preview.draftRevision,expectedCleanHash:preview.cleanHash,sessionId}));
+          await notifyLibraries();
+        });
+      }
+      return h("section",{style},
+        h("fieldset",{disabled:busy,style:fieldset},
+          h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
+            view.review ? pill("待确认 "+view.review+" 项","amber") : pill("已自动识别","green"),
+            button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
+          h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
+            field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
+          disclosure("模板详情与保存方式",details,setDetails),
+          details && h("div",null,field("摘要",current.summary,summary=>edit({summary})),
+            h("label",{style:{display:"grid",gap:3,fontSize:12}},"保存方式",
+              h("select",{style:input,value:current.overwriteTemplateId || "",onChange:e=>edit({
+                overwriteTemplateId:e.target.value || null,expectedVersion:d.templates.find(t=>t.id===e.target.value)?.currentVersion ?? null})},
+                h("option",{value:""},"新建个人模板"),
+                d.templates.map(t=>h("option",{key:t.id,value:t.id},"升级 "+t.name+" · v"+t.currentVersion))))),
+          h("div",{style:row},pill("字段 "+view.byKey.size+"/12"),pill("AI 撰写 "+view.model,"blue"),pill("人工填写 "+view.manual,"amber"),
+            pill("正文区 "+view.flow+" 段","blue"),pill("固定保留 "+view.keep)),
+          overLimit && h("div",{role:"alert",style:{color:"color-mix(in srgb, #e44736 80%, currentColor)",background:"#e4473614",padding:7,borderRadius:7}},
+            "可填字段最多 12 项（当前 "+view.byKey.size+" 项），请将多余项改为固定保留或清除"),
+          d.images.length>0 && !d.images.some(img=>changes.images?.[img.id]?.keep ?? img.keep) &&
+            h("div",{style:muted},"检测到 "+d.images.length+" 张图片（默认剥离），若含红头/徽标请在下方勾选保留"),
+          d.warnings.length>0 && h("div",{style:{...tones.amber,fontSize:12,padding:7,borderRadius:7,marginBottom:5}},
+            d.warnings.map(w=>h("div",{key:w},w))),
+          h("div",{style:muted},"仅上传干净母版，历史正文与未勾选图片将自动剥离"),
+          h(ReviewGroups,{view,changes,edit}),
+          d.total>PAGE_SIZE && h("div",{style:row},button("上一页",()=>changePage(page-1),page===1),
+            page+" / "+Math.ceil(d.total/PAGE_SIZE),button("下一页",()=>changePage(page+1),page*PAGE_SIZE>=d.total),
+            h("span",{style:muted},"翻页自动保存")),
+          d.images.length>0 && h("div",{style:group},h("strong",null,"固定图片 · 请勿勾选公章或签名"),
+            d.images.map(img=>h("div",{key:img.id,style:line},
+              (img.thumbnail || img.thumbnailId) && h("img",{src:img.thumbnail || d.images.find(other=>other.id===img.thumbnailId)?.thumbnail,
+                alt:img.id,style:{width:62,height:46,objectFit:"contain"}}),
+              toggle("保留 "+({header:"版头",body:"正文",footer:"页脚"})[img.placement]+" · "+(img.blockId || img.id)+" · "+img.format,
+                changes.images?.[img.id]?.keep ?? img.keep,keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported)))),
+          preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || busy,
+            view:()=>run(()=>showDocument(preview.previewPath,viewer)),
+            open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))}),
+          notice,
+          h("div",{style:{...line,...group,justifyContent:"space-between"}},cancel,
+            ready ? button(current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy,true) :
+              button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || overLimit,true))));
     }
-    function Supplement({connection,item,sessionId}) {
+    function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {
       const {jobId} = item;
       const [job,setJob] = useState(null), [userFields,setFields] = useState({}), [outputDir,setDir] = useState("");
       const [done,setDone] = useState(null);
+      const [showOptional,setOptional] = useState(false);
+      const [showFilled,setFilled] = useState(false), [showDir,setShowDir] = useState(false);
       const {run,busy,notice} = useAction();
       async function load() {
-        setJob(await rpcCall(connection,"getWritingJob",{jobId}));
+        const data = await rpcCall(connection,"getWritingJob",{jobId});
+        setJob(data);
+        setOptional(!data.missing.length);
+        setFilled(!data.missing.length);
         setFields({});
       }
       useEffect(()=>{run(load);},[jobId,item.jobRevision]);
-      if (done) return h(Result,{item:done});
-      const noBody = job?.missing.some(s=>s.key==="bodyMarkdown");
-      return h("section",{style},h("strong",null,"写作补充核对卡"),notice,
-        job && h("div",null,job.templateName+" · v"+job.version+" · 修订 "+job.jobRevision,
-          h("p",null,noBody?"正文尚缺。可在下方手填，或让助手补写正文。":"草稿已保留。手动修改的字段将仅允许您继续修改。"),
-          job.slots.map(s=>h("div",{key:s.key},field(s.label+(s.required?" *":"")+(s.policy==="user_only"?" · 仅人工填写":""),
-            userFields[s.key] ?? job.fields[s.key],v=>setFields(prev=>({...prev,[s.key]:v})),s.kind!=="single"))),
-          noBody && field("正文 *",userFields.bodyMarkdown,bodyMarkdown=>setFields(prev=>({...prev,bodyMarkdown})),true),
-          field("输出目录（可选绝对路径）",outputDir,setDir),
-          button("确认补充并生成",()=>run(async()=>{
-            const result = await rpcCall(connection,"submitSupplementAndRender",{jobId,expectedRevision:job.jobRevision,userFields,outputDir,sessionId});
-            if (result.status==="GENERATED") setDone(result);
-            else await load();
-          }),busy || (noBody && !userFields.bodyMarkdown?.trim()) || job.slots.some(s=>s.required && !(userFields[s.key] ?? job.fields[s.key])?.trim()),true)),
-        button("刷新核对卡",()=>run(load),busy));
+      if (done) return h(Result,{item:done,connection,sessionId,openFile,sidebarRight});
+      const missing = new Set(job?.missing.map(s=>s.key));
+      const noBody = missing.has("bodyMarkdown");
+      const slots = [...(job?.slots || [])];
+      if (job?.hasBody || noBody) slots.push({key:"bodyMarkdown",label:"正文",kind:"multi",required:true});
+      const value = key=>userFields[key] ?? (key==="bodyMarkdown" ? job.bodyMarkdown : job.fields[key]);
+      const incomplete = slots.some(s=>s.required && !value(s.key)?.trim());
+      // 分组只看加载时的草稿，避免输入过程中字段跳组。
+      const optionalManual = slots.filter(s=>!missing.has(s.key) && s.policy==="user_only" && !job.fields[s.key]?.trim());
+      const filled = slots.filter(s=>!missing.has(s.key) && !optionalManual.includes(s));
+      const previewLabels = optionalManual.slice(0,2).map(s=>s.label).join("、") +
+        (optionalManual.length>2 ? "等 "+optionalManual.length+" 项" : "");
+      function editor(s) {
+        const label = s.label+(s.required?" *":"")+(s.policy==="user_only"?" · 仅人工填写":"");
+        return h("div",{key:s.key},field(label,value(s.key),v=>setFields(prev=>({...prev,[s.key]:v})),s.kind!=="single"));
+      }
+      async function submit() {
+        const result = await rpcCall(connection,"submitSupplementAndRender",{jobId,expectedRevision:job.jobRevision,userFields,outputDir,sessionId});
+        if (result.status==="GENERATED") (onGenerated || setDone)(result);
+        else await load();
+      }
+      return h("section",{style},
+        h("div",{style:row},h("strong",{style:{flex:1,fontSize:14}},"写作补充核对卡"),
+          onBack && button("返回结果",onBack,busy),button("刷新核对卡",()=>run(load),busy)),
+        notice,job && h("fieldset",{style:fieldset,disabled:busy},
+          h("div",{style:row},job.templateName,pill("v"+job.version+" · 修订 "+job.jobRevision)),
+          h("div",{style:muted},"草稿已保留。您手动填写的字段仅限本人修改。"),
+          missing.size>0 && h("div",{style:{borderLeft:"3px solid #dd911680",paddingLeft:8,marginTop:8}},
+            h("div",{style:line},h("strong",null,"待补填项"),pill("待补填 "+missing.size,"amber")),
+            noBody && h("div",{style:muted},"正文尚缺。可在下方手填，或让助手补写正文。"),
+            slots.filter(s=>missing.has(s.key)).map(editor)),
+          optionalManual.length>0 && h("div",{style:group},disclosure("更多选填人工项（"+previewLabels+"）",showOptional,setOptional),
+            showOptional && h("div",{style:muted},"留空则不在成品中显示，填写后仅限本人修改。"),
+            showOptional && optionalManual.map(editor)),
+          filled.length>0 && h("div",{style:group},disclosure("已填写内容（可微调）",showFilled,setFilled),
+            showFilled && filled.map(editor)),
+          h("div",{style:group},disclosure("自定义保存目录（可选）",showDir,setShowDir),
+            showDir && field("输出目录（可选绝对路径）",outputDir,setDir)),
+          h("div",{style:{...group,textAlign:"right"}},button("确认补充并生成",()=>run(submit),busy || incomplete,true))));
     }
-    function Result({item}) {
-      return h("section",{style},item.status==="SAVED"?"已保存 "+item.name+" · v"+item.version:
-        item.status==="CANCELLED"?"导入已取消":h("div",null,h("strong",null,"成品交付结果卡 · v"+item.version),
-          h("p",null,"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),h("code",null,item.outputPath)));
+    function Result({item,connection,sessionId,openFile,sidebarRight}) {
+      const {run,busy,notice} = useAction();
+      const [editing,setEditing] = useState(false), [generated,setGenerated] = useState(null);
+      if (generated && generated.jobRevision > (item.jobRevision ?? 0)) item = generated;
+      const editable = item.status==="GENERATED" && item.jobId && sessionId;
+      if (editable && editing) return h(Supplement,{connection,item,sessionId,openFile,sidebarRight,
+        onBack:()=>setEditing(false),onGenerated:result=>{setGenerated(result);setEditing(false);}});
+      if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"));
+      if (item.status==="SAVED") return h("section",{style},
+        h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)));
+      return h("section",{style},
+        h("div",{style:line},pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
+        h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),notice,
+        h("div",{style:row},
+          item.outputPath && button("在右侧 Word 预览",()=>run(()=>showDocument(item.outputPath,{openFile,sidebarRight,sessionId})),busy,true),
+          item.outputPath && item.jobId && sessionId && button("用本机 Word/WPS 打开",()=>run(()=>rpcCall(connection,"openDocument",{
+            kind:"output",targetId:item.jobId,revision:item.jobRevision ?? null,sessionId})),busy),
+          editable && button("修改 / 补充字段",()=>setEditing(true),busy)),
+        h("code",{style:{...muted,userSelect:"text"}},item.outputPath));
     }
     function payload(data) {
       if (typeof data==="string") {
@@ -198,7 +910,8 @@ window.__ModuleLoader__.load({
         const d = e.data, id = d.message?.source?.callId || d.message?.toolCallId || d.callId;
         if (e.type==="tool/call" && ["gwt_import","gwt_render"].includes(d.name)) calls.add(id);
         const card = e.type===completion ? d : e.type==="tool/result" && calls.has(id) && e.surfaceOp==="append" ? payload(d) : null;
-        if (card && (card.draftId || card.jobId)) cards.set(card.draftId || card.jobId,card);
+        const key = card && (card.draftId || card.jobId || (card.kind==="gongwen-generated-result" && card.outputPath));
+        if (key) cards.set(key,card);
       }
       return {events,turn:data.turn,value:[...cards.values()]};
     }
@@ -212,22 +925,40 @@ window.__ModuleLoader__.load({
       update(c,m) { return update(c.state,m.event); },
       buildLocationData({state},scope) { return scope==="turn"?{kind:"turn",turn:state.turn,key:KEY,value:state.value}:null; }
     };
-    function TurnTail({turn,connection,sessionId,session}) {
+    function TurnTail({turn,connection,sessionId,session,openFile,sidebarRight}) {
       const cards = turn?.data?.get(KEY) || [];
       return cards.map(item=>h(item.kind==="gongwen-template-review"?Review:item.kind==="gongwen-draft-supplement"?Supplement:Result,
-        {key:item.draftId || item.jobId,connection,item,sessionId:sessionId ?? session?.id ?? turn?.sessionId}));
+        {key:item.draftId || item.jobId || item.outputPath,connection,item,openFile,sidebarRight,sessionId:sessionId ?? session?.id ?? turn?.sessionId}));
     }
     function Badge({connection}) {
       const [status,setStatus] = useState(null);
-      useEffect(()=>{rpcCall(connection,"getStatus",{}).then(setStatus,()=>setStatus({connected:false}));},[]);
-      return h("small",null,!status?"连接中…":status.connected?"个人模板 · "+status.items.length:"模板库未连接");
+      useEffect(()=>{
+        let live = true;
+        async function reload() {
+          const value = await rpcCall(connection,"getStatus",{}).catch(()=>({connected:false}));
+          if (live) setStatus(value);
+        }
+        reload();
+        libraryListeners.add(reload);
+        return ()=>{live=false;libraryListeners.delete(reload);};
+      },[connection]);
+      if (!status) return null;
+      return h("span",{className:"gwt"},h("style",null,UI_CSS),
+        h("span",{className:"gwt-tag "+(status.connected?"gwt-tag-ok gwt-tag-dot":"gwt-tag-neutral")},
+          status.connected?"个人模板 · "+status.items.length:"模板库未连接"));
     }
-    function Actions({connection}) {
+    function Actions({connection,ctx,sidebarRight}) {
       const [show,setShow] = useState(false);
-      return h("div",null,button(show?"收起":"管理模板",()=>setShow(!show)),show && h(Library,{connection}));
+      const {launch,starting,hint} = useLaunch(ctx);
+      const close = ()=>setShow(false);
+      return h("div",{className:"gwt gwt-actions"},h("style",null,UI_CSS),
+        control("管理模板",()=>setShow(true),{"aria-haspopup":"dialog"}),
+        control("试用",()=>launch("列出我的个人公文模板，并帮我按模板起草一份公文"),{variant:"gwt-primary",disabled:starting}),
+        hint,show && h(Modal,{label:"管理模板",onDismiss:close},
+          h(Library,{connection,ctx,sidebarRight,compact:true,onDismiss:close})));
     }
     function ownsSubject(s) { return s?.kind==="bundle" && s.pkg?.name===PACKAGE_NAME; }
-    function PromptCard({prompt,launch}) {
+    function PromptCard({prompt,launch,starting}) {
       const frame = useRef(null);
       useEffect(()=>()=>{if(frame.current!=null) cancelAnimationFrame(frame.current);},[]);
       let paper = "";
@@ -242,39 +973,32 @@ window.__ModuleLoader__.load({
           node.style.setProperty("--gwt-y",clientY-bounds.top+"px");
         });
       }
-      const art = paper ? 'url("'+paper+'") right center/auto 100% no-repeat,' : "";
-      return h("button",{type:"button",onPointerMove:glow,onClick:()=>launch(prompt),style:{
-        ...input,flex:"1 1 220px",minHeight:86,textAlign:"left",padding:"12px 40px 12px 16px",cursor:"pointer",
-        backdropFilter:"blur(10px)",background:art+"radial-gradient(circle at var(--gwt-x,20%) var(--gwt-y,50%),#cc75302e,transparent 100px),linear-gradient(125deg,#cd77351c,#ddc09c1c)"
-      }},prompt);
+      return h("button",{type:"button",className:"gwt-card",onPointerMove:glow,onClick:()=>launch(prompt),disabled:starting,
+        style:paper?{"--gwt-paper":'url("'+paper+'")'}:{}},prompt,icon("arrow"));
     }
     function Examples({ctx}) {
-      const [fallback,setFallback] = useState("");
-      async function launch(prompt) {
-        const workspace = ctx.get("uiWorkspace");
-        try {
-          if (workspace?.startSession) await workspace.startSession(undefined,{prompt,whenDraftExists:"append"});
-          else setFallback(prompt);
-        } catch { setFallback(prompt); }
-      }
-      return h("section",{style},h("strong",null,"试试这样问"),h("div",{style:row},
-        ["列出我的个人公文模板","用我的通知模板起草一份会议通知"].map(prompt=>h(PromptCard,{key:prompt,prompt,launch}))),
-        fallback && h("p",null,"复制到对话中使用 · "+fallback));
+      const {launch,starting,hint} = useLaunch(ctx);
+      return h("section",{className:"gwt-examples"},h("h2",{className:"gwt-heading"},"试试这样问"),
+        h("div",{className:"gwt-cards"},["列出我的个人公文模板","用我的通知模板起草一份会议通知"].map(prompt=>
+          h(PromptCard,{key:prompt,prompt,launch,starting}))),hint);
     }
     exports.inject = ["slots","connection","uiConversation","sidebarRight"];
     exports.eventDefinition = eventDefinition;
     exports.apply = function (ctx) {
-      const slots = ctx.get("slots"), connection = ctx.get("connection");
+      const slots = ctx.get("slots"), connection = ctx.get("connection"), sidebarRight = ctx.get("sidebarRight");
       if (!slots) return;
       const register = (name,meta,component) => slots.inject(name,()=>slots.register({name,...meta},component));
-      register("settings.section",{id:"gongwen-template-settings",order:35,label:"公文模板库"},()=>h(Library,{connection}));
+      register("settings.section",{id:"gongwen-template-settings",order:35,label:"公文模板库"},()=>{
+        return h("div",{className:"gwt gwt-settings"},h("style",null,UI_CSS),h(Library,{connection,ctx,sidebarRight}));
+      });
       for (const [slot,Component] of [["actions",Actions],["badge",Badge]]) {
-        register("plugins.detail."+slot,{id:"gongwen-template-"+slot},props=>ownsSubject(props?.subject)?h(Component,{connection}):null);
+        register("plugins.detail."+slot,{id:"gongwen-template-"+slot},props=>ownsSubject(props?.subject)?h(Component,{connection,ctx,sidebarRight}):null);
       }
-      register("plugins.bundle.config",{key:PACKAGE_NAME},props=>props?.view==="page"?h(Examples,{ctx}):null);
+      register("plugins.bundle.config",{key:PACKAGE_NAME},props=>props?.view==="page"?
+        h("div",{className:"gwt gwt-page"},h("style",null,UI_CSS),h(Library,{connection,ctx,sidebarRight}),h(Examples,{ctx})):null);
       const attach = c => {
         c.get("uiConversation").events.register(eventDefinition);
-        register("conversation.chat.turnTail",{id:"gongwen-template-cards",order:28},props=>h(TurnTail,{...props,connection}));
+        register("conversation.chat.turnTail",{id:"gongwen-template-cards",order:28,inject:sessionId=>({sessionId})},props=>h(TurnTail,{...props,connection,sidebarRight}));
       };
       if (ctx.get("uiConversation")?.events) attach(ctx);
       else ctx.inject?.(["uiConversation"],attach);
