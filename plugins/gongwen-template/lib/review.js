@@ -1,22 +1,119 @@
 import { sha256 } from './common.js';
-import { MAIN, normal } from './blocks.js';
-import { recognize, recheck } from './structure.js';
+import { MAIN, continued, normal } from './blocks.js';
+import { onlyLabels, recognize, recheck } from './structure.js';
+import { dateIndex } from './outline.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
 const roleNames = { title:'是标题', subtitle:'只是标题下的说明', doc_no:'是文号或期号', addressee:'是主送机关', body:'属于正文', signer:'是落款',
-  date:'是成文日期', aux:'是联系人等信息', note:'是附注', appendix:'开始是附件', imprint:'是版记', pre:'是标题前的标注', red_head:'是红头', issuer_person:'是签发人' };
+  date:'是成文日期', aux:'是联系人等信息', note:'是附注', appendix:'是附件', imprint:'是版记', pre:'是标题前的标注', red_head:'是红头', issuer_person:'是签发人' };
+const questions = { title:'标题是哪一段？', doc_no:'文号是哪一段？', addressee:'主送机关是哪一段？', body_start:'正文从哪一段开始？', body_end:'正文到哪一段结束？',
+  appendix:'附件从哪一段开始？', signer:'落款是哪一段？', date:'成文日期是哪一段？' };
 const order = ['kind','title','doc_no','addressee','body_start','body_end','appendix','signer','date','body_text','appendix_text','other_text'];
+// 用户能直接指定位置的各项，最多选几段。
+const limits = { title:4, doc_no:2, addressee:4, body_start:1, body_end:1, appendix:1, signer:8, date:4 };
 const kinds = { multiple:'这份文件里好像有不止一份公文，目前只识别了第一份。如果确实是几份，请拆开后再导入', other:'这份文件看起来不像一份公文，暂时没有识别', unsure:'不确定这份文件是不是一份完整的公文' };
 const clip = (text,size = 24) => { const t = text.replace(/\s+/g,' ').trim(); return t.length > size ? t.slice(0,size)+'…' : t; };
 
-// 一种改法可能牵动好几段，只说与这处疑问直接有关的那一段。
-function describe({item,lines}, pins, byId) {
-  const about = item.startsWith('body_') ? 'body' : item, ids = Object.keys(pins).filter(id => roleNames[pins[id]]);
-  const role = ids.some(id => pins[id] === about) ? about : pins[ids.find(id => lines.includes(id)) ?? ids[0]];
-  if (!role) return '';
-  const own = ids.filter(id => pins[id] === role), text = clip(byId.get(own[0]).text);
-  return '「'+text+'」'+(own.length > 1 ? '等 '+own.length+' 段' : '')+roleNames[role];
+// 能拿来指定位置的段落。正文只能从表格和文本框以外的段落开始或结束。
+const pickable = (b,item) => b.part === MAIN && !!b.text.trim() && !b.readOnly && b.role !== 'label' && !(/^body_|^appendix$/.test(item) && (b.cell || b.box));
+const holds = (b,item) => b.disposition === 'FIELD' && b.slots.some(s => s.key === item) || continued(b) === item && b.disposition === 'REMOVE' ||
+  item === 'signer' && b.role === 'signer' && ['FIELD','KEEP'].includes(b.disposition);
+// 主标题被清除或改成别的以后，它的第二行不再算标题。
+const owners = (blocks,item) => { const own = blocks.filter(b => holds(b,item)); return own.some(b => b.disposition !== 'REMOVE') ? own : []; };
+/** 这一项现在认在哪几段。 */
+function current({ blocks }, item) {
+  if (item === 'body_start' || item === 'body_end') {
+    // 正文中间隔着表格时，表格后面的旧内容也算正文，由用户决定要不要一起清除。
+    const body = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && b.text.trim() && (b.disposition === 'FLOW' || b.old === 'body'));
+    return body.some(b => b.disposition === 'FLOW') ? [body.at(item === 'body_start' ? 0 : -1).id] : [];
+  }
+  if (item === 'appendix') return blocks.filter(b => b.part === MAIN && b.role === 'appendix' && b.text.trim()).slice(0,1).map(b => b.id);
+  return owners(blocks,item).filter(b => b.part === MAIN).map(b => b.id);
+}
+// 用户亲手设成字段或固定保留的段落，正文不会越过它。
+const barrier = (parsed,id) => ['FIELD','KEEP'].includes(parsed.manual?.get(id)?.disposition);
+/** 把首尾换到指定的段落，正文新包含进来的段落一起列出。遇到已经定作别的用途的段落为止。 */
+function stretch(parsed, picks, item, id) {
+  const main = parsed.blocks.filter(b => pickable(b,item)).map(b => b.id), at = main.indexOf(id), [now] = current(parsed,item), old = main.indexOf(now);
+  if (old < 0) return [id];
+  const others = Object.entries(picks).flatMap(([other,ids]) => other.startsWith('body_') ? [] : ids), taken = x => x !== id && (others.includes(x) || barrier(parsed,x));
+  const list = item === 'body_start' ? main.slice(at,Math.max(at+1,old)) : main.slice(Math.min(at,old+1),at+1);
+  return item === 'body_start' ? list.slice(0,[...list.map(taken),true].indexOf(true)) : list.slice(list.findLastIndex(taken)+1);
+}
+/** 用户指定的位置是不是照办了。日期可以落在原样保留的签名栏上。 */
+function realised(parsed, item) {
+  const ids = parsed.picks[item], now = current(parsed,item);
+  if (item === 'body_end') return now[0] === ids.at(-1);
+  if (['body_start','appendix'].includes(item)) return now[0] === ids[0];
+  return now.every(id => ids.includes(id)) && ids.every(id => now.includes(id) || item === 'date' && onColumn(parsed,id));
+}
+const onColumn = (parsed,id) => parsed.blocks.some(b => b.id === id && b.disposition === 'KEEP' && onlyLabels(b.text));
+// 某一项重新指定过，或者指定已经作废时，先前对它的确认也不算数了。
+const forget = (accepted, items) => new Set([...accepted || []].filter(key => key.endsWith('_text') || !items.includes(key.split('|')[0])));
+/** 用户后来亲手改动过指定的段落时，指定跟着现状走。原来指的一段都不剩，就当作没有指定，该问的重新问。 */
+export function reconcile(parsed) {
+  const picks = {...parsed.picks}, changed = Object.keys(picks).filter(item => !realised(parsed,item));
+  for (const item of changed) {
+    const now = current(parsed,item), left = [...now,...(item === 'date' ? picks[item].filter(id => !now.includes(id) && onColumn(parsed,id)) : [])];
+    if (now.length && !/^body_|^appendix$/.test(item)) picks[item] = left;
+    else delete picks[item];
+  }
+  return { ...parsed, picks, accepted:forget(parsed.accepted,changed) };
+}
+/** 用户先前亲手定的段落里，哪些要给这一次指定的位置让位。 */
+function displaced({ blocks }, manual, wanted) {
+  const at = new Map(blocks.map((b,i) => [b.id,i])), edge = item => at.get(item === 'body_end' ? wanted[item].at(-1) : wanted[item][0]);
+  return new Set([...manual].filter(([id,saved]) => Object.entries(wanted).some(([item,ids]) => ids.includes(id) ||
+    (item.startsWith('body_') ? saved.disposition === 'FLOW' && !(item === 'body_start' ? at.get(id) > edge(item) : at.get(id) < edge(item)) : holds(saved,item)))).map(([id]) => id));
+}
+/** 识别核心和独立检查给的备选，换成「哪一项落在哪几段」。 */
+function picksOf(parsed, { item }, { pins, at, extend }) {
+  if (at) return { [item]:at };
+  const ids = role => Object.keys(pins).filter(id => pins[id] === role), sorted = list => parsed.blocks.filter(b => list.includes(b.id)).map(b => b.id), picks = {};
+  for (const key of ['title','doc_no','addressee','signer','date','appendix']) {
+    const own = ids(key), now = current(parsed,key), rest = now.filter(id => !pins[id] || pins[id] === key);
+    // 顺带牵动的另一项，只在它现在空着或是往上添一行时才一起改，不替换已经认出的。
+    if (own.length && (key === item || extend === key || !now.length)) picks[key] = sorted(extend === key ? [...new Set([...now,...own])] : own);
+    else if (rest.length < now.length) picks[key] = rest;
+  }
+  const body = ids('body');
+  if (body.length) picks[item === 'body_end' || item === 'signer' ? 'body_end' : 'body_start'] = item === 'body_end' ? body.slice(-1) : body.slice(0,1);
+  // 正文第一行改作别的，正文就从下一段开始。最后一行同理。
+  const [edge] = item.startsWith('body_') ? current(parsed,item) : [];
+  if (edge && !body.length && pins[edge]) {
+    const main = parsed.blocks.filter(b => pickable(b,item)).map(b => b.id), next = main[main.indexOf(edge)+(item === 'body_start' ? 1 : -1)];
+    if (next) picks[item] = [next];
+  }
+  return picks;
+}
+/** 用户指定过的位置不能被别处的选项改动。选项里顺带的部分与它冲突时只去掉那一部分，问到的这一项冲突时整个选项作废。 */
+function respect(picks, item, settled) {
+  const taken = (key,ids) => key !== item && settled[key] && ids.join() !== settled[key].join() ||
+    ids.some(id => Object.entries(settled).some(([other,list]) => other !== key && !shares(key,other) && list.includes(id)));
+  if (!picks[item] || taken(item,picks[item])) return null;
+  return Object.fromEntries(Object.entries(picks).filter(([key,ids]) => key === item || !taken(key,ids)));
+}
+// 落款和日期可以写在同一行，正文的开头和结尾可以是同一段。
+const shares = (a,b) => ['signer','date'].includes(a) && ['signer','date'].includes(b) || a.startsWith('body_') && b.startsWith('body_');
+const quote = (ids,byId) => ids.length ? ids.slice(0,3).map(id => '「'+clip(byId.get(id).text,ids.length > 2 ? 12 : ids.length > 1 ? 16 : 24)+'」').join('＋')+(ids.length > 3 ? '等 '+ids.length+' 段' : '') : '';
+/** 一项落在哪里。 */
+function describe(item, ids, byId) {
+  const text = quote(ids,byId);
+  if (item === 'body_start' || item === 'appendix') return text ? '从'+text+'开始' : item === 'appendix' ? '没有附件' : '没有正文';
+  return item === 'body_end' ? text ? '到'+text+'为止' : '没有正文' : text || '来样里没有';
+}
+/** 一种改法的说明。next 是照这样改以后的结果，其他几项跟着变了的也要写出来，不能让用户不知情。 */
+function explain(parsed, next, picks, item, byId) {
+  const sides = [];
+  for (const key of ['title','doc_no','addressee','signer','date','appendix']) if (key !== item) {
+    const now = current(parsed,key), then = current(next,key), added = then.filter(id => !now.includes(id));
+    if (added.length) sides.push(quote(added,byId)+(then.length > added.length ? '也' : '')+roleNames[key]);
+    else if (now.length && !then.length && !now.every(id => picks[item].includes(id))) sides.push('不再认'+(labels[key] || '附件'));
+  }
+  for (const key of ['body_start','body_end']) if (key !== item && picks[key]?.length) sides.push(quote(picks[key],byId)+roleNames.body);
+  // 问的是这一项，改法却是「它其实是另一项」时，直接说它是什么。
+  return [...(picks[item].length || !sides.length ? [describe(item,picks[item],byId)] : []),...sides].join('，');
 }
 // 附件和没有归入正文的大段文字，整批问一次要不要。
 function leftovers(blocks) {
@@ -33,33 +130,40 @@ function leftovers(blocks) {
 // 整批清除只问一次，选了逐段处理以后不再问。其他疑问记下涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。
 const answered = (d,byId) => d.item.endsWith('_text') ? d.item :
   [d.item,...new Set([...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))])].map(id => { const b = byId.get(id); return b ? id+':'+b.disposition+':'+(b.slots[0]?.key || '') : id; }).sort().join('|');
+/** 用户已经指定过的项，把眼下还剩的疑问都算作答过。以后归属再变，编号跟着变，会重新问。 */
+export function settle(parsed) {
+  const byId = new Map(parsed.blocks.map(b => [b.id,b])), accepted = new Set(parsed.accepted);
+  for (const d of [...recheck(parsed),...parsed.structure.doubts]) if (parsed.picks?.[d.item]) accepted.add(answered(d,byId));
+  return accepted;
+}
 /** 尚未处理的疑问。识别核心与独立检查各报各的，同一处只问一次。 */
 export function openDoubts(parsed) {
-  const { blocks, structure, accepted = new Set(), touched = new Set() } = parsed, byId = new Map(blocks.map(b => [b.id,b]));
+  const { blocks, structure, accepted = new Set(), manual:touched = new Map(), picks:settled = {} } = parsed, byId = new Map(blocks.map(b => [b.id,b]));
   // 用户亲手改过归属的段落，不再拿最初的识别去问他。
   const first = structure.doubts.filter(d => ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => touched.has(id)));
+  // 用户刚清除或改掉的段落，也不再问要不要算进正文。
+  const second = recheck(parsed).filter(d => !(d.item.startsWith('body_') && d.alternatives.length && d.alternatives.every(a => Object.keys(a.pins).some(id => touched.has(id)))));
   const merged = new Map();
-  // 已经点过、又没能改变结果的选项不再摆出来。整处都点过的不再问，段落仍在待确认里。
-  const tried = pins => Object.entries(pins).every(([id,role]) => parsed.pins?.[id] === role);
-  for (const d of [...recheck(parsed),...first]) {
+  for (const d of [...second,...first]) {
     const key = answered(d,byId);
     if (accepted.has(key)) continue;
-    const options = d.item === 'kind' ? [{whole:true,text:'就是一份公文，按整份识别'}] : d.alternatives.filter(a => !tried(a.pins)).map(({pins}) => ({pins,text:describe(d,pins,byId)})).filter(o => o.text), found = merged.get(d.item);
-    if (d.alternatives.length && d.alternatives.every(a => tried(a.pins))) continue;
+    const now = d.item === 'kind' ? '' : describe(d.item,current(parsed,d.item),byId);
+    const options = d.item === 'kind' ? [{whole:true,text:'就是一份公文，按整份识别'}] : d.alternatives.map(a => respect(picksOf(parsed,d,a),d.item,settled)).map(picks => picks && { picks, next:attempt(parsed,picks) })
+      .filter(o => o?.next).map(({picks,next}) => ({ picks, text:explain(parsed,next,picks,d.item,byId) })).filter(o => o.text && o.text !== now), found = merged.get(d.item);
     // 识别和检查对同一项各有说法时，回答一次就都算答过。
     if (found) found.keys.push(key);
-    if (!found) merged.set(d.item,{ item:d.item, keys:[key], reason:d.item === 'kind' ? kinds[structure.kind] || d.reason : d.reason, options });
-    else for (const o of options) if (found.options.length < 3 && !found.options.some(x => x.text === o.text)) found.options.push(o);
+    if (!found) merged.set(d.item,{ item:d.item, keys:[key], question:questions[d.item] || '', reason:d.item === 'kind' ? kinds[structure.kind] || d.reason : d.reason, now, options });
+    else for (const o of options) if (found.options.length < 5 && !found.options.some(x => x.text === o.text)) found.options.push(o);
   }
   for (const {item,lines,reason,clear,text} of leftovers(blocks)) {
     if (!accepted.has(item)) merged.set(item,{ item, keys:[item], reason, options:[{clear,text}] });
   }
-  // 同一段落常同时牵涉两项，比如既像落款也像正文末行，问法和选项都一样时只问一次。
+  // 同一段落常同时牵涉两项，比如既像落款也像正文末行，只问一次，另一项跟着重新识别。
   const asked = new Map();
   for (const {keys,...d} of [...merged.values()].sort((a,b) => order.indexOf(a.item)-order.indexOf(b.item))) {
-    const same = d.reason+'|'+d.options.map(o => o.text).join('|'), found = asked.get(same);
+    const found = asked.get(d.reason);
     if (found) { found.items.push(d.item); found.keys.push(...keys); }
-    else asked.set(same,{ id:sha256(keys.join()+JSON.stringify(d.options)).slice(0,12), ...d, items:[d.item], keys });
+    else asked.set(d.reason,{ id:sha256(keys.join()+JSON.stringify(d.options)).slice(0,12), ...d, items:[d.item], keys });
   }
   return [...asked.values()];
 }
@@ -67,9 +171,8 @@ export function openDoubts(parsed) {
 export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.options.flatMap(o => o.clear || [])));
 /** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。 */
 export function overview(parsed) {
-  const { blocks, structure } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
+  const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
   const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item));
-  const titled = blocks.some(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title'));
   const items = Object.entries(labels).map(([item,label]) => {
     let text = '', count = 0, kept = false;
     if (item === 'body') {
@@ -77,32 +180,94 @@ export function overview(parsed) {
       count = flow.length;
       if (count) text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : '');
     } else {
-      const own = blocks.filter(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === item) || item === 'title' && titled && b.role === 'title_continuation' ||
-        item === 'signer' && b.role === 'signer' && b.disposition === 'KEEP');
+      // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
+      const own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
       text = clip(own.map(b => { const s = b.slots.find(x => x.key === item); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
     }
-    return { item, label, text, count, status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : 'missing' };
+    return { item, label, text, count, status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
-  return { kind:structure.kind, items, doubts:doubts.map(({id,item,reason,options}) => ({ id, item, reason, options:options.map(o => o.text) })) };
+  return { kind:structure.kind, items, doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }
-/** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。chosen 是这一次点选的段落。 */
+/** 按现有的指定、手动修改和已答过的疑问，从头识别一遍。 */
+function rebuild(parsed) {
+  const {base,docs,picks,whole,accepted,manual,edits} = parsed;
+  return { ...parsed, ...recognize(base,docs,{picks,whole,itemised:accepted,manual,edits}) };
+}
+/** 按用户指定的位置试着重新识别整篇，做不到时返回 null。先前亲手改过的归属只在与这一次相冲突时让位。 */
+function attempt(parsed, wanted) {
+  const picks = {...parsed.picks};
+  for (const [item,ids] of Object.entries(wanted)) {
+    const list = item.startsWith('body_') && ids.length === 1 ? stretch(parsed,picks,item,ids[0]) : ids;
+    // 同一段先前指定过别的，以这一次为准。
+    for (const [other,old] of Object.entries(picks)) {
+      const clash = other === item ? [] : old.filter(id => list.includes(id) && !(shares(other,item) && (item.startsWith('body_') || signedOn(parsed,id))));
+      if (!clash.length) continue;
+      const rest = old.filter(id => !clash.includes(id));
+      if (rest.length) picks[other] = rest;
+      else delete picks[other];
+    }
+    picks[item] = list;
+  }
+  // 先前指定的首尾只留下仍在新范围里的段落，开头指到了结尾后面时整个作废。
+  const at = new Map(parsed.blocks.map((b,i) => [b.id,i])), trim = (item,inside) => {
+    const rest = picks[item]?.filter(id => inside(at.get(id)));
+    if (rest?.length) picks[item] = rest;
+    else delete picks[item];
+  };
+  if (wanted.body_start) trim('body_end',i => i >= at.get(picks.body_start[0]));
+  else if (wanted.body_end) trim('body_start',i => i <= at.get(picks.body_end.at(-1)));
+  const yielding = displaced(parsed,parsed.manual || new Map(),wanted), manual = new Map([...parsed.manual || []].filter(([id]) => !yielding.has(id)));
+  const next = rebuild({ ...parsed, picks, manual, accepted:forget(parsed.accepted,Object.keys(wanted)) });
+  return Object.keys(wanted).every(item => realised(next,item)) ? next : null;
+}
+// 这一段是不是落款和日期写在一起：文字后面跟着日期，或者是空白的签名栏。
+const signedOn = (parsed,id) => onColumn(parsed,id) || dateIndex(parsed.blocks.find(b => b.id === id).text) > 0;
+// 交回重新识别后变了的部分。
+function outcome(parsed) {
+  const { picks, whole, blocks, docType, historical, structure, manual } = parsed;
+  return { picks, whole, blocks, docType, historical, structure, manual, accepted:settle(parsed) };
+}
+function place(parsed, wanted) {
+  const next = attempt(parsed,wanted);
+  return next ? outcome(reconcile(next)) : { failed:true };
+}
+/** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。 */
 export function answer(parsed, id, choice) {
   const doubt = openDoubts(parsed).find(d => d.id === id);
   if (!doubt) return null;
   if (choice === null) {
     const accepted = new Set([...(parsed.accepted || []),...doubt.keys]);
     // 选择逐段处理时，原来就写明的字段和栏目放回去，剩下的才需要逐段决定。
-    const back = b => b.disposition === 'REVIEW' && b.was && doubt.items.includes(b.old+'_text') ? {...b,disposition:b.was} : b;
-    return { accepted, ...(doubt.items.some(item => item.endsWith('_text')) ? {blocks:parsed.blocks.map(back)} : {}) };
+    if (doubt.items.some(item => item.endsWith('_text'))) return outcome(reconcile(rebuild({...parsed,accepted})));
+    // 确认过的位置记下来，回答别处的疑问时不再变动。只锁问到的那一项，一起问的另一项并没有摆给用户看。
+    const {item} = doubt, now = questions[item] ? current(parsed,item) : [], picks = {...parsed.picks};
+    if (questions[item] && (now.length || item !== 'body_end')) picks[item] = now;
+    return { picks, accepted:settle({...parsed,picks,accepted}) };
   }
   const option = doubt.options[choice];
   if (!option) return null;
   if (option.clear) return { changes:option.clear.map(block => ({id:block,disposition:'REMOVE',drop:true})) };
-  const pins = { ...parsed.pins, ...option.pins }, whole = option.whole || parsed.whole;
-  return { pins, whole, chosen:option.pins || {}, ...recognize(parsed.base,parsed.docs,{pins,whole,itemised:parsed.accepted}) };
+  if (option.whole) return outcome(reconcile(rebuild({...parsed,whole:true})));
+  return place(parsed,option.picks);
+}
+/** 用户直接指出某一项在哪几段，空列表表示来样里没有。段落不对时返回 null，识别时做不到则返回 failed。 */
+export function pick(parsed, item, ids) {
+  const byId = new Map(parsed.blocks.map((b,i) => [b.id,[b,i]]));
+  if (!Object.hasOwn(limits,item) || ids.length > limits[item] || !ids.length && item === 'body_end' || new Set(ids).size < ids.length) return null;
+  if (!ids.every(id => byId.has(id) && pickable(byId.get(id)[0],item))) return null;
+  return place(parsed,{[item]:ids.slice().sort((a,b) => byId.get(a)[1]-byId.get(b)[1])});
+}
+/** 供用户挑选的段落，按来样里的顺序。不指定从哪里开始时，停在这一项最可能出现的位置。 */
+export function pickList(parsed, item, { from, query = '', size = 30 } = {}) {
+  if (!Object.hasOwn(limits,item)) return null;
+  const words = normal(query), all = parsed.blocks.filter(b => pickable(b,item)), ok = new Set(all.map(b => b.id)), on = current(parsed,item).filter(id => ok.has(id));
+  const found = words ? all.filter(b => normal(b.text).includes(words)) : all;
+  const near = [...on,...current(parsed,['body_end','appendix','signer','date'].includes(item) ? 'body_end' : 'body_start')][0], at = found.findIndex(b => b.id === near);
+  const last = Math.max(0,found.length-size), start = Math.min(last,Math.max(0,from ?? (words ? 0 : at-12)));
+  return { item, limit:limits[item], total:found.length, from:start, size, selected:on, lines:found.slice(start,start+size).map(b => ({ id:b.id, text:clip(b.text,60), ...(b.cell ? {cell:true} : {}) })) };
 }
 /** 可以放心成批清除的待确认段落：不含大段文字、附件，也不含表格里像栏目名的短词。 */
 export function clearable(b) {

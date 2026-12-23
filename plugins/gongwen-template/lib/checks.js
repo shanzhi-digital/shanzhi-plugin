@@ -1,4 +1,4 @@
-import { dateShape, normal } from './blocks.js';
+import { continued, dateShape, normal } from './blocks.js';
 
 /**
  * 识别之后的独立检查。只看每段最后会怎么处理、在纸面上是什么样子，不看识别时的打分，
@@ -13,13 +13,14 @@ export function checkStructure(blocks, lines) {
   const items = lines.map((line,index) => {
     const b = byId.get(line.id), text = normal(line.text);
     return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.key) : [],
-      cleared:b.disposition === 'REMOVE' && b.role !== 'title_continuation' && !b.readOnly };
+      cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly };
   });
   const free = items.filter(x => !x.cell), has = key => items.filter(x => x.keys.includes(key));
   // 主标题被清除或改成别的以后，它的第二行不再算标题。
-  const titled = items.some(x => x.keys.includes('title')), isTitle = x => x.keys.includes('title') || titled && x.role === 'title_continuation';
+  const titled = items.some(x => x.keys.includes('title')), isTitle = x => x.keys.includes('title') || titled && continued(x) === 'title';
   const title = items.filter(isTitle), flow = free.filter(x => x.disposition === 'FLOW');
-  const add = (item,at,options,reason) => doubts.push({ item, lines:at.map(x => x.index), alternatives:options.map(pins => ({pins})), reason });
+  // extend 写明备选是在哪一项的现有结果上添一行，不是换掉。
+  const add = (item,at,options,reason,extend) => doubts.push({ item, lines:at.map(x => x.index), alternatives:options.map(pins => ({pins,...(extend ? {extend} : {})})), reason });
   const pin = (list,role) => Object.fromEntries(list.map(x => [x.index,role]));
   const name = x => '「'+(x.t.length > 18 ? x.t.slice(0,18)+'…' : x.t)+'」';
   // 第一段长文字之前算文件开头。
@@ -40,7 +41,7 @@ export function checkStructure(blocks, lines) {
       // 纪要、简报的红色刊头也可能就是标题。
       const heads = opening.filter(x => x.role === 'red_head' && !/文件$/.test(x.t));
       const best = [...heads,...centred.filter(x => !dateShape.test(x.t) && !numberShape.test(x.t)).sort((a,b) => b.size-a.size || a.index-b.index)].slice(0,2);
-      add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题。下面没有合适的选项时，可在「逐段查看和修改」里指定');
+      add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
     }
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
@@ -49,7 +50,7 @@ export function checkStructure(blocks, lines) {
     else {
       const next = free.find(x => x.index === last.index+1);
       if (next && !next.keys.length && next.align === 'center' && next.size === last.size && next.bold === last.bold && !next.gap &&
-          !dateShape.test(next.t) && !sentence.test(next.t) && !/^[（(]/.test(next.t)) add('title',title,[pin([next],'title')],name(next)+'可能也是标题的一部分');
+          !dateShape.test(next.t) && !sentence.test(next.t) && !/^[（(]/.test(next.t)) add('title',title,[pin([next],'title')],name(next)+'可能也是标题的一部分','title');
     }
   }
   const number = opening.find(x => (!title.length || x.index < title[0].index) && !x.keys.length && numberShape.test(x.t) && !/^关于/.test(x.t));
@@ -61,13 +62,13 @@ export function checkStructure(blocks, lines) {
     add('addressee',[to],[pin([to],'body')],name(to)+'很长，像正文的开头，不像主送机关');
   }
   if (!flow.length) {
-    if (free.filter(x => x.t.length >= 25).length >= 2) add('body_start',[],long ? [pin([long],'body')] : [],'没有找到正文。下面没有合适的选项时，可在「逐段查看和修改」里指定');
+    if (free.filter(x => x.t.length >= 25).length >= 2) add('body_start',[],long ? [pin([long],'body')] : [],'没有找到正文');
   } else {
     const start = flow[0], end = flow.at(-1), sizes = new Map();
     for (const x of flow) sizes.set(x.size,(sizes.get(x.size) || 0)+x.t.length);
     const usual = [...sizes].sort((a,b) => b[1]-a[1])[0][0];
     if (start.align === 'center' && start.t.length <= 40 && !sentence.test(start.t) && !headingShape.test(start.t) && flow.length > 1) {
-      add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文');
+      add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
         !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
     else if (!has('addressee').length && /^[^。;,，、:]{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心):.{15}/.test(start.t)) {
@@ -80,7 +81,7 @@ export function checkStructure(blocks, lines) {
       add('date',[],[{...(signer ? pin([before],'signer') : {}),...pin([day],'date')}],name(day)+'像是成文日期，现在当成了正文');
     } else {
       const right = tail.findLast(x => x.align === 'right' && x.t.length <= 40 && !sentence.test(x.t));
-      if (right) add('signer',has('signer'),[pin([right],'signer')],name(right)+'像是落款，现在当成了正文');
+      if (right) add('signer',has('signer'),[pin([right],'signer')],name(right)+'像是落款，现在当成了正文','signer');
     }
     const banner = flow.slice(1).find(x => x.align === 'center' && x.size >= usual*1.25 && x.t.length <= 60 && (x.newPage || /^附件/.test(x.t)));
     if (banner) add('appendix',[banner],[pin([banner],'appendix')],'从'+name(banner)+'开始可能是附件或另一份文件');

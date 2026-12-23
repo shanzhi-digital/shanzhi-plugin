@@ -11,7 +11,7 @@ import {all,parseXml,textOf} from './lib/xml.js';
 import {readZip} from './lib/zip.js';
 import {checkStructure} from './lib/checks.js';
 import {checkSample} from './lib/sample-check.js';
-import {answer,clearable,openDoubts,overview} from './lib/review.js';
+import {answer,clearable,openDoubts,overview,pick,pickList} from './lib/review.js';
 
 // 一份常见公文，每行写明对齐、字号，可以替换任意一行。
 const para=(text,align='left',size=16,{bold=false,red=false,indent=0,extra=''}={})=>'<w:p><w:pPr>'+extra+
@@ -141,17 +141,76 @@ test('one tap re-reads the whole document, keeps manual edits, and saving waits 
   const preview=await rpc.previewImportDraft(item.draftId,draft.draftRevision,'clean');
   assert.equal((await rpc.confirmImportDraft(item.draftId,preview.draftRevision,preview.cleanHash,'s')).status,'SAVED');
 });
+test('the card lists paragraphs to point at, and a pick overrides an earlier manual edit of that line',async t=>{
+  const {rpc,call,filePath}=await harness(t);
+  await writeFile(filePath,doc());
+  const {draftId}=await call('gwt_import',{filePath}), page=async()=>rpc.getImportDraft(draftId,1,100), line=async text=>(await page()).blocks.find(b=>b.text===text);
+  const list=await rpc.listPickLines(draftId,'signer',null,'');
+  assert.deepEqual([list.limit,list.total,list.lines.length,list.lines.find(x=>x.id===list.selected[0]).text],[8,10,10,'示例市人民政府办公室']);
+  await assert.rejects(rpc.listPickLines(draftId,'missing',null,''));
+  await assert.rejects(rpc.listPickLines(draftId,'signer',-1,''));
+  const [closing,to]=[await line('特此通知。'),await line('各示例单位：')];
+  await rpc.updateImportDraft(draftId,1,{blocks:[{id:closing.id,disposition:'REMOVE'},{id:to.id,disposition:'KEEP'}]});
+  for(const bad of [{item:'signer'},{item:'signer',ids:['b999']},{item:'body_end',ids:[]},{item:'signer',ids:[1]}]) await assert.rejects(rpc.updateImportDraft(draftId,2,{pick:bad}),JSON.stringify(bad));
+  await rpc.updateImportDraft(draftId,2,{pick:{item:'signer',ids:[closing.id]}});
+  assert.deepEqual((await line('特此通知。')).slots.map(s=>s.key),['signer']);
+  assert.equal((await line('各示例单位：')).disposition,'KEEP','别的段落仍按亲手改的来');
+  assert.equal((await page()).outline.items.find(x=>x.item==='signer').text,'特此通知。');
+});
 test('choosing another title moves the rest of the document with it',()=>{
   const parsed=parseDocx(doc()),number=parsed.blocks.find(b=>b.text.startsWith('示政发')),title=parsed.blocks.find(b=>b.text.startsWith('关于'));
   parsed.structure.doubts=[{item:'title',lines:[title.id],alternatives:[{pins:{[number.id]:'title',[title.id]:'subtitle'}}],reason:'示例疑问'}];
   const [doubt]=openDoubts(parsed);
-  assert.equal(doubt.options[0].text,'「示政发〔2026〕18号」是标题');
+  assert.deepEqual([doubt.question,doubt.now,doubt.options[0].text],['标题是哪一段？','「关于开展示例工作的通知」','「示政发〔2026〕18号」']);
   const next={...parsed,...answer(parsed,doubt.id,0)};
   assert.equal(value(next,'title'),'示政发〔2026〕18号');
   assert.deepEqual(flow(next),usual.flow);
   assert.equal(value(parsed,'title'),'关于开展示例工作的通知');
   assert.equal(answer(parsed,doubt.id,5),null);
   assert.deepEqual(openDoubts({...parsed,...answer(parsed,doubt.id,null)}),[]);
+});
+test('pointing at a paragraph is obeyed exactly and survives later answers',()=>{
+  const source=parseDocx(doc({number:para('某某行业执法文书','center',22),title:para('关于开展示例工作','center',22)+para('的通知','center',22),b4:lines().b4+para('联系电话：010-66668888','left',16,{indent:640})}));
+  const id=text=>source.blocks.find(b=>b.text===text).id, point=(parsed,item,...texts)=>({...parsed,...pick(parsed,item,texts.map(id))});
+  let parsed=point(source,'title','的通知','关于开展示例工作');
+  assert.equal(shape(parsed).title,'关于开展示例工作的通知');
+  assert.ok(!openDoubts(parsed).some(d=>d.items.includes('title')),'指过的不再问');
+  // 正文首尾各指一段，中间的跟着走。
+  parsed=point(point(parsed,'body_start','一、总体要求'),'body_end','联系电话：010-66668888');
+  assert.deepEqual([flow(parsed)[0],flow(parsed).at(-1),flow(parsed).length],['一、总体要求','联系电话：010-66668888',4]);
+  assert.equal(shape(parsed).title,'关于开展示例工作的通知');
+  assert.equal(overview(source).items.find(x=>x.item==='signer').status,'found');
+  parsed=point(parsed,'signer');
+  assert.equal(overview(parsed).items.find(x=>x.item==='signer').status,'absent');
+  assert.equal(value(parsed,'signer'),'');
+  assert.equal(value(parsed,'date'),'2026年11月8日');
+  // 同一段改指成别的，以后一次为准。
+  parsed=point(parsed,'doc_no','的通知');
+  assert.deepEqual([shape(parsed).title,value(parsed,'doc_no')],['关于开展示例工作','的通知']);
+  assert.equal(source.blocks.find(b=>b.text==='的通知').disposition,parseDocx(doc({title:para('关于开展示例工作','center',22)+para('的通知','center',22)})).blocks.find(b=>b.text==='的通知').disposition,'原来的结果不受影响');
+});
+test('signature columns keep only their fixed name, and a date sharing a line is split off',()=>{
+  const cases=[['公告单位：示例市登记中心','signer','公告单位：',['示例市登记中心']],['受托单位名称：','signer','受托单位名称：',null],['紧急联系人（直系亲属）：    报考人签字：','signer','',null],['承办单位：示例局  联系人：李某','signer','',['承办单位：示例局  联系人：李某']],['张三单位：示例市某某局','signer','',['张三单位：示例市某某局']],
+    ['公告时间：2026年11月8日','date','公告时间：',['2026年11月8日']],['检查时间：2026年11月8日','date','检查时间：',['2026年11月8日']],['张三签字日期：2026年11月8日','date','',['张三签字日期：','2026年11月8日']],['附件：示例附图 2026年11月8日','date',' ',['附件：示例附图','2026年11月8日']],['示例市某某局 2026年11月8日','date',' ',['示例市某某局','2026年11月8日']]];
+  for(const [text,item,fixed,values] of cases){
+    const parsed=parseDocx(doc({signer:para(text),date:''})), at=parsed.blocks.find(b=>b.text===text).id, block={...parsed,...pick(parsed,item,[at])}.blocks.find(b=>b.id===at);
+    if(!values){assert.equal(block.disposition,'KEEP',text);continue;}
+    assert.deepEqual(block.slots.map(s=>text.slice(s.start,s.end)),values,text);
+    assert.equal(block.slots.reduceRight((t,s)=>t.slice(0,s.start)+t.slice(s.end),text),fixed,text);
+  }
+});
+test('several addressee lines are written once, and pointing into tables follows the rules',()=>{
+  const parsed=parseDocx(doc({to:para('各县区人民政府，各功能区')+para('管理委员会，市政府各部门：'),b4:lines().b4+'<w:tbl><w:tr><w:tc>'+para('表内文字')+'</w:tc></w:tr></w:tbl>'}));
+  const id=text=>parsed.blocks.find(b=>b.text===text).id;
+  const next={...parsed,...pick(parsed,'addressee',[id('各县区人民政府，各功能区'),id('管理委员会，市政府各部门：')])};
+  assert.equal(next.blocks.filter(b=>b.slots.some(s=>s.key==='addressee')).length,1);
+  assert.equal(overview(next).items.find(x=>x.item==='addressee').count,2);
+  assert.equal(pick(parsed,'body_end',[id('表内文字')]),null);
+  assert.equal(pick(parsed,'body_end',[]),null);
+  assert.equal(pick(parsed,'title',['missing']),null);
+  assert.equal(pick(parsed,'constructor',[]),null);
+  assert.ok(pickList(parsed,'signer').lines.some(x=>x.cell)&&!pickList(parsed,'body_end').lines.some(x=>x.cell));
+  assert.deepEqual(pickList(parsed,'title',{query:'管理 委员会'}).lines.map(x=>x.text),['管理委员会，市政府各部门：']);
 });
 test('a long opening clause ending in a colon is body, not an addressee',()=>{
   const line='为深刻汲取事故教训，严格落实各项安全生产措施，本单位郑重向社会作出以下几个方面的公开承诺并接受监督：';

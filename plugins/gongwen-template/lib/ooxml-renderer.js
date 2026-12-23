@@ -48,8 +48,13 @@ function flowParagraphs(doc, prototypes, lines) {
   const ns = Object.fromEntries(Object.entries(root.attrs).filter(([key]) => key.startsWith('xmlns')));
   const formats = new Map(), counters = [0,0,0,0];
   const styles = typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes;
+  // 助手常把正文的一级标题写成 ##，照排就会从「（一）」开始。最高一级对齐到模板自己的第一级，
+  // 比它还高时从「一、」开始，其余跟着上移。
+  const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
+  const own = [1,2,3].find(level => styles['h'+level]) ?? 1, shift = highest-(highest < own ? 1 : own);
   let size = 0;
-  return lines.map(({ level, value }) => {
+  return lines.map(({ level:given, value }) => {
+    const level = given && given-shift;
     const style = styles['h'+level] || styles.body;
     check(style && typeof style.xml === 'string' && (size += style.xml.length) < 8000000);
     if (!formats.has(style)) {
@@ -219,6 +224,17 @@ function fill(doc, values, body, annotated) {
     });
   });
 }
+const styled = part => story.test(part) || ['word/styles.xml','word/numbering.xml'].includes(part);
+/** 成品的预览副本，只去掉指定的字体。本机没有公文字体时，右侧预览里的汉字会是空白。 */
+export function previewCopy(docx) {
+  const files = readZip(docx);
+  for (const [part,data] of files) if (styled(part)) {
+    const doc = parseXml(data);
+    preparePreview(doc);
+    files.set(part,serializeXml(doc));
+  }
+  return writeZip(files);
+}
 // 只处理预览副本。正文原型在母版之外保存，克隆后也要单独清理。
 function preparePreview(doc) {
   walk(doc,n => {
@@ -241,7 +257,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   }]));
   const files = readZip(cleanDocx);
   for (const [part, data] of files) {
-    if (!story.test(part) && !(preview && ['word/styles.xml','word/numbering.xml'].includes(part))) continue;
+    if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
     if (preview) preparePreview(doc);
     let body = null;

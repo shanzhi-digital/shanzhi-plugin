@@ -15,7 +15,7 @@ async function rpcHarness(t,options={}){
     Remote(fn,context){assert.equal(fn.name,context.name);methods.push(fn.name);context.addInitializer(()=>{});},
     RemoteError:class extends Error { constructor(code,message){super(message);this.code=code;} }};
   const host=await harness(t,{typert,...options});
-  assert.equal(methods.length,13);
+  assert.equal(methods.length,15);
   return {...host,ctx};
 }
 test('draft summary includes all pages, all slots and only active fields',async t=>{

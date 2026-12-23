@@ -1,14 +1,15 @@
 // 0.2.0 审查发现的问题，逐条固定下来：旧内容不留进母版、没要求清除的不误删、用户的改动不丢。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFile} from 'node:fs/promises';
+import {access,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {fixture} from './fixtures.js';
 import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate,flowSamples} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {refill} from './lib/layout.js';
-import {readZip} from './lib/zip.js';
+import {readZip,writeZip} from './lib/zip.js';
 import {answer,openDoubts,overview} from './lib/review.js';
 
 const para=(text,align='left',size=16,{red=false,extra=''}={})=>'<w:p><w:pPr>'+extra+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+
@@ -206,7 +207,7 @@ test('an answer that changes nothing is not offered again',()=>{
   for(let i=0;i<8;i++){
     const [doubt]=openDoubts(parsed);
     if(!doubt) return;
-    const {chosen,changes,...found}=answer(parsed,doubt.id,doubt.options.length?0:null), ids=new Set((changes||[]).map(c=>c.id));
+    const {wanted,changes,...found}=answer(parsed,doubt.id,doubt.options.length?0:null), ids=new Set((changes||[]).map(c=>c.id));
     parsed={...parsed,...found};
     if(changes) parsed={...parsed,blocks:parsed.blocks.map(b=>ids.has(b.id)?{...b,disposition:'REMOVE',drop:true,slots:[]}:b)};
   }
@@ -216,4 +217,81 @@ test('a template saved without a body area says so',()=>{
   const parsed=parse(), bare={...parsed,blocks:parsed.blocks.map(b=>b.disposition==='FLOW'?{...b,disposition:'REMOVE'}:b)};
   assert.ok(compileTemplate({...bare,blocks:bare.blocks.map(b=>b)}).notes.some(n=>n.includes('没有正文区')));
   assert.ok(!compileTemplate(parsed).notes.some(n=>n.includes('没有正文区')));
+});
+
+// 以下三条来自 2026-12-22 在小智办公里的实测。
+const values={title:'标题',date:'2026年1月1日',signer:'落款',doc_no:'文号',addressee:'部门',bodyMarkdown:'正文'};
+const written=async(t,options)=>{
+  const h=await harness(t,options), {jobId}=await h.call('gwt_prepare',{templateName:'通知模板'});
+  return {...h,output:(await h.rpc.submitSupplementAndRender(jobId,1,values,'','s')).outputPath};
+};
+// 模拟单位模板指定的公文字体，本机没有时右侧预览的汉字是空白。
+const withFonts=async path=>{
+  const files=readZip(await readFile(path)), name='word/document.xml';
+  files.set(name,Buffer.from(files.get(name).toString().replace(/<w:rPr>/g,'<w:rPr><w:rFonts w:eastAsia="方正小标宋简体"/>').replace(/<w:r><w:t/g,'<w:r><w:rPr><w:rFonts w:eastAsia="仿宋_GB2312"/></w:rPr><w:t')));
+  await writeFile(path,writeZip(files));
+};
+test('the sidebar shows a copy of the finished file without fonts this computer may lack',async t=>{
+  const {rpc,output,server,sessions,account}=await written(t);
+  await withFonts(output);
+  const before=await readFile(output);
+  assert.match(main(before),/w:rFonts/);
+  // 断网、重启后找不到任务，都不影响看本机成品。
+  server.offline=true; sessions.get=()=>undefined;
+  const {previewPath}=await rpc.previewOutput(output), copy=await readFile(previewPath);
+  assert.notEqual(previewPath,output);
+  for(const [name,data] of readZip(copy)) assert.doesNotMatch(data.toString(),/<w:rFonts/,name);
+  assert.equal(plain(main(copy)),plain(main(before)));
+  assert.deepEqual(await readFile(output),before,'成品文件不能改动');
+  assert.equal((await rpc.previewOutput(output)).previewPath,previewPath,'没改过就不再另开一份');
+  // 用户在 Word 里改过再看，要看到改后的内容，旧副本随之清理。
+  const files=readZip(before);
+  // Word 和 WPS 保存后，声明与根节点之间有回车换行。
+  files.set('word/document.xml',Buffer.from(main(before).replace('正文','改过的正文').replace('<w:document','\r\n<w:document')));
+  await writeFile(output,writeZip(files));
+  const next=(await rpc.previewOutput(output)).previewPath;
+  assert.match(plain(main(await readFile(next))),/改过的正文/);
+  parseDocx(await readFile(next));
+  await assert.rejects(access(previewPath),{code:'ENOENT'});
+  account.switch();
+  await assert.rejects(access(next),{code:'ENOENT'});
+  await access(output);
+});
+test('only finished files made by the plugin can be copied for preview',async t=>{
+  const {rpc,output,dir,filePath}=await written(t);
+  for(const path of [filePath,join(dir,'公文-说明.docx'),'公文-'+output.split('公文-')[1],output+'.txt',null,{}]) await assert.rejects(rpc.previewOutput(path),{code:'NOT_FOUND'},String(path));
+  await rename(output,output+'.bak');
+  await assert.rejects(rpc.previewOutput(output),{code:'NOT_FOUND'});
+  await rm(output+'.bak');
+});
+test('body headings start from the first level the template has',()=>{
+  const heads=(extra,bodyMarkdown)=>{
+    const compiled=compileTemplate(discard(parse(extra)));
+    const fields=Object.fromEntries(compiled.manifest.fields.map(f=>[f.key,'新'+f.label.slice(0,4)]));
+    return plain(main(renderDocument({...compiled,fields,bodyMarkdown}).docx)).split('\n').filter(line=>/会议|要求|材料/.test(line)).map(line=>line.trim());
+  };
+  const both={b2:para('一、示例安排')+para('（一）示例分工')+para('1.示例步骤')+lines.b2};
+  assert.deepEqual(heads(both,'## 会议时间\n\n## 会议地点\n### 有关要求\n## 有关材料'),['一、会议时间','二、会议地点','（一）有关要求','三、有关材料']);
+  assert.deepEqual(heads(both,'# 会议时间\n## 有关要求\n# 会议地点'),['一、会议时间','（一）有关要求','二、会议地点']);
+  // 单位模板的正文本来就只用「（一）」时照模板来。
+  const second={b2:para('（一）示例分工')+lines.b2+para('（二）示例进度')};
+  assert.deepEqual(heads(second,'## 会议时间\n## 会议地点'),['（一）会议时间','（二）会议地点']);
+  assert.deepEqual(heads({b2:para('1.示例步骤')+lines.b2},'## 会议时间\n### 有关要求\n## 会议地点'),['一、会议时间','（一）有关要求','二、会议地点']);
+});
+test('the import result counts only what the person has to deal with',async t=>{
+  const {call,filePath}=await harness(t);
+  await writeFile(filePath,doc({date:lines.date+para('附件','left',16,{extra:'<w:pageBreakBefore/>'})+para('示例人员名单','center',22)+table([['姓名','单位'],['某某','某单位'],['某某','某单位']])}));
+  const old=await call('gwt_import',{filePath});
+  assert.equal(old.doubtCount,1);
+  assert.equal(old.pendingCount,0,'整批提问里的段落不再另算');
+  assert.ok(!('blockCount' in old) && !('reviewCount' in old),'总数会被当成待处理数');
+  assert.match(old.hint,/有 1 处需要点选/);
+  assert.doesNotMatch(old.hint,/段待确认|张图片/);
+  await writeFile(filePath,doc());
+  const clean=await call('gwt_import',{filePath});
+  assert.deepEqual([clean.doubtCount,clean.pendingCount],[0,0]);
+  assert.match(clean.hint,/没有需要点选的地方/);
+  await writeFile(filePath,doc({extra:para('零散说明','center',12)}));
+  const loose=await call('gwt_import',{filePath});
+  assert.ok(loose.doubtCount+loose.pendingCount>=1);
 });

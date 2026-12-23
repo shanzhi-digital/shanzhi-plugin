@@ -7,16 +7,17 @@ import { join, basename, extname, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { createApiClient } from '../api-client.js';
 import { toToolOutput } from '../tool-output.js';
-import { check, isObject, humanOnly, safeError, TemplateError } from './common.js';
+import { check, isObject, safeError, sha256, TemplateError } from './common.js';
 import { INPUT_LIMIT } from './zip.js';
-import { parseDocx, fieldBlock, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
+import { parseDocx, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
+import { flowEligible } from './blocks.js';
 import { compileTemplate } from './ooxml-compiler.js';
-import { answer, awaiting, clearable, openDoubts, overview } from './review.js';
+import { answer, awaiting, clearable, openDoubts, overview, pick, pickList } from './review.js';
+import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
-import { all } from './xml.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
 import { blankClosing, contentNotes } from './content.js';
-import { schema, missingFields, bodyLines, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
+import { schema, missingFields, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
 function requestId(d,hash) {
@@ -33,6 +34,8 @@ const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFL
 const stale = ok => check(ok,'NOT_FOUND','任务已失效或不属于当前账号与会话。');
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 const sameRef = (a,b) => Boolean(a && b) && (a === b || (a[CORDIS_ORIGINAL] ?? a) === (b[CORDIS_ORIGINAL] ?? b));
+// 插件生成的成品文件名，重启后也能据此认出，不依赖仍在内存里的写作任务。
+const productName = /^公文-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.docx$/;
 const launch = promisify(execFile);
 function openExternally(filePath) {
   const options = {timeout:10000,windowsHide:true};
@@ -80,9 +83,6 @@ function draftSummary(blocks) {
   for (const field of fieldSummary) field.sample = fields.get(field.key).sample;
   return {reviewCount,blankCount,flowCount,keepCount,removeCount,fieldSummary};
 }
-function flowEligible(b) {
-  return b.part === MAIN && !b.cell && !b.box && !all(b.node,'w:sectPr').length && !all(b.node,'w:txbxContent').length;
-}
 function reviewBlock(block) {
   const {node,...data} = block;
   delete data.original;
@@ -118,51 +118,7 @@ async function readSample(path) {
     return data;
   } finally { await handle.close(); }
 }
-function editBlocks(source, changes) {
-  const blocks = source.slice(), shared = new Map();
-  for (const change of changes) {
-    const i = blocks.findIndex(b => b.id === change.id);
-    let b = blocks[i];
-    check(b && !b.readOnly,'READ_ONLY','审核签字栏不可修改。');
-    const disposition = change.disposition || b.disposition;
-    check(['KEEP','REMOVE','FIELD','FLOW'].includes(disposition));
-    check(disposition !== 'FLOW' || b.disposition === 'FLOW' || flowEligible(b));
-    if (disposition === 'FIELD' && !b.slots.length) b = fieldBlock(b, change.label || '字段'+(i+1));
-    const slots = b.slots.map((s,index) => {
-      const c = change.slots?.find(v => v.key === s.key) || (index === 0 ? change : {});
-      const label = c.label ?? s.label;
-      check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
-      const policy = s.policyLocked || humanOnly(s.key,label.trim()) || (c.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model';
-      const required = (c.required ?? s.required) === true;
-      const kind = b.cell ? 'cell' : ['multi','single'].includes(c.kind) ? c.kind : s.kind;
-      const changed = blocks[i].disposition !== 'FIELD' || label.trim() !== s.label ||
-        required !== s.required || policy !== s.policy || (!b.cell && kind !== s.kind);
-      if (disposition === 'FIELD' && changed) {
-        const update = shared.get(s.key) || {label:label.trim(),required,policy};
-        if (c.label != null) update.label = label.trim();
-        if (c.required != null) update.required = required;
-        if (c.policy != null) update.policy = policy;
-        if (!b.cell && (c.kind != null || !update.kind)) update.kind = kind;
-        shared.set(s.key,update);
-      }
-      return {...s,label:label.trim(),required,policy,kind};
-    });
-    // drop 表示连同所在的段落和表格一起删掉，不留空表。
-    blocks[i] = {...b, disposition, slots, drop:disposition === 'REMOVE' && change.drop === true};
-  }
-  // 按键合并跨页修改，不修改原草稿或覆盖各处的文本偏移和单元格类型。
-  if (shared.size) {
-    for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
-      const update = shared.get(s.key);
-      if (update && (s.policyLocked || humanOnly(s.key,update.label ?? s.label))) update.policy = 'user_only';
-    }
-    for (const [i,b] of blocks.entries()) {
-      if (b.disposition !== 'FIELD' || !b.slots.some(s=>shared.has(s.key))) continue;
-      blocks[i] = {...b,slots:b.slots.map(s=>({...s,...shared.get(s.key),...(b.cell ? {kind:'cell'} : {})}))};
-    }
-  }
-  return blocks;
-}
+const conflicting = '这样改和其他内容有冲突，没有生效。请换一段，或在「逐段查看和修改」里直接设置。';
 function edit(d, patch, items, clearPreview) {
   check(isObject(patch));
   const meta = {...d.meta};
@@ -179,28 +135,28 @@ function edit(d, patch, items, clearPreview) {
     meta.overwriteTemplateId = target?.id || null;
     meta.expectedVersion = target?.currentVersion || null;
   }
-  let parsed = d.parsed, changes = patch.blocks || [], manual = d.manual || [];
-  if (patch.answer != null) {
-    const {id,choice} = patch.answer;
-    check(isObject(patch.answer) && typeof id === 'string' && (choice === null || Number.isSafeInteger(choice)) && !patch.blocks?.length);
-    const found = answer(parsed,id,choice);
-    check(found,'NOT_FOUND','这处疑问已经变化，请刷新核对卡。');
-    const {chosen,...rest} = found;
-    if (found.changes) changes = found.changes;
-    else parsed = {...parsed,...rest};
-    // 重新识别后，把用户先前亲手改过的归属放回去。只有这一次点选的段落以点选为准。
-    if (chosen) {
-      manual = manual.filter(change => !Object.hasOwn(chosen,change.id));
-      parsed.touched = new Set(manual.map(change => change.id));
-      parsed.blocks = editBlocks(parsed.blocks,manual);
-      if (meta.docType === d.parsed.docType) meta.docType = parsed.docType;
+  let parsed = d.parsed, changes = patch.blocks || [];
+  if (patch.answer != null || patch.pick != null) {
+    check(!patch.blocks?.length && !(patch.answer && patch.pick));
+    let found;
+    if (patch.pick != null) {
+      const {item,ids} = patch.pick;
+      check(isObject(patch.pick) && typeof item === 'string' && Array.isArray(ids) && ids.every(id => typeof id === 'string'));
+      found = pick(parsed,item,ids);
+      check(found,'INVALID_ARGUMENT','选中的段落不能用在这一项，请重新选择。');
+    } else {
+      const {id,choice} = patch.answer;
+      check(isObject(patch.answer) && typeof id === 'string' && (choice === null || Number.isSafeInteger(choice)));
+      found = answer(parsed,id,choice);
+      check(found,'NOT_FOUND','这处疑问已经变化，请刷新核对卡。');
     }
+    check(!found.failed,'INVALID_ARGUMENT',conflicting);
+    if (found.changes) changes = found.changes;
+    else parsed = {...parsed,...found};
+    if (meta.docType === d.parsed.docType) meta.docType = parsed.docType;
   }
-  const images = parsed.images.slice(), blocks = editBlocks(parsed.blocks,changes);
-  if (changes.length) {
-    manual = [...manual,...changes];
-    parsed = {...parsed,touched:new Set(manual.map(change => change.id))};
-  }
+  const images = parsed.images.slice();
+  if (changes.length) parsed = change(parsed,changes);
   for (const change of patch.images || []) {
     const i = images.findIndex(n => n.id === change.id);
     check(i >= 0 && (!change.keep || images[i].supported));
@@ -208,9 +164,8 @@ function edit(d, patch, items, clearPreview) {
   }
   clearPreview(d.preview?.previewPath);
   d.preview = null;
-  d.manual = manual;
   d.meta = meta;
-  d.parsed = {...parsed,blocks,images};
+  d.parsed = {...parsed,images};
   d.draftRevision++;
 }
 function mergeFields(job, input, human) {
@@ -234,7 +189,7 @@ function mergeFields(job, input, human) {
 }
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
-  const savedPreviews = new Map(), activeOpens = new Map();
+  const savedPreviews = new Map(), productPreviews = new Map(), previewing = new Map(), activeOpens = new Map();
   const layout = createLayoutChecker(ctx,options);
   const ttl = options.ttlMs ?? 30*60*1000;
   // 来样只为测量短暂留在内存。草稿保存、取消、过期或账号切换时立即中止并释放。
@@ -249,6 +204,7 @@ export function createStore(ctx, options = {}) {
     drafts.clear();
     jobs.clear();
     savedPreviews.clear();
+    productPreviews.clear();
     layout.clear();
     for (const path of previews) {
       try { clearPreview(path); } catch { /* 下次清理重试 */ }
@@ -327,9 +283,12 @@ export function createStore(ctx, options = {}) {
     const measuring = new AbortController();
     drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:hasPageNumber(sample),
       sampleLayout:layout.measure(withoutControls(sample),AbortSignal.any([measuring.signal,AbortSignal.timeout(ttl)]),{sure:true}) });
-    return {kind:'gongwen-template-review',draftId,draftRevision,blockCount:parsed.blocks.length,imageCount:parsed.images.length,
-      reviewCount:parsed.blocks.filter(b => b.disposition === 'REVIEW').length,doubtCount:openDoubts(parsed).length,
-      hint:'请在模板识别核对卡逐项核对，预览并确认保存。'};
+    // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
+    const asked = awaiting(parsed), doubtCount = openDoubts(parsed).length, imageCount = parsed.images.filter(img => img.supported).length;
+    const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
+    const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
+    return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,pendingCount,imageCount,
+      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
   async function prepare({templateId,templateName},exec) {
     const env = await online(exec.signal);
@@ -450,6 +409,21 @@ export function createStore(ctx, options = {}) {
       (version == null || detail.version === version),'HASH_MISMATCH','模板版本已变化。');
     return {env,detail};
   }
+  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
+  async function makePreview(outputPath, bytes, hash) {
+    const path = join(await realpath(options.tempDir || tmpdir()),'gwt-output-preview-'+randomUUID()+'.docx');
+    const file = await open(path,'wx',0o600);
+    previews.add(path);
+    try {
+      try { await file.writeFile(previewCopy(bytes)); } finally { await file.close(); }
+      for (const [output,old] of [...productPreviews]) if (output === outputPath || productPreviews.size >= 20) {
+        clearPreview(old.path);
+        productPreviews.delete(output);
+      }
+      productPreviews.set(outputPath,{hash,path});
+      return {previewPath:path};
+    } catch (e) { clearPreview(path); throw e; }
+  }
   async function isPreview(path) {
     return previews.has(path) && extname(path) === '.docx' && await lstat(path).then(s=>s.isFile(),()=>false);
   }
@@ -548,6 +522,15 @@ export function createStore(ctx, options = {}) {
           blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(b => ({...reviewBlock(b),...(asked.has(b.id) ? {asked:true} : {})}))};
       });
     },
+    listPickLines(draftId,item,from,query) {
+      return draftAction(draftId,null,d => {
+        stale(!d.saved);
+        check(typeof item === 'string' && (from == null || Number.isSafeInteger(from) && from >= 0) && (query == null || typeof query === 'string' && query.length <= 100));
+        const list = pickList(d.parsed,item,{from:from ?? undefined,query:query ?? ''});
+        check(list);
+        return {draftRevision:d.draftRevision,...list};
+      });
+    },
     updateImportDraft(draftId,expectedRevision,patch) {
       return draftAction(draftId,null,(d,env) => {
         stale(!d.saved);
@@ -576,6 +559,18 @@ export function createStore(ctx, options = {}) {
           return {...d.preview,mode:previewMode,layout:checked};
         } catch (e) { clearPreview(previewPath); throw e; }
       });
+    },
+    // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
+    async previewOutput(outputPath) {
+      const found = ok => check(ok,'NOT_FOUND','成品文件已不在原位置，请重新生成。');
+      found(typeof outputPath === 'string' && isAbsolute(outputPath) && productName.test(basename(outputPath)));
+      found(await lstat(outputPath).then(stat => stat.isFile(), () => false));
+      const bytes = await readSample(outputPath), hash = sha256(bytes), known = productPreviews.get(outputPath);
+      if (known?.hash === hash && await isPreview(known.path)) return {previewPath:known.path};
+      // 两个窗口同时打开同一份成品时，只做一份预览。
+      const key = outputPath+'\n'+hash, making = previewing.get(key) || makePreview(outputPath,bytes,hash).finally(() => previewing.delete(key));
+      previewing.set(key,making);
+      return making;
     },
     async openDocument(kind,targetId,revision,sessionId,signal) {
       check(kind === 'preview' || kind === 'output');

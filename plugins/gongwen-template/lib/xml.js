@@ -129,8 +129,9 @@ export function serializeXml(n) {
   if (n.name === '#text') return escape(n.value);
   if (n.name === '#pi') return '<?' + n.value + '?>';
   if (n.name === '#comment') return '<!--' + n.value + '-->';
+  // 根节点以外只会有空白。Word 在声明后面写的换行转成 &#13; 就不合法了，直接省去。
+  if (n.name === '#document') return n.children.filter(c => c.name !== '#text').map(serializeXml).join('');
   const inner = n.children.map(serializeXml).join('');
-  if (n.name === '#document') return inner;
   const attrs = Object.entries(n.attrs).map(([key, value]) => ' ' + key + '="' + escape(value) + '"').join('');
   return '<' + n.name + attrs + (inner ? '>' + inner + '</' + n.name + '>' : '/>');
 }

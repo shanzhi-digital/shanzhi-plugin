@@ -164,8 +164,16 @@ test('a missing signer is checked even at the very end of a long document', () =
   const lines = [subject,...Array(400).fill(body),line('示例市某某局')];
   const doubt = outline(lines).doubts.find(x => x.item === 'signer');
   assert.deepEqual(doubt.lines,[]);
-  assert.deepEqual(doubt.alternatives,[{pins:{401:'signer'}}]);
+  assert.deepEqual(doubt.alternatives,[{pins:{401:'signer'},at:[401]}]);
   assert.equal(roles(lines,doubt.alternatives[0].pins).at(-1),'signer');
+});
+
+test('a question lists several distinct placements, and limits are obeyed', () => {
+  const lines = [subject,body,body,line('示例市某某局'),line('某某中心'),line('某某处')], d = outline(lines).doubts.find(x => x.item === 'signer');
+  assert.deepEqual([d.lines,d.alternatives.map(a => a.at)],[[],[[5],[4]]]);
+  const only = outline(lines,{only:{title:new Set([1]),signer:new Set([3])},settled:new Set(['title','signer'])});
+  assert.ok(only.lines.every((x,i) => (x.role !== 'signer' || i === 3) && (x.role !== 'title' || i === 1)));
+  assert.ok(!only.doubts.some(x => ['title','signer'].includes(x.item)));
 });
 
 test('pinning the date changes the adjacent author without pinning that line', () => {

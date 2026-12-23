@@ -1,0 +1,46 @@
+import { check, humanOnly } from './common.js';
+import { fieldBlock, flowEligible } from './blocks.js';
+import { harmonize, settingKey } from './structure.js';
+import { reconcile } from './review.js';
+
+const settable = ['label','required','policy','kind'];
+/** 用户逐段修改归属、字段名称和限制。改过的段落记在 manual，改过的设置记在 edits，重新识别后照样放回去。 */
+export function change(parsed, changes) {
+  const blocks = parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), at = new Map(blocks.map((b,i) => [b.id,i]));
+  const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
+  for (const patch of changes) {
+    const i = at.get(patch.id), before = blocks[i];
+    check(before && !before.readOnly,'READ_ONLY','审核签字栏不可修改。');
+    const disposition = patch.disposition || before.disposition;
+    check(['KEEP','REMOVE','FIELD','FLOW'].includes(disposition));
+    check(disposition !== 'FLOW' || before.disposition === 'FLOW' || flowEligible(before));
+    const b = disposition === 'FIELD' && !before.slots.length ? fieldBlock(before,patch.label || '字段'+(i+1)) : before;
+    // drop 表示连同所在的段落和表格一起删掉，不留空表。
+    blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
+    for (const [index,s] of b.slots.entries()) {
+      const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : {}), label = asked.label ?? s.label;
+      check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
+      const next = { label:label.trim(), required:(asked.required ?? s.required) === true, kind:!b.cell && ['multi','single'].includes(asked.kind) ? asked.kind : s.kind,
+        policy:s.policyLocked || humanOnly(s.key,label.trim()) || (asked.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model' };
+      if (before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked});
+    }
+  }
+  // 先编号，再按编号后的字段记下设置，免得记到别家单位名下。
+  harmonize(blocks,edits);
+  // 同名字段有几处时，以改的这一处为准。一次改了几处的，后面几处只取明确写了的那几样。
+  const first = new Set();
+  for (const {i,index,next,asked} of edited) if (blocks[i].disposition === 'FIELD') {
+    const key = settingKey(blocks[i],blocks[i].slots[index]), old = edits.get(key);
+    const taken = settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
+    first.add(key);
+    edits.delete(key);
+    edits.set(key,{...old,...Object.fromEntries(taken.map(k => [k,next[k]]))});
+  }
+  harmonize(blocks,edits);
+  for (const {id} of changes) {
+    const {disposition,slots,role,drop} = blocks[at.get(id)];
+    manual.delete(id);
+    manual.set(id,{disposition,slots,role,drop});
+  }
+  return reconcile({...parsed,blocks,manual,edits});
+}

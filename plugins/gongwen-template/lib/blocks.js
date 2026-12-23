@@ -43,6 +43,10 @@ export function bindPair(b, first, second, ranges, required) {
     ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
   }));
 }
+// 标题、文号、主送排成几行时，写进第一行，后面几行清除。
+const following = /^(title|doc_no|addressee)_continuation$/;
+/** 这一段是哪一项的后续行，不是时返回 undefined。 */
+export const continued = b => following.exec(b.role)?.[1];
 /** 正文里只起排版作用的空行。 */
 export function flowSpacer(b) {
   return !b.text.trim() && !b.slots.length && b.role === 'body' && b.disposition === 'KEEP' &&
@@ -55,4 +59,8 @@ export const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［
 export const dateShape = /^[(（]?[^。；，、：:]{0,16}年[^。；，、：:]{0,8}月[^。；，、：:]{0,6}日?[)）]?$/;
 export function fingerprints(text) {
   return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|¥?\d[\d,.]*(?:万元|亿元|元)/g)].map(m => m[0]);
+}
+/** 这一段能不能设成正文区。 */
+export function flowEligible(b) {
+  return b.part === MAIN && !b.cell && !b.box && !all(b.node,'w:sectPr').length && !all(b.node,'w:txbxContent').length;
 }

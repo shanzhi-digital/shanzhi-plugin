@@ -3,7 +3,9 @@ import { check, sha256, MASTER_LIMIT, humanOnly, validKey } from './common.js';
 import { el, txt, child, all, textOf, walk, serializeXml, parseXml } from './xml.js';
 import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints, flowSpacer, normal } from './ooxml-parser.js';
 import { writeZip, readZip } from './zip.js';
-import { personIn, startsWithSurname } from './person.js';
+import { personIn } from './person.js';
+import { judge } from './kept.js';
+import { onlyLabels } from './structure.js';
 import { layoutSettings, mergeSection } from './settings.js';
 import { createFormatter } from './format.js';
 import { containers, graphicItems, graphics, hasShape, isPosition, lineRuns, lostGraphics } from './graphics.js';
@@ -316,10 +318,6 @@ function checkFlow(body, blocks) {
     }
   }
 }
-// 标记旁边单独写着的姓名或单位名称。只能提醒，识别不全。
-const general = /^(?:各|本|贵|我|该|你|有关|相关|上级|下级|所属|直属)|^.{0,2}(?:单位|机关|部门|公司|领导|同志)$/;
-const namesOne = t => !general.test(t) && (/^[\u4e00-\u9fa5]{2,3}$/.test(t) && startsWithSurname(t) && !/[年月日号份期次项元]$/.test(t) ||
-  startsWithSurname(t) && /^[\u4e00-\u9fa5]{2,3}(?:同志|先生|女士|负责|经办|联系|签发)/.test(t) || /^[\u4e00-\u9fa5]{4,}(?:公司|集团|大学|学院|中学|小学|医院|银行|政府|委员会|管理局|办公室)$/.test(t));
 export function compileTemplate(parsed) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   splitSections(docs,blocks);
@@ -353,8 +351,13 @@ export function compileTemplate(parsed) {
     check(!b.readOnly || b.disposition === (b.role === 'label' ? 'KEEP' : 'REMOVE'), 'READ_ONLY','签字审核栏必须留空。');
     if (b.disposition === 'KEEP') {
       const column = personIn(b.text);
-      if (b.role === 'label' && !b.readOnly && namesOne(b.text.trim())) beside.push(b.text.trim());
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
+      // 签批栏已经清空，页码和红头在识别时逐一核对过。
+      if (!b.readOnly && b.role !== 'page' && !(b.role === 'red_head' && b.text.trim().length <= 40 && !/[。；;！!？?]/.test(b.text))) {
+        const {problem,ask} = judge(b.text,b.role === 'label');
+        check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
+        beside.push(...ask);
+      }
       continue;
     }
     if (b.disposition === 'FIELD') {
@@ -362,12 +365,16 @@ export function compileTemplate(parsed) {
       // 字段以外的文字也会留在母版里。
       const rest = [...b.slots].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
       check(!column,'RESIDUE','「'+column+'」后面还有具体姓名，会留在模板里。请在来样中把姓名换成 {{'+column+'}} 后重新导入，或清除这一段。');
-      beside.push(...rest.split(/[_\s，,。；;、：:（）()]+/).filter(namesOne));
+      // 自动认出的字段，旁边只能留下栏目名。来样里自己写的标记，旁边的文字由用户核对。
+      check(b.given || onlyLabels(rest),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
+      const {problem,ask} = judge(rest,true);
+      check(!problem,'RESIDUE','字段旁边的文字会留在模板里：'+problem+'。请在来样中改好后重新导入，或清除这一段。');
+      beside.push(...ask);
       for (const s of b.slots) {
-        check(!personIn(s.label),'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
+        check(!personIn(s.label) && !judge(s.label,true).problem,'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
         check(validKey(s.key));
         const previous = fields.get(s.key);
-        const policy = humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
+        const policy = s.policyLocked || humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
         const kind = b.cell && previous ? previous.kind : s.kind;
         fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind });
         anchors.push({ key:s.key, part:b.part });
@@ -416,7 +423,8 @@ export function compileTemplate(parsed) {
   if (!flow && parsed.structure?.kind !== 'form' && blocks.filter(b => b.part === MAIN && !b.cell && b.text.trim().length >= 25).length > 1) {
     notes.push('模板里没有正文区，写作时不会生成正文。需要正文时，请在「逐段查看和修改」里把原来的正文设为正文区');
   }
-  if (beside.length) notes.push('标记旁边的文字会原样留在模板里，请核对有没有具体的姓名或单位：'+[...new Set(beside)].slice(0,3).map(t => '「'+t+'」').join(''));
+  // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
+  if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名或单位：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
   for (const doc of docs.values()) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));

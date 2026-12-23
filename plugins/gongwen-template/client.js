@@ -523,7 +523,7 @@ body[data-ds-dark-theme] .gwt {
       red_head:"版头红头",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
       h1:"一级标题",h2:"二级标题",h3:"三级标题",body:"正文",signer:"落款单位",date:"成文日期",note:"附注",
       cc:"抄送",print_info:"印发信息",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
-      protected:"签字审核栏",cell:"表格单元格",divider:"分隔线",title_continuation:"公文标题（续）"
+      protected:"签字审核栏",cell:"表格单元格",divider:"分隔线",title_continuation:"公文标题（续）",doc_no_continuation:"发文字号（续）",addressee_continuation:"主送机关（续）"
     };
     function isBlankSpacer(b) {
       return !String(b.text || "").trim() && b.disposition==="KEEP" && !b.slots?.length && !b.readOnly;
@@ -673,30 +673,98 @@ body[data-ds-dark-theme] .gwt {
             h("div",{style:muted},"原始定位："+blockLabel(b)+" · 原文「"+(b.text || "空行或图形")+"」")));
       });
     }
-    // 第一屏：六项识别结果，加上需要用户点一下的疑问。
-    function Overview({outline,reply,cancel}) {
-      const [all,showAll] = useState(false);
+    const pickTitles = {title:"标题是哪几段？",doc_no:"文号是哪一段？",addressee:"主送机关是哪几段？",body_start:"正文从哪一段开始？",body_end:"正文到哪一段结束？",
+      appendix:"附件从哪一段开始？",signer:"落款是哪几段？",date:"成文日期是哪一段？"};
+    // 第一屏：六项识别结果，加上需要用户点一下的疑问。认错的可以直接指给它看。
+    function Overview({outline,revision,reply,pick,listLines,reload,run,cancel}) {
+      const [all,showAll] = useState(false), [opened,setPicker] = useState(null);
+      // 草稿变了，先前打开的选择就作废，免得旧的选择盖掉新的结果。
+      const picker = opened?.revision===revision ? opened : null;
       const {items,doubts} = outline, shown = all ? doubts : doubts.slice(0,3);
+      const wide = {...input,display:"block",width:"100%",textAlign:"left",cursor:"pointer",margin:"4px 0"};
       const status = {
         found:h("span",{style:{...tones.green,background:"none"}},"✓ 已认出"),
         ask:h("span",{style:{...tones.amber,background:"none",fontWeight:600}},"请确认"),
         kept:h("span",{style:muted},"签名栏，原样保留"),
-        missing:h("span",{style:muted},"来样里没有")
+        absent:h("span",{style:muted},"来样里没有"),
+        missing:h("span",{style:muted},"没找到")
       };
+      // from 为空时，由宿主停在这一项最可能出现的位置。
+      function fetchLines(place,item,from,query,chosen) {
+        return run(async()=>{
+          const data = await listLines(item,from,query);
+          // 别的窗口改过这份草稿，先显示最新结果。
+          if (data.draftRevision!==revision) return reload();
+          setPicker({place,item,query,data,revision,chosen:chosen || data.selected});
+        });
+      }
+      const open = (place,item)=>picker?.place===place && picker.item===item ? setPicker(null) : fetchLines(place,item,null,"");
+      function settle(action) {
+        setPicker(null);
+        return action();
+      }
+      function pickerBox(place) {
+        if (picker?.place!==place) return null;
+        const {item,query,data,chosen} = picker, single = data.limit===1, body = item.startsWith("body_");
+        const toggleLine = id=>setPicker({...picker,chosen:single ? [id] : chosen.includes(id) ? chosen.filter(x=>x!==id) : chosen.length<data.limit ? [...chosen,id] : chosen});
+        const move = from=>fetchLines(place,item,from,query,chosen);
+        const end = data.from+data.lines.length;
+        return h("div",{role:"group","aria-label":pickTitles[item],style:{...tones.neutral,borderRadius:8,padding:8,margin:"4px 0 8px"}},
+          body && h("div",{style:row},[["body_start","从哪里开始"],["body_end","到哪里结束"]].map(([key,text])=>
+            h("button",{key,type:"button","aria-pressed":item===key,onClick:()=>item!==key && fetchLines(place,key,null,""),
+              style:{...link,padding:"3px 8px",...(item===key ? {...tones.blue,fontWeight:600} : {})}},text))),
+          h("strong",null,pickTitles[item]),
+          h("div",{style:muted},body ? "点一段。表格里的文字不能选，请选表格前面的那一段，旧表格会另外问您要不要清除。" :
+            single ? "点一段。" : "可以选几段，最多 "+data.limit+" 段。"),
+          h("div",{style:{...line,margin:"6px 0"}},
+            h("input",{style:{...input,flex:1},value:query,"aria-label":"查找段落",placeholder:"输入原文里的几个字",
+              onChange:e=>setPicker({...picker,query:e.target.value}),
+              onKeyDown:e=>{if (e.key==="Enter" && !e.nativeEvent?.isComposing) return fetchLines(place,item,null,query,chosen);}}),
+            button("查找",()=>fetchLines(place,item,null,query,chosen))),
+          data.from>0 && h("button",{type:"button",style:link,onClick:()=>move(Math.max(0,data.from-data.size))},"▴ 前面还有 "+data.from+" 段"),
+          h("div",{role:single ? "radiogroup" : "group","aria-label":"来样段落",style:{maxHeight:280,overflowY:"auto"}},
+            data.lines.map(x=>{
+              const on = chosen.includes(x.id);
+              return h("button",{key:x.id,type:"button",role:single ? "radio" : "checkbox","aria-checked":on,onClick:()=>toggleLine(x.id),
+                style:{...link,display:"block",width:"100%",padding:"4px 6px",borderRadius:6,...(on ? {...tones.blue,fontWeight:600} : {})}},
+                (on ? "✓ " : "")+x.text+(x.cell ? "（表格里）" : ""));
+            }),
+            !data.lines.length && h("div",{style:muted},"没有找到，请换几个字再试。")),
+          end<data.total && h("button",{type:"button",style:link,onClick:()=>move(end)},"▾ 后面还有 "+(data.total-end)+" 段"),
+          h("div",{style:row},
+            button(single ? "就是这一段" : "就是选中的 "+chosen.length+" 段",()=>settle(()=>pick(item,chosen)),!chosen.length,true),
+            item!=="body_end" && button(item==="appendix" ? "没有附件" : body ? "来样里没有正文" : "来样里没有",()=>settle(()=>pick(item,[]))),
+            button("取消",()=>setPicker(null))));
+      }
+      const question = d=>h("div",{key:d.id,style:{marginTop:10}},
+        d.question && h("div",{style:{fontWeight:600}},d.question),
+        h("div",{style:d.question ? muted : undefined},d.reason),
+        d.question ? h("div",{role:"group","aria-label":d.question,style:{marginTop:4}},
+          d.now && h("button",{type:"button",style:wide,onClick:()=>settle(()=>reply(d.id,null))},"现在的识别没错："+d.now),
+          d.options.map((text,i)=>h("button",{key:i,type:"button",style:wide,onClick:()=>settle(()=>reply(d.id,i))},"应该是："+text)),
+          h("button",{type:"button",style:wide,"aria-expanded":picker?.place===d.id,onClick:()=>open(d.id,d.item)},"都不对，我来指"),
+          pickerBox(d.id)) :
+        h("div",{style:{...row,margin:"5px 0 0"}},
+          d.options.map((text,i)=>h("span",{key:i},button(text,()=>settle(()=>reply(d.id,i))))),
+          button(d.item==="kind" ? "保持现在的识别" : "我要逐段选择",()=>settle(()=>reply(d.id,null))),
+          d.item==="kind" && cancel));
       return h("div",null,
         h("div",{role:"group","aria-label":"识别结果",style:{border,borderRadius:9,padding:"3px 10px",margin:"8px 0"}},
-          items.map((x,i)=>h("div",{key:x.item,style:{...line,padding:"5px 0",...(i?{borderTop:border}:{})}},
-            h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
-            h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
-            h("span",{style:{fontSize:12,flexShrink:0}},status[x.status])))),
+          items.map((x,i)=>{
+            const place = "row:"+x.item, item = x.item==="body" ? "body_start" : x.item;
+            return h("div",{key:x.item,style:i ? {borderTop:border} : undefined},
+              h("div",{style:{...line,padding:"5px 0"}},
+                h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
+                h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
+                h("span",{style:{fontSize:12,flexShrink:0}},status[x.status]),
+                h("button",{type:"button","aria-label":"修改"+x.label,"aria-expanded":picker?.place===place,style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
+                  onClick:()=>picker?.place===place ? setPicker(null) : open(place,item)},picker?.place===place ? "收起" : "改")),
+              pickerBox(place));
+          })),
+        h("div",{style:muted},"请对照来样看一眼这六项。认错了点「改」，指给它看是哪一段，其余内容会跟着重新识别。"),
         doubts.length>0 && h("div",{role:"group","aria-label":"需要确认的地方",style:{...tones.amber,borderRadius:9,padding:"8px 10px",margin:"8px 0"}},
           h("strong",null,"有 "+doubts.length+" 处需要您确认"),
-          shown.map(d=>h("div",{key:d.id,style:{marginTop:8}},
-            h("div",null,d.reason),
-            h("div",{style:{...row,margin:"5px 0 0"}},
-              d.options.map((text,i)=>h("span",{key:i},button(text,()=>reply(d.id,i)))),
-              button(d.item==="kind" ? "保持现在的识别" : d.item.endsWith("_text") ? "我要逐段选择" : "现在这样就对",()=>reply(d.id,null)),
-              d.item==="kind" && cancel))),
+          shown.map(question),
           doubts.length>shown.length && h("button",{type:"button",style:{...link,marginTop:6,fontWeight:550},onClick:()=>showAll(true)},
             "查看其余 "+(doubts.length-shown.length)+" 处")));
     }
@@ -833,13 +901,20 @@ body[data-ds-dark-theme] .gwt {
           }
         });
       }
-      function reply(id,choice) {
+      function send(patch) {
         return run(async()=>{
-          const expectedRevision = await persist(), patch = {answer:{id,choice}};
+          const expectedRevision = await persist();
           setPreview(null);
           try { await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision,patch}); }
           finally { await load(page); }
         });
+      }
+      const reply = (id,choice)=>send({answer:{id,choice}}), pick = (item,ids)=>send({pick:{item,ids}});
+      const listLines = (item,from,query)=>rpcCall(connection,"listPickLines",{draftId,item,from,query});
+      // 别的窗口改过这份草稿时换成最新结果。这里还有没保存的修改时不能换，免得悄悄丢掉。
+      function reload() {
+        if (dirty) throw Object.assign(new Error("这份草稿刚在别的窗口改过，而您这里还有没保存的修改。请先记下这些修改，再点「刷新」。"),{local:true});
+        return load(page);
       }
       function changePage(target) {
         return run(async()=>{await persist();await load(target);});
@@ -866,7 +941,7 @@ body[data-ds-dark-theme] .gwt {
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
           h("fieldset",{disabled:stale,style:fieldset},
-          d.outline && h(Overview,{outline:d.outline,reply,cancel}),
+          d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload,run,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
           disclosure("模板详情与保存方式",details,setDetails),
@@ -963,7 +1038,13 @@ body[data-ds-dark-theme] .gwt {
     }
     function Result({item,connection,sessionId,openFile,sidebarRight}) {
       const {run,busy,notice} = useAction();
-      const [editing,setEditing] = useState(false), [generated,setGenerated] = useState(null);
+      const [editing,setEditing] = useState(false), [generated,setGenerated] = useState(null), [original,setOriginal] = useState(false);
+      // 右侧看的是去掉专用字体的副本。做不出副本时退回原文件，缺字体的电脑上汉字可能是空白，要说明。
+      async function show() {
+        const copy = await rpcCall(connection,"previewOutput",{outputPath:item.outputPath}).catch(()=>null);
+        await showDocument(copy?.previewPath || item.outputPath,{openFile,sidebarRight,sessionId});
+        setOriginal(!copy?.previewPath);
+      }
       if (generated && generated.jobRevision > (item.jobRevision ?? 0)) item = generated;
       const editable = item.status==="GENERATED" && item.jobId && sessionId;
       if (editable && editing) return h(Supplement,{connection,item,sessionId,openFile,sidebarRight,
@@ -976,10 +1057,12 @@ body[data-ds-dark-theme] .gwt {
         h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
         h(NoteList,{notes:item.audit?.notes}),h(LayoutNote,{layout:item.audit?.layout,target:"模板"}),notice,
         h("div",{style:row},
-          item.outputPath && button("在右侧 Word 预览",()=>run(()=>showDocument(item.outputPath,{openFile,sidebarRight,sessionId})),busy,true),
+          item.outputPath && button("在右侧 Word 预览",()=>run(show),busy,true),
           item.outputPath && item.jobId && sessionId && button("用本机 Word/WPS 打开",()=>run(()=>rpcCall(connection,"openDocument",{
             kind:"output",targetId:item.jobId,revision:item.jobRevision ?? null,sessionId})),busy),
           editable && button("修改 / 补充字段",()=>setEditing(true),busy)),
+        item.outputPath && (original ? h("p",{style:{...muted,...tones.amber,padding:"6px 8px",borderRadius:8}},"未能换成通用字体，右侧可能看不到汉字，请改用本机 Word/WPS 打开。") :
+          h("p",{style:muted},"右侧预览使用通用字体，成品文件保留原字体。")),
         h("code",{style:{...muted,userSelect:"text"}},item.outputPath));
     }
     function payload(data) {

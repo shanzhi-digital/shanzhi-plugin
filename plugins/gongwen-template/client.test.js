@@ -15,7 +15,9 @@ test('every RPC method and ordered key matches the host signature',()=>{
     if(keys.at(-1)==='signal') keys.pop();
     return [method,keys];
   }));
-  assert.equal(host.size,13);
+  assert.equal(host.size,15);
+  assert.deepEqual(host.get('listPickLines'),['draftId','item','from','query']);
+  assert.deepEqual(host.get('previewOutput'),['outputPath']);
   assert.deepEqual(host.get('getTemplateDetail'),['templateId','version']);
   assert.deepEqual(host.get('previewTemplate'),['templateId','version','mode','openExternal']);
   assert.deepEqual(host.get('openDocument'),['kind','targetId','revision','sessionId']);
@@ -204,9 +206,9 @@ test('Review auto-saves edits, previews the new revision, switches views and con
 });
 const outline=(doubts=[])=>({kind:'single',doubts,items:[
   {item:'title',label:'标题',text:'关于示例工作的通知',count:1,status:doubts.length?'ask':'found'},
-  {item:'doc_no',label:'文号',text:'',count:0,status:'missing'},{item:'body',label:'正文',text:'现将有关事项 …… 特此通知。',count:4,status:'found'}]});
+  {item:'doc_no',label:'文号',text:'',count:0,status:'missing'},{item:'date',label:'日期',text:'',count:0,status:'absent'},{item:'body',label:'正文',text:'现将有关事项 …… 特此通知。',count:4,status:'found'}]});
 test('the first screen shows the summary, asks one tap per doubt and keeps saving closed until none remain',async()=>{
-  const doubts=['t','a','b','c'].map((id,i)=>({id,item:'title',reason:'疑问'+i,options:['「甲」是标题','「乙」是标题']}));
+  const doubts=['t','a','b','c'].map((id,i)=>({id,item:'title',question:'标题是哪一段？',reason:'疑问'+i,now:'「丙」',options:['「甲」','「乙」']}));
   let data={...draft,outline:outline(doubts)};
   const card=await mountCard(review,{folded:true,openFile:()=>{},respond(method,args){
     if(method==='getImportDraft') return data;
@@ -216,7 +218,7 @@ test('the first screen shows the summary, asks one tap per doubt and keeps savin
     }
     return preview(args);
   }});
-  for(const words of ['关于示例工作的通知','请确认','来样里没有','✓ 已认出','有 4 处需要您确认']) assert.ok(card.text().includes(words),words);
+  for(const words of ['关于示例工作的通知','请确认','没找到','来样里没有','✓ 已认出','有 4 处需要您确认']) assert.ok(card.text().includes(words),words);
   assert.match(card.text(),/待确认 4 项/);
   assert.doesNotMatch(card.text(),/需要填写 \/ 生成的区域|疑问3/);
   await card.click('查看其余 1 处');
@@ -224,7 +226,7 @@ test('the first screen shows the summary, asks one tap per doubt and keeps savin
   await card.click('预览模板效果');
   assert.ok(card.button('请先确认上面 4 处').props.disabled);
   for(let i=0;i<4;i++){
-    await card.click(i%2?'现在这样就对':'「乙」是标题');
+    await card.click(i%2?'现在的识别没错：「丙」':'应该是：「乙」');
     const {args}=card.calls.filter(c=>c.method==='updateImportDraft').at(-1);
     assert.deepEqual(JSON.parse(JSON.stringify(args)),{draftId:'d',expectedRevision:i+1,patch:{answer:{id:doubts[i].id,choice:i%2?null:1}}});
   }
@@ -232,11 +234,87 @@ test('the first screen shows the summary, asks one tap per doubt and keeps savin
   await card.click('预览模板效果');
   assert.ok(!card.button('确认并保存模板').props.disabled);
 });
+const picked=args=>JSON.parse(JSON.stringify(args));
+const pickLines=(item,over={})=>({draftRevision:1,item,limit:item.startsWith('body_')?1:4,total:62,from:0,size:30,selected:['b1'],lines:[{id:'b1',text:'关于示例工作'},{id:'b2',text:'的通知'},{id:'b9',text:'单元格',cell:true}],...over});
+test('any of the six results can be corrected by pointing at the right paragraphs',async()=>{
+  const lists=[];
+  const card=await mountCard(review,{folded:true,respond(method,args){
+    if(method==='listPickLines'){lists.push(picked(args));return pickLines(args.item,args.from?{from:args.from,lines:[{id:'b40',text:'靠后的一段'}]}:{});}
+    if(method==='updateImportDraft') return {draftRevision:2};
+    return {...draft,outline:outline()};
+  }});
+  await card.click('修改标题');
+  assert.deepEqual(lists.at(-1),{draftId:'d',item:'title',from:null,query:''});
+  assert.match(card.text(),/标题是哪几段？.*✓ 关于示例工作.*的通知.*单元格（表格里）.*后面还有 59 段.*就是选中的 1 段/s);
+  await card.click('的通知');
+  await card.click('▾ 后面还有 59 段');
+  assert.deepEqual(lists.at(-1),{draftId:'d',item:'title',from:3,query:''});
+  assert.match(card.text(),/靠后的一段.*就是选中的 2 段/s);
+  await card.click('就是选中的 2 段');
+  assert.deepEqual(picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args),{draftId:'d',expectedRevision:1,patch:{pick:{item:'title',ids:['b1','b2']}}});
+  assert.doesNotMatch(card.text(),/标题是哪几段？/);
+  await card.click('修改文号');
+  await card.click('来样里没有');
+  assert.deepEqual(picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args.patch),{pick:{item:'doc_no',ids:[]}});
+  // 正文只指开头和结尾，各点一段。
+  await card.click('修改正文');
+  assert.ok(!card.button('来样里没有') && card.button('来样里没有正文'));
+  await card.click('到哪里结束');
+  assert.ok(!card.button('来样里没有正文'));
+  assert.equal(lists.at(-1).item,'body_end');
+  await card.click('的通知');
+  await card.click('就是这一段');
+  assert.deepEqual(picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args.patch),{pick:{item:'body_end',ids:['b2']}});
+});
+test('a choice made on an older draft is dropped when the draft changes, never sent with the new revision',async()=>{
+  let data={...draft,outline:outline()}, listed=1;
+  const card=await mountCard(review,{folded:true,respond:(method,args)=>method==='listPickLines'?pickLines(args.item,{draftRevision:listed}):method==='updateImportDraft'?{draftRevision:9}:data});
+  await card.click('修改标题');
+  assert.ok(card.button('就是选中的 1 段'));
+  // 另一个窗口改过草稿，这里点了刷新。
+  data={...data,draftRevision:2};
+  listed=2;
+  await card.click('刷新');
+  assert.ok(!card.button('就是选中的 1 段'));
+  await card.click('修改标题');
+  assert.ok(card.button('就是选中的 1 段'));
+  // 还没刷新就打开选择器时，先换成最新结果。
+  await card.click('收起');
+  data={...data,draftRevision:3};
+  listed=3;
+  await card.click('修改标题');
+  assert.ok(!card.button('就是选中的 1 段'));
+  assert.equal(card.calls.at(-1).method,'getImportDraft');
+  assert.ok(!card.calls.some(c=>c.method==='updateImportDraft'));
+});
+test('unsaved edits survive when another window changed the draft',async()=>{
+  const card=await mountCard(review,{folded:true,respond:(method,args)=>method==='listPickLines'?pickLines(args.item,{draftRevision:2}):{...draft,outline:outline()}});
+  card.change(control(card,'模板名称'),{value:'本地新名'});
+  await card.click('修改标题');
+  assert.equal(control(card,'模板名称').props.value,'本地新名');
+  assert.match(card.text(),/还有没保存的修改/);
+  assert.equal(card.calls.filter(c=>c.method==='getImportDraft').length,1);
+});
+test('a question about a missing body can be answered with there being none',async()=>{
+  const ask={id:'q',item:'body_start',question:'正文从哪一段开始？',reason:'没有找到正文',now:'没有正文',options:[]};
+  const card=await mountCard(review,{folded:true,respond:method=>method==='updateImportDraft'?{draftRevision:2}:{...draft,outline:outline([ask])}});
+  await card.click('现在的识别没错：没有正文');
+  assert.deepEqual(picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args.patch),{answer:{id:'q',choice:null}});
+});
+test('a question whose choices are all wrong leads to the same picker',async()=>{
+  const ask={id:'q',item:'signer',question:'落款是哪一段？',reason:'示例疑问',now:'来样里没有',options:['「甲局」']};
+  const card=await mountCard(review,{folded:true,respond:(method,args)=>method==='listPickLines'?pickLines(args.item,{selected:[]}):method==='updateImportDraft'?{draftRevision:2}:{...draft,outline:outline([ask])}});
+  await card.click('都不对，我来指');
+  assert.ok(card.button('就是选中的 0 段').props.disabled);
+  await card.click('的通知');
+  await card.click('就是选中的 1 段');
+  assert.deepEqual(picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args.patch),{pick:{item:'signer',ids:['b2']}});
+});
 test('an unlikely document offers cancelling, and long text or column names never leave with the bulk clear',async()=>{
   const kind={id:'k',item:'kind',reason:'这份文件看起来不像一份公文',options:['就是一份公文，按整份识别']};
   const blocks=[...draft.blocks,block('b6','REVIEW','body','零散文字',{clearable:true}),block('b7','REVIEW','appendix','附件正文',{clearable:false})];
   const card=await mountCard(review,{folded:true,respond:()=>({...draft,blocks,total:7,reviewCount:2,outline:outline([kind])})});
-  assert.ok(card.button('就是一份公文，按整份识别') && card.button('保持现在的识别') && card.button('取消导入') && !card.button('现在这样就对'));
+  assert.ok(card.button('就是一份公文，按整份识别') && card.button('保持现在的识别') && card.button('取消导入') && !card.button('都不对，我来指'));
   assert.match(card.text(),/其中 1 段是大段文字、附件或表格栏目名/);
   await card.click('清除其中 1 段零散文字');
   assert.match(card.text(),/待确认段落（1 项）.*附件正文/s);
@@ -456,12 +534,22 @@ test('Supplement keeps manual inputs in their loaded groups and submits optional
 });
 test('Result prefers native openFile and uses the latest revision for legacy cards',async()=>{
   const files=[];
-  const card=await mountCard(result,{openFile:path=>files.push(path),sidebarRight:{openResource:()=>files.push('fallback')}});
+  const card=await mountCard(result,{openFile:path=>files.push(path),sidebarRight:{openResource:()=>files.push('fallback')},
+    respond:method=>method==='previewOutput'?{previewPath:'/tmp/copy.docx'}:undefined});
+  assert.match(card.text(),/右侧预览使用通用字体，成品文件保留原字体/);
+  await card.click('在右侧 Word 预览');
+  assert.deepEqual(files,['/tmp/copy.docx']);
+  assert.deepEqual(card.calls,[{method:'previewOutput',args:{outputPath:result.outputPath}}]);
+  await card.click('用本机 Word/WPS 打开');
+  assert.deepEqual(card.calls.at(-1),{method:'openDocument',args:{kind:'output',targetId:'job',revision:null,sessionId:'s'}});
+});
+test('when no preview copy can be made the finished file still opens, with a warning about fonts',async()=>{
+  const files=[];
+  const card=await mountCard({...result,jobId:null},{openFile:path=>files.push(path),respond:()=>{throw Error('断开');}});
+  assert.doesNotMatch(card.text(),/看不到汉字/);
   await card.click('在右侧 Word 预览');
   assert.deepEqual(files,[result.outputPath]);
-  assert.equal(card.calls.length,0);
-  await card.click('用本机 Word/WPS 打开');
-  assert.deepEqual(card.calls,[{method:'openDocument',args:{kind:'output',targetId:'job',revision:null,sessionId:'s'}}]);
+  assert.match(card.text(),/右侧可能看不到汉字，请改用本机 Word\/WPS 打开/);
 });
 test('blank signature and date open for confirmation, and content notes mark the finished card',async()=>{
   const job={jobRevision:3,templateName:'通知模板',version:2,fields:{title:'拟定标题'},slots:[title,...manualSlots],missing:[],unconfirmed:['signer','date']};
@@ -486,7 +574,7 @@ test('layout verdicts show amber issues, a plain pass, an unchecked note, and no
   assert.match(await card({status:'unchecked',issues:[]}),/未能自动比对版式，请人工核对/);
   assert.doesNotMatch(await card(),/比对|待核对/);
 });
-test('persisted outputs need no job or host RPC for encoded sidebar resources',async()=>{
+test('persisted outputs need no job for encoded sidebar resources',async()=>{
   const resources=[];
   const sidebarRight={mounted:{getSnapshot:()=> 'live/1'},openResource:(url,opts)=>resources.push([url,opts.destination])};
   const card=await mountCard({...result,jobId:null},{sidebarRight});

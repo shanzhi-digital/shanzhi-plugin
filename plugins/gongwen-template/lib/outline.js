@@ -109,23 +109,36 @@ function describe(line) {
     center:line.align === 'center',right:line.align === 'right' };
 }
 
+// 识别时去掉了空白，这里换回原文里的位置。
+function rawIndex(text, at) {
+  let cut = text.length-text.trimStart().length, used = 0;
+  for (const ch of text.trimStart()) {
+    if (used === at) break;
+    used += ch.normalize('NFKC').trim().length;
+    cut += ch.length;
+  }
+  return cut;
+}
+/** 段落末尾的日期从原文第几个字开始，没有日期时为 -1。 */
+export function dateIndex(text) {
+  // 日期后面常跟着「（印）」「（盖章）」。
+  const day = calendar.exec(text.normalize('NFKC').replace(/\s/g,'').replace(/\((?:印|章|盖章|公章|签章|印章)\)$/,''));
+  if (!day) return -1;
+  const cut = rawIndex(text,day.index);
+  return cut+text.slice(cut).search(/\S/);
+}
+
 // 同行的第二个要素也参加有无该项的判断。
 function companion(f,role) {
   if (role === 'doc_no' && f.issuer > 0) return 'issuer_person';
   if (role === 'signer' && f.joined) return 'date';
 }
 
-function result(f,role) {
+function result(f,role,only,i) {
   const extra = companion(f,role);
-  if (!extra) return {role,parts:[]};
+  if (!extra || only[extra] && !only[extra].has(i)) return {role,parts:[]};
   const text = f.text, start = text.length-text.trimStart().length, end = text.trimEnd().length;
-  const at = extra === 'date' ? f.date.index : f.issuer;
-  let cut = start, used = 0;
-  for (const ch of text.trimStart()) {
-    if (used === at) break;
-    used += ch.normalize('NFKC').trim().length;
-    cut += ch.length;
-  }
+  const cut = rawIndex(text,extra === 'date' ? f.date.index : f.issuer);
   return {role,parts:[{role,start,end:text.slice(0,cut).trimEnd().length},
     {role:extra,start:cut+text.slice(cut).search(/\S/),end}]};
 }
@@ -275,11 +288,14 @@ function score(lines,size,i) {
 }
 
 // 先提示会改变整段范围的判断。正文末行经常邻接附注，比文号和日期更容易误报。
+// 每处最多给几种备选，后面几种允许比提问的界限再低多少分。
+const choices = 4, spread = 30;
 const thresholds = {title:21,body_start:20,body_end:15,doc_no:25,signer:20,date:25,addressee:20,appendix:25};
 
-function review(lines,plan,pins) {
+function review(lines,plan,pins,settled) {
   const {path,states,scores,trace} = plan, doubts = [];
   for (const [item,threshold] of Object.entries(thresholds)) {
+    if (settled.has(item)) continue;
     const role = item.startsWith('body_') ? 'body' : item;
     const has = (i,r) => r === role || companion(lines[i],r) === role;
     const indices = [];
@@ -288,37 +304,49 @@ function review(lines,plan,pins) {
     const first = item === 'body_start' || item === 'appendix', last = item === 'body_end';
     const selected = first ? indices.slice(0,1) : last ? indices.slice(-1) : indices;
     if (selected.length && selected.every(i => pins[i])) continue;
-    // 逐行比较成员资格的改变，也涵盖从无到有、只多一行或只少一行的情形。
-    let best = -Infinity, pos;
+    // 逐行比较成员资格的改变，也涵盖从无到有、只多一行或只少一行的情形。每行留下改变后最好的一种。
+    const flips = [];
     for (let i = 0; i < path.length; i++) {
       if (first && i > selected[0] || last && i < selected[0]) continue;
       const current = has(i,path[i]);
+      let pos;
       for (let j = 0; j < states.length; j++) {
         const p = i*states.length+j;
-        if (scores[p] > best && current !== has(i,states[j])) {
-          best = scores[p];
-          pos = p;
-        }
+        if (current !== has(i,states[j]) && scores[p] > (scores[pos] ?? -Infinity)) pos = p;
       }
+      if (pos !== undefined) flips.push(pos);
     }
-    if (pos === undefined || plan.score-best >= threshold) continue;
-    // 回溯完整备选，只固定与当前结果不同的行，保留其余行的调整余地。
-    const other = trace(pos), changes = {}, row = Math.floor(pos/states.length);
-    for (let i = 0; i < path.length; i++) if (other[i] !== path[i]) changes[i] = other[i];
-    const reason = '第 '+(row+1)+' 行像'+labels[path[row]]+'，也像'+labels[other[row]]+'。';
-    doubts.push({item,lines:selected,alternatives:[{pins:changes}],reason});
+    flips.sort((a,b) => scores[b]-scores[a] || a-b);
+    if (!flips.length || plan.score-scores[flips[0]] >= threshold) continue;
+    // 回溯完整备选，按这一项最后落在哪几行去重，把最可能的几种都交给用户挑。
+    const alternatives = [], seen = new Set([selected.join()]);
+    let reason;
+    for (const pos of flips.slice(0,24)) {
+      if (alternatives.length >= choices || plan.score-scores[pos] >= threshold+spread) break;
+      const other = trace(pos), changes = {}, row = Math.floor(pos/states.length), all = [];
+      for (let i = 0; i < path.length; i++) {
+        if (other[i] !== path[i]) changes[i] = other[i];
+        if (has(i,other[i])) all.push(i);
+      }
+      const at = first ? all.slice(0,1) : last ? all.slice(-1) : all;
+      reason ||= '第 '+(row+1)+' 行像'+labels[path[row]]+'，也像'+labels[other[row]]+'。';
+      if (seen.has(at.join())) continue;
+      seen.add(at.join());
+      alternatives.push({pins:changes,at});
+    }
+    doubts.push({item,lines:selected,alternatives,reason});
   }
   return doubts;
 }
 
 /**
  * @param {Line[]} lines 主文档里有文字的段落，按出现顺序
- * @param {{pins?:Record<number,Role>, whole?:boolean, titled?:boolean}} options pins 是已经确定的段落身份，必须遵守。whole 表示用户已确认整份就是一份公文，titled 表示标题的位置已经写明
+ * @param {{pins?:Record<number,Role>, only?:Record<Role,{has(i:number):boolean}>, settled?:Set<string>, whole?:boolean, titled?:boolean}} options pins 是已经确定的段落身份，必须遵守。only 限定某种身份只能落在哪些行，settled 是用户已经定下、不必再问的项。whole 表示用户已确认整份就是一份公文，titled 表示标题的位置已经写明
  * @returns {{ kind:Kind, lines:Result[], doubts:Doubt[] }}
  */
 export function outline(lines, options = {}) {
   if (!lines.length) return {kind:'other',lines:[],doubts:[]};
-  const pins = options.pins || {}, all = lines.map(describe), size = bodySize(all);
+  const pins = options.pins || {}, only = options.only || {}, all = lines.map(describe), size = bodySize(all);
   const guess = classify(all,size,options), {split} = guess, kind = options.whole ? 'single' : guess.kind;
   const doubts = [];
   if (!options.whole && guess.margin < 3) doubts.push({item:'kind',lines:[],alternatives:[],reason:'这份材料的版式不够明确，请确认它是否是一份独立公文。'});
@@ -330,7 +358,7 @@ export function outline(lines, options = {}) {
     const rows = strict => main.map((f,i) => {
       const row = score(main,size,i);
       for (const role of roles) {
-        if (pin(i) ? pin(i) !== role : options.titled && role === 'title') row[role] = strict ? -Infinity : row[role]-200;
+        if (pin(i) ? pin(i) !== role : options.titled && role === 'title' || only[role] && !only[role].has(i)) row[role] = strict ? -Infinity : row[role]-200;
       }
       return row;
     });
@@ -341,7 +369,7 @@ export function outline(lines, options = {}) {
       if (kind === 'single' && !options.whole) doubts.push({item:'kind',lines:[],alternatives:[],reason:'有几处内容的先后顺序不像一份普通公文，请确认它是否是一份独立公文。'});
     }
     path = plan.path;
-    doubts.push(...review(main,plan,pins));
+    doubts.push(...review(main,plan,pins,options.settled || new Set()));
   }
-  return {kind,lines:all.map((f,i) => result(f,path[i] || pins[i] || 'unknown')),doubts};
+  return {kind,lines:all.map((f,i) => result(f,path[i] || pins[i] || 'unknown',only,i)),doubts};
 }
