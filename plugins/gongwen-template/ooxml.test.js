@@ -111,7 +111,6 @@ test('unsupported Word fields identify only the instruction category and never s
   for(const [instr,category] of [
     ['  TOC \\o 1-3','目录域（TOC/PAGEREF）'],['pageref 书签','目录域（TOC/PAGEREF）'],
     ...['date','Time','CREATEDATE','SAVEDATE'].map(k=>[k+' \\@ yyyy','自动日期域（DATE）']),
-    ['hyperlink https://private.invalid/正文','不受支持的域（HYPERLINK）'],
     ['INCLUDETEXT C:\\private\\个人资料.docx','不受支持的域（INCLUDETEXT）'],
     ['AcmeCorp\\Contracts\\employee.docx'],['InternalOnly hidden'],['PAGE \\@ 私有格式'],
     ['https://private.invalid/正文'],['/Users/private/路径'],['正文内容'],['']
@@ -123,6 +122,174 @@ test('unsupported Word fields identify only the instruction category and never s
   }
 });
 
+test('hyperlink fields keep only the visible words and drop addresses in every branch',()=>{
+  const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
+  const instr=t=>'<w:r><w:instrText xml:space="preserve">'+t+'</w:instrText></w:r>';
+  const url='https://internal.invalid/旧系统?user=王五';
+  const complex=(...parts)=>'<w:p>'+run('{{标题}}见')+mark('begin')+parts.map(instr).join('')+mark('separate')+run('办事指南')+mark('end')+run('。')+'</w:p>';
+  const simple='<w:p>'+run('{{标题}}见')+'<w:fldSimple w:instr=" HYPERLINK &quot;'+url+'&quot; ">'+run('办事指南')+'</w:fldSimple>'+run('。')+'</w:p>';
+  const shape='<w:p><w:r><w:pict><v:shape id="s" href="'+url+'" o:gfxdata="5pen" xmlns:o="urn:schemas-microsoft-com:office:office"/></w:pict></w:r></w:p>';
+  for(const body of [complex(' HYPERLINK "'+url+'" '),complex(' HYPER','LINK \\l "书签王五" '),simple]){
+    const parsed=parseDocx(fixture(body+shape));
+    assert.equal(parsed.blocks[0].text,'{{标题}}见办事指南。');
+    const out=data(compileTemplate(parsed).cleanDocx);
+    assert.match(out,/办事指南/);
+    assert.doesNotMatch(out,/internal|王五|HYPERLINK|fldChar|instrText|fldSimple|gfxdata|href/);
+  }
+  for(const nested of [complex(' HYPERLINK "x" ').replace(run('办事指南'),mark('begin')+instr(' TOC ')+mark('separate')+run('1')+mark('end')),
+    '<w:p>'+instr(' HYPERLINK "x" ')+'</w:p>',complex(' HYPERLINKED "x" ')]) assert.throws(()=>parseDocx(fixture(nested)),{code:'UNSUPPORTED_FIELD'});
+});
+test('machine-written control labels never become fields, while readable names keep their policy',()=>{
+  const control=(tag,alias,text)=>'<w:sdt><w:sdtPr>'+(alias?'<w:alias w:val="'+alias+'"/>':'')+(tag?'<w:tag w:val="'+tag+'"/>':'')+'</w:sdtPr><w:sdtContent>'+p(text)+'</w:sdtContent></w:sdt>';
+  const slots=(...args)=>parseDocx(fixture(control(...args)+p('{{标题}}'))).blocks[0].slots.map(s=>[s.key,s.policy]);
+  assert.deepEqual(slots('xs:block:1f','xs:BODY|body-1','旧段落'),[]);
+  assert.deepEqual(slots('xs:slot:1f','成文日期','2025年6月1日'),[['date','user_only']]);
+  assert.deepEqual(slots('ctl_1','成文日期','2025年6月1日'),[['date','user_only']]);
+  assert.deepEqual(slots('事项','xs:SLOT|1','旧事项').map(s=>s[1]),['model']);
+  // 名称尾部的冒号、写在名称里的姓名和号码都不进入字段名。
+  const labels=(...args)=>parseDocx(fixture(control(...args)+p('{{标题}}'))).blocks[0].slots.map(s=>s.label);
+  assert.deepEqual(slots('ctl_1','成文日期：','2025年6月1日'),[['date','user_only']]);
+  assert.deepEqual(labels('xs:slot:1','经办人：张三',''),['经办人']);
+  assert.deepEqual(labels('xs:slot:1','１３８００００１１１１',''),[]);
+  assert.deepEqual(parseDocx(fixture(p('{{SIGNER}}')+p('{{Date}}'))).blocks.map(b=>b.slots[0].key),['signer','date']);
+  // 导出时还没拟标题：控件标明了位置，仍能认出标题、主送和正文。
+  const place=text=>parseDocx(fixture(control('xs:slot:1','xs:TITLE|title-1',text)+p('各单位：')+p('第一段。')+p('第二段。')));
+  const parsed=place('');
+  assert.deepEqual(parsed.blocks.map(b=>[b.disposition,b.slots[0]?.key]),[['FIELD','title'],['FIELD','addressee'],['FLOW',undefined],['FLOW',undefined]]);
+  const {docx}=renderDocument({...compileTemplate(parsed),fields:{title:'新标题',addressee:'各单位：'},bodyMarkdown:'新正文。'});
+  assert.match(xml(docx),/新标题.*各单位：.*新正文。/);
+  assert.equal(place('普通文字').blocks[0].disposition,'REVIEW');
+  assert.deepEqual(parseDocx(fixture(p('内部参考','<w:pPr><w:jc w:val="center"/></w:pPr>')+control('xs:slot:1','xs:TITLE|t','')+p('正文。'))).blocks.map(b=>b.slots[0]?.key || b.disposition),['REVIEW','title','FLOW']);
+  // 控件写在段落里面，或正文恰好以文种结尾，都以标明的位置为准。
+  const inline='<w:p><w:sdt><w:sdtPr><w:alias w:val="xs:TITLE|t"/></w:sdtPr><w:sdtContent><w:r/></w:sdtContent></w:sdt></w:p>';
+  for(const body of [inline+p('各单位：')+p('正文。'),control('xs:slot:1','xs:TITLE|t','')+p('请各单位转发这份通知')+p('正文。')])
+    assert.deepEqual(parseDocx(fixture(body)).blocks.map(b=>b.slots[0]?.key || b.disposition).filter(x=>x==='title' || x==='FLOW').join(),body===inline+p('各单位：')+p('正文。')?'title,FLOW':'title,FLOW,FLOW');
+});
+test('number and date variants are recognised with their original wording kept for the user',()=>{
+  const right='<w:pPr><w:jc w:val="right"/></w:pPr>',center='<w:pPr><w:jc w:val="center"/></w:pPr>';
+  const read=(no,date)=>{
+    const parsed=parseDocx(fixture(p(no,center)+p('关于做好防汛工作的通知',center)+p('各单位：')+p('请抓好落实。')+p('示例市水务局',right)+p(date,right)));
+    return Object.fromEntries(parsed.blocks.flatMap(b=>b.disposition==='FLOW'?[['flow',b.text]]:b.slots.map(s=>[s.key,b.text.slice(s.start,s.end)])));
+  };
+  for(const no of ['示水发〔2025〕3号','示水发[2025]3号','示水发［2025］3号','示水发（2025）3号','示水发(2025) 3 号','示水发〔２０２５〕３号','示水发〔2025〕第3号'])
+    for(const date of ['2025年6月1日','2025.6.1','2025-06-01','2025/6/1','２０２５年６月１日','二〇二五年六月一日'])
+      assert.deepEqual(read(no,date),{doc_no:no,title:'关于做好防汛工作的通知',addressee:'各单位：',flow:'请抓好落实。',signer:'示例市水务局',date},no+date);
+  assert.equal(read('示例科技（成都）有限公司〔2025〕3号','2025年6月1日').doc_no,'示例科技（成都）有限公司〔2025〕3号');
+  assert.equal(read('示例科技(成都)有限公司[2025]3号','2025年6月1日').doc_no,'示例科技(成都)有限公司[2025]3号');
+  // 标题里带年份括号或正文里带日期的句子不受影响。
+  assert.equal(read('示水发〔2025〕3号','2025年6月1日').title,'关于做好防汛工作的通知');
+  const plain=parseDocx(fixture(p('关于印发（2025）年度计划的通知',center)+p('各单位：')+p('会议定于2025.6.1召开。')));
+  assert.equal(plain.blocks[0].slots[0].key,'title');
+  assert.equal(plain.blocks[2].disposition,'FLOW');
+});
+test('full-width numbers, bracket variants, identity numbers and cached page text cannot reach the master',()=>{
+  const keep=text=>{
+    const parsed=parseDocx(fixture(p('{{标题}}')+p(text)));
+    Object.assign(parsed.blocks[1],{disposition:'KEEP',slots:[],role:'body'});
+    return parsed;
+  };
+  for(const text of ['１３８００００１１１１','金额５０万元','编号[2025]3号','（２０２５）第３号','510104199003071234','￥１，２００元','2025年６月1日'])
+    assert.throws(()=>compileTemplate(keep(text)),{code:'RESIDUE'},text);
+  assert.throws(()=>compileTemplate(parseDocx(fixture(p('{{５０万元}}')))),{code:'RESIDUE'});
+  for(const text of ['联系电话：','审核意见','第一条','2012年版']) assert.ok(compileTemplate(keep(text)));
+  for(const text of ['申请人：李甲','联系人:王五 分机8','签发人： 张三丰','经办人：欧阳小明，转综合科','签发人：张　三','审核人: 李 四 2 人','姓名：王五（签字）','联系人：张三电话：','经办人：李四 签字'])
+    assert.throws(()=>compileTemplate(keep(text)),{code:'RESIDUE',message:/具体姓名/},text);
+  for(const text of ['负责人签字：','联系人：见附件','申请人：','负责人：（签字）','审核人：意见','联系人：XXX','审核人：年 月 日','负责人：   ','联系人：职务：']) assert.ok(compileTemplate(keep(text)),text);
+  // 同一段里字段以外的文字、字段名本身也要查。
+  assert.throws(()=>compileTemplate(parseDocx(fixture(p('{{标题}}')+p('联系人：张三，电话：{{电话}}')))),{code:'RESIDUE',message:/\{\{联系人\}\}/});
+  assert.ok(compileTemplate(parseDocx(fixture(p('{{标题}}')+p('联系人：{{联系人}}，电话：{{电话}}')))));
+  assert.throws(()=>compileTemplate(parseDocx(fixture(p('{{经办人：张三}}')))),{code:'RESIDUE',message:/字段名/});
+  const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
+  const footer=cached=>parseDocx(fixture(p('{{标题}}'),{'word/footer1.xml':'<w:ftr '+ns+'><w:p>'+mark('begin')+'<w:r><w:instrText> PAGE </w:instrText></w:r>'+
+    mark('separate')+run(cached)+mark('end')+'</w:p></w:ftr>'})).blocks.at(-1);
+  assert.equal(footer('12').disposition,'KEEP');
+  assert.equal(footer('甲乙').disposition,'REVIEW');
+});
+test('only layout switches are rebuilt from document settings, never variables or identifiers',()=>{
+  const office='http://schemas.microsoft.com/office/word';
+  const mode=(name,val,uri=office)=>'<w:compatSetting w:name="'+name+'" w:uri="'+uri+'" w:val="'+val+'"/>';
+  const settings=body=>({'word/settings.xml':'<w:settings '+ns+'>'+body+'<w:docVars><w:docVar w:name="旧变量" w:val="王五"/></w:docVars><w:rsids><w:rsid w:val="00AA"/></w:rsids></w:settings>'});
+  const compiled=body=>compileTemplate(parseDocx(fixture(p('{{标题}}')+p('{{正文}}'),settings(body))));
+  const kept='<w:evenAndOddHeaders/><w:defaultTabStop w:val="420"/><w:characterSpacingControl w:val="compressPunctuation"/><w:compat><w:useFELayout/><w:spaceForUL w:val="1"/>'+mode('compatibilityMode',15)+'</w:compat><w:themeFontLang w:val="en-US" w:eastAsia="zh-CN"/>';
+  const on=compiled('<w:zoom w:percent="100"/><w:documentProtection w:edit="forms" w:hash="abcd"/>'+kept.replace('</w:compat>','<w:useWord95 w:val="王五"/><w:useFELayout w:val="王五"/>'+
+    mode('compatibilityMode',99)+mode('王五',1)+mode('enableOpenTypeFeatures',1,'http://王五')+'</w:compat>')+'<w:defaultTabStop w:val="13800001111"/><w:attachedSchema w:val="王五"/>');
+  const {docx}=renderDocument({...on,fields:{title:'新通知'},bodyMarkdown:'新正文。'});
+  for(const bytes of [on.cleanDocx,docx,previewDocument(on)]){
+    assert.equal(xml(bytes,'word/settings.xml').replace(/^<w:settings [^>]*>|<\/w:settings>$/g,''),kept);
+    assert.match(xml(bytes,'word/_rels/document.xml.rels'),/relationships\/settings" Target="settings.xml"/);
+    assert.match(xml(bytes,'[Content_Types].xml'),/PartName="\/word\/settings.xml" ContentType="[^"]*wordprocessingml.settings\+xml"/);
+    assert.doesNotMatch(data(bytes),/旧变量|王五|rsid|13800001111|abcd/);
+  }
+  assert.ok(!readZip(compiled('<w:zoom w:percent="100"/>').cleanDocx).has('word/settings.xml'));
+  const broken=parseDocx(fixture(p('{{标题}}'),{'word/settings.xml':'<w:settings '+ns+'><w:compat>'}));
+  assert.ok(broken.warnings.some(w=>w.includes('排版设置')));
+  assert.ok(!readZip(compileTemplate(broken).cleanDocx).has('word/settings.xml'));
+  for(const extra of ['<w:docVars/>','<w:compat><w:useWord95/></w:compat>']){
+    const forged=readZip(docx);
+    forged.set('word/settings.xml',Buffer.from(xml(docx,'word/settings.xml').replace('</w:settings>',extra+'</w:settings>')));
+    assert.throws(()=>auditPackage(writeZip(forged)),{code:'INTEGRITY'});
+  }
+});
+test('a section break inside the body no longer pushes the signature onto a new page',()=>{
+  const size='<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1928"/>',grid='<w:docGrid w:type="lines"/>';
+  const ref=(kind,id,type='default')=>'<w:'+kind+'Reference w:type="'+type+'" r:id="'+id+'"/>';
+  const right='<w:pPr><w:jc w:val="right"/></w:pPr>';
+  const rels=['ft1','ft2'].map((id,i)=>'<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
+  const footers={'word/footer1.xml':'<w:ftr '+ns+'>'+p('1')+'</w:ftr>','word/footer2.xml':'<w:ftr '+ns+'>'+p('2')+'</w:ftr>'};
+  // 夹具末尾自带一节，比较时去掉。
+  const read=(one,two)=>{
+    const parsed=parseDocx(fixture(p('关于历史事项的函','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各单位：')+p('第一段。')+'<w:p><w:pPr><w:sectPr>'+one+'</w:sectPr></w:pPr></w:p>'+p('第二段。')+
+      p('示例单位',right)+p('2024年XX月XX日',right)+'<w:sectPr>'+two+'</w:sectPr>',footers,rels));
+    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：'},bodyMarkdown:'新正文。'}).docx);
+    return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g).slice(0,-1),out};
+  };
+  // 第一页没有页码、第二节起有：合成一节，首页留空，其余页沿用第二节页脚，页码从头连续。
+  const plain=read(size+'<w:pgNumType w:start="1"/>'+grid,ref('footer','ft1')+size+'<w:pgNumType w:start="2"/>'+grid);
+  assert.deepEqual(plain.sections,['<w:sectPr>'+ref('footer','ft1')+size+'<w:pgNumType w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
+  assert.deepEqual(plain.notes,[]);
+  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p>/);
+  // 页码样式以后一节为准，节类型排在脚注设置之后。
+  const ordered=read('<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="upperRoman" w:start="1"/>'+grid,ref('footer','ft1')+'<w:footnotePr/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="2"/>'+grid);
+  assert.deepEqual(ordered.sections,['<w:sectPr>'+ref('footer','ft1')+'<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
+  // 第二节没写页脚时沿用第一节，不需要首页不同。
+  assert.deepEqual(read(ref('footer','ft1')+size+grid,size+grid).sections,['<w:sectPr>'+ref('footer','ft1')+size+grid+'</w:sectPr>']);
+  // 两节页脚不同时，第一节的页脚只用在首页。第一节本就区分首页时沿用它的首页页脚。
+  assert.deepEqual(read(ref('footer','ft1')+size+grid,ref('footer','ft2')+size+grid).sections,
+    ['<w:sectPr>'+ref('footer','ft2')+ref('footer','ft1','first')+size+'<w:titlePg/>'+grid+'</w:sectPr>']);
+  assert.deepEqual(read(ref('footer','ft1','first')+ref('footer','ft2')+'<w:type w:val="continuous"/>'+size+'<w:titlePg/>'+grid,size+grid).sections,
+    ['<w:sectPr>'+ref('footer','ft2')+ref('footer','ft1','first')+'<w:type w:val="continuous"/>'+size+'<w:titlePg/>'+grid+'</w:sectPr>']);
+  // 属性先后不同不算版面不同。
+  assert.equal(read(size+grid,'<w:pgSz w:h="16838" w:w="11906"/><w:pgMar w:top="1928"/>'+grid).sections.length,1);
+  // 版面、行号、装订方向不同，或后一节另有首页页脚时不能合并，保留原样并提醒。
+  for(const [one,two] of [[size+grid,size.replace('w:w="11906"','w:w="16838"')+grid],[size+'<w:lnNumType w:countBy="1"/>'+grid,size+grid],[size+'<w:rtlGutter/>'+grid,size+grid],
+    [ref('footer','ft1')+size+grid,ref('footer','ft2')+ref('footer','ft2','first')+size+'<w:titlePg/>'+grid]]){
+    const kept=read(one,two);
+    assert.deepEqual(kept.sections,['<w:sectPr>'+one+'</w:sectPr>','<w:sectPr>'+two+'</w:sectPr>']);
+    assert.match(kept.notes[0],/落款会另起一页/);
+  }
+});
+test('the settings relationship never reuses an id from the sample',()=>{
+  const rel='<Relationship Id="GwtSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';
+  const c=compileTemplate(parseDocx(fixture(p('{{标题}}'),{'word/footer1.xml':'<w:ftr '+ns+'>'+p('1')+'</w:ftr>','word/settings.xml':'<w:settings '+ns+'><w:evenAndOddHeaders/></w:settings>'},rel)));
+  const ids=[...xml(c.cleanDocx,'word/_rels/document.xml.rels').matchAll(/ Id="([^"]*)"/g)].map(m=>m[1]);
+  assert.equal(new Set(ids).size,ids.length);
+  const forged=readZip(c.cleanDocx);
+  forged.set('word/_rels/document.xml.rels',Buffer.from(xml(c.cleanDocx,'word/_rels/document.xml.rels').replace('GwtSettings_','GwtSettings')));
+  assert.throws(()=>auditPackage(writeZip(forged),true),{code:'INTEGRITY',message:/编号重复/});
+});
+test('slot count errors tell an empty template from an oversized form',()=>{
+  const empty=parseDocx(fixture(p('固定栏目')));
+  empty.blocks[0].disposition='KEEP';
+  assert.throws(()=>compileTemplate(empty),{code:'SLOT_COUNT',message:/没有识别到需要填写的位置/});
+  assert.throws(()=>compileTemplate(parseDocx(fixture(Array.from({length:13},(_,i)=>p('{{栏目'+i+'}}')).join('')))),{code:'SLOT_COUNT',message:/可填字段有 13 项/});
+});
+test('content that cannot be kept outside ordinary text is announced',()=>{
+  const math='<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x=1</m:t></m:r></m:oMath></w:p>';
+  assert.ok(parseDocx(fixture(p('{{标题}}')+math)).warnings.some(w=>w.includes('公式')));
+  assert.deepEqual(parseDocx(fixture(p('{{标题}}'))).warnings,[]);
+  const odd='<w:p><w:r><w:drawing><d:anchor xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/></w:drawing></w:r></w:p>';
+  for(const text of [odd,odd.replace(/xmlns:d="([^"]*)"/,"xmlns:d = '$1'")]) assert.throws(()=>parseDocx(fixture(p('{{标题}}')+text)),{code:'UNSUPPORTED',message:/另存为/});
+});
 test('complex fields validate complete instructions and never disclose arbitrary fragments',()=>{
   const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
   const field=(parts,separate=true)=>mark('begin')+parts.map(t=>'<w:r><w:instrText>'+t+'</w:instrText></w:r>').join('')+
@@ -352,7 +519,9 @@ test('PANOSE and numeric layout attributes are not prose, descriptive story attr
   const c = compileTemplate(parseDocx(fixture(part+control,{'word/fontTable.xml':fonts})));
   assert.match(xml(previewDocument(c),'word/fontTable.xml'),/02020603050405020304/);
   const unsafe = '<w:hdr '+ns+'><w:p><w:r><w:pict><v:shape style="width:12pt" name="电话13800001111"/></w:pict></w:r></w:p></w:hdr>';
-  assert.throws(()=>compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe}))),{code:'RESIDUE'});
+  // 图形上的中文说明直接去掉，只剩数字的仍由检查拦下。
+  assert.doesNotMatch(xml(compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe}))).cleanDocx,'word/header1.xml'),/电话|13800001111/);
+  assert.throws(()=>compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe.replace('电话13800001111','tel 13800001111')}))),{code:'RESIDUE'});
 });
 
 test('PAGE and NUMPAGES fields and pure header/footer numbers survive compilation and rendering',()=>{

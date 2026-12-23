@@ -64,7 +64,7 @@ export async function harness(t,options={}) {
   const server=service(), account=auth(), tools={}, records=[];
   const session={snapshotEvents:()=>[{type:'turn/start',data:{turn:3}}]};
   const sessions={get:id=>id==='s'?session:null,activeSessionId:'s'};
-  const services={deepseekAccount:account,sessions,tools:{register:def=>{tools[def.name]=def;}}};
+  const services={officeKit:options.officeKit,deepseekAccount:account,sessions,tools:{register:def=>{tools[def.name]=def;}}};
   const ctx={get:key=>services[key],plugin(ctor){services.remote=new ctor(ctx);}};
   const instance=setupGongwenTemplate(ctx,{outputDir:dir,tempDir:dir,fetchImpl:server.fetch,
     appendPluginRecord(_session,type,data){records.push({type,data});},...options});

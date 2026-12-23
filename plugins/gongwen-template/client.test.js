@@ -408,6 +408,29 @@ test('Result prefers native openFile and uses the latest revision for legacy car
   await card.click('用本机 Word/WPS 打开');
   assert.deepEqual(card.calls,[{method:'openDocument',args:{kind:'output',targetId:'job',revision:null,sessionId:'s'}}]);
 });
+test('blank signature and date open for confirmation, and content notes mark the finished card',async()=>{
+  const job={jobRevision:3,templateName:'通知模板',version:2,fields:{title:'拟定标题'},slots:[title,...manualSlots],missing:[],unconfirmed:['signer','date']};
+  const card=await mountCard({kind:'gongwen-draft-supplement',jobId:'job',jobRevision:3},
+    {respond:m=>m==='getWritingJob'?job:{...result,audit:{notes:['成品里落款机关是空的'],layout:{status:'ok',issues:[]}}}});
+  assert.match(card.text(),/请核对落款机关、成文日期，确实不需要时可以留空。/);
+  assert.ok(control(card,'成文日期 · 仅人工填写'));
+  card.change(control(card,'成文日期 · 仅人工填写'),{value:'2026年1月1日'});
+  await card.click('确认补充并生成');
+  assert.match(card.text(),/已生成 · 待核对.*内容待核对.*成品里落款机关是空的/s);
+});
+test('layout verdicts show amber issues, a plain pass, an unchecked note, and nothing for older records',async()=>{
+  const card=async layout=>{
+    const mounted=await mountCard({...result,audit:{xmlValid:true,...(layout ? {layout} : {})}});
+    return mounted.text();
+  };
+  const review=await card({status:'review',issues:['第 1 页红线偏上约 10 毫米']});
+  assert.match(review,/版式待核对.*第 1 页红线偏上约 10 毫米/s);
+  assert.match(review,/已生成 · 待核对/);
+  assert.match(await card({status:'ok',issues:[],checked:['第 1 页红线','第 1 页页码']}),/已与模板自动比对第 1 页红线、第 1 页页码，未发现错位/);
+  assert.match(await card({status:'none',issues:[],checked:[]}),/前两页没有需要比对的红线和页码/);
+  assert.match(await card({status:'unchecked',issues:[]}),/未能自动比对版式，请人工核对/);
+  assert.doesNotMatch(await card(),/比对|待核对/);
+});
 test('persisted outputs need no job or host RPC for encoded sidebar resources',async()=>{
   const resources=[];
   const sidebarRight={mounted:{getSnapshot:()=> 'live/1'},openResource:(url,opts)=>resources.push([url,opts.destination])};

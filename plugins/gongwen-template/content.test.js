@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {setTimeout as wait} from 'node:timers/promises';
+import {blankClosing,closingInBody,contentNotes} from './lib/content.js';
+import {bodyLines,plain} from './lib/ooxml-renderer.js';
+import {readZip} from './lib/zip.js';
+import {harness} from './test-support.js';
+
+const field=(key,label,required=false)=>({key,label,required,policy:'user_only',kind:'single'});
+const manifest={flow:true,maxHeadingLevel:2,fields:[{key:'title',label:'公文标题',required:true,policy:'model',kind:'single'},field('signer','落款机关'),field('date','成文日期')]};
+const notes=(fields,bodyMarkdown='请落实。',extra={})=>contentNotes({docType:'通知',manifest,fields,bodyMarkdown,...extra});
+
+test('only empty optional signature and date need the person to confirm',()=>{
+  assert.deepEqual(blankClosing(manifest,{signer:' '}).map(s=>s.key),['signer','date']);
+  assert.deepEqual(blankClosing(manifest,{signer:'市政府',date:'2026年1月1日'}),[]);
+  assert.deepEqual(blankClosing({...manifest,fields:[field('signer','落款机关',true),field('note','附注')]},{}),[]);
+  // 旧模板可能用大写字段键。
+  const upper={...manifest,fields:[field('SIGNER','SIGNER'),field('DATE','DATE')]};
+  assert.deepEqual(blankClosing(upper,{}).map(s=>s.key),['SIGNER','DATE']);
+  assert.deepEqual(notes({SIGNER:'市政府',DATE:'2026年1月1日'},'请落实。',{manifest:upper}),[]);
+});
+test('a signature or date written at the end of the body is noticed, ordinary dates are not',()=>{
+  for(const [body,expected] of [
+    ['请落实。\n测试市应急管理局\n2027年1月1日','落款和日期'],['请落实。\n测试市应急管理局\n2027.1.1','落款和日期'],
+    ['请落实。\n2027年1月1日','日期'],['请落实。\n测试局\n二〇二七年一月一日\n（此件公开发布）','落款和日期'],
+    ['会议定于2027年1月1日召开。',''],['2027年1月1日',''],['一、时间\n2027年1月1日上午9点',''],
+    ['第一段。\n2027年1月1日\n第三段。\n第四段。\n第五段。',''],['请落实。','']
+  ]) assert.equal(closingInBody(body),expected,body);
+});
+test('notes state facts for formal documents and stay quiet for other forms',()=>{
+  const full={signer:'市政府',date:'2026年1月1日'};
+  assert.deepEqual(notes(full),[]);
+  assert.deepEqual(notes({date:'2026年1月1日'}),['成品里落款机关是空的']);
+  assert.match(notes(full,'请落实。\n某局\n2027年1月1日')[0],/疑似由助手写了落款和日期/);
+  assert.deepEqual(notes(full,'请落实。\n某局\n2027年1月1日',{bodyLocked:true}),[]);
+  const bare={...manifest,fields:manifest.fields.slice(0,1)};
+  assert.match(notes({}, '请落实。',{manifest:bare})[0],/没有落款机关、成文日期的填写位置/);
+  for(const docType of ['会议纪要','审批表','公文','',undefined]) assert.deepEqual(notes({}, '请落实。',{manifest:bare,docType}),[]);
+});
+test('paired bold markers are dropped without touching other asterisks',()=>{
+  for(const [from,to] of [['**重点**工作','重点工作'],['**一、总体**\n正文**要求**。','一、总体\n正文要求。'],['5**2','5**2'],['带*号','带*号'],['** 空 **','** 空 **'],['***三星***','***三星***'],['**跨\n行**','**跨\n行**']])
+    assert.equal(plain(from),to);
+  // 脱敏姓名、算式不是加粗；本人填写的正文一个字符都不改。
+  for(const text of ['经办人：李**、王**。','李**和王**','5**2+2**3','a**b**c','合计**。']) assert.equal(plain(text),text);
+  assert.equal(plain('要**重点**抓、**（一）**部署'),'要重点抓、（一）部署');
+  assert.deepEqual(bodyLines('**请**按时办结。',2),[{level:0,value:'**请**按时办结。'}]);
+});
+test('blank signature and date wait for the person once, then later edits go straight through',async t=>{
+  const {call,rpc,server}=await harness(t);
+  for(const f of server.detail.manifest.fields) if(f.policy==='user_only') f.required=false;
+  const {jobId}=await call('gwt_prepare',{templateName:'通知模板'});
+  const draft={fields:{title:'**通知**',addressee:'各单位'},bodyMarkdown:'原稿'};
+  assert.equal((await call('gwt_render',{jobId,...draft})).status,'WAITING_USER');
+  // 模型反复调用也绕不过本人确认。
+  assert.equal((await call('gwt_render',{jobId,expectedRevision:2})).status,'WAITING_USER');
+  const kept=await rpc.submitSupplementAndRender(jobId,3,{},'','s');
+  assert.equal(kept.status,'GENERATED');
+  assert.deepEqual(kept.audit.notes,['成品里落款机关、成文日期是空的']);
+  assert.match(readZip(await readFile(kept.outputPath)).get('word/document.xml').toString(),/>通知</);
+  assert.deepEqual((await rpc.getWritingJob(jobId)).unconfirmed,[]);
+  // 加粗过的落款同样要能认出来。
+  const later=await call('gwt_render',{jobId,expectedRevision:4,bodyMarkdown:'# **部署**\n改稿。\n**某局**\n**2027年1月1日**'});
+  assert.equal(later.status,'GENERATED');
+  assert.equal(later.audit.notes.length,2);
+  assert.match(readZip(await readFile(later.outputPath)).get('word/document.xml').toString(),/部署<.*改稿。<.*>某局</);
+  assert.doesNotMatch(readZip(await readFile(later.outputPath)).get('word/document.xml').toString(),/\*\*/);
+  const own=await rpc.submitSupplementAndRender(jobId,5,{bodyMarkdown:'经办人：李**、王**。**原样**'},'','s');
+  assert.match(readZip(await readFile(own.outputPath)).get('word/document.xml').toString(),/经办人：李\*\*、王\*\*。\*\*原样\*\*/);
+});
+test('activity extends the lifetime, idle tasks still expire',async t=>{
+  const {call,rpc}=await harness(t,{ttlMs:240});
+  const {jobId}=await call('gwt_prepare',{templateName:'通知模板'});
+  for(let i=0;i<4;i++){await wait(100);assert.equal((await rpc.getWritingJob(jobId)).jobId,jobId);}
+  await wait(320);
+  await assert.rejects(rpc.getWritingJob(jobId),{code:'NOT_FOUND'});
+});

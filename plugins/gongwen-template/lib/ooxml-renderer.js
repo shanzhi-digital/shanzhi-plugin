@@ -1,3 +1,4 @@
+import { isSurname } from './person.js';
 import { check, sha256, humanOnly, validKey } from './common.js';
 import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml.js';
 import { story, token, logical, runs } from './ooxml-parser.js';
@@ -24,6 +25,13 @@ function chinese(i) {
   if (i > 99) return String(i);
   return i < 10 ? n[i] : (i < 20 ? '' : n[Math.floor(i/10)]) + '十' + (i%10 ? n[i%10] : '');
 }
+// 模型常给重点词加 Markdown 加粗。公文版式由模板决定，只去掉成对的标记，文字不变。
+// 「李**、王**」一类的脱敏姓名和算式不是加粗。本人填写的内容不经过这里。
+export const plain = text => text.replace(/(?<![\w*])\*\*(?=[^\s*])([^*\r\n]*[^\s*])\*\*(?![\w*])/g,(all,words,at) => {
+  const before = text[at-1] || '';
+  if (/\p{L}/u.test(before) && /^[\p{Po}\p{Pe}\p{Pf}\p{Pd}]/u.test(words)) return all;
+  return isSurname(before) && isSurname(words.at(-1)) ? all : words;
+});
 export function bodyLines(markdown, maxHeadingLevel) {
   check(typeof markdown === 'string' && markdown.length <= 60000 && !/⟦GWT:|\{\{/.test(markdown), 'BAD_BODY','正文上限 60000 字，不能包含模板标记。');
   const lines = markdown.split(/\r?\n/).map(t => t.trim()).filter(Boolean);
@@ -196,7 +204,11 @@ function fill(doc, values, body, annotated) {
     }
     if (!body && !annotated) return;
     n.children = n.children.flatMap(c => {
-      if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) return body;
+      if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) {
+        const fixed = c.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
+        if (fixed.length) body[0].children.splice(body[0].children.findIndex(x => x.name === 'w:pPr')+1,0,...fixed);
+        return body;
+      }
       if (annotated && c.name === 'w:r' && c.children.some(t=>replacements.has(t))) {
         return annotatedRuns(c,replacements);
       }
