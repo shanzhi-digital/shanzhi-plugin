@@ -257,7 +257,7 @@ test('a notice followed by a long attached table is still a notice, and the old 
   assert.equal(parsed.structure.kind,'single');
   assert.deepEqual(shape(parsed),usual);
   assert.deepEqual(openDoubts(parsed),[]);
-  assert.match(overview(parsed).cleared[0].text,/^已清除旧附件（2 段文字和表格）$/);
+  assert.match(overview(parsed).cleared[0].text,/^已清除旧附件（2 段文字和表格），从「附件」开始$/);
   const master=readZip(compileTemplate(parsed).cleanDocx).get('word/document.xml').toString();
   assert.equal(master.match(/<w:tbl>/g).length,1);
   assert.match(master,/GWT:cc/);

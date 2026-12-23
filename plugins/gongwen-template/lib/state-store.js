@@ -351,7 +351,7 @@ export function createStore(ctx, options = {}) {
     drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:attempt(() => hasPageNumber(sample),true),
       sampleLayout:attempt(() => layout.measure(withoutControls(sample),measuring.signal,{sure:true}),null) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
-    const {items,doubts,cleared} = overview(parsed), asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint).length, imageCount = parsed.images.filter(img => img.supported).length;
+    const {items,doubts,cleared} = overview(parsed), asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length, imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
     const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
     // 默认清除的旧内容不用用户处理，只说一声有这回事。

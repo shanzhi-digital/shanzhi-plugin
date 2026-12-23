@@ -108,9 +108,13 @@ export function checkStructure(blocks, lines) {
   }
   if (!has('date').length && flow.length) {
     const day = free.findLast(x => x.index > flow.at(-1).index && !x.keys.some(k => k !== 'note') && x.t.length <= 24 && dateShape.test(x.t) && !/印发$/.test(x.t));
-    // 「附件」两个字后面没几行就是日期的，多半是把落款也划进了附件，要问清楚。附件自己的日期只提醒。
-    if (day?.old && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
-    else if (day && !doubts.some(d => d.item === 'date')) add('date',[],[pin([day],'date')],name(day)+'像是成文日期');
+    // 落款和日期都没有，清除的内容里却有日期，多半是把落款也划进了附件，要问清楚。已经有落款、日期又隔得远的，是附件自己的日期，只提醒。
+    if (day?.old && has('signer').length && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
+    else if (day?.old) {
+      // 紧挨着日期上面的单位名称是落款，跟着日期一起认回来。
+      const above = free[free.indexOf(day)-1], by = !has('signer').length && above?.old === day.old && !above.cell && above.t.length <= 40 && partyEnd.test(above.t) ? [above] : [];
+      add('date',[],[{...pin(by,'signer'),...pin([day],'date')}],'正文后面没有'+(has('signer').length ? '' : '落款和')+'日期，清除的旧内容里却有'+name(day));
+    } else if (day && !doubts.some(d => d.item === 'date')) add('date',[],[pin([day],'date')],name(day)+'像是成文日期');
   }
   verify();
   return doubts;
@@ -148,7 +152,7 @@ export function checkStructure(blocks, lines) {
     // 「特此通知」「请批示」以后除了附件说明，一般不再有正文。
     const done = flow.findIndex(x => x.t.length <= 24 && /^(?:特此|专此).{2,6}[。!！]?$|请(?:予)?(?:批示|批复|审批|审阅|审议|批准)[。!！]?$/.test(x.t));
     const trailing = done < 0 ? /^(?:说明|备注|注)\d*[:：]/.test(end.t) && end : flow.slice(done+1).find((x,i,rest) => !/^附/.test(x.t) && !rest.slice(0,i).some(y => /^附/.test(y.t)));
-    if (after[0]?.cell && after[0].old === 'body') remind('body_end',[end],'来样的正文后面还有表格。模板只留文字，表格已经清除，要用表格请改为逐段处理');
+    if (after[0]?.cell && after[0].old === 'body' && after[0].disposition === 'REMOVE') remind('body_end',[end],'来样的正文后面还有表格。模板只留文字，表格已经清除，要用表格请改为逐段处理');
     else if (!/[。；;！!？?）)…]$/.test(end.t) && !headingShape.test(end.t) && !/^(?:特此|专此|此致|附件|附[:：]|附表)|^[^:：]{1,16}[:：]./.test(end.t) && (!blankText.test(end.t) || partyEnd.test(end.t) || end.align !== 'left') && !items[end.index-1]?.t.startsWith('附件')) remind('body_end',[end],'正文最后一行'+name(end)+'不像写完的一句话');
     else if (trailing) remind('body_end',[trailing],name(trailing)+'写在最后面，看看是不是正文');
     else if (next && next.role === 'note' && sentenceLike(next)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾');

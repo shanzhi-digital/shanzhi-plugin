@@ -25,7 +25,7 @@ const owners = (blocks,item) => { const own = blocks.filter(b => holds(b,item));
 function current({ blocks }, item) {
   if (item === 'body_start' || item === 'body_end') {
     // 正文中间隔着表格时，表格后面的旧内容也算正文，由用户决定要不要一起清除。
-    const body = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && b.text.trim() && (b.disposition === 'FLOW' || b.old === 'body'));
+    const body = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && b.text.trim() && (b.disposition === 'FLOW' || (b.old || b.apart) === 'body'));
     return body.some(b => b.disposition === 'FLOW') ? [body.at(item === 'body_start' ? 0 : -1).id] : [];
   }
   if (item === 'appendix') return blocks.filter(b => b.part === MAIN && b.role === 'appendix' && b.text.trim()).slice(0,1).map(b => b.id);
@@ -118,17 +118,19 @@ function explain(parsed, next, picks, item, byId) {
 const bulk = list => { const text = list.filter(b => !b.cell && b.text.trim()).length; return [text && text+' 段文字',list.some(b => b.cell) && '表格'].filter(Boolean).join('和'); };
 // 没有归入正文、又说不清是什么的大段文字，识别可能有误，整批问一次要不要。
 function leftovers(blocks) {
-  const other = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW' && !b.old && !b.cell);
+  const other = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW' && !b.old && !b.apart && !b.cell);
   return other.some(b => normal(b.text).length >= 40) ? [{ item:'other_text', lines:other.map(b => b.id), clear:other.map(b => b.id), text:'清除这些文字',
     reason:'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？' }] : [];
 }
 // 旧附件、旧正文里的表格每次都要重写，默认已经清除，只告诉用户一声。选了逐段处理以后还可以改回来。
-const olds = { contents_text:['contents','旧目录'], body_text:['body','旧正文里的表格和后面的内容'], appendix_text:['appendix','旧附件'] };
+const olds = { contents_text:['contents','旧目录'], body_text:['body','旧正文里的表格'], appendix_text:['appendix','旧附件'] };
 function swept({ blocks, accepted = new Set() }) {
   return Object.entries(olds).flatMap(([id,[old,name]]) => {
-    if (accepted.has(id)) return [{ id, itemised:true, text:name+'改为逐段处理，请在下面逐段决定' }];
-    const list = blocks.filter(b => b.old === old && b.drop && b.disposition === 'REMOVE'), size = bulk(list);
-    return size ? [{ id, itemised:false, text:'已清除'+name+'（'+size+'）' }] : [];
+    if (accepted.has(id)) return blocks.some(b => b.apart === old && b.text.trim()) ? [{ id, itemised:true, text:name+'改为逐段处理，请在下面逐段决定' }] : [];
+    const list = blocks.filter(b => b.old === old && b.drop && b.disposition === 'REMOVE'), size = bulk(list), first = list.find(b => b.text.trim());
+    if (!size) return [];
+    if (id === 'body_text') return [{ id, itemised:false, text:'已清除'+name+(size === '表格' ? '' : '和后面的内容（'+size+'）') }];
+    return [{ id, itemised:false, text:'已清除'+name+'（'+size+'）'+(id === 'appendix_text' ? '，从「'+clip(first.text)+'」开始' : '') }];
   });
 }
 // 整批清除只问一次。其他疑问记下涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。

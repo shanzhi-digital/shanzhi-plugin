@@ -405,7 +405,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   // 用户指定过的表格字段不算旧内容，不跟着整批清除。
   if (result.kind !== 'form') markOld(blocks,lines,roles,given,itemised,id => fieldItems.includes(picked.get(id)));
 }
-// 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号默认清除。用户选了逐段处理的留给他逐段定。
+// 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号 old 默认清除。用户选了逐段处理的只记 apart，留给他逐段定。
 function markOld(blocks, lines, roles, given, itemised, chosen) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
   const flow = main.findLastIndex(b => b.disposition === 'FLOW');
@@ -420,12 +420,18 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
     if (b.text.trim()) end = i;
   }
   // 来样在附件里也写了标记的，附件就是模板的一部分，不能默认清掉。
-  const mark = (list,old) => { if (old === 'appendix' && list.some(b => b.given && b.role !== 'cell' || b.text.includes('{{'))) return; for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REMOVE',drop:true}); };
+  // 正文里的表格写了标记的，那张表格留下。签批表是固定格式，不跟着清除。
+  const written = b => b.given && b.role !== 'cell' || b.text.includes('{{'), marked = new Set(main.filter(b => b.table && written(b)).map(b => b.table));
+  const mark = (list,old) => {
+    if (old === 'appendix' && list.some(written)) return;
+    for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id) && !written(b) && !marked.has(b.table) && !approvals.has(b.table))
+      Object.assign(b,itemised.has(old+'_text') ? {apart:old} : {old},b.readOnly || itemised.has(old+'_text') ? {} : {disposition:'REMOVE',drop:true});
+  };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
-  if (!itemised.has('contents_text')) mark(main.filter(b => b.role === 'contents'),'contents');
-  if (!itemised.has('body_text')) mark(main.slice(flow+1,end+1),'body');
-  if (start >= 0 && !itemised.has('appendix_text')) mark(main.slice(start,stop),'appendix');
+  mark(main.filter(b => b.role === 'contents'),'contents');
+  mark(main.slice(flow+1,end+1),'body');
+  if (start >= 0) mark(main.slice(start,stop),'appendix');
 }
 const imprint = b => ['cc','print_info','banji'].includes(b.role);
 /** 版记排在全文最后，不属于附件。返回它从哪一段开始。 */
@@ -435,7 +441,9 @@ function imprintStart(main, start) {
   const mixed = new Set(main.filter(b => b.table && b.text.trim() && !imprint(b)).map(b => b.table));
   const belongs = b => !b.text.trim() || (b.table ? !mixed.has(b.table) : imprint(b) || b.disposition === 'REMOVE');
   let stop = main.length;
-  const back = () => { for (let i = stop-1; i > start && belongs(main[i]); i--) if (main[i].text.trim()) stop = i; };
+  // 抄送和印发日期之间常单独写一行印发机关。
+  const between = i => { const b = main[i], above = main.slice(start+1,i).findLast(x => x.text.trim()); return stop < main.length && !b.cell && b.text.trim().length <= 30 && !/[，,。；;：:]/.test(b.text) && above?.role === 'cc'; };
+  const back = () => { for (let i = stop-1; i > start && (belongs(main[i]) || between(i)); i--) if (main[i].text.trim()) stop = i; };
   back();
   // 抄送机关写了几行时，后面几行没有「抄送」字样，往前找三行以内。
   const cc = main.findLastIndex((b,i) => i > start && i < stop && b.role === 'cc' && !b.cell);
@@ -514,7 +522,7 @@ function historicalOf(blocks) {
  * 识别整篇结构。base 是只含确定归属的底稿，不会被改动。
  * picks 记录用户指定的位置：每一项对应哪几段，空列表表示来样里没有。body_start 和 body_end 列出正文新包含的段落。其余段落据此重新判断。
  * whole 表示用户已确认整份就是一份公文。
- * itemised 列出用户选择逐段处理的旧内容，不再整批做记号。
+ * itemised 列出用户选择逐段处理的旧内容，不再整批清除。
  * manual 是用户亲手定过的段落，edits 是用户改过的字段名称和限制，都在识别之后放回去，再统一编号。
  */
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {

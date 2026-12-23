@@ -680,7 +680,7 @@ body[data-ds-dark-theme] .gwt {
       const [all,showAll] = useState(false), [opened,setPicker] = useState(null);
       // 草稿变了，先前打开的选择就作废，免得旧的选择盖掉新的结果。
       const picker = opened?.revision===revision ? opened : null;
-      const {items,doubts,cleared = []} = outline, hinted = items.filter(x=>x.hint).length, shown = all ? doubts : doubts.slice(0,3);
+      const {items,doubts,cleared = []} = outline, hinted = items.filter(x=>x.hint && x.status!=="ask").length, shown = all ? doubts : doubts.slice(0,3);
       const wide = {...input,display:"block",width:"100%",textAlign:"left",cursor:"pointer",margin:"4px 0"};
       const status = {
         found:h("span",{style:{...tones.green,background:"none"}},"✓ 已认出"),
@@ -756,7 +756,7 @@ body[data-ds-dark-theme] .gwt {
               h("div",{style:{...line,padding:"5px 0"}},
                 h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
                 h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
-                h("span",{style:{fontSize:12,flexShrink:0}},x.hint ? h("span",{style:{...tones.amber,background:"none"}},"建议看一眼") : status[x.status]),
+                h("span",{style:{fontSize:12,flexShrink:0}},x.hint && x.status!=="ask" ? h("span",{style:{...tones.amber,background:"none"}},"建议看一眼") : status[x.status]),
                 h("button",{type:"button","aria-label":"修改"+x.label,"aria-expanded":picker?.place===place,style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
                   onClick:()=>picker?.place===place ? setPicker(null) : open(place,item)},picker?.place===place ? "收起" : "改")),
               x.hint && h("div",{style:{...muted,padding:"0 0 6px 38px"}},x.hint),

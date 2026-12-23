@@ -24,6 +24,8 @@ function transition(a,b) {
   if (['note','date','signer'].includes(a) && b === 'aux') return 0;
   // 紧急程度、「附件1」一类的标注也有写在红头或文号下面的。
   if (b === 'pre' && ['red_head','doc_no','issuer_person'].includes(a)) return -6;
+  // 目录也有排在标题前面的。
+  if (a === 'contents' && ['title','doc_no'].includes(b)) return -12;
   if (roles.indexOf(a) > roles.indexOf(b)) return -70;
   if (b === 'subtitle' && a !== 'title') return -32;
   if (roles.indexOf(a) < roles.indexOf('title') && (b === 'body' || b === 'addressee')) return -14;
@@ -176,6 +178,16 @@ function bodySize(lines) {
   return [...weights].sort((a,b) => b[1]-a[1])[0]?.[0] || lines[0].size;
 }
 
+// 「目录」下面的条目到了后面会原样再出现一次，再次出现的地方才是正文。
+function contents(lines) {
+  const entry = f => f && f.t.length < 60 ? f.t.replace(/[.·…-]*\d*$/,'') : '', at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
+  if (start > 0 && start-at < 90 && lines.slice(at,start).every(f => !f.cell && f.t.length < 60)) {
+    // 目录也有排在标题前面的，遇到比条目大的居中文字就到头了。
+    const title = lines.findIndex((f,i) => i > at+1 && i < start && f.center && f.size > lines[at+1].size*1.08);
+    for (const f of lines.slice(at,title > 0 ? title : start)) f.toc = true;
+  }
+}
+
 // 从后往前看，每一行到文末的落款或附件为止，后面还有没有正文。夹在正文中间的联系电话、地址不是文末的经办信息。
 function foresee(lines) {
   let more = false;
@@ -185,9 +197,6 @@ function foresee(lines) {
     if (f.appended || f.marker || /^\(?(?:抄送|抄报|印发):|印发$/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
     else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
-  // 「目录」下面的条目到了后面会原样再出现一次，再次出现的地方才是正文。
-  const entry = f => f && f.t.length < 60 ? f.t.replace(/[.·…-]*\d*$/,'') : '', at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
-  if (start > 0 && start-at < 90 && lines.slice(at,start).every(f => !f.cell && f.t.length < 60)) for (const f of lines.slice(at,start)) f.toc = true;
   // 正文之前连着几行空栏目，如「承诺人：」「联系电话：」，是要填写的内容，不是主送机关。
   const blank = f => !f.cell && !f.afterBody && !f.heading && /^[^,、。;]{2,24}:_*$/.test(f.t) && !/^各|(?:如下|决定|同志|们):/.test(f.t);
   for (let i = 0, k; i < lines.length; i = k+1) {
@@ -203,11 +212,22 @@ function foresee(lines) {
   }
 }
 
-// 「附件：」下面是不是只有编号的附件名称。
+// 「附件：」下面是不是只有附件名称。没有编号的、写着标点的，要紧接着就是落款才算。
 function listed(lines, i) {
-  let k = i+1;
-  while (k < lines.length && !lines[k].cell && /^\d+[.、]/.test(lines[k].t) && !lines[k].punct && !lines[k].newPage && lines[k].t.length <= 60) k++;
-  return k > i+1 && (k === lines.length || !lines[k].cell && (lines[k].marker || lines[k].right || lines[k].alone || lines[k].joined));
+  let k = i+1, sure = true;
+  for (; k < lines.length && k <= i+12; k++) {
+    const f = lines[k], numbered = /^\d+[.、]/.test(f.t);
+    if (f.cell || f.newPage || f.marker || f.alone || f.joined || f.t.length > 60 || /^(?:特此|专此)/.test(f.t) || !numbered && (f.right || f.center || f.punct || f.heading)) break;
+    if (!numbered || f.punct) sure = false;
+  }
+  const next = lines[k];
+  return k > i+1 && (next ? !next.cell && (next.right || next.alone || next.joined || /^(?:特此|专此)/.test(next.t) || sure && !!next.marker) : sure);
+}
+
+// 「名词解释」后面不再有落款，条目自己从头编号，才是附在最后的说明。编号接着前面往下排的，它只是正文里的一节。
+function ending(lines, i) {
+  const next = lines.findIndex((f,k) => k > i && f.marker), rest = lines.slice(i+1,next < 0 ? lines.length : next).filter(f => !f.cell);
+  return !rest.some(f => f.right || f.alone || f.joined) && /^一/.test(rest.find(f => /^[一二三四五六七八九十]+、/.test(f.t))?.t || '一');
 }
 
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
@@ -222,6 +242,7 @@ function classify(lines,size,{pins = {},whole}) {
     if (pins[i] === 'title') title = f;
     if (title) f.stamp = false;
     if (f.cell) { cells++; continue; }
+    if (f.toc) continue;
     if (/^问[:\d]/.test(f.t) && /^答[:\d]/.test(lines[i+1]?.t)) questions++;
     if (/[\u3400-\u9fff]/.test(f.t)) han++;
     // 「单位名称：」一类的栏目。句子中间的冒号不算。
@@ -231,7 +252,7 @@ function classify(lines,size,{pins = {},whole}) {
     if (f.heading) sections++;
     // 「附件：」单独一行，下面紧跟着编号的附件名称，再往下就是落款或者没有了，这是附件说明，不是附件。
     const listing = !closed && f.marker && f.colon && !f.newPage && listed(lines,i);
-    if ((body || date) && f.marker && !listing || body && f.glossary && !f.heading) { appendix = true; f.attached ||= f.glossary && !f.marker; }
+    if ((body || date) && f.marker && !listing || body && f.glossary && !f.heading && !appendix && ending(lines,i)) { appendix = true; f.attached ||= f.glossary && !f.marker; }
     f.appended = appendix;
     // 正文末尾的附件说明，第二条起往往只剩编号。
     f.listed = !appendix && (listing || /^附件[^:]{0,3}:./.test(f.t) || !!lines[i-1]?.listed && f.heading);
@@ -239,8 +260,8 @@ function classify(lines,size,{pins = {},whole}) {
     const heading = (f.type || emphasized || f.red && !body) && !f.doc && !f.heading &&
       !f.punct && !f.colon && !f.bracket && !f.marker && !f.stamp && f.t.length < 75;
     if (heading && !appendix) {
-      // 前面用书名号提到过、现在居中另起的，或者印发类通知后面居中另起、紧接着就是第一章第一条的，是随文附上的文件。
-      const own = f.t.replace(/^《|》$/g,''), quoted = f.t.length >= 6 && (mentioned.has(own) || f.center && [...mentioned].some(x => x.startsWith(own)));
+      // 已经落款或者标题写着印发、转发的，前面用书名号提到过、现在居中另起的，或者印发类通知后面居中另起、紧接着就是第一章第一条的，是随文附上的文件。
+      const own = f.t.replace(/^《|》$/g,''), quoted = (closed || issues) && f.t.length >= 6 && (mentioned.has(own) || f.center && [...mentioned].some(x => x.startsWith(own)));
       const issued = quoted || f.center && (issues && f.type && lines.slice(i+1,i+4).some(x => /^(?:第[一1][章条]|总则$)/.test(x.t)));
       // 新标题要有前一份的正文和后一份的内容作证，排除连续的多行标题。
       if (body && title && i+1 < lines.length && (closed || issued || f.center && title.center && f.size === title.size && f.size > size && f.size >= top)
@@ -435,6 +456,7 @@ function review(lines,plan,pins,settled) {
 export function outline(lines, options = {}) {
   if (!lines.length) return {kind:'other',lines:[],doubts:[]};
   const pins = options.pins || {}, only = options.only || {}, all = lines.map(describe), size = bodySize(all);
+  contents(all);
   const guess = classify(all,size,options), {split} = guess;
   foresee(all.slice(0,split));
   const kind = options.whole ? 'single' : guess.kind;
