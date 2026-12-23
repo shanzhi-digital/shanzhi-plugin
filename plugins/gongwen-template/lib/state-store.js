@@ -385,7 +385,7 @@ export function createStore(ctx, options = {}) {
   // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
   async function checkMaster(d,compiled,signal) {
     const rest = {damaged:isDamaged(compiled.cleanDocx),notes:[...compiled.notes,...checkSample(compiled,d.parsed)],numbered:d.numbered,
-      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && b.text.trim() && !b.readOnly)};
+      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && (b.text.trim() || b.toc) && !b.readOnly)};
     try {
       const docx = refill(compiled,d.parsed.blocks);
       return await timed(signal,live => layout.compare(() => until(live,d.sampleLayout),sure => layout.measure(docx,live,{cache:true,sure}),rest));
