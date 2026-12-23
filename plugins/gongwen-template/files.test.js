@@ -66,6 +66,12 @@ test('路径带空格、中文、括号和引号都能导入，找不到或选�
   for(const name of ['断链.docx','没有.docx']) assert.match((await again.call('gwt_import',{filePath:join(dir,name)})).message,/找不到.*确认位置/);
   assert.match((await again.call('gwt_import',{filePath:join(dir,'文件夹.docx')})).message,/请选择本机上的 \.docx 文件/);
 });
+test('同时导入很多份，最多留五份草稿',async t=>{
+  const {call,filePath}=await harness(t);
+  const results=await Promise.all(Array.from({length:8},()=>call('gwt_import',{filePath})));
+  assert.equal(results.filter(r=>r.draftId).length,5);
+  assert.ok(results.every(r=>r.draftId || r.code==='LIMIT'));
+});
 test('系统的文件错误换成大白话，不带路径',()=>{
   const cases={ENOENT:/找不到/,EACCES:/没有权限/,EPERM:/没有权限/,EBUSY:/被其他程序占用/,ENOSPC:/磁盘空间不够/,ENAMETOOLONG:/路径太长/,EIO:/读写出错/,UNKNOWN:/读写出错/,EROFS:/没有权限/,EEXIST:/同名的文件/};
   for(const [code,message] of Object.entries(cases)){

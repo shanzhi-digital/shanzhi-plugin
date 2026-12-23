@@ -336,11 +336,14 @@ export function createStore(ctx, options = {}) {
   }
   async function stage({filePath},exec) {
     const env = await online(exec.signal);
-    check([...drafts.values()].filter(d => d.parsed).length < 5,'LIMIT','已经有 5 份导入还没处理完。请先在它们的核对卡上保存或取消，再导入新的。');
+    // 读文件之前先查一次，免得白等。助手可能同时导入几份，放进草稿之前还要再查。
+    const room = () => check([...drafts.values()].filter(d => d.parsed).length < 5,'LIMIT','已经有 5 份导入还没处理完。请先在它们的核对卡上保存或取消，再导入新的。');
+    room();
     const sample = await readSample(filePath);
     const parsed = readable(sample);
     check(parsed.blocks.some(b => b.part === MAIN && b.text.trim()),'BAD_FILE','文档正文里没有文字，可能是空白文件或扫描件。请换成能编辑文字的 .docx 后再导入。');
     env.client.verify();
+    room();
     const draftId = randomUUID(), draftRevision = 1;
     const meta = {name:templateName(filePath,parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
     // 后台量好来样的红线和页码位置，草稿里只留下测量数字。
