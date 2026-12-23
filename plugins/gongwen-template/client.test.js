@@ -319,6 +319,12 @@ test('an unlikely document offers cancelling, and long text or column names neve
   await card.click('清除其中 1 段零散文字');
   assert.match(card.text(),/待确认段落（1 项）.*附件正文/s);
 });
+test('an item that is being asked about never says it does not block saving',async()=>{
+  const items=outline().items.map(x=>x.item==='body'?{...x,status:'ask',hint:'来样的正文后面还有表格',at:'body_end'}:x);
+  const card=await mountCard(review,{folded:true,respond:()=>({...draft,outline:{...outline([{id:'s',item:'body_start',reason:'开头拿不准',options:['从「甲」开始']}]),items}})});
+  assert.match(card.text(),/请确认/);
+  assert.doesNotMatch(card.text(),/建议看一眼|不影响保存/);
+});
 test('a reminder explains itself beside its row, opens the right end of the body and does not block saving',async()=>{
   const items=outline().items.map(x=>x.item==='body'?{...x,hint:'来样的正文后面还有表格',at:'body_end'}:x);
   const card=await mountCard(review,{folded:true,openFile:()=>{},respond:(method,args)=>method==='getImportDraft'?{...draft,outline:{...outline(),items}}:
