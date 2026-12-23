@@ -4,7 +4,7 @@ const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 const unwrap = value => (value && typeof value === 'object' ? (value[CORDIS_ORIGINAL] ?? value) : value);
 const root = '/api/client/gongwen-templates';
 // 到用户服务器的连接偶尔建不起来，早点放弃、换一条新连接比死等有效。逐次放宽，照顾慢网络。
-const WAITS = [5000,8000,20000], PAUSES = [300,1000];
+const WAITS = [4000,8000,20000], PAUSES = [300,1000];
 // 传输中途多久没有新内容算断了；一次尝试最多多久；失败的等待累计多久后不再重试。
 const STALL = 10000, LONGEST = 120000, PATIENCE = 40000;
 const MESSAGES = {

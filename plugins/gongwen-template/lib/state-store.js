@@ -455,7 +455,7 @@ export function createStore(ctx, options = {}) {
         audit = product.audit;
         audit.layout = await checkProduct(template,product.docx,env.client.signal);
         audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
-        const dir = chosen || options.outputDir || job.workspace || join(homedir(),'Documents','小智办公');
+        const dir = [chosen,options.outputDir,job.workspace].find(path => typeof path === 'string' && isAbsolute(path)) || join(homedir(),'Documents','小智办公');
         await mkdir(dir,{recursive:true});
         outputPath = join(await located(dir),'公文-'+randomUUID()+'.docx');
         validate(job,env,sessionId);
@@ -670,6 +670,8 @@ export function createStore(ctx, options = {}) {
       stale(typeof sessionId === 'string' && sessionId.trim());
       const env = await online(signal);
       const record = kind === 'preview' ? drafts.get(targetId) : jobs.get(targetId);
+      // 重启后写作记录没了，但成品还在原处，别让用户以为要重做。
+      check(record || kind === 'preview','NOT_FOUND','这次写作的记录已经失效，不能从这里打开。成品文件不受影响，请按卡片上的路径直接打开。');
       validate(record,env,sessionId);
       const pinned = kind === 'output' && revision != null;
       const found = ok => check(ok,'NOT_FOUND',pinned ? '该版本的成品文件已失效，请重新生成或查看最新版本。' : '请先生成预览或成品文档。');
