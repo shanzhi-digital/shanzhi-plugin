@@ -294,16 +294,22 @@ test('靠空格顶到右边的文号，没有比来样长就一个空格也不�
   const line = para(' '.repeat(40)+'示教函〔2026〕46号'), masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'});
   const spaces = doc_no => /^ */.exec(write(parseDocx(sample(masthead+line+head+closing)),{doc_no}).texts.find(t => t.includes('〔2027〕')))[0].length;
   assert.equal(spaces('示教函〔2027〕8号'),40);
+  // 段落设了居中、又靠空格顶到右边的，长了同样缩。
+  const centered = para(' '.repeat(39)+'示教〔2026〕6号',{jc:'center'});
+  assert.match(write(parseDocx(sample(redHead+centered+head+closing)),{doc_no:'云应急发〔2027〕8号'}).texts.find(t => t.includes('〔2027〕')),/^ {30,38}云/);
   // 多两个字，少四个空格。
   assert.equal(spaces('示教安全函〔2027〕46号'),36);
 });
-test('短标题只有一两处、多数标题后面接着正文时，按多数取样',()=>{
+test('个别居中的表名不当标题样板，真正的短标题照样用',()=>{
   const long = i => para('（'+'一二三四'[i]+'）旧工作安排。各单位要对照任务清单逐项推进，明确责任人和完成时限，确保按期完成各项任务。',first);
   const parsed = parseDocx(sample(head+[0,1,2,3].map(long).join('')+para('（五）旧任务分工表',{jc:'center'})+closing));
   for (const b of parsed.blocks) if (/^（.）旧/.test(b.text)) Object.assign(b,{role:'h2',disposition:'FLOW',slots:[]});
   const p = paragraphOf(write(parsed,{},'# 部署\n## 责任').body,'责任');
   assert.equal(child(propsOf(p),'w:jc'),undefined);
   assert.equal(indent(p)['w:firstLine'],'640');
+  const titled = parseDocx(sample(head+[0,1,2,3].map(long).join('')+para('（五）旧任务分工',{...first,fmt:'<w:b/><w:sz w:val="32"/>'})+closing));
+  for (const b of titled.blocks) if (/^（.）旧/.test(b.text)) Object.assign(b,{role:'h2',disposition:'FLOW',slots:[]});
+  assert.equal(all(paragraphOf(write(titled,{},'# 部署\n## 责任').body,'责任'),'w:b').length,1);
 });
 const settled = (parsed, choose = () => undefined) => ({...parsed,blocks:parsed.blocks.map(b => ({...b,...(choose(b) || (b.disposition === 'REVIEW' ? {disposition:'REMOVE',slots:[]} : {}))}))});
 const keep = {disposition:'KEEP',slots:[]}, remove = {disposition:'REMOVE',slots:[]}, isBreak = n => n.attrs['w:type'] === 'page';
@@ -313,6 +319,8 @@ test('组合图形里还有红线时，清除框里的文字不连带删掉红�
   const group = '<w:p><w:r><w:pict><v:group style="position:absolute;width:440pt;height:60pt"><v:line from="0,50" to="440,50" strokecolor="red"/><v:shape style="position:absolute;width:100pt;height:20pt"><v:textbox><w:txbxContent>'+para('此处填写份号')+'</w:txbxContent></v:textbox></v:shape></v:group></w:pict></w:r></w:p>';
   const {body} = write(settled(parseDocx(sample(redHead+group+head+closing))));
   assert.deepEqual(['v:line','v:shape'].map(name => body.flatMap(n => all(n,name)).length),[1,0]);
+  // 批注的引线、流程图的箭头离了文字没有用处，跟着框一起拿掉。
+  assert.equal(write(settled(parseDocx(sample(redHead+group.replace(' strokecolor="red"','')+head+closing)))).body.flatMap(n => all(n,'v:line')).length,0);
 });
 test('机关名里有生僻字时，缩短空格不会误删后面的字',()=>{
   const line = para('示教〔2026〕3号'+'　'.repeat(9)+'签发人：张明');

@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
 import { layoutSettings, mergeSection } from './settings.js';
-import { createFormatter, textWidth } from './format.js';
+import { createFormatter, isRed, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, edged, markTail, trimTail } from './tidy.js';
 import { alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp } from './adjust.js';
@@ -263,7 +263,13 @@ function dropOld(docs, parsed, blocks) {
     return !(own.some(n.name === 'w:tbl' ? written : old) && own.every(p => old(p) || free(p) && byNode.get(p).disposition !== 'FIELD' && (!byNode.get(p).text.trim() || byNode.get(p).old && byNode.get(p).readOnly)));
   });
 }
-const shape = /^(?:wps:wsp|v:(?:shape|rect|roundrect|oval))$/, shapesIn = root => { let n = 0; walk(root,x => { if (shape.test(x.name) || /^v:(?:line|polyline|curve|arc)$/.test(x.name)) n++; }); return n; };
+const shape = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/, colour = text => (text || '').replace(/^#/,'').replace(/\s.*$/s,'').replace(/^([\da-f])([\da-f])([\da-f])$/i,'$1$1$2$2$3$3');
+/** 图形里有没有红色的直线，多半是红头下面的红线。 */
+function hasRedLine(root) {
+  let found = false;
+  walk(root,n => { found ||= shape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))); });
+  return found;
+}
 /** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
 function dropCleared(parsed, blocks) {
   const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.id)), byNode = new Map(blocks.map(b => [b.node,b]));
@@ -273,10 +279,9 @@ function dropCleared(parsed, blocks) {
     walk(box,n => { picture ||= kept.has(n.imageId); });
     return !picture && written.length > 0 && written.every(p => byNode.get(p).disposition === 'REMOVE' && !byNode.get(p).readOnly);
   };
-  // 和线条等组合在一起的，只拿掉文本框那一个形状。
-  const lone = box => all(box,'w:txbxContent').length >= shapesIn(box);
+  // 和红线组合在一起的，只拿掉文本框那一个形状。批注的引线、流程图的箭头跟着框一起拿掉。
   for (const b of blocks) if (b.part === MAIN && !b.box) walk(b.node,n => {
-    if (n.children) n.children = n.children.filter(c => !(containers.includes(c.name) && lone(c) || shape.test(c.name)) || !cleared(c));
+    if (n.children) n.children = n.children.filter(c => !(containers.includes(c.name) && !hasRedLine(c) || shape.test(c.name)) || !cleared(c));
   });
 }
 /** 标题所在的几段：第一段填新标题，其余是它的后续行。 */
@@ -333,9 +338,9 @@ export function flowSamples(blocks, stylesDoc) {
     if (block) samples.body = { block, format, run:format.run, lead:leading(block,format) };
   }
   for (const role of ['h1','h2','h3']) {
-    // 单独成行的只有一两处、多数标题后面接着正文时，那一两处常是表名图名。
+    // 多数标题后面接着正文、个别居中的一行，常是表名图名。
     const long = top('long_'+role), short = top(role);
-    samples[role] = short && !(long?.total > short.total*2) ? short : long && {...long,run:null};
+    samples[role] = short && !(short.format.align === 'center' && long?.format.align !== 'center' && long?.total > short.total*2) ? short : long && {...long,run:null};
   }
   return samples;
 }
