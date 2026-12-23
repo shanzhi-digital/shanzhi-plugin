@@ -11,6 +11,7 @@ test('mixed XML preserves order, QName, entities, whitespace, PI and attributes'
   assert.match(out,/xml:space="preserve".*<!--x--><a:b/);
   assert.equal(serializeXml(parseXml(out)),out);
 });
-test('XXE, illegal code points, undeclared prefixes, attribute duplicates and malformed XML rejected',()=>{
-  for(const s of ['<!DOCTYPE x><x/>','<!ENTITY e SYSTEM "file"><x/>','<x>&bad;</x>','<a><b></a>','<a/><b/>','<w:x/>','<x>&#0;</x>','<a a="1" a="2"/>','<a>'.repeat(150)+'</a>'.repeat(150)]) assert.throws(()=>parseXml(s));
+test('XXE, undeclared prefixes, attribute duplicates and malformed XML rejected, control characters dropped',()=>{
+  for(const s of ['<!DOCTYPE x><x/>','<!ENTITY e SYSTEM "file"><x/>','<x>&bad;</x>','<a><b></a>','<a/><b/>','<w:x/>','<a a="1" a="2"/>','<a b="<"/>','<x>R&D</x>','<a>'.repeat(600)+'</a>'.repeat(600)]) assert.throws(()=>parseXml(s),s.slice(0,30));
+  assert.equal(textOf(parseXml('<x>一&#0;\u0007二</x>')),'一二');
 });

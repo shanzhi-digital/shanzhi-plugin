@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { check, humanOnly } from './common.js';
-import { readZip } from './zip.js';
+import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
@@ -10,16 +10,14 @@ import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPos
 export { MAIN, fieldBlock, normal };
 export { datePattern, fingerprints, flowSpacer } from './blocks.js';
 export { pageNumber };
+export { relPath, TYPES } from './package.js';
 
 export const LEGACY_MESSAGE = '该文件为旧版 .doc/.wps 格式，暂不支持直接导入，请先用 Word 或 WPS 另存为 .docx 后重试。';
 const ole2 = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 // 设了打开密码的 .docx 和旧版 .doc 用同一种外壳，靠里面的条目名区分。
 const encrypted = Buffer.from('EncryptedPackage', 'utf16le');
-export const TYPES = '[Content_Types].xml';
-const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 export const story = /^word\/(?:document|header\d*|footer\d*)\.xml$/;
 export const supported = /^word\/(?:document|header\d*|footer\d*|styles|numbering|fontTable|theme\/theme\d+)\.xml$/;
-export const relPath = part => posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
 export const token = key => '⟦GWT:' + key + '⟧';
 const val = n => n?.attrs?.['w:val'];
 export function runs(p) {
@@ -60,7 +58,7 @@ function hiddenRun(n, hiddenStyles) {
 function controlLabel(props) {
   // 「经办人：张三」只取栏目名，字段名会随模板上传。
   const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
-    .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => name && !fingerprints(name).length);
+    .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
   return names.find(name => aliases.has(name.replace(/\s+/g,''))) || names[0];
 }
 // 超链接域只保留看得见的文字，网址随指令一起去掉。含其他域的嵌套写法仍按原规则拒绝。
@@ -189,7 +187,7 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
 }
 function explicit(p, text, cell, warnings) {
   const type = cell ? 'cell' : 'single';
-  const result = [...text.matchAll(/\{\{\s*([^{}\r\n]{1,64}?)\s*\}\}/g)].map(m => slot(m[1], m.index, m.index + m[0].length, type));
+  const result = [...text.matchAll(/\{\{\s*([^{}\r\n]{1,64}?)\s*\}\}/g)].filter(m => /[^\s:：]/.test(m[1])).map(m => slot(m[1], m.index, m.index + m[0].length, type));
   const controls = new Map();
   let offset = 0;
   for (const n of runs(p)) {
@@ -364,11 +362,11 @@ export function parseDocx(bytes) {
   const legacy = ole2.every((byte, i) => bytes[i] === byte);
   check(!legacy || !Buffer.from(bytes).includes(encrypted), 'BAD_FILE', '这个文件设了打开密码，读不出来。请在 Word 或 WPS 里取消密码，另存后再导入。');
   check(!legacy, 'BAD_FILE', LEGACY_MESSAGE);
-  const files = readZip(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
+  const files = openPackage(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
   check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '这不是 Word 文档，或者内容不完整。请确认选对了文件，或用 Word、WPS 打开后另存为 .docx 再导入。');
   parseXml(files.get(TYPES));
   const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
-  let misplaced = false;
+  let misplaced = false, chunked = false;
   const hiddenStyles = new Set(), thumbnails = new Map();
   if (files.has('word/styles.xml')) {
     const styles = all(parseXml(files.get('word/styles.xml')),'w:style');
@@ -378,7 +376,6 @@ export function parseDocx(bytes) {
       const seen = new Set();
       while (current && !seen.has(current)) {
         seen.add(current);
-        check(seen.size < 128,'BAD_STYLE','样式继承层级过深。');
         const props = child(current,'w:rPr');
         if (props?.children.some(c => ['w:vanish','w:webHidden','w:specVanish'].includes(c.name) && !['0','false','off'].includes(val(c)))) {
           hiddenStyles.add(style.attrs['w:styleId']);
@@ -393,13 +390,11 @@ export function parseDocx(bytes) {
     if (/^word\/(?:embeddings|activeX|charts|diagrams|footnotes|endnotes)/i.test(part)) warnings.add('将剥离嵌入对象、图表、脚注与尾注，请核对预览。');
     if (!supported.test(part)) continue;
     const doc = parseXml(data);
-    if (story.test(part)) walk(doc,n => {
-      for (const [key,value] of Object.entries(n.attrs || {})) check(!key.startsWith('xmlns') || key === 'xmlns:wp' || value !== WP,
-        'UNSUPPORTED','来样的图形使用了不常见的写法，红线位置可能丢失，请用 Word 或 WPS 另存为 .docx 后重试。');
-    });
+    if (doc.strict) loosen(doc);
     // 清理前后各列一次图形清单，差额就是清理时误删的线条或位置，编译时据此拒绝保存。
     const before = story.test(part) ? graphics(doc, n => hiddenRun(n,hiddenStyles) ||
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
+    chunked ||= all(doc,'w:altChunk').length > 0;
     sanitize(doc, warnings, story.test(part), hiddenStyles);
     if (before.length) {
       lost.push(...lostGraphics(before,graphics(doc)));
@@ -407,17 +402,13 @@ export function parseDocx(bytes) {
     }
     if (story.test(part)) {
       const root = part === MAIN ? 'w:document' : part.includes('header') ? 'w:hdr' : 'w:ftr';
+      // 有的软件页眉页脚共用一种外壳，内容照样能读。
+      const swapped = part !== MAIN && (child(doc,'w:hdr') || child(doc,'w:ftr'));
+      if (swapped) swapped.name = root;
       check(child(doc,root), 'UNSUPPORTED','这个文件的内部写法不常见，读不出来。请用 Word 或 WPS 打开，另存为新的 .docx 后再导入。');
     }
     docs.set(part, doc);
-    const links = new Map(), raw = files.get(relPath(part));
-    if (raw) for (const n of all(parseXml(raw),'Relationship')) {
-      const { Id, Type, Target, TargetMode } = n.attrs;
-      if (TargetMode === 'External' || !Target || /[\\:#?]/.test(Target)) continue;
-      const path = posix.normalize(Target.startsWith('/') ? Target.slice(1) : posix.join(posix.dirname(part),Target));
-      check(!links.has(Id));
-      if (files.has(path)) links.set(Id, { path, type: Type?.split('/').at(-1) });
-    }
+    const links = linksOf(files,part);
     rels.set(part, links);
     if (!story.test(part)) continue;
     const placement = part === MAIN ? 'body' : part.includes('header') ? 'header' : 'footer';
@@ -444,9 +435,10 @@ export function parseDocx(bytes) {
       for (const attr of ['r:embed','r:id','o:relid']) {
         const rid = n.attrs?.[attr], link = links.get(rid);
         if (!rid || link?.type !== 'image') continue;
+        // 没有编号的图片在编译时一律去掉。
+        if (images.length >= 500) { warnings.add('来样里的图片太多，只列出前 500 张，其余的不会保留。'); continue; }
         const buffer = files.get(link.path);
         const ext = posix.extname(link.path).slice(1).toLowerCase();
-        check(images.length < 500, 'LIMIT','图片数量过多，请精简来样。');
         const mime = /^word\/media\/[^/]+$/.test(link.path) && ({ png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',bmp:'image/bmp' })[ext];
         const image = { id:'img'+(images.length+1), part, placement, rid, path:link.path, size:buffer.length,
           format:ext, keep:false, supported:!!mime, blockId:byNode.get(parents.findLast(p => p.name === 'w:p'))?.id || null };
@@ -465,6 +457,8 @@ export function parseDocx(bytes) {
     });
     formRows(doc, byNode);
   }
+  // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
+  check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
   check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
   check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
   // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一百万字。

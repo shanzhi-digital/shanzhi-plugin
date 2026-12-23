@@ -293,7 +293,7 @@ test('content that cannot be kept outside ordinary text is announced',()=>{
   assert.ok(parseDocx(fixture(p('{{标题}}')+math)).warnings.some(w=>w.includes('公式')));
   assert.deepEqual(parseDocx(fixture(p('{{标题}}'))).warnings,[]);
   const odd='<w:p><w:r><w:drawing><d:anchor xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/></w:drawing></w:r></w:p>';
-  for(const text of [odd,odd.replace(/xmlns:d="([^"]*)"/,"xmlns:d = '$1'")]) assert.throws(()=>parseDocx(fixture(p('{{标题}}')+text)),{code:'UNSUPPORTED',message:/另存为/});
+  for(const text of [odd,odd.replace(/xmlns:d="([^"]*)"/,"xmlns:d = '$1'")]) assert.equal(all(parseDocx(fixture(p('{{标题}}')+text)).docs.get(MAIN),'wp:anchor').length,1);
 });
 test('complex fields validate complete instructions and never disclose arbitrary fragments',()=>{
   const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
