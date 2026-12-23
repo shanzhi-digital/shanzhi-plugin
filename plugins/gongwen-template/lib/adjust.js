@@ -199,11 +199,18 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
   const f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
-  let at = 0, used = f.left+f.first+textWidth(text.replace(/ /g,''),f.size);
+  let at = 0, han = false, used = f.left+f.first+textWidth(text.replace(/ /g,''),f.size);
   for (const t of nodes) {
-    const space = u*spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
+    const own = spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
     // 生僻字占两个位置，统一按字符串里的位置数。
-    for (const ch of textOf(t)) { if (ch === ' ' && at < text.trimEnd().length) used += space; wide.set(at,ch === ' ' ? space : u); at += ch.length; }
+    for (const ch of textOf(t)) {
+      if (ch !== ' ') han = ch.codePointAt(0) > 255;
+      // 汉字后面的空格，Word 按西文字体排，预览用的 LibreOffice 按中文字体排，宽一倍。按宽的算，至多少几个空格，不会折行。
+      const size = ch === ' ' ? u*(han ? Math.max(own,0.5) : own) : u;
+      if (ch === ' ' && at < text.trimEnd().length) used += size;
+      wide.set(at,size);
+      at += ch.length;
+    }
   }
   let over = Math.min(used-width,grown*u);
   if (over <= 0) return;
