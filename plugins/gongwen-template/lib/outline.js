@@ -22,6 +22,8 @@ function transition(a,b) {
   if (b === 'doc_no' && (a === 'title' || a === 'issuer_person')) return 0;
   if (a === 'date' && b === 'signer' || a === 'note' && (b === 'date' || b === 'signer')) return -6;
   if (['note','date','signer'].includes(a) && b === 'aux') return 0;
+  // 紧急程度、「附件1」一类的标注也有写在红头或文号下面的。
+  if (b === 'pre' && ['red_head','doc_no','issuer_person'].includes(a)) return -6;
   if (roles.indexOf(a) > roles.indexOf(b)) return -70;
   if (b === 'subtitle' && a !== 'title') return -32;
   if (roles.indexOf(a) < roles.indexOf('title') && (b === 'body' || b === 'addressee')) return -14;
@@ -205,7 +207,7 @@ function foresee(lines) {
 function listed(lines, i) {
   let k = i+1;
   while (k < lines.length && !lines[k].cell && /^\d+[.、]/.test(lines[k].t) && !lines[k].punct && !lines[k].newPage && lines[k].t.length <= 60) k++;
-  return k > i+1 && (k === lines.length || !lines[k].cell && (lines[k].right || lines[k].alone || lines[k].joined));
+  return k > i+1 && (k === lines.length || !lines[k].cell && (lines[k].marker || lines[k].right || lines[k].alone || lines[k].joined));
 }
 
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
@@ -236,12 +238,14 @@ function classify(lines,size,{pins = {},whole}) {
     const heading = (f.type || emphasized || f.red && !body) && !f.doc && !f.heading &&
       !f.punct && !f.colon && !f.bracket && !f.marker && !f.stamp && f.t.length < 75;
     if (heading && !appendix) {
+      // 前面用书名号提到过、现在居中另起的，或者印发类通知后面居中另起、紧接着就是第一章第一条的，是随文附上的文件。
+      const own = '《'+f.t.replace(/^《|》$/g,''), quoted = f.t.length >= 6 && lines.slice(0,i).some(x => x.t.includes(f.center ? own : own+'》'));
+      const issued = quoted || f.center && (issues && f.type && lines.slice(i+1,i+4).some(x => /^(?:第[一1][章条]|总则$)/.test(x.t)));
       // 新标题要有前一份的正文和后一份的内容作证，排除连续的多行标题。
-      if (body && title && i+1 < lines.length && (closed || f.center && title.center && f.size === title.size && f.size > size && f.size >= top)
-          && (f.type || f.size > size) && !split) {
+      if (body && title && i+1 < lines.length && (closed || issued || f.center && title.center && f.size === title.size && f.size > size && f.size >= top)
+          && (f.type || f.size > size || quoted) && !split) {
         // 印发类通知后面接着的是被印发的文件，用户确认过是一份的也按附件算。
-        // 前面用书名号提到过它的，也是随文附上的文件。
-        if (issues || whole || lines.slice(0,i).some(x => x.t.includes('《'+f.t.replace(/^《|》$/g,'')))) appendix = f.appended = f.attached = true;
+        if (issues || whole || quoted) appendix = f.appended = f.attached = true;
         else {
           split = i;
           // 第二份的文号和签发人也属于第二份。
@@ -328,7 +332,7 @@ function score(lines,size,i) {
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。
   const listing = colon && t.slice(0,-1).split(/[、,]/).every(x => names.test(x));
-  const to = f.front ? -60 : roster ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/如下:$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
+  const to = f.front ? -60 : roster ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
     -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
   const ending = /^(?:特此|专此|此复|此致)/.test(t), remark = /^注\d*:/.test(t);
