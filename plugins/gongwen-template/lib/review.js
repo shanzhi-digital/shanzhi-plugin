@@ -175,10 +175,10 @@ export function openDoubts(parsed) {
  * 不拦保存的提醒：识别把握不算高，或者认出来的样子和常见公文不同，请用户看一眼。每一项最多一条。
  * 正在提问的、用户指过或者改过的项不再提醒。
  */
-export function hints(parsed) {
+export function hints(parsed, doubts = openDoubts(parsed)) {
   const { structure, picks = {}, manual = new Map() } = parsed, found = new Map();
   if (['form','other'].includes(structure.kind)) return [];
-  const asked = new Set(openDoubts(parsed).flatMap(d => d.items));
+  const asked = new Set(doubts.flatMap(d => d.items));
   for (const d of [...recheck(parsed),...structure.doubts]) {
     const item = d.item === 'appendix' ? 'body_end' : d.item;
     if (!d.soft || found.has(item) || asked.has(item) || picks[item] || [...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => manual.has(id))) continue;
@@ -191,7 +191,7 @@ export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.opti
 /** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。 */
 export function overview(parsed) {
   const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
-  const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item)), seen = hints(parsed);
+  const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item)), seen = hints(parsed,doubts);
   const items = Object.entries(labels).map(([item,label]) => {
     let text = '', count = 0, kept = false;
     if (item === 'body') {

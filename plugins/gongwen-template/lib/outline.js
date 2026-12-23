@@ -186,7 +186,7 @@ function foresee(lines) {
     else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
   // 「目录」下面的条目到了后面会原样再出现一次，再次出现的地方才是正文。
-  const entry = f => f?.t.replace(/[.·…-]*\d*$/,''), at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
+  const entry = f => f && f.t.length < 60 ? f.t.replace(/[.·…-]*\d*$/,'') : '', at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
   if (start > 0 && start-at < 90 && lines.slice(at,start).every(f => !f.cell && f.t.length < 60)) for (const f of lines.slice(at,start)) f.toc = true;
   // 正文之前连着几行空栏目，如「承诺人：」「联系电话：」，是要填写的内容，不是主送机关。
   const blank = f => !f.cell && !f.afterBody && !f.heading && /^[^,、。;]{2,24}:_*$/.test(f.t) && !/^各|(?:如下|决定|同志|们):/.test(f.t);
@@ -212,6 +212,7 @@ function listed(lines, i) {
 
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
 function classify(lines,size,{pins = {},whole}) {
+  const mentioned = new Set();
   let title, split, plain = false, lead = false, closed = false, prose = 0, fields = 0, questions = 0, date = false, cells = 0;
   let top = 0, body = false, appendix = false, han = 0, number = false, issues = false, sections = 0;
   for (const [i,f] of lines.entries()) {
@@ -239,7 +240,7 @@ function classify(lines,size,{pins = {},whole}) {
       !f.punct && !f.colon && !f.bracket && !f.marker && !f.stamp && f.t.length < 75;
     if (heading && !appendix) {
       // 前面用书名号提到过、现在居中另起的，或者印发类通知后面居中另起、紧接着就是第一章第一条的，是随文附上的文件。
-      const own = '《'+f.t.replace(/^《|》$/g,''), quoted = f.t.length >= 6 && lines.slice(0,i).some(x => x.t.includes(f.center ? own : own+'》'));
+      const own = f.t.replace(/^《|》$/g,''), quoted = f.t.length >= 6 && (mentioned.has(own) || f.center && [...mentioned].some(x => x.startsWith(own)));
       const issued = quoted || f.center && (issues && f.type && lines.slice(i+1,i+4).some(x => /^(?:第[一1][章条]|总则$)/.test(x.t)));
       // 新标题要有前一份的正文和后一份的内容作证，排除连续的多行标题。
       if (body && title && i+1 < lines.length && (closed || issued || f.center && title.center && f.size === title.size && f.size > size && f.size >= top)
@@ -258,6 +259,8 @@ function classify(lines,size,{pins = {},whole}) {
       if (!body) top = Math.max(top,f.size);
       title = f;
     }
+    // 记下前面提到过的文件名称，太多时不再记，免得拖慢。
+    if (mentioned.size < 200) for (const m of f.t.matchAll(/《([^《》]{4,80})》?/g)) mentioned.add(m[1]);
     // 短正文可能未加标点，后接落款或独立附件也提供分界。
     const next = lines[i+1];
     if ((title || f.size >= size) && !heading && !f.doc && f.issuer < 0 && !f.colon && !f.bracket && !f.alone &&

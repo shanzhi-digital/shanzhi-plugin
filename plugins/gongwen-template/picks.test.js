@@ -185,7 +185,7 @@ test('moving the end of the body leaves the chosen title alone',()=>{
   assert.equal(parsed.blocks.find(b=>b.id==='b3').slots[0]?.key,'title');
 });
 test('a bare name cannot be kept by hand, ordinary headings can',()=>{
-  for(const [text,ok] of [['郑国栋',false],['欧阳明月',false],['佟大伟同志 年 月 日',false],['日期：佟大伟',false],['承诺人：佟大伟  日期：',false],['佟大伟（签字）',false],
+  for(const [text,ok] of [['郑国栋',false],['柳青青',false],['詹三',false],['颜色',true],['岳阳',true],['欧阳明月',false],['佟大伟同志 年 月 日',false],['日期：佟大伟',false],['承诺人：佟大伟  日期：',false],['佟大伟（签字）',false],
     ['金额',true],['高新区',true],['会议安排',true],['主办单位：甲市教育局',true],['承诺人：  日期：    年  月  日',true],['领导同志',true]]) {
     const parsed=doc(title,line,text,day), blocks=parsed.blocks.map(b=>b.id==='b3'?{...b,disposition:'KEEP',slots:[]}:b.disposition==='REVIEW'?{...b,disposition:'REMOVE',slots:[]}:b);
     if(!ok) { assert.throws(()=>compileTemplate({...parsed,blocks}),{code:'RESIDUE'},text); continue; }

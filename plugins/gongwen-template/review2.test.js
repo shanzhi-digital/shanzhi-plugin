@@ -66,7 +66,7 @@ test('old sentences, filled columns and written-out dates cannot be kept',()=>{
     assert.ok(compileTemplate(kept(text)),text);
 });
 test('every kept text that is not a plain column is listed for the user',()=>{
-  const cells=['甲项','乙项','丙项','丁项','戊项','己项','庚项','辛项','壬项','翟明'], parsed=doc('{{标题}}',table(...cells));
+  const cells=['甲项','乙项','丙项','丁项','戊项','己项','庚项','辛项','壬项','高明'], parsed=doc('{{标题}}',table(...cells));
   const blocks=parsed.blocks.map(b=>b.cell?{...b,disposition:'KEEP',slots:[]}:b), note=compileTemplate({...parsed,blocks}).notes.join('');
   for(const text of cells) assert.ok(note.includes('「'+text+'」'),text);
 });

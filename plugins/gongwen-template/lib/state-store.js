@@ -12,7 +12,7 @@ import { INPUT_LIMIT } from './zip.js';
 import { parseDocx, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
 import { flowEligible } from './blocks.js';
 import { compileTemplate } from './ooxml-compiler.js';
-import { answer, awaiting, clearable, hints, openDoubts, overview, pick, pickList } from './review.js';
+import { answer, awaiting, clearable, openDoubts, overview, pick, pickList } from './review.js';
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
@@ -284,11 +284,11 @@ export function createStore(ctx, options = {}) {
     drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:hasPageNumber(sample),
       sampleLayout:layout.measure(withoutControls(sample),AbortSignal.any([measuring.signal,AbortSignal.timeout(ttl)]),{sure:true}) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
-    const asked = awaiting(parsed), doubtCount = openDoubts(parsed).length, hintCount = hints(parsed).length, imageCount = parsed.images.filter(img => img.supported).length;
+    const {items,doubts,cleared} = overview(parsed), asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint).length, imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
     const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
     // 默认清除的旧内容不用用户处理，只说一声有这回事。
-    const {cleared} = overview(parsed), swept = cleared.map(x => ({contents_text:'旧目录',body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
+    const swept = cleared.map(x => ({contents_text:'旧目录',body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
     return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,hintCount,pendingCount,imageCount,
       hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
