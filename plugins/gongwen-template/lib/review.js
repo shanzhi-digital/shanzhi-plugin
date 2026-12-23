@@ -137,16 +137,16 @@ const answered = (d,byId) => d.item.endsWith('_text') ? d.item :
 /** 用户已经指定过的项，把眼下还剩的疑问都算作答过。以后归属再变，编号跟着变，会重新问。 */
 export function settle(parsed) {
   const byId = new Map(parsed.blocks.map(b => [b.id,b])), accepted = new Set(parsed.accepted);
-  for (const d of [...recheck(parsed),...parsed.structure.doubts]) if (parsed.picks?.[d.item]) accepted.add(answered(d,byId));
+  for (const d of [...recheck(parsed),...parsed.structure.doubts]) if (!d.soft && parsed.picks?.[d.item]) accepted.add(answered(d,byId));
   return accepted;
 }
 /** 尚未处理的疑问。识别核心与独立检查各报各的，同一处只问一次。 */
 export function openDoubts(parsed) {
   const { blocks, structure, accepted = new Set(), manual:touched = new Map(), picks:settled = {} } = parsed, byId = new Map(blocks.map(b => [b.id,b]));
   // 用户亲手改过归属的段落，不再拿最初的识别去问他。
-  const first = structure.doubts.filter(d => ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => touched.has(id)));
+  const first = structure.doubts.filter(d => !d.soft && ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => touched.has(id)));
   // 用户刚清除或改掉的段落，也不再问要不要算进正文。
-  const second = recheck(parsed).filter(d => !(d.item.startsWith('body_') && d.alternatives.length && d.alternatives.every(a => Object.keys(a.pins).some(id => touched.has(id)))));
+  const second = recheck(parsed).filter(d => !d.soft && !(d.item.startsWith('body_') && d.alternatives.length && d.alternatives.every(a => Object.keys(a.pins).some(id => touched.has(id)))));
   const merged = new Map();
   for (const d of [...second,...first]) {
     const key = answered(d,byId);
@@ -170,6 +170,21 @@ export function openDoubts(parsed) {
     else asked.set(d.reason,{ id:sha256(keys.join()+JSON.stringify(d.options)).slice(0,12), ...d, items:[d.item], keys });
   }
   return [...asked.values()];
+}
+/**
+ * 不拦保存的提醒：识别把握不算高，或者认出来的样子和常见公文不同，请用户看一眼。每一项最多一条。
+ * 正在提问的、用户指过或者改过的项不再提醒。
+ */
+export function hints(parsed) {
+  const { structure, picks = {}, manual = new Map() } = parsed, found = new Map();
+  if (['form','other'].includes(structure.kind)) return [];
+  const asked = new Set(openDoubts(parsed).flatMap(d => d.items));
+  for (const d of [...recheck(parsed),...structure.doubts]) {
+    const item = d.item === 'appendix' ? 'body_end' : d.item;
+    if (!d.soft || found.has(item) || asked.has(item) || picks[item] || [...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => manual.has(id))) continue;
+    found.set(item,d.reason);
+  }
+  return order.filter(item => found.has(item)).map(item => ({ item, reason:found.get(item) }));
 }
 /** 已经放进提问里、等用户一次决定的段落，核对卡不再逐段列出。 */
 export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.options.flatMap(o => o.clear || [])));

@@ -8,6 +8,11 @@ const sentence = /[。；;！!？?，,、]$/;
 const numberShape = /^(?:[^。；，]{0,24}[〔[【(（][^〕\]】)）]{0,8}[〕\]】)）]第?[^。；，]{0,8}号.{0,16}|[（(]?[^。；，]{0,14}第[^。；，]{0,8}[期号次][)）]?)$/;
 const headingShape = /^(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十\d]+[）)]|\d+[.．、]|第[一二三四五六七八九十百]+[章条节部]|[总附]则$)/;
 
+// 反向核验用的写法：标题常见的文种、落款和主送常见的结尾、来样里等人填写的占位文字。
+const genre = /(?:通知|报告|请示|批复|通报|决定|决议|意见|公告|通告|公报|函|纪要|办法|方案|总结|讲话|汇报|规定|规程|细则|制度|规划|计划|要点|简报|快报|专报|签报|证明|介绍信|说明|公示|命令|令|答复|预案|章程|解读|解答|声明|启事|守则|须知|规则|标准|规范|指引|指南|条例|书|信|目录|清单|提示|安排|致辞|报)(?:[(（].{1,16}[)）])?[》”」]?$/;
+const partyEnd = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学]|中心|机关|单位|机构|集团|支部|党委|小组|专班|代表|们|同志|人|先生|女士|领导|委员|军)(?:[（(].*[)）])?$/;
+const blankText = /[X×_*○]{2,}|【|\[|某|\{\{/;
+
 export function checkStructure(blocks, lines) {
   const byId = new Map(blocks.map(b => [b.id,b])), doubts = [];
   const items = lines.map((line,index) => {
@@ -23,6 +28,8 @@ export function checkStructure(blocks, lines) {
   const add = (item,at,options,reason,extend) => doubts.push({ item, lines:at.map(x => x.index), alternatives:options.map(pins => ({pins,...(extend ? {extend} : {})})), reason });
   const pin = (list,role) => Object.fromEntries(list.map(x => [x.index,role]));
   const name = x => '「'+(x.t.length > 18 ? x.t.slice(0,18)+'…' : x.t)+'」';
+  // 只提醒看一眼、不拦保存的疑点。
+  const remind = (item,at,reason) => doubts.push({ item, lines:at.map(x => x.index), alternatives:[], reason, soft:true });
   // 第一段长文字之前算文件开头。
   const long = free.find(x => x.t.length >= 45), opening = free.filter(x => !long || x.index < long.index).slice(0,14);
   const centred = opening.filter(x => x.align === 'center' && !x.red && x.t.length >= 3 && x.t.length <= 70 && !x.keys.length && !isTitle(x));
@@ -41,7 +48,9 @@ export function checkStructure(blocks, lines) {
       // 纪要、简报的红色刊头也可能就是标题。
       const heads = opening.filter(x => x.role === 'red_head' && !/文件$/.test(x.t));
       const best = [...heads,...centred.filter(x => !dateShape.test(x.t) && !numberShape.test(x.t)).sort((a,b) => b.size-a.size || a.index-b.index)].slice(0,2);
-      add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
+      // 一个像样的候选都没有时，只提醒一声，不拦着保存。
+      if (best.length) add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
+      else remind('title',[],'没有找到公文标题');
     }
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
@@ -71,8 +80,8 @@ export function checkStructure(blocks, lines) {
       add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
         !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
-    else if (!has('addressee').length && /^[^。;,，、:]{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心):.{15}/.test(start.t)) {
-      add('addressee',[start],[],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
+    else if (!has('addressee').length && /^[^。;,，、:]{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心):.{15}/.test(start.t) && !/^[^各有:]{0,6}(?:单位|部门):/.test(start.t)) {
+      remind('addressee',[start],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
     }
     const tail = flow.slice(-5).filter(x => x !== start);
     const day = tail.findLast(x => x.t.length <= 24 && dateShape.test(x.t));
@@ -98,7 +107,56 @@ export function checkStructure(blocks, lines) {
   }
   if (!has('date').length && flow.length) {
     const day = free.findLast(x => x.index > flow.at(-1).index && !x.keys.length && x.t.length <= 24 && dateShape.test(x.t) && !/印发$/.test(x.t));
-    if (day && !doubts.some(d => d.item === 'date')) add('date',[],[pin([day],'date')],name(day)+'像是成文日期');
+    if (day?.old) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
+    else if (day && !doubts.some(d => d.item === 'date')) add('date',[],[pin([day],'date')],name(day)+'像是成文日期');
   }
+  verify();
   return doubts;
+
+  /** 反过来核对：六项的样子和常见公文不一样时，提醒用户看一眼。 */
+  function verify() {
+    const whole = title.map(x => x.t).join(''), start = flow[0], end = free.findLast(x => x.disposition === 'FLOW' || x.old === 'body');
+    if (title.length && !title[0].cell) {
+      const joined = title.slice(0,-1).find((x,i) => genre.test(x.t) && !/^(?:的|及|和|与|》|、|[（(])/.test(title[i+1].t));
+      if (joined) remind('title',[joined],name(joined)+'自己就像一个完整的标题，看看这几行是不是同一个标题');
+      else if (!genre.test(whole) && !/关于/.test(whole) && !blankText.test(whole)) {
+        // 只写着单位名称、特别短，或者样子也不像标题的才提醒。
+        if (partyEnd.test(whole) || whole.length < 6 || title[0].align !== 'center' || start && title[0].size <= start.size) remind('title',title,'认出的标题'+name(title[0])+'不太像公文标题');
+      } else if (!/关于/.test(whole) && title[0].align !== 'center' && start && title[0].size <= start.size) remind('title',title,'标题没有居中，字也不比正文大');
+    }
+    // 标题上下紧挨着一行同样大小的居中文字，却没有算进标题。
+    const beside = title.length && !title[0].cell && [free[free.indexOf(title[0])-1],free[free.indexOf(title.at(-1))+1]].find((x,i) => x && !isTitle(x) && !x.red && x.align === 'center' && x.size === title[0].size && !(i ? x : title[0]).gap &&
+      !dateShape.test(x.t) && !numberShape.test(x.t) && !/^[（(—]/.test(x.t));
+    if (beside) remind('title',[beside],name(beside)+'和标题紧挨着、一样大，看看是不是标题的一部分');
+    if (!start) return;
+    // 归到标题说明或附注里的，样子却是正文的一句话。
+    const sentenceLike = x => x.align !== 'center' && x.align !== 'right' && !/^[（(]|^(?:注|备注|说明|附|联系|抄送|报送)/.test(x.t) && (headingShape.test(x.t) || /[。；;！!]$/.test(x.t) || x.t.length >= 32);
+    const above = free.findLast(x => x.index < start.index && x.role === 'subtitle' && sentenceLike(x));
+    if (above) remind('body_start',[above],name(above)+'当作了标题下的说明，看看是不是正文的开头');
+    const to = has('addressee');
+    if (!to.length && /(?:通知|请示|批复|关于.*函)$/.test(whole)) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
+    else if (to.length && !blankText.test(to.at(-1).t) && to.at(-1).t !== ':' && !partyEnd.test(to.at(-1).t.replace(/[:：]$/,'')) && (to.at(-1).t.length > 12 || /[是为将已请现经]/.test(to.at(-1).t))) remind('addressee',to,name(to.at(-1))+'不太像主送机关');
+    if (start.align !== 'center' && start.t.length <= 24 && !/[。；;！!？?，,]|(?:决定|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文');
+    const after = items.filter(x => x.index > end.index), next = after.find(x => !x.cell), signer = has('signer').filter(x => x.index > end.index), columns = items.filter(x => x.role === 'signer' && x.disposition === 'KEEP');
+    const date = has('date').filter(x => x.index > end.index), closing = signer.length+columns.length;
+    if (after[0]?.cell && after[0].old === 'body') remind('body_end',[end],'来样的正文后面还有表格。模板只留文字，表格已经清除，要用表格请改为逐段处理');
+    else if (!/[。；;！!？?）)…]$/.test(end.t) && !headingShape.test(end.t) && !/^(?:特此|专此|此致|附件|附[:：]|附表)|^[^:：]{1,16}[:：]./.test(end.t) && !blankText.test(end.t) && !items[end.index-1]?.t.startsWith('附件')) remind('body_end',[end],'正文最后一行'+name(end)+'不像写完的一句话');
+    else if (next && next.role === 'note' && sentenceLike(next)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾');
+    else if (flow.some((x,i) => i && /^附(?:件|表|录)[\d一二三四五六七八九十]*[:：]?$/.test(x.t) && !/^\d/.test(flow[i+1]?.t || ''))) remind('body_end',[end],'正文里有单独一行「附件」，看看附件是不是混进了正文');
+    else if (next && next.role === 'aux' && !closing && !date.length && !/^(?:出席|列席|请假|缺席|记录|主持)/.test(next.t)) remind('body_end',[next],name(next)+'没有算进正文，看看对不对');
+    if (closing && !date.length) {
+      const by = columns.find(x => /年.*月.*日/.test(x.t));
+      remind('date',by ? [by] : [],by ? '日期和签名写在同一行，会原样留着由人手写' : '有落款，没有找到成文日期');
+    }
+    if (date.length && !closing) {
+      // 日期前后紧挨着一行短文字，又没有归到落款里。
+      const beside = after.find(x => !x.cell && !x.old && !x.keys.includes('date') && x.index < date.at(-1).index+2 && x.t.length <= 30 && (partyEnd.test(x.t) || /[签章]/.test(x.t)) && !/^(?:注|附|联系|抄送|报送)/.test(x.t));
+      if (beside) remind('signer',[beside],'有日期，没有找到落款。看看'+name(beside)+'是不是');
+    }
+    if (signer.length && columns.length) remind('signer',[...signer,...columns],'签字栏和单位名称都算进了落款');
+    const odd = signer.find(x => x.keys.length === 1 && !blankText.test(x.t) && !/[:：]/.test(x.t) && !partyEnd.test(x.t.replace(/[（(][^（()）]*[)）]$/,'')) && x.t.length > 4);
+    if (odd) remind('signer',[odd],name(odd)+'不太像单位名称或姓名');
+    const attached = free.find(x => x.role === 'appendix');
+    if (attached && !/^附/.test(attached.t) && attached.align !== 'center' && !attached.newPage) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
+  }
 }

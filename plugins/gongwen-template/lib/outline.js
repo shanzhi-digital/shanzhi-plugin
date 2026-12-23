@@ -180,7 +180,7 @@ function foresee(lines) {
   for (const f of lines.toReversed()) {
     f.more = more;
     if (f.cell) continue;
-    if (f.appended || f.marker || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
+    if (f.appended || f.marker || /^\(?(?:抄送|抄报|印发):|印发$/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
     else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
   // 「目录」下面的条目到了后面会原样再出现一次，再次出现的地方才是正文。
@@ -260,7 +260,8 @@ function classify(lines,size,{pins = {},whole}) {
         (f.punct || f.t.length >= 32 || f.heading || title && !f.center && (next?.right || next?.alone || next?.marker))) body = true;
     if (f.alone || f.joined) {
       date = true;
-      if (body) closed = true;
+      // 正文里顶格写的一句，末尾碰巧是日期的，不算落款。
+      if (body && (f.alone || f.right || f.center || f.indent > f.size*60)) closed = true;
     }
   }
   const n = lines.length;
@@ -337,8 +338,10 @@ function score(lines,size,i) {
   const body = (center ? -4 : right ? -9 : 7)+(heading ? 12 : 0)
     +(punct ? 10 : 0)+(f.listed || ending || caption && f.afterBody ? 30 : 0)-(f.appended ? 40 : 0)-(f.joint ? 20 : 0)-(alone || doc || red ? 20 : 0);
   // 靠右短行和紧挨日期、印章的名称像落款；同一行的日期也提供这个依据。
-  const near = after?.alone || before?.alone && !bracket || after && /章[〕)]$/.test(after.t);
-  const signer = (f.joint ? 48 : right ? 25 : center ? 5 : -11)+(near && !seal ? 38 : 0)+(joined ? 56 : 0)+(signed ? 50 : 0)
+  // 单位名称太长折成两行时，上一行也算。
+  const folded = (center || right) && f.gap && after && !after.gap && (after.center || after.right) && !after.punct && after.t.length <= 32 && lines[i+2]?.alone;
+  const near = after?.alone || before?.alone && !bracket || after && /章[〕)]$/.test(after.t) || folded;
+  const signer = (f.joint ? 48 : right ? 25 : center ? 5 : -11)+(near && !seal ? 38 : 0)+(joined ? 56 : 0)+(signed ? 50 : 0)-(f.more && !right && !center && !after?.alone && !before?.alone ? 40 : 0)
     -(!signed && (punct || heading || len > 32 || alone || seal || aux || doc || bracket || red || f.listed || ending || remark || caption || labelled || colon && (!after?.alone || /(?:号码?|电话|类型|地址|邮箱|时间):$/.test(t))) ? 62 : 0);
   // 日期后的小字和括号行多为附注，印章提示不占落款一行。
   const note = f.more && !bracket ? -30 : seal || bracket || remark && f.closed ? 22 : heading || len > 50 ? -9 : f.closed && (f.size < size || red) ? 20 : f.closed ? 3 : -9;
@@ -364,6 +367,8 @@ function score(lines,size,i) {
 // 先提示会改变整段范围的判断。正文末行经常邻接附注，比文号和日期更容易误报。
 // 每处最多给几种备选，后面几种允许比提问的界限再低多少分。
 const choices = 4, spread = 30;
+// 分差小于 firm 的要用户点选，再大一些的只提醒看一眼。
+const firm = {title:8,body_start:8,body_end:5,doc_no:12,signer:8,date:12,addressee:8,appendix:12};
 const thresholds = {title:21,body_start:20,body_end:15,doc_no:25,signer:20,date:25,addressee:20,appendix:25};
 
 function review(lines,plan,pins,settled) {
@@ -408,7 +413,7 @@ function review(lines,plan,pins,settled) {
       seen.add(at.join());
       alternatives.push({pins:changes,at});
     }
-    doubts.push({item,lines:selected,alternatives,reason});
+    doubts.push({item,lines:selected,alternatives,reason,...(plan.score-scores[flips[0]] >= firm[item] ? {soft:true} : {})});
   }
   return doubts;
 }
@@ -439,7 +444,7 @@ export function outline(lines, options = {}) {
       return row;
     });
     // 同一个标题分成几行时，中间不会再空一行。
-    const apart = i => main[i].gap && !pins[i] ? -40 : 0;
+    const apart = i => main[i].gap && !pins[i] ? -80 : 0;
     let plan = decode(rows(true),{title:4},transition,apart);
     // 定下来的身份彼此矛盾、排不出任何顺序时，放宽限制重新判断，不能拿无效的结果往下走。
     if (!Number.isFinite(plan.score)) {
