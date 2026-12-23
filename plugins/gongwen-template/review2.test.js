@@ -132,8 +132,8 @@ test('a field shared across pages keeps its size after another item is corrected
 test('a denied signer does not come back when old attachments are handled one by one',async t=>{
   const {page,update}=await draft(t,'{{标题}}','{{正文}}','附件',table('表格'),'张三签字');
   await update({pick:{item:'signer',ids:[]}});
-  const ask=(await page()).outline.doubts.find(d=>d.item==='appendix_text');
-  await update({answer:{id:ask.id,choice:null}});
+  assert.deepEqual((await page()).outline.cleared.map(x=>[x.id,x.itemised]),[['appendix_text',false]]);
+  await update({answer:{id:'appendix_text',choice:null}});
   assert.equal((await page()).outline.items.find(x=>x.item==='signer').status,'absent');
 });
 test('the person who signed off is kept when document numbers are merged',()=>{

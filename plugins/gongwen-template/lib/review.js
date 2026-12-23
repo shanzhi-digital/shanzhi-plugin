@@ -9,7 +9,7 @@ const roleNames = { title:'是标题', subtitle:'只是标题下的说明', doc_
   date:'是成文日期', aux:'是联系人等信息', note:'是附注', appendix:'是附件', imprint:'是版记', pre:'是标题前的标注', red_head:'是红头', issuer_person:'是签发人' };
 const questions = { title:'标题是哪一段？', doc_no:'文号是哪一段？', addressee:'主送机关是哪一段？', body_start:'正文从哪一段开始？', body_end:'正文到哪一段结束？',
   appendix:'附件从哪一段开始？', signer:'落款是哪一段？', date:'成文日期是哪一段？' };
-const order = ['kind','title','doc_no','addressee','body_start','body_end','appendix','signer','date','body_text','appendix_text','other_text'];
+const order = ['kind','title','doc_no','addressee','body_start','body_end','appendix','signer','date','other_text'];
 // 用户能直接指定位置的各项，最多选几段。
 const limits = { title:4, doc_no:2, addressee:4, body_start:1, body_end:1, appendix:1, signer:8, date:4 };
 const kinds = { multiple:'这份文件里好像有不止一份公文，目前只识别了第一份。如果确实是几份，请拆开后再导入', other:'这份文件看起来不像一份公文，暂时没有识别', unsure:'不确定这份文件是不是一份完整的公文' };
@@ -115,19 +115,23 @@ function explain(parsed, next, picks, item, byId) {
   // 问的是这一项，改法却是「它其实是另一项」时，直接说它是什么。
   return [...(picks[item].length || !sides.length ? [describe(item,picks[item],byId)] : []),...sides].join('，');
 }
-// 附件和没有归入正文的大段文字，整批问一次要不要。
+const bulk = list => { const text = list.filter(b => !b.cell && b.text.trim()).length; return [text && text+' 段文字',list.some(b => b.cell) && '表格'].filter(Boolean).join('和'); };
+// 没有归入正文、又说不清是什么的大段文字，识别可能有误，整批问一次要不要。
 function leftovers(blocks) {
-  const rest = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW');
-  const body = rest.filter(b => b.old === 'body'), appendix = rest.filter(b => b.old === 'appendix'), other = rest.filter(b => !b.old && !b.cell);
-  const ask = (item,list,reason,text) => ({ item, lines:list.map(b => b.id), reason, clear:list.map(b => b.id), text });
-  const size = list => { const text = list.filter(b => !b.cell && b.text.trim()).length; return [text && text+' 段文字',list.some(b => b.cell) && '表格'].filter(Boolean).join('和'); };
-  return [
-    ...(body.length ? [ask('body_text',body,'旧正文里有表格，表格和后面的内容（共 '+size(body)+'）要不要一起清除？新公文的正文会整篇重写','一起清除')] : []),
-    ...(appendix.length ? [ask('appendix_text',appendix,'后面还有附件（'+size(appendix)+'），从「'+clip(appendix.find(b => b.text.trim())?.text || '')+'」开始，要不要清除？模板通常不需要旧附件','清除旧附件')] : []),
-    ...(other.filter(b => normal(b.text).length >= 40).length ? [ask('other_text',other,'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？','清除这些文字')] : [])
-  ];
+  const other = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW' && !b.old && !b.cell);
+  return other.some(b => normal(b.text).length >= 40) ? [{ item:'other_text', lines:other.map(b => b.id), clear:other.map(b => b.id), text:'清除这些文字',
+    reason:'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？' }] : [];
 }
-// 整批清除只问一次，选了逐段处理以后不再问。其他疑问记下涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。
+// 旧附件、旧正文里的表格每次都要重写，默认已经清除，只告诉用户一声。选了逐段处理以后还可以改回来。
+const olds = { body_text:['body','旧正文里的表格和后面的内容'], appendix_text:['appendix','旧附件'] };
+function swept({ blocks, accepted = new Set() }) {
+  return Object.entries(olds).flatMap(([id,[old,name]]) => {
+    if (accepted.has(id)) return [{ id, itemised:true, text:name+'改为逐段处理，请在下面逐段决定' }];
+    const list = blocks.filter(b => b.old === old && b.drop && b.disposition === 'REMOVE'), size = bulk(list);
+    return size ? [{ id, itemised:false, text:'已清除'+name+'（'+size+'）' }] : [];
+  });
+}
+// 整批清除只问一次。其他疑问记下涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。
 const answered = (d,byId) => d.item.endsWith('_text') ? d.item :
   [d.item,...new Set([...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))])].map(id => { const b = byId.get(id); return b ? id+':'+b.disposition+':'+(b.slots[0]?.key || '') : id; }).sort().join('|');
 /** 用户已经指定过的项，把眼下还剩的疑问都算作答过。以后归属再变，编号跟着变，会重新问。 */
@@ -189,7 +193,7 @@ export function overview(parsed) {
     }
     return { item, label, text, count, status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
-  return { kind:structure.kind, items, doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
+  return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }
 /** 按现有的指定、手动修改和已答过的疑问，从头识别一遍。 */
 function rebuild(parsed) {
@@ -234,14 +238,21 @@ function place(parsed, wanted) {
   const next = attempt(parsed,wanted);
   return next ? outcome(reconcile(next)) : { failed:true };
 }
-/** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。 */
+/** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。
+ *  id 也可以是默认清除的那一批旧内容，null 表示改为逐段处理，0 表示仍旧一起清除。 */
 export function answer(parsed, id, choice) {
+  if (Object.hasOwn(olds,id)) {
+    const accepted = new Set(parsed.accepted), next = choice === null;
+    if (accepted.has(id) === next || !next && choice !== 0 || !swept(parsed).some(x => x.id === id)) return null;
+    // 改为逐段处理时，原来就写明的字段和栏目放回去，剩下的才需要逐段决定。
+    accepted[next ? 'add' : 'delete'](id);
+    return outcome(reconcile(rebuild({...parsed,accepted})));
+  }
   const doubt = openDoubts(parsed).find(d => d.id === id);
   if (!doubt) return null;
   if (choice === null) {
     const accepted = new Set([...(parsed.accepted || []),...doubt.keys]);
-    // 选择逐段处理时，原来就写明的字段和栏目放回去，剩下的才需要逐段决定。
-    if (doubt.items.some(item => item.endsWith('_text'))) return outcome(reconcile(rebuild({...parsed,accepted})));
+    if (doubt.items.includes('other_text')) return outcome(reconcile(rebuild({...parsed,accepted})));
     // 确认过的位置记下来，回答别处的疑问时不再变动。只锁问到的那一项，一起问的另一项并没有摆给用户看。
     const {item} = doubt, now = questions[item] ? current(parsed,item) : [], picks = {...parsed.picks};
     if (questions[item] && (now.length || item !== 'body_end')) picks[item] = now;

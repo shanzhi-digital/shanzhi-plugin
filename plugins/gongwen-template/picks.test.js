@@ -105,10 +105,8 @@ test('the body may start and end on the same paragraph',()=>{
 test('a chosen table cell is not swept away with the old table',()=>{
   const parsed=point(doc(title,line,table('甲市教育局','旧内容'),day),'signer','b3');
   assert.equal(status(parsed,'signer'),'found');
-  const clear=openDoubts(parsed).find(d=>d.item==='body_text');
-  assert.deepEqual(clear.options[0].clear,['b4']);
-  const ids=new Set(clear.options[0].clear);
-  assert.match(master({...parsed,blocks:parsed.blocks.map(b=>ids.has(b.id)?{...b,disposition:'REMOVE',drop:true,slots:[]}:b)}),/⟦GWT:signer⟧/);
+  assert.deepEqual(parsed.blocks.filter(b=>b.drop).map(b=>b.id),['b4']);
+  assert.match(master(parsed),/⟦GWT:signer⟧/);
 });
 test('an option says everything it changes, and adding a title line keeps the first one',()=>{
   const source=parseDocx(fixture(centred(title,24)+centred('根据要求：',22)+p(line)+p(day))), doubt=openDoubts(source).find(d=>d.items.includes('body_start'));

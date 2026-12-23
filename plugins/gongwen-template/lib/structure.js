@@ -398,7 +398,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   // 用户指定过的表格字段不算旧内容，不跟着整批清除。
   if (result.kind !== 'form') markOld(blocks,lines,roles,given,itemised,id => fieldItems.includes(picked.get(id)));
 }
-// 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容。先做上记号，由用户决定整批清除还是逐段处理。
+// 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号默认清除。用户选了逐段处理的留给他逐段定。
 function markOld(blocks, lines, roles, given, itemised, chosen) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
   const flow = main.findLastIndex(b => b.disposition === 'FLOW');
@@ -412,10 +412,10 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
     if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
-  const mark = (list,old) => { for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REVIEW'}); };
-  if (!itemised.has('body_text')) mark(main.slice(flow+1,end+1),'body');
+  const mark = (list,old) => { for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REMOVE',drop:true}); };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
+  if (!itemised.has('body_text')) mark(main.slice(flow+1,end+1),'body');
   if (start >= 0 && !itemised.has('appendix_text')) mark(main.slice(start,stop),'appendix');
 }
 const imprint = b => ['cc','print_info','banji'].includes(b.role);

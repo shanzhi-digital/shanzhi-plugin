@@ -287,8 +287,10 @@ export function createStore(ctx, options = {}) {
     const asked = awaiting(parsed), doubtCount = openDoubts(parsed).length, imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
     const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
+    // 默认清除的旧内容不用用户处理，只说一声有这回事。
+    const {cleared} = overview(parsed), swept = cleared.map(x => ({body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
     return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,pendingCount,imageCount,
-      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
+      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
   async function prepare({templateId,templateName},exec) {
     const env = await online(exec.signal);
