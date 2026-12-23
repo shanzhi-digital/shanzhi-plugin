@@ -245,14 +245,14 @@ test('a section break inside the body no longer pushes the signature onto a new 
   const read=(one,two)=>{
     const parsed=parseDocx(fixture(p('关于历史事项的函','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各单位：')+p('第一段。')+'<w:p><w:pPr><w:sectPr>'+one+'</w:sectPr></w:pPr></w:p>'+p('第二段。')+
       p('示例单位',right)+p('2024年XX月XX日',right)+'<w:sectPr>'+two+'</w:sectPr>',footers,rels));
-    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：'},bodyMarkdown:'新正文。'}).docx);
+    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：',signer:'新单位'},bodyMarkdown:'新正文。'}).docx);
     return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g).slice(0,-1),out};
   };
   // 第一页没有页码、第二节起有：合成一节，首页留空，其余页沿用第二节页脚，页码从头连续。
   const plain=read(size+'<w:pgNumType w:start="1"/>'+grid,ref('footer','ft1')+size+'<w:pgNumType w:start="2"/>'+grid);
   assert.deepEqual(plain.sections,['<w:sectPr>'+ref('footer','ft1')+size+'<w:pgNumType w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
   assert.deepEqual(plain.notes,[]);
-  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p>/);
+  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p><w:pPr><w:jc w:val="right"\/><\/w:pPr><w:r><w:t>新单位</);
   // 页码样式以后一节为准，节类型排在脚注设置之后。
   const ordered=read('<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="upperRoman" w:start="1"/>'+grid,ref('footer','ft1')+'<w:footnotePr/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="2"/>'+grid);
   assert.deepEqual(ordered.sections,['<w:sectPr>'+ref('footer','ft1')+'<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);

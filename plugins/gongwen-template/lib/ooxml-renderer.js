@@ -4,6 +4,7 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
+import { blankTest, trimTail } from './tidy.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -271,6 +272,8 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       }
     }
     if (story.test(part)) fill(doc,values,body,annotated);
+    // 可选字段留空后，文末可能只剩空段落。
+    if (part === 'word/document.xml') trimTail(doc,blankTest(files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null));
     files.set(part, serializeXml(doc));
   }
   const docx = writeZip(files);

@@ -8,7 +8,8 @@ import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
 import { layoutSettings, mergeSection } from './settings.js';
 import { createFormatter } from './format.js';
-import { containers, graphicItems, graphics, hasShape, isPosition, lineRuns, lostGraphics } from './graphics.js';
+import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
+import { blankTest, closeGaps, markTail, trimTail } from './tidy.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -229,6 +230,12 @@ function splitSections(docs, blocks) {
 /** 用户整批清除的旧正文和旧附件，连同所在的表格从文档里拿掉。分节、保留的图片和签批栏留在原处。 */
 function dropOld(docs, parsed, blocks) {
   const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.blockId)), byNode = new Map(blocks.map(b => [b.node,b]));
+  // 旧附件末尾的空段落里常画着版记的上边线，它属于后面留下的版记，不跟着附件走。
+  let below = null;
+  for (const b of [...blocks].reverse()) if (b.part === MAIN && !b.box) {
+    if (b.text.trim()) below = b;
+    else if (b.drop && below && below.disposition !== 'REMOVE' && containers.some(key => all(b.node,key).length) && isPlainLine(b.node)) Object.assign(b,{disposition:'KEEP',drop:false});
+  }
   const free = p => !kept.has(byNode.get(p).id) && !all(p,'w:sectPr').length;
   const old = p => { const b = byNode.get(p); return b.drop && b.disposition === 'REMOVE' && free(p); }, written = p => old(p) && byNode.get(p).text.trim();
   const body = child(child(docs.get(MAIN),'w:document'),'w:body');
@@ -338,7 +345,9 @@ export function compileTemplate(parsed) {
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
   const byNode = new Map(blocks.map(b => [b.node,b]));
   let flow = false, inside = 0;
-  const beside = [];
+  const beside = [], unmerged = [];
+  const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+  const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
   dropOld(docs,parsed,blocks);
   dropCleared(parsed,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
@@ -390,7 +399,7 @@ export function compileTemplate(parsed) {
         if (mergeSection(all(docs.get(MAIN),'w:sectPr'),section)) {
           props.children = props.children.filter(n => n !== section);
           if (!all(p,'w:drawing').length && !all(p,'w:pict').length) deleted.add(p);
-        } else notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
+        } else unmerged.push(p);
         continue;
       }
       const boxes = all(p,'w:txbxContent').flatMap(n => all(n,'w:p'));
@@ -429,6 +438,10 @@ export function compileTemplate(parsed) {
   for (const doc of docs.values()) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));
   });
+  closeGaps(main,tail,blank);
+  trimTail(main,blank);
+  // 分节后面只有旧附件的，已经随附件收走，不用提醒。
+  if (unmerged.some(p => all(main,'w:p').includes(p) && all(p,'w:sectPr').length)) notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
   check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
