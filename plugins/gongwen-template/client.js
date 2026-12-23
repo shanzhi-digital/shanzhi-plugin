@@ -680,7 +680,7 @@ body[data-ds-dark-theme] .gwt {
       const [all,showAll] = useState(false), [opened,setPicker] = useState(null);
       // 草稿变了，先前打开的选择就作废，免得旧的选择盖掉新的结果。
       const picker = opened?.revision===revision ? opened : null;
-      const {items,doubts} = outline, shown = all ? doubts : doubts.slice(0,3);
+      const {items,doubts,cleared = []} = outline, hinted = items.filter(x=>x.hint && x.status!=="ask").length, shown = all ? doubts : doubts.slice(0,3);
       const wide = {...input,display:"block",width:"100%",textAlign:"left",cursor:"pointer",margin:"4px 0"};
       const status = {
         found:h("span",{style:{...tones.green,background:"none"}},"✓ 已认出"),
@@ -714,7 +714,7 @@ body[data-ds-dark-theme] .gwt {
             h("button",{key,type:"button","aria-pressed":item===key,onClick:()=>item!==key && fetchLines(place,key,null,""),
               style:{...link,padding:"3px 8px",...(item===key ? {...tones.blue,fontWeight:600} : {})}},text))),
           h("strong",null,pickTitles[item]),
-          h("div",{style:muted},body ? "点一段。表格里的文字不能选，请选表格前面的那一段，旧表格会另外问您要不要清除。" :
+          h("div",{style:muted},body ? "点一段。表格里的文字不能选，请选表格旁边的那一段，正文里的旧表格会一起清除。" :
             single ? "点一段。" : "可以选几段，最多 "+data.limit+" 段。"),
           h("div",{style:{...line,margin:"6px 0"}},
             h("input",{style:{...input,flex:1},value:query,"aria-label":"查找段落",placeholder:"输入原文里的几个字",
@@ -751,17 +751,22 @@ body[data-ds-dark-theme] .gwt {
       return h("div",null,
         h("div",{role:"group","aria-label":"识别结果",style:{border,borderRadius:9,padding:"3px 10px",margin:"8px 0"}},
           items.map((x,i)=>{
-            const place = "row:"+x.item, item = x.item==="body" ? "body_start" : x.item;
+            const place = "row:"+x.item, item = x.item==="body" ? x.at || "body_start" : x.item;
             return h("div",{key:x.item,style:i ? {borderTop:border} : undefined},
               h("div",{style:{...line,padding:"5px 0"}},
                 h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
                 h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
-                h("span",{style:{fontSize:12,flexShrink:0}},status[x.status]),
+                h("span",{style:{fontSize:12,flexShrink:0}},x.hint && x.status!=="ask" ? h("span",{style:{...tones.amber,background:"none"}},"建议看一眼") : status[x.status]),
                 h("button",{type:"button","aria-label":"修改"+x.label,"aria-expanded":picker?.place===place,style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
                   onClick:()=>picker?.place===place ? setPicker(null) : open(place,item)},picker?.place===place ? "收起" : "改")),
+              x.hint && h("div",{style:{...muted,padding:"0 0 6px 38px"}},x.hint),
               pickerBox(place));
           })),
-        h("div",{style:muted},"请对照来样看一眼这六项。认错了点「改」，指给它看是哪一段，其余内容会跟着重新识别。"),
+        cleared.map(x=>h("div",{key:x.id,style:{...line,...muted}},h("span",{style:{flex:1,minWidth:0}},x.text),
+          h("button",{type:"button",style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
+            onClick:()=>settle(()=>reply(x.id,x.itemised ? 0 : null))},x.itemised ? "改回一起清除" : "改为逐段处理"))),
+        h("div",{style:muted},"请对照来样看一眼这六项。认错了点「改」，指给它看是哪一段，其余内容会跟着重新识别。"+
+          (hinted ? "标着「建议看一眼」的 "+hinted+" 项不影响保存。" : "")),
         doubts.length>0 && h("div",{role:"group","aria-label":"需要确认的地方",style:{...tones.amber,borderRadius:9,padding:"8px 10px",margin:"8px 0"}},
           h("strong",null,"有 "+doubts.length+" 处需要您确认"),
           shown.map(question),

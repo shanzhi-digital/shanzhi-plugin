@@ -2,6 +2,7 @@ import { inflateSync } from 'node:zlib';
 import { sha256 } from './common.js';
 import { sampleValueForSlot, renderDocument } from './ooxml-renderer.js';
 import { packageGraphics, setText } from './ooxml-compiler.js';
+import { fieldSpans } from './adjust.js';
 import { logical, pageNumber, story, token } from './ooxml-parser.js';
 import { missingPosition, withoutGraphics } from './graphics.js';
 import { readZip, writeZip } from './zip.js';
@@ -305,7 +306,7 @@ export function sampleDocument(template) {
 export function refill(compiled, blocks) {
   // 带分节符的空段落本来就留在母版里，不再放回一次。有文字的照常放回，分节符已经挪到后面的空段落。
   const originals = new Map(), flow = blocks.filter(b => b.disposition === 'FLOW' && (b.text.trim() || !all(b.node,'w:sectPr').length));
-  for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
+  for (const b of blocks) if (b.disposition === 'FIELD') for (const s of fieldSpans(b)) {
     const key = b.part+':'+s.key;
     originals.set(key,[...(originals.get(key) || []),b.text.slice(s.start,s.end)]);
   }

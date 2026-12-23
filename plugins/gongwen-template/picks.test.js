@@ -105,10 +105,8 @@ test('the body may start and end on the same paragraph',()=>{
 test('a chosen table cell is not swept away with the old table',()=>{
   const parsed=point(doc(title,line,table('甲市教育局','旧内容'),day),'signer','b3');
   assert.equal(status(parsed,'signer'),'found');
-  const clear=openDoubts(parsed).find(d=>d.item==='body_text');
-  assert.deepEqual(clear.options[0].clear,['b4']);
-  const ids=new Set(clear.options[0].clear);
-  assert.match(master({...parsed,blocks:parsed.blocks.map(b=>ids.has(b.id)?{...b,disposition:'REMOVE',drop:true,slots:[]}:b)}),/⟦GWT:signer⟧/);
+  assert.deepEqual(parsed.blocks.filter(b=>b.drop).map(b=>b.id),['b4']);
+  assert.match(master(parsed),/⟦GWT:signer⟧/);
 });
 test('an option says everything it changes, and adding a title line keeps the first one',()=>{
   const source=parseDocx(fixture(centred(title,24)+centred('根据要求：',22)+p(line)+p(day))), doubt=openDoubts(source).find(d=>d.items.includes('body_start'));
@@ -187,7 +185,7 @@ test('moving the end of the body leaves the chosen title alone',()=>{
   assert.equal(parsed.blocks.find(b=>b.id==='b3').slots[0]?.key,'title');
 });
 test('a bare name cannot be kept by hand, ordinary headings can',()=>{
-  for(const [text,ok] of [['郑国栋',false],['欧阳明月',false],['佟大伟同志 年 月 日',false],['日期：佟大伟',false],['承诺人：佟大伟  日期：',false],['佟大伟（签字）',false],
+  for(const [text,ok] of [['郑国栋',false],['柳青青',false],['詹三',false],['颜色',true],['岳阳',true],['欧阳明月',false],['佟大伟同志 年 月 日',false],['日期：佟大伟',false],['承诺人：佟大伟  日期：',false],['佟大伟（签字）',false],
     ['金额',true],['高新区',true],['会议安排',true],['主办单位：甲市教育局',true],['承诺人：  日期：    年  月  日',true],['领导同志',true]]) {
     const parsed=doc(title,line,text,day), blocks=parsed.blocks.map(b=>b.id==='b3'?{...b,disposition:'KEEP',slots:[]}:b.disposition==='REVIEW'?{...b,disposition:'REMOVE',slots:[]}:b);
     if(!ok) { assert.throws(()=>compileTemplate({...parsed,blocks}),{code:'RESIDUE'},text); continue; }

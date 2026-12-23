@@ -3,7 +3,7 @@ import { child, all, walk, textOf } from './xml.js';
 // 段落在 Word 里实际显示的样子。依次取直接设置、字符样式、段落样式（含继承）和文档默认值。
 const val = n => n?.attrs?.['w:val'];
 const off = value => ['0','false','off','none'].includes(value);
-const isRed = color => {
+export const isRed = color => {
   if (/^(?:red|darkRed)$/i.test(color || '')) return true;
   const rgb = /^([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color || '')?.slice(1).map(v => parseInt(v,16));
   return !!rgb && rgb[0] >= 128 && rgb[0] >= 2 * Math.max(rgb[1],rgb[2]);
@@ -63,11 +63,17 @@ export function createFormatter(stylesDoc) {
     return { ...format, align:aligns[jc] || jc, indent:Math.max(0,left+first), left, first, line:attr(list,'w:spacing','w:line') || '',
       text, tabs, run:main?.run || null };
   }
-  return { paragraph };
+  /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
+  function spaceWidth(run, p) {
+    const own = child(run,'w:rPr'), list = layers(own,[val(child(own,'w:rStyle')),val(child(child(p,'w:pPr'),'w:pStyle')) || normal],'w:rPr',baseRun);
+    return /times|arial|calibri|cambria|georgia|verdana|tahoma|helvetica|minor|major/i.test(attr(list,'w:rFonts','w:ascii','w:asciiTheme') || '') ? 0.25 : 0.5;
+  }
+  return { paragraph, spaceWidth };
 }
 /** 版心宽度，单位为二十分之一磅。读不到时按 A4 常用边距。 */
-export function textAreaWidth(mainDoc) {
-  const section = all(mainDoc,'w:sectPr').at(-1), size = child(section,'w:pgSz')?.attrs, margin = child(section,'w:pgMar')?.attrs;
+export const textAreaWidth = mainDoc => sectionWidth(all(mainDoc,'w:sectPr').at(-1));
+export function sectionWidth(section) {
+  const size = child(section,'w:pgSz')?.attrs, margin = child(section,'w:pgMar')?.attrs;
   const width = Number(size?.['w:w']) - Number(margin?.['w:left']) - Number(margin?.['w:right']);
   return width > 2000 ? width : 8845;
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
+import {overview} from './lib/review.js';
 import {renderDocument,previewDocument,sampleValueForSlot} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
@@ -241,14 +242,14 @@ test('a section break inside the body no longer pushes the signature onto a new 
   const read=(one,two)=>{
     const parsed=parseDocx(fixture(p('关于历史事项的函','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各单位：')+p('第一段。')+'<w:p><w:pPr><w:sectPr>'+one+'</w:sectPr></w:pPr></w:p>'+p('第二段。')+
       p('示例单位',right)+p('2024年XX月XX日',right)+'<w:sectPr>'+two+'</w:sectPr>',footers,rels));
-    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：'},bodyMarkdown:'新正文。'}).docx);
+    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：',signer:'新单位'},bodyMarkdown:'新正文。'}).docx);
     return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g).slice(0,-1),out};
   };
   // 第一页没有页码、第二节起有：合成一节，首页留空，其余页沿用第二节页脚，页码从头连续。
   const plain=read(size+'<w:pgNumType w:start="1"/>'+grid,ref('footer','ft1')+size+'<w:pgNumType w:start="2"/>'+grid);
   assert.deepEqual(plain.sections,['<w:sectPr>'+ref('footer','ft1')+size+'<w:pgNumType w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
   assert.deepEqual(plain.notes,[]);
-  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p>/);
+  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p><w:pPr><w:keepNext\/><w:jc w:val="right"\/><\/w:pPr><w:r><w:t>新单位</);
   // 页码样式以后一节为准，节类型排在脚注设置之后。
   const ordered=read('<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="upperRoman" w:start="1"/>'+grid,ref('footer','ft1')+'<w:footnotePr/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="2"/>'+grid);
   assert.deepEqual(ordered.sections,['<w:sectPr>'+ref('footer','ft1')+'<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
@@ -569,7 +570,9 @@ test('table masthead, split title, compound number and signer, one body and opti
   const {docx}=renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：'},bodyMarkdown:'新正文'});
   assert.match(xml(docx),/  新号.*<w:tab\/>.*签发人： .*<w:b\/>.*李四  /);
   assert.equal(textOf(parseXml(xml(docx))).replace(/\s/g,''),'新机关新号签发人：李四新标题各部门：新正文');
-  assert.equal(xml(docx).match(/<w:sectPr/g).length,2);
+  // 落款和版记都没填，后面那一节没有内容，跟着空的版记框一起收走。填了就照来样分节。
+  assert.equal(xml(docx).match(/<w:sectPr/g).length,1);
+  assert.equal(xml(renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：',print_info:'新机关 2027年1月15日印发'},bodyMarkdown:'新正文'}).docx).match(/<w:sectPr/g).length,2);
   assert.doesNotMatch(data(c.cleanDocx),/XXX|2024|张 三|第二份材料/);
 });
 
@@ -624,11 +627,16 @@ test('only numbered, entirely placeholder attachment examples after a template s
   assert.ok(parsed.blocks.slice(5,-1).every(b=>b.disposition==='REMOVE' && !b.readOnly));
   const c=compileTemplate(parsed);
   assert.doesNotMatch(data(c.cleanDocx),/附件|×××|黑体3号|原单位/);
-  for(const extra of [p('实际费用×××元'),p('{{项目}}'),table(p('数据')),p('','<w:r><w:drawing/></w:r>')]){
+  // 附件里夹着实际内容的，按旧附件默认清除，说明一声。
+  for(const extra of [p('实际费用×××元'),table(p('数据')),p('','<w:r><w:drawing/></w:r>')]){
     const mixed=parseDocx(fixture(letter+samples+extra));
-    assert.equal(mixed.blocks[5].disposition,'REVIEW');
-    assert.throws(()=>compileTemplate(mixed),{code:'REVIEW'});
+    assert.deepEqual(overview(mixed).cleared.map(x=>x.id),['appendix_text']);
+    assert.doesNotMatch(data(compileTemplate(mixed).cleanDocx),/附件|×××|实际费用|数据/);
   }
+  // 附件里还有标记的，附件要留着，不能默认清掉。
+  const marked=parseDocx(fixture(letter+samples+p('{{项目}}')));
+  assert.equal(marked.blocks[5].disposition,'REVIEW');
+  assert.throws(()=>compileTemplate(marked),{code:'REVIEW'});
 });
 
 test('front table numbers retain cell slots and standalone issuers replace only the name',()=>{
@@ -735,7 +743,10 @@ test('header copy number and urgency take precedence over fixed page numbers',()
   assert.deepEqual(rows.map(b=>[b.disposition,b.role]),[['FIELD','copy_no'],['FIELD','urgency'],['KEEP','page']]);
   assert.ok(rows.slice(0,2).every(b=>b.slots[0].required===false && b.slots[0].policy==='user_only'));
   const c=compileTemplate(parsed);
-  assert.equal(textOf(parseXml(xml(renderDocument({...c,fields:{title:'通知'}}).docx,header))),'— 2 —');
+  // 写死的页码改成会自己变的。
+  const made=xml(renderDocument({...c,fields:{title:'通知'}}).docx,header);
+  assert.match(made,/<w:t[^>]*>— <\/w:t><\/w:r><w:fldSimple w:instr=" PAGE ">/);
+  assert.equal(textOf(parseXml(made)),'— 1 —');
 });
 
 test('OLE2 signature and legacy file extensions share the conversion message',async t=>{
@@ -802,7 +813,10 @@ test('only local previews remove run fonts and replace sample run decoration, in
     assert.deepEqual({...shades[0].attrs},{'w:val':'clear','w:color':'auto','w:fill':textOf(r).includes(date)?'FEF3C7':'E8F1FE'});
   }
   assert.doesNotMatch(data(clean),/[①-⑫]|【正文示例】|E8F1FE|FEF3C7/);
-  for(const part of [MAIN,...Object.keys(extra)]) assert.match(xml(clean,part),/w:highlight.*ABCDEF/);
+  // 底色是提醒填写用的：整段都是字段或正文的不带进成品，固定文字和样式里的照旧。
+  const kept=[MAIN,'word/footer2.xml','word/styles.xml'];
+  for(const part of kept) assert.match(xml(clean,part),/w:highlight.*ABCDEF/);
+  assert.doesNotMatch(xml(clean,'word/header1.xml'),/w:highlight|ABCDEF/);
   assert.match(xml(marked,'word/footer2.xml'),/w:highlight.*ABCDEF/);
   const final=renderDocument({...c,fields,bodyMarkdown},false).docx;
   assert.deepEqual(c.cleanDocx,original);
@@ -812,8 +826,10 @@ test('only local previews remove run fonts and replace sample run decoration, in
     for(const part of [MAIN,...Object.keys(extra)]){
       for(const r of all(parseXml(xml(bytes,part)),'w:r')) assert.ok(child(child(r,'w:rPr'),'w:rFonts'));
       assert.ok(xml(bytes,part).includes(part==='word/styles.xml'?font.replace('仿宋_GB2312','方正小标宋简体'):font));
-      assert.match(xml(bytes,part),/w:highlight w:val="yellow".*ABCDEF/);
+      if(kept.includes(part)) assert.match(xml(bytes,part),/w:highlight w:val="yellow".*ABCDEF/);
+      else assert.doesNotMatch(xml(bytes,part),/w:highlight|ABCDEF/);
     }
+    for(const r of all(parseXml(xml(bytes)),'w:r')) assert.equal(all(r,'w:highlight').length,/^ \/ $|⟧ \/ ⟦|新通知 \/ /.test(textOf(r))?1:0,textOf(r));
   }
 });
 test('custom table and unknown labels use the same samples in both modes',()=>{

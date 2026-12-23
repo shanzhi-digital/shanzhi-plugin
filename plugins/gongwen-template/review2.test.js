@@ -66,7 +66,7 @@ test('old sentences, filled columns and written-out dates cannot be kept',()=>{
     assert.ok(compileTemplate(kept(text)),text);
 });
 test('every kept text that is not a plain column is listed for the user',()=>{
-  const cells=['甲项','乙项','丙项','丁项','戊项','己项','庚项','辛项','壬项','翟明'], parsed=doc('{{标题}}',table(...cells));
+  const cells=['甲项','乙项','丙项','丁项','戊项','己项','庚项','辛项','壬项','高明'], parsed=doc('{{标题}}',table(...cells));
   const blocks=parsed.blocks.map(b=>b.cell?{...b,disposition:'KEEP',slots:[]}:b), note=compileTemplate({...parsed,blocks}).notes.join('');
   for(const text of cells) assert.ok(note.includes('「'+text+'」'),text);
 });
@@ -132,8 +132,8 @@ test('a field shared across pages keeps its size after another item is corrected
 test('a denied signer does not come back when old attachments are handled one by one',async t=>{
   const {page,update}=await draft(t,'{{标题}}','{{正文}}','附件',table('表格'),'张三签字');
   await update({pick:{item:'signer',ids:[]}});
-  const ask=(await page()).outline.doubts.find(d=>d.item==='appendix_text');
-  await update({answer:{id:ask.id,choice:null}});
+  assert.deepEqual((await page()).outline.cleared.map(x=>[x.id,x.itemised]),[['appendix_text',false]]);
+  await update({answer:{id:'appendix_text',choice:null}});
   assert.equal((await page()).outline.items.find(x=>x.item==='signer').status,'absent');
 });
 test('the person who signed off is kept when document numbers are merged',()=>{
@@ -181,4 +181,14 @@ test('saying there is no body clears the body marker and shows as such',()=>{
   const parsed=point(doc('{{标题}}','{{正文}}'),'body_start');
   assert.deepEqual(lines(compileTemplate(finished(parsed)).cleanDocx).filter(Boolean),['⟦GWT:title⟧']);
   assert.equal(overview(parsed).items.find(x=>x.item==='body').status,'absent');
+});
+test('doubts are worked out once per state and again after any change',()=>{
+  const parsed=doc(line,'关于开展工作的通知','各单位：',line,'甲市教育局','2026年1月2日'), asked=openDoubts(parsed);
+  assert.equal(openDoubts({...parsed,images:[]}),asked);
+  for(const key of ['picks','accepted','manual','structure','blocks','edits']) {
+    const value=parsed[key], fresh=Array.isArray(value)?[...value]:value instanceof Map?new Map(value):value instanceof Set?new Set(value):key==='edits'||key==='manual'?new Map():key==='accepted'?new Set():{...value};
+    const again=openDoubts({...parsed,[key]:fresh});
+    assert.notEqual(again,asked,key);
+    assert.deepEqual(again,asked,key);
+  }
 });
