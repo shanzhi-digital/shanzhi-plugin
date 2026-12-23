@@ -83,18 +83,24 @@ window.__ModuleLoader__.load({
       error.local = true;
       throw error;
     }
+    // 生成预览和成品还要在本机量版式，慢不一定是网络的原因。
+    const MEASURING = "正在生成并检查版式，请稍等…";
     function useAction() {
-      const [busy,setBusy] = useState(false), [error,setError] = useState("");
+      const [busy,setBusy] = useState(""), [error,setError] = useState("");
       const seq = useRef(0);
-      async function run(action) {
+      async function run(action, slow = "网络较慢，正在重试，请稍等…") {
         const id = ++seq.current;
         setError("");
-        setBusy(true);
+        setBusy("处理中…");
+        const timer = setTimeout(()=>{ if (seq.current === id) setBusy(slow); },5000);
         try { await action(); }
         catch(e) { if (seq.current === id) setError(e.local ? e.message : "无法连接小智办公，请重试。"); }
-        finally { if (seq.current === id) setBusy(false); }
+        finally {
+          clearTimeout(timer);
+          if (seq.current === id) setBusy("");
+        }
       }
-      return {run,busy,notice:error ? h("p",{role:"alert",style:{color:"#c44c38"}},error) : busy ? h("small",null,"处理中…") : null};
+      return {run,busy:!!busy,notice:error ? h("p",{role:"alert",style:{color:"#c44c38"}},error) : busy ? h("small",null,busy) : null};
     }
     const UI_CSS = `
 .gwt {
@@ -904,7 +910,7 @@ body[data-ds-dark-theme] .gwt {
             // 保存成功后即使预览失败，也要同步规范化后的字段、编号和修订号。
             if (dirty) await load(page);
           }
-        });
+        },MEASURING);
       }
       function send(patch) {
         return run(async()=>{
@@ -1039,7 +1045,7 @@ body[data-ds-dark-theme] .gwt {
             showFilled && filled.map(editor)),
           h("div",{style:group},disclosure("自定义保存目录（可选）",showDir,setShowDir),
             showDir && field("输出目录（可选绝对路径）",outputDir,setDir)),
-          h("div",{style:{...group,textAlign:"right"}},button("确认补充并生成",()=>run(submit),busy || incomplete,true))));
+          h("div",{style:{...group,textAlign:"right"}},button("确认补充并生成",()=>run(submit,MEASURING),busy || incomplete,true))));
     }
     function Result({item,connection,sessionId,openFile,sidebarRight}) {
       const {run,busy,notice} = useAction();
