@@ -85,6 +85,15 @@ test('页码域照旧保留，各种数字格式都认，夹带的内容去掉',
     for(const build of [field,simple]) assert.equal(footer(build(' '+code+' ','1')),code.replaceAll('&quot;','"'),code);
   assert.equal(footer(field(' PAGE internal \\* Arabic 王五 ','1')),'PAGE \\* Arabic');
   assert.equal(footer(simple(' PAGE internal ','1')),'PAGE');
+  // 跨了两段或缺结束标记的页码在本段内补全，不留半个域，也不变成每页一样的数字。
+  const cut=mark('begin')+instr(' PAGE ')+mark('separate')+run('1');
+  for(const inner of [para(cut)+para(mark('end')+run('过去的说明')),para(cut),para(mark('begin')+instr(' PAGE '))+para(mark('separate')+mark('end')),para(run('第 ')+cut+run(' '))]){
+    const {parsed,made}=whole(paper(letter(),'',inner)), foot=made.slice(made.indexOf('<w:ftr'),made.indexOf('</w:ftr>'));
+    assert.equal(parsed.blocks.find(b=>b.part.includes('footer')).role,'page',inner);
+    assert.equal(foot.match(/"begin"/g)?.length,1,inner);
+    assert.equal(foot.match(/"end"/g)?.length,1,inner);
+    assert.doesNotMatch(foot,/过去/);
+  }
   // 从第二页起编页码的写法，拆开就成了固定数字，每页都一样。
   assert.equal(footer(mark('begin')+instr(' = ')+field(' PAGE ','3')+instr(' - 1 ')+mark('separate')+run('2')+mark('end')),'= PAGE - 1');
 });

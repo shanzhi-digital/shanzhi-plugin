@@ -41,7 +41,7 @@ function scan(root, found) {
     return f;
   }
   const ready = (f,at,paragraph) => Object.assign(f,{ ready:at, before:written, turn:paragraph });
-  const close = end => fields.push(Object.assign(stack.pop(),{ end, after:written, stop:rows.length }));
+  const close = (end,paragraph) => fields.push(Object.assign(stack.pop(),{ end, after:written, stop:rows.length, last:paragraph }));
   (function visit(parent, paragraph) {
     for (const n of parent.children || []) {
       const f = stack.at(-1);
@@ -57,7 +57,7 @@ function scan(root, found) {
         visit(n,paragraph);
         // 里面残缺的域到这里为止。
         while (stack.at(-1) !== own) fields.push(stack.pop());
-        close(items.length);
+        close(items.length,paragraph);
       } else if (n.name === 'w:fldChar') {
         const type = n.attrs['w:fldCharType'];
         if (type === 'begin') open(n,paragraph);
@@ -65,13 +65,17 @@ function scan(root, found) {
         else {
           const at = add(n,paragraph);
           if (f.ready === undefined) ready(f,at,paragraph);
-          if (type === 'end') close(at);
+          if (type === 'end') close(at,paragraph);
         }
       } else if (n.name === 'w:instrText') {
         add(n,paragraph);
         // 指令只在开始和分隔之间有用，别处的多余指令同样可能带着路径。
         if (!f || f.ready !== undefined) gone.add(n);
-        else f.codes.push(n);
+        else {
+          f.codes.push(n);
+          f.run = parent;
+          f.split ||= paragraph !== f.home;
+        }
       } else if (n.name === 'w:fldData') gone.add(n);
       else if (visible.has(n.name)) {
         add(n,paragraph);
@@ -80,11 +84,20 @@ function scan(root, found) {
     }
   })(root,null);
   while (stack.length) fields.push(stack.pop());
+  /** 页码域缺结束标记或跨到下一段时，在本段内补全，否则各段分开处理后只剩半个域。补不了时返回 false。 */
+  function mend(f) {
+    if (f.coded || f.split || !f.home || !page.test(f.codes.map(textOf).join(''))) return false;
+    for (const at of [f.ready,f.end]) if (at !== undefined && homes[at] !== f.home) gone.add(items[at]);
+    const end = el('w:fldChar',{'w:fldCharType':'end'});
+    if (homes[f.ready] === f.home) f.home.children.push(el('w:r',{},[end]));
+    else f.run.children.push(end);
+    return true;
+  }
   // 指令部分从哪一项到哪一项，用首尾加减一来记，套了多少层都只算一遍。
   const cover = new Int32Array(items.length+1);
   for (const f of fields) {
     const complete = f.end !== undefined, simple = f.node.name === 'w:fldSimple', code = simple ? f.node.attrs['w:instr'] || '' : f.codes.map(textOf).join('');
-    const kept = complete ? pageCode(code,f.counted) : undefined;
+    const kept = complete && f.home === f.last || mend(f) ? pageCode(code,f.counted) : undefined;
     if (kept !== undefined) {
       if (f.coded) f.parent.counted = true;
       if (simple) f.node.attrs['w:instr'] = kept;
