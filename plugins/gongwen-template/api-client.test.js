@@ -56,7 +56,7 @@ test('hosts without the account grant and change APIs report AUTH',async ()=>{
 });
 
 test('missing or invalid grants require login, unavailable verification reports NETWORK',async t=>{
-  const account=auth(), api=createApiClient({get:()=>account});
+  const account=auth(), api=createApiClient({get:()=>account},{pauses:[1,1]});
   t.after(()=>api.dispose());
   for(const value of [undefined,null,{}, {token:''},{token:'invalid',origin:'wrong'}]){
     account.getAiReadyDeviceGrant=async()=>value;
@@ -64,7 +64,7 @@ test('missing or invalid grants require login, unavailable verification reports 
   }
   for(const error of [Error('AIReady login verification is unavailable (503)'),TypeError('fetch failed'),Error('timeout')]){
     account.getAiReadyDeviceGrant=async()=>{throw error;};
-    await assert.rejects(api.open(),{code:'NETWORK',message:'无法连接在线模板库，请检查网络后重试。'});
+    await assert.rejects(api.open(),{code:'NETWORK',message:'无法连接在线模板库，已自动重试仍未成功。请检查网络后再试。'});
   }
 });
 
@@ -85,7 +85,7 @@ async function mock(t){
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   const account=auth('http://127.0.0.1:'+server.address().port);
-  const api=createApiClient({get:()=>account},{allowTestHttp:true});
+  const api=createApiClient({get:()=>account},{allowTestHttp:true,pauses:[1,1]});
   t.after(()=>{api.dispose();server.closeAllConnections();server.close();});
   return {client:await api.open(),account,state,requests,server};
 }

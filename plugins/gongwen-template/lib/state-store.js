@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, unlinkSync } from 'node:fs';
-import { open, realpath, mkdir, lstat } from 'node:fs/promises';
+import { open, realpath, mkdir, lstat, readdir, unlink } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
-import { createApiClient } from '../api-client.js';
+import { createApiClient, transient, until } from '../api-client.js';
 import { toToolOutput } from '../tool-output.js';
 import { check, isObject, safeError, sha256, TemplateError } from './common.js';
 import { INPUT_LIMIT } from './zip.js';
@@ -31,12 +31,40 @@ const timestamp = updatedAt => typeof updatedAt === 'string' && updatedAt ? {upd
 const summary = ({ id,name,docType,summary,currentVersion,slotCount,updatedAt }) =>
   ({ id,name,docType,summary,currentVersion,slotCount,...timestamp(updatedAt) });
 const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','内容已更新，请刷新核对卡，当前修订号为 ' + actual + '。');
-const stale = ok => check(ok,'NOT_FOUND','任务已失效或不属于当前账号与会话。');
+const outdated = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','这份模板刚在别处更新过，现在是第 ' + actual + ' 版。请刷新后再操作。');
+const stale = ok => check(ok,'NOT_FOUND','这张卡片已经失效，可能是超过 30 分钟没有操作、换了账号或对话，或者重启过小智办公。请重新导入文件，或重新开始写作。');
+const unsaved = d => check(!d.saved,'SAVED','这份模板已经保存好了，请点「刷新」查看。');
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 const sameRef = (a,b) => Boolean(a && b) && (a === b || (a[CORDIS_ORIGINAL] ?? a) === (b[CORDIS_ORIGINAL] ?? b));
 // 插件生成的成品文件名，重启后也能据此认出，不依赖仍在内存里的写作任务。
 const productName = /^公文-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.docx$/;
+const previewName = /^gwt-(?:preview|output-preview|tpl-preview)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.docx$/;
 const launch = promisify(execFile);
+// 网络盘和虚拟盘上，系统可能给不出真实路径，这时按原路径使用。
+const located = path => realpath(path).catch(e => { if (/^(?:ENOENT|ENOTDIR|EACCES|EPERM|ELOOP)$/.test(e.code)) throw e; return path; });
+// 从 Word 或网页粘贴会带进看不见的控制字符，写进文档会让整份成品打不开。
+const tidy = (text, breaks = true) => text.replace(/\r\n?|[\v\u2028\u2029]/g,breaks ? '\n' : '').replace(/[\x00-\x08\f\x0e-\x1f\ufffe\uffff]|\p{Cs}/gu,'');
+function fieldsOf(manifest) {
+  try { return schema(manifest); }
+  catch { throw new TemplateError('BAD_TEMPLATE','这份模板的内容不完整，没法使用。请在模板库里删除它，再重新导入单位的文件。'); }
+}
+function readable(sample) {
+  try { return parseDocx(sample); }
+  catch (e) {
+    if (e instanceof TemplateError && !['INVALID_XML','INVALID_ARGUMENT'].includes(e.code)) throw e;
+    throw new TemplateError('BAD_FILE','这个文件的内部格式不规范，读不出来。请用 Word 或 WPS 打开，另存为新的 .docx 后再导入。');
+  }
+}
+// 生成时会去掉标题里手写的编号，只有编号的标题去掉后什么都不剩。
+const bareNumber = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．]))\s*$/;
+// 模板本身坏了时报错都是内部说法，用户能做的只有重新导入。
+const broken = error => ['INVALID_XML','INVALID_ZIP','INVALID_ARGUMENT','BAD_BINDINGS','BAD_SCHEMA'].includes(error.code) ?
+  new TemplateError('BAD_TEMPLATE','这份模板的内容有问题，没法生成公文。请重新导入单位的文件，并选择升级这份模板。') : error;
+// 网络出错时说明手头的内容还在；要重新登录时说明会清空，免得用户白填。
+function reassure(error, note) {
+  if (['AUTH','HTTP_401'].includes(error?.code)) return new TemplateError(error.code,error.message+'重新登录后，没保存的导入和写作会清空，请先记下填好的内容。');
+  return transient(error) || /^FILE_/.test(error?.code) ? new TemplateError(error.code,error.message+note) : error;
+}
 function openExternally(filePath) {
   const options = {timeout:10000,windowsHide:true};
   if (process.platform === 'win32') return launch('rundll32.exe',['url.dll,FileProtocolHandler',filePath],options);
@@ -93,33 +121,38 @@ function remove(path) {
   try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 }
 async function readSample(path) {
-  const valid = ok => check(ok,'BAD_FILE','请选择不超过 20 MiB 的本地 .docx 文件。');
+  const valid = (ok, message = '请选择本机上的 .docx 文件。') => check(ok,'BAD_FILE',message);
   function validateExtension(name) {
     const ext = extname(name).toLowerCase();
     check(ext !== '.doc' && ext !== '.wps', 'BAD_FILE', LEGACY_MESSAGE);
     valid(ext === '.docx');
   }
   valid(typeof path === 'string');
+  // Windows 的「复制文件地址」会带上引号。
+  path = path.trim().replace(/^["“](.*)["”]$/,'$1');
   validateExtension(path);
-  const file = await realpath(path);
+  const file = await located(path);
   validateExtension(file);
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const stat = await handle.stat();
-    valid(stat.isFile() && stat.size > 0 && stat.size <= INPUT_LIMIT);
+    valid(stat.isFile());
+    valid(stat.size > 0,'这个文件是空的，可能没有下载完整。请重新获取后再导入。');
+    valid(stat.size <= INPUT_LIMIT,'文件超过 20 MiB，太大了。请删掉不需要的图片，另存后再导入。');
     const data = Buffer.alloc(stat.size);
     let offset = 0;
     while (offset < data.length) {
       const {bytesRead} = await handle.read(data,offset,data.length-offset,offset);
-      valid(bytesRead);
+      valid(bytesRead,changing);
       offset += bytesRead;
     }
-    valid((await handle.stat()).size === data.length);
+    valid((await handle.stat()).size === data.length,changing);
     return data;
   } finally { await handle.close(); }
 }
+const changing = '文件正在被修改。请等它保存完，再重新导入。';
 const conflicting = '这样改和其他内容有冲突，没有生效。请换一段，或在「逐段查看和修改」里直接设置。';
-function edit(d, patch, items, clearPreview) {
+function edit(d, patch, items, discard) {
   check(isObject(patch));
   const meta = {...d.meta};
   for (const [key,limit] of Object.entries({name:120,docType:64,summary:500})) {
@@ -130,8 +163,8 @@ function edit(d, patch, items, clearPreview) {
   }
   if (Object.hasOwn(patch,'overwriteTemplateId')) {
     const target = items.find(t => t.id === patch.overwriteTemplateId);
-    check(!patch.overwriteTemplateId || target);
-    if (target && patch.expectedVersion != null) conflict(patch.expectedVersion,target.currentVersion);
+    check(!patch.overwriteTemplateId || target,'NOT_FOUND','要升级的模板已经不在了。请点「刷新」后重新选择。');
+    if (target && patch.expectedVersion != null) outdated(patch.expectedVersion,target.currentVersion);
     meta.overwriteTemplateId = target?.id || null;
     meta.expectedVersion = target?.currentVersion || null;
   }
@@ -162,7 +195,7 @@ function edit(d, patch, items, clearPreview) {
     check(i >= 0 && (!change.keep || images[i].supported));
     images[i] = {...images[i],keep:change.keep === true};
   }
-  clearPreview(d.preview?.previewPath);
+  discard(d.preview?.previewPath);
   d.preview = null;
   d.meta = meta;
   d.parsed = {...parsed,images};
@@ -172,13 +205,15 @@ function mergeFields(job, input, human) {
   const fields = {...job.fields}, locked = new Set(job.locked), seen = new Set();
   check(isObject(input));
   const slots = schema(job.manifest);
-  for (const [alias,value] of Object.entries(input)) {
+  for (let [alias,value] of Object.entries(input)) {
     if (value === null) continue;
     const matches = slots.filter(s => s.key === alias || s.label === alias);
     check(matches.length === 1 && !seen.has(matches[0].key),'UNKNOWN_FIELD','请使用唯一字段键，可选 ' + slots.map(s => s.key).join('、'));
     const {key,label,policy,kind} = matches[0];
     seen.add(key);
     check(human || (policy !== 'user_only' && !locked.has(key)), 'USER_ONLY','该字段只允许用户在核对卡中填写。');
+    // 单行字段里真的换了行要报错，粘贴带来的软回车直接去掉。
+    if (typeof value === 'string') value = tidy(value,kind !== 'single' || /[\r\n]/.test(value));
     check(typeof value === 'string' && value.length <= (kind === 'single' ? 500 : 8000)
       && !(kind === 'single' && /[\r\n]/.test(value)) && !/⟦GWT:|\{\{/.test(value),'BAD_VALUE',
       '字段「'+label+'」不符合要求（单行上限 500 字且不可换行，多行上限 8000 字，且不可含模板标记）。');
@@ -187,28 +222,56 @@ function mergeFields(job, input, human) {
   }
   return {fields,locked};
 }
+function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
-  const savedPreviews = new Map(), productPreviews = new Map(), previewing = new Map(), activeOpens = new Map();
+  const spent = new Set(), savedPreviews = new Map(), productPreviews = new Map(), previewing = new Map(), activeOpens = new Map();
   const layout = createLayoutChecker(ctx,options);
   const ttl = options.ttlMs ?? 30*60*1000;
   // 来样只为测量短暂留在内存。草稿保存、取消、过期或账号切换时立即中止并释放。
   function endMeasuring(d) { d.measuring?.abort(Error('草稿已结束')); }
+  let epoch = 0;
   function clearPreview(path) {
-    if (!previews.has(path)) return;
-    remove(path);
+    if (!previews.has(path)) return true;
+    try { remove(path); } catch { return false; }
     previews.delete(path);
+    spent.delete(path);
+    return true;
   }
+  // 预览正在 Word 里开着时，Windows 不让删。这不该拦住修改、取消和保存，记下来等定时清理再删。
+  function discard(path) { if (path && !clearPreview(path)) spent.add(path); }
+  /** 预览副本写到系统临时目录，只有本人可读。写到一半出错或取消时一并删掉。 */
+  async function writePreview(kind, bytes, client) {
+    const path = join(await located(options.tempDir || tmpdir()),'gwt-'+kind+'-'+randomUUID()+'.docx');
+    const file = await open(path,'wx',0o600);
+    previews.add(path);
+    try {
+      try { await file.writeFile(bytes,client ? {signal:client.signal} : {}); } finally { await file.close(); }
+      return path;
+    } catch (e) {
+      discard(path);
+      client?.verify();
+      throw e;
+    }
+  }
+  // 上次被强制退出时没来得及删的预览。只删一天以前的，不碰另一个正在运行的小智办公。
+  async function sweep() {
+    const dir = options.tempDir || tmpdir();
+    for (const name of await readdir(dir)) if (previewName.test(name)) try {
+      const path = join(dir,name), stat = await lstat(path);
+      if (stat.isFile() && Date.now()-stat.mtimeMs > 24*60*60*1000) await unlink(path);
+    } catch { /* 别人的文件或仍被占用，下次再试 */ }
+  }
+  sweep().catch(() => {});
   function clear() {
+    epoch++;
     for (const d of drafts.values()) endMeasuring(d);
     drafts.clear();
     jobs.clear();
     savedPreviews.clear();
     productPreviews.clear();
     layout.clear();
-    for (const path of previews) {
-      try { clearPreview(path); } catch { /* 下次清理重试 */ }
-    }
+    for (const path of previews) discard(path);
   }
   const api = createApiClient(ctx, {...options,invalidate:clear});
   const timer = setInterval(() => {
@@ -216,22 +279,22 @@ export function createStore(ctx, options = {}) {
       if (!x.busy && Date.now() > x.expires) {
         map.delete(id);
         endMeasuring(x);
-        try { clearPreview(x.preview?.previewPath); } catch { /* 退出时重试 */ }
+        discard(x.preview?.previewPath);
       }
     }
+    for (const path of spent) clearPreview(path);
   },Math.min(30000,options.ttlMs || 30000));
   timer.unref();
   process.on('exit',clear);
   function dispose() {
     clearInterval(timer);
     api.dispose();
-    process.off('exit',clear);
+    // 还有删不掉的预览时，留到软件退出再删一次。
+    if (!previews.size) process.off('exit',clear);
   }
   async function online(signal,query) {
     const client = await api.open(signal);
     const { accountId,items } = await client.list(query);
-    client.verify();
-    check(Array.isArray(items));
     return {client,items,accountId:String(accountId),issuer:client.issuer};
   }
   function bind(env,exec) {
@@ -267,22 +330,23 @@ export function createStore(ctx, options = {}) {
   }
   async function locked(x,env,run) {
     validate(x,env);
-    check(!x.busy,'BUSY','正在处理，请稍后刷新。');
+    check(!x.busy,'BUSY','上一步还在处理，请等几秒再点。');
     x.busy = true;
     try { return await run(); } finally { x.busy = false; }
   }
   async function stage({filePath},exec) {
     const env = await online(exec.signal);
+    check([...drafts.values()].filter(d => d.parsed).length < 5,'LIMIT','已经有 5 份导入还没处理完。请先在它们的核对卡上保存或取消，再导入新的。');
     const sample = await readSample(filePath);
-    const parsed = parseDocx(sample);
+    const parsed = readable(sample);
+    check(parsed.blocks.some(b => b.part === MAIN && b.text.trim()),'BAD_FILE','文档正文里没有文字，可能是空白文件或扫描件。请换成能编辑文字的 .docx 后再导入。');
     env.client.verify();
-    check([...drafts.values()].filter(d => d.parsed).length < 5,'LIMIT','请先处理已有导入草稿。');
     const draftId = randomUUID(), draftRevision = 1;
     const meta = {name:templateName(filePath,parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
     // 后台量好来样的红线和页码位置，草稿里只留下测量数字。
     const measuring = new AbortController();
-    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:hasPageNumber(sample),
-      sampleLayout:layout.measure(withoutControls(sample),AbortSignal.any([measuring.signal,AbortSignal.timeout(ttl)]),{sure:true}) });
+    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:attempt(() => hasPageNumber(sample),true),
+      sampleLayout:attempt(() => layout.measure(withoutControls(sample),measuring.signal,{sure:true}),null) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
     const asked = awaiting(parsed), doubtCount = openDoubts(parsed).length, imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
@@ -298,12 +362,11 @@ export function createStore(ctx, options = {}) {
     const detail = await env.client.detail(item.id,item.currentVersion);
     env.client.verify();
     const {manifest,version,cleanHash} = detail;
-    check(detail.id === item.id && version === item.currentVersion && /^[a-f0-9]{64}$/.test(cleanHash));
-    const fields = schema(manifest), jobId = randomUUID(), jobRevision = 1;
-    const prototypes = typeof detail.prototypes === 'string' && detail.prototypes ? JSON.parse(detail.prototypes) : detail.prototypes;
+    const fields = fieldsOf(manifest), jobId = randomUUID(), jobRevision = 1;
+    const prototypes = typeof detail.prototypes === 'string' ? attempt(() => JSON.parse(detail.prototypes),{}) : detail.prototypes;
     const maxHeadingLevel = manifest.flow ? ([0,1,2,3].includes(manifest.maxHeadingLevel) ? manifest.maxHeadingLevel : 2) : 0;
     const pin = {jobId,jobRevision,templateId:item.id,version};
-    check(jobs.size < 100,'LIMIT','写作任务数量已达上限。');
+    check(jobs.size < 100,'LIMIT','同时进行的写作太多了。请先用完已经开始的，或者过半小时再试。');
     jobs.set(jobId,{...bind(env,exec),...pin,templateName:item.name,cleanHash,workspace:exec.agent?.cwd,
       manifest:{fields,flow:!!manifest.flow,maxHeadingLevel},fields:{},bodyMarkdown:'',locked:new Set(),outputs:new Map()});
     return {...pin,fields,bodyGuide:{outline:manifest.flow ? '缘由、事项、要求' : '仅填字段',tone:'正式、准确、简洁',
@@ -311,13 +374,18 @@ export function createStore(ctx, options = {}) {
       modelFields:fields.filter(f=>f.policy === 'model').map(f=>f.key),
       userOnlyFields:fields.filter(f=>f.policy === 'user_only').map(f=>f.key)}};
   }
+  // 版式比对只是附加检查。引擎太慢时放弃比对，不能拖垮预览和生成。
+  async function timed(signal, run) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(Error('版式比对太久')),options.layoutLimitMs ?? 45000);
+    try { return await run(AbortSignal.any([signal,stop.signal])); } finally { clearTimeout(timer); }
+  }
   // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
   async function checkMaster(d,compiled,signal) {
     const rest = {damaged:isDamaged(compiled.cleanDocx),notes:[...compiled.notes,...checkSample(compiled,d.parsed)],numbered:d.numbered,
       removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && b.text.trim() && !b.readOnly)};
     try {
       const docx = refill(compiled,d.parsed.blocks);
-      return await layout.compare(() => d.sampleLayout,sure => layout.measure(docx,signal,{cache:true,sure}),rest);
+      return await timed(signal,live => layout.compare(() => until(live,d.sampleLayout),sure => layout.measure(docx,live,{cache:true,sure}),rest));
     } catch { return layout.verdict(null,null,rest); }
   }
   // 来样不留存，生成时改与母版的示例稿比对。旧版母版丢失的位置直接从文件结构判断。
@@ -325,12 +393,17 @@ export function createStore(ctx, options = {}) {
     if (isDamaged(template.cleanDocx)) return layout.verdict(null,null,{damaged:true});
     try {
       const reference = sampleDocument(template);
-      return await layout.compare(sure => layout.measure(reference,signal,{cache:true,sure}),sure => layout.measure(docx,signal,{sure}),
-        {firstPageLines:true,numbered:hasPageNumber(template.cleanDocx)});
+      return await timed(signal,live => layout.compare(sure => layout.measure(reference,live,{cache:true,sure}),sure => layout.measure(docx,live,{sure}),
+        {firstPageLines:true,numbered:hasPageNumber(template.cleanDocx)}));
     } catch { return layout.verdict(null,null); }
   }
   async function render(args,exec,human = false) {
-    const env = await online(exec.signal);
+    const held = human ? '填好的内容都还在，稍后再点一次即可。' : '本次的字段和正文已暂存，修订号不变，用同样的任务编号再调用一次即可，不用重发正文。';
+    // 目录填错要在联网之前说，不让用户白等。
+    const chosen = human && typeof args.outputDir === 'string' ? args.outputDir.trim().replace(/^["“](.*)["”]$/,'$1') : '';
+    check(!chosen || isAbsolute(chosen),'BAD_FOLDER','保存目录要填完整的路径，请从盘符或根目录写起，例如 '+(process.platform === 'win32' ? 'D:\\公文' : '/Users/我的名字/Documents')+'。');
+    let env;
+    try { env = await online(exec.signal); } catch (e) { throw human ? reassure(e,held) : e; }
     const sessionId = exec.agent?.id || exec.sessionId;
     stale(typeof sessionId === 'string' && sessionId.trim());
     const candidates = [...jobs.values()].filter(j => j.sessionId === sessionId && j.expires > Date.now());
@@ -342,11 +415,12 @@ export function createStore(ctx, options = {}) {
       const edits = mergeFields(job,args.fields ?? {},human);
       if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
       if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
-      const bodyMarkdown = args.bodyMarkdown === undefined ? job.bodyMarkdown :
-        human || typeof args.bodyMarkdown !== 'string' ? args.bodyMarkdown : plain(args.bodyMarkdown);
+      const written = typeof args.bodyMarkdown === 'string' ? tidy(args.bodyMarkdown) : args.bodyMarkdown;
+      const bodyMarkdown = written === undefined ? job.bodyMarkdown : human || typeof written !== 'string' ? written : plain(written);
       if (bodyMarkdown || args.bodyMarkdown !== undefined) {
         check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
-        bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel);
+        check(!bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel).some(line => line.level && bareNumber.test(line.value)),
+          'BAD_BODY','正文里有一个标题只有编号，没有文字。请补上文字，或删掉这一行。');
       }
       const {jobId,templateId,version,cleanHash} = job;
       const pin = {jobId,jobRevision:job.jobRevision+1,templateId,version};
@@ -368,24 +442,35 @@ export function createStore(ctx, options = {}) {
         return {...pin,kind:'gongwen-draft-supplement',status:'WAITING_USER',draftPreserved:true,missing,
           hint:'草稿已保留，请等待用户在核对卡补充，停止重复调用。'};
       }
-      const detail = await env.client.detail(templateId,version);
-      check(detail.id === templateId && detail.version === version && detail.cleanHash === cleanHash,'HASH_MISMATCH','模板版本已变化。');
-      const cleanDocx = await env.client.download(templateId,version,cleanHash);
-      validate(job,env,sessionId);
-      const template = {...detail,cleanDocx};
-      const {docx,audit} = renderDocument({...template,fields:edits.fields,bodyMarkdown});
-      audit.layout = await checkProduct(template,docx,env.client.signal);
-      audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
-      const dir = (human && args.outputDir) || options.outputDir || job.workspace || join(homedir(),'Documents','小智办公');
-      check(typeof dir === 'string' && isAbsolute(dir));
-      await mkdir(dir,{recursive:true});
-      const outputPath = join(await realpath(dir),'公文-'+randomUUID()+'.docx');
-      validate(job,env,sessionId);
-      const handle = await open(outputPath,'wx',0o600);
+      let sound = true, outputPath, audit;
       try {
-        try { await handle.writeFile(docx,{signal:env.client.signal}); } finally { await handle.close(); }
+        const detail = await env.client.detail(templateId,version);
+        check(detail.cleanHash === cleanHash,'HASH_MISMATCH','这份模板的内容和开始写作时不一样了，请重新开始写作。');
+        const cleanDocx = await env.client.download(templateId,version,cleanHash);
         validate(job,env,sessionId);
-      } catch (error) { remove(outputPath); throw error; }
+        const template = {...detail,cleanDocx};
+        sound = false;
+        const product = renderDocument({...template,fields:edits.fields,bodyMarkdown});
+        sound = true;
+        audit = product.audit;
+        audit.layout = await checkProduct(template,product.docx,env.client.signal);
+        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
+        const dir = chosen || options.outputDir || job.workspace || join(homedir(),'Documents','小智办公');
+        await mkdir(dir,{recursive:true});
+        outputPath = join(await located(dir),'公文-'+randomUUID()+'.docx');
+        validate(job,env,sessionId);
+        const handle = await open(outputPath,'wx',0o600);
+        try {
+          try { await handle.writeFile(product.docx,{signal:env.client.signal}); } finally { await handle.close(); }
+          validate(job,env,sessionId);
+        } catch (error) { attempt(() => remove(outputPath)); throw error; }
+      } catch (e) {
+        env.client.verify();
+        const error = safeError(e);
+        // 内容没有问题、只是没生成出来，先收进任务里，重试时不用重填。修订号不变，本人填的照样受保护。
+        if (sound && jobs.get(jobId) === job) Object.assign(job,edits,{bodyMarkdown,confirmed});
+        throw sound ? reassure(error,held) : broken(error);
+      }
       commit();
       job.outputPath = outputPath;
       job.outputs.set(job.jobRevision,outputPath);
@@ -395,34 +480,47 @@ export function createStore(ctx, options = {}) {
     });
   }
   async function draftAction(id,signal,run) {
-    const env = await online(signal);
+    let env;
+    try { env = await online(signal); }
+    catch (e) { throw drafts.has(id) ? reassure(e,'核对卡上做过的修改都还在。') : e; }
     const d = drafts.get(id);
-    return locked(d,env,() => run(d,env));
+    return locked(d,env,() => {
+      settle(d,env.items);
+      return run(d,env);
+    });
+  }
+  function finish(d,saved) {
+    d.saved = {draftId:d.draftId,kind:'gongwen-template-saved',status:'SAVED',...summary(saved),version:saved.version ?? saved.currentVersion,cleanHash:saved.cleanHash};
+    endMeasuring(d);
+    discard(d.preview?.previewPath);
+    for (const key of ['sent','parsed','sampleLayout','preview']) delete d[key];
+    record(d,d.saved);
+    return d.saved;
+  }
+  // 上次保存没等到回音时，先看模板库里是不是已经有了，免得改名再存又多出一份。
+  function settle(d,items) {
+    if (!d.sent) return;
+    const {target,version,name,cleanHash} = d.sent;
+    const item = items.find(t => t.cleanHash === cleanHash && t.name === name && t.currentVersion === version && (!target || t.id === target));
+    if (item) finish(d,item);
   }
   async function savedDetail(templateId,version,signal) {
     check(typeof templateId === 'string' && templateId.trim());
     check(version == null || (Number.isSafeInteger(version) && version > 0));
     const env = await online(signal);
-    const detail = await env.client.detail(templateId,version ?? undefined);
-    env.client.verify();
-    check(detail.id === templateId && Number.isSafeInteger(detail.version) && detail.version > 0 &&
-      (version == null || detail.version === version),'HASH_MISMATCH','模板版本已变化。');
-    return {env,detail};
+    return {env,detail:await env.client.detail(templateId,version ?? undefined)};
   }
   /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
   async function makePreview(outputPath, bytes, hash) {
-    const path = join(await realpath(options.tempDir || tmpdir()),'gwt-output-preview-'+randomUUID()+'.docx');
-    const file = await open(path,'wx',0o600);
-    previews.add(path);
-    try {
-      try { await file.writeFile(previewCopy(bytes)); } finally { await file.close(); }
-      for (const [output,old] of [...productPreviews]) if (output === outputPath || productPreviews.size >= 20) {
-        clearPreview(old.path);
-        productPreviews.delete(output);
-      }
-      productPreviews.set(outputPath,{hash,path});
-      return {previewPath:path};
-    } catch (e) { clearPreview(path); throw e; }
+    const started = epoch, path = await writePreview('output-preview',previewCopy(bytes));
+    // 写的过程中切换了账号或退出，不留下这份副本。
+    if (started !== epoch) { discard(path); stale(false); }
+    for (const [output,old] of [...productPreviews]) if (output === outputPath || productPreviews.size >= 20) {
+      discard(old.path);
+      productPreviews.delete(output);
+    }
+    productPreviews.set(outputPath,{hash,path});
+    return {previewPath:path};
   }
   async function isPreview(path) {
     return previews.has(path) && extname(path) === '.docx' && await lstat(path).then(s=>s.isFile(),()=>false);
@@ -430,7 +528,6 @@ export function createStore(ctx, options = {}) {
   async function savedPreview(env,detail,mode) {
     const {client,issuer,accountId} = env;
     const {id,version,cleanHash} = detail;
-    check(typeof cleanHash === 'string' && /^[a-f0-9]{64}$/.test(cleanHash),'HASH_MISMATCH','模板校验值无效。');
     const key = [issuer,accountId,id,version,cleanHash,mode].join('\0');
     const cached = savedPreviews.get(key);
     if (cached && await isPreview(cached) && savedPreviews.get(key) === cached) {
@@ -440,32 +537,28 @@ export function createStore(ctx, options = {}) {
     }
     client.verify();
     if (cached && savedPreviews.get(key) === cached) {
-      clearPreview(cached);
+      discard(cached);
       savedPreviews.delete(key);
     }
     const cleanDocx = await client.download(id,version,cleanHash);
     client.verify();
     const bytes = previewDocument({...detail,cleanDocx},mode);
-    const path = join(await realpath(options.tempDir || tmpdir()),'gwt-tpl-preview-'+randomUUID()+'.docx');
-    const file = await open(path,'wx',0o600);
-    previews.add(path);
+    const path = await writePreview('tpl-preview',bytes,client);
     try {
-      try { await file.writeFile(bytes,{signal:client.signal}); } finally { await file.close(); }
       client.verify();
       // 另一窗口可能在下载期间已完成同一版本的预览。
       if (savedPreviews.has(key)) {
-        clearPreview(path);
+        discard(path);
         return savedPreviews.get(key);
       }
       for (const [oldest,oldPath] of savedPreviews) {
         if (savedPreviews.size < 20) break;
-        if (activeOpens.has(oldPath)) continue;
-        try { clearPreview(oldPath); } catch { continue; }
+        if (activeOpens.has(oldPath) || !clearPreview(oldPath)) continue;
         savedPreviews.delete(oldest);
       }
       savedPreviews.set(key,path);
       return path;
-    } catch (e) { clearPreview(path); throw e; }
+    } catch (e) { discard(path); throw e; }
   }
   const remote = {
     async getStatus(signal) {
@@ -479,7 +572,7 @@ export function createStore(ctx, options = {}) {
       const {detail} = await savedDetail(templateId,version,signal);
       const {id,name,docType,summary,manifest,updatedAt} = detail;
       return {id,name,docType,summary:summary ?? '',version:detail.version,hasBody:!!manifest?.flow,
-        fields:schema(manifest),...timestamp(updatedAt)};
+        fields:fieldsOf(manifest),...timestamp(updatedAt)};
     },
     async previewTemplate(templateId,version,mode,openExternal,signal) {
       check(mode == null || mode === 'annotated' || mode === 'clean');
@@ -508,8 +601,12 @@ export function createStore(ctx, options = {}) {
     },
     async deleteTemplate(templateId,expectedVersion,signal) {
       const env = await online(signal);
-      conflict(expectedVersion,env.items.find(i => i.id === templateId)?.currentVersion);
-      await env.client.delete(templateId,expectedVersion);
+      const item = env.items.find(i => i.id === templateId);
+      // 已经不在了就是删除成功，可能是上次删完没收到回音。
+      if (item) {
+        outdated(expectedVersion,item.currentVersion);
+        await env.client.delete(templateId,expectedVersion);
+      }
       return {deleted:true};
     },
     getImportDraft(draftId,page,pageSize) {
@@ -524,7 +621,7 @@ export function createStore(ctx, options = {}) {
     },
     listPickLines(draftId,item,from,query) {
       return draftAction(draftId,null,d => {
-        stale(!d.saved);
+        unsaved(d);
         check(typeof item === 'string' && (from == null || Number.isSafeInteger(from) && from >= 0) && (query == null || typeof query === 'string' && query.length <= 100));
         const list = pickList(d.parsed,item,{from:from ?? undefined,query:query ?? ''});
         check(list);
@@ -533,31 +630,26 @@ export function createStore(ctx, options = {}) {
     },
     updateImportDraft(draftId,expectedRevision,patch) {
       return draftAction(draftId,null,(d,env) => {
-        stale(!d.saved);
+        unsaved(d);
         conflict(expectedRevision,d.draftRevision);
-        edit(d,patch,env.items,clearPreview);
+        edit(d,patch,env.items,discard);
         return {draftId,draftRevision:d.draftRevision};
       });
     },
     previewImportDraft(draftId,expectedRevision,mode) {
       return draftAction(draftId,null,async (d,env) => {
-        stale(!d.saved);
+        unsaved(d);
         conflict(expectedRevision,d.draftRevision);
         check(mode == null || mode === 'annotated' || mode === 'clean');
         const previewMode = mode === 'clean' ? 'clean' : 'annotated';
         const compiled = compileTemplate(d.parsed);
         const bytes = previewDocument(compiled,previewMode);
         const checked = await checkMaster(d,compiled,env.client.signal);
-        const previewPath = join(options.tempDir || tmpdir(),'gwt-preview-'+randomUUID()+'.docx');
-        const file = await open(previewPath,'wx',0o600);
-        previews.add(previewPath);
-        try {
-          try { await file.writeFile(bytes,{signal:env.client.signal}); } finally { await file.close(); }
-          validate(d,env);
-          clearPreview(d.preview?.previewPath);
-          d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
-          return {...d.preview,mode:previewMode,layout:checked};
-        } catch (e) { clearPreview(previewPath); throw e; }
+        const previewPath = await writePreview('preview',bytes,env.client);
+        try { validate(d,env); } catch (e) { discard(previewPath); throw e; }
+        discard(d.preview?.previewPath);
+        d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
+        return {...d.preview,mode:previewMode,layout:checked};
       });
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
@@ -615,27 +707,30 @@ export function createStore(ctx, options = {}) {
         const {manifest,bindings,prototypes,cleanHash,cleanDocx} = compiled;
         const clientRequestId = requestId(d,cleanHash);
         validate(d,env,sessionId);
-        const saved = await env.client.save(overwriteTemplateId,{clientRequestId,name,docType,summary:description,expectedVersion,
-          manifest,bindings,prototypes,cleanHash},cleanDocx);
-        validate(d,env,sessionId);
-        check(saved.cleanHash === cleanHash,'HASH_MISMATCH','服务返回的模板校验值不一致。');
-        d.saved = {draftId,kind:'gongwen-template-saved',status:'SAVED',...summary(saved),version:saved.version,cleanHash};
-        delete d.parsed;
-        endMeasuring(d);
-        delete d.sampleLayout;
-        clearPreview(d.preview.previewPath);
-        delete d.preview;
-        record(d,d.saved);
-        return d.saved;
+        d.sent = {target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,name,cleanHash};
+        let saved;
+        try {
+          saved = await env.client.save(overwriteTemplateId,{clientRequestId,name,docType,summary:description,expectedVersion,
+            manifest,bindings,prototypes,cleanHash},cleanDocx);
+        } catch (e) {
+          if (transient(e)) throw new TemplateError(e.code,e.message+'模板可能已经存好，再点一次保存即可，不会存成两份。');
+          if (e.code !== 'CANCELLED') delete d.sent;
+          throw reassure(e,'');
+        }
+        env.client.verify();
+        check(saved.cleanHash === cleanHash,'HASH_MISMATCH','服务器返回的模板和刚保存的不一致，请到模板库里预览核对这一份。');
+        // 已经存进模板库了。这时即使切到了别的对话，也要记成已保存，免得再存一遍。
+        return finish(d,saved);
       });
     },
     async cancelImportDraft(draftId) {
       const d = drafts.get(draftId);
-      stale(d && !d.saved);
-      check(!d.busy,'BUSY','正在处理，请稍后再取消。');
+      stale(d);
+      unsaved(d);
+      check(!d.busy,'BUSY','上一步还在处理，请等几秒再取消。');
       // 取消仅销毁本机内容，断网时也应能立即清理。
       validateSession(d);
-      clearPreview(d.preview?.previewPath);
+      discard(d.preview?.previewPath);
       drafts.delete(draftId);
       endMeasuring(d);
       const result = {kind:'gongwen-template-cancelled',draftId,status:'CANCELLED'};
