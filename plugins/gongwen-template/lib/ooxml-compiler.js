@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
 import { layoutSettings, mergeSection } from './settings.js';
-import { createFormatter } from './format.js';
+import { createFormatter, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, markTail, trimTail } from './tidy.js';
 import { alignImprint, areaWidth, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp } from './adjust.js';
@@ -325,8 +325,9 @@ export function flowSamples(blocks, stylesDoc) {
   const body = top('body'), spare = top('spare');
   const samples = { body:!body || spare?.total > body.total*2 ? spare : body };
   for (const role of ['h1','h2','h3']) {
-    const long = top('long_'+role);
-    samples[role] = top(role) || (long && {...long,run:null});
+    // 单独成行的只有一两处、多数标题后面接着正文时，那一两处常是表名图名。
+    const long = top('long_'+role), short = top(role);
+    samples[role] = short && !(long?.total > short.total*2) ? short : long && {...long,run:null};
   }
   return samples;
 }
@@ -368,7 +369,7 @@ export function compileTemplate(parsed) {
     const name = child(style,'w:name')?.attrs['w:val'];
     if (name) auditAttribute(name);
   }
-  const fields = new Map(), anchors = [], styles = {}, deleted = new Set();
+  const fields = new Map(), anchors = [], styles = {}, was = {}, deleted = new Set();
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
   let above = null;
@@ -439,6 +440,7 @@ export function compileTemplate(parsed) {
         fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind });
         anchors.push({ key:s.key, part:b.part });
       }
+      if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
       const imprint = b.part === MAIN && !b.box && spans.length === 1 && spans[0].key === 'print_info' && !rest.replace('_','').trim();
       const host = imprint ? alignImprint(b,paragraph,main,n => byNode.get(n)?.disposition === 'REMOVE' && byNode.get(n).text.trim()) : p;
       if (host === p) replaceSpans(p,spans);
@@ -503,7 +505,7 @@ export function compileTemplate(parsed) {
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
-  if (flow) styles.body ??= prototype(el('w:p'), 'manual');
+  if (flow) (styles.body ??= prototype(el('w:p'), 'manual')).was = was;
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
   const cleanDocx = pack(parsed,docs);

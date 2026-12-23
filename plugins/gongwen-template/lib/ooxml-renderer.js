@@ -6,7 +6,7 @@ import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropImprint, keepClosing, trimTail } from './tidy.js';
 import { areaWidth, fitLine, setHanging, setProp } from './adjust.js';
-import { createFormatter } from './format.js';
+import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 
 export function schema(manifest) {
@@ -230,6 +230,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
         return;
       }
       parts.push({value:slot.badge+value,fill:slot.fill});
+      p.grown = (p.grown || 0)+textWidth(value,1)/20-(slot.was ?? Infinity);
     }
     if (parts.length) {
       p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^落款/.test(values.get(key)?.label)) ? 'closing' : 'line';
@@ -310,8 +311,10 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   const keys = new Set(bindings.anchors.map(x => x.key));
   check(slots.every(s => keys.has(s.key)) && keys.has('BODY_FLOW') === !!manifest.flow, 'BAD_BINDINGS','槽位清单不完整。');
   const annotated = preview && mode !== 'clean';
+  // 来样里各字段原来有几个字宽。以前保存的模板没有记，就不调整空格。
+  const was = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body?.was || {};
   const values = new Map(slots.map((s,i) => [s.key,{
-    key:s.key, label:s.label, kind:s.kind,
+    key:s.key, label:s.label, kind:s.kind, was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
@@ -332,7 +335,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     }
     if (story.test(part)) fill(doc,values,body,annotated);
     if (part === 'word/document.xml') {
-      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,areaWidth(doc,n),n.filled === 'closing'); });
+      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,areaWidth(doc,n),n.filled === 'closing',n.grown); });
       const blank = blankTest(stylesDoc);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; });
       keepClosing(doc,blank,p => setProp(p,el('w:keepNext')));

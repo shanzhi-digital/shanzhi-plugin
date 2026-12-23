@@ -175,9 +175,9 @@ export function setHanging(p, start, left, size) {
 }
 /**
  * 靠空格隔开或顶到右边的一行，填进更长的名称后会折行，折下来的字掉到最左边。
- * 放不下时减少空格，仍放不下的不管。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行两头各有内容时同样处理。
+ * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行两头各有内容时同样处理。
  */
-export function fitLine(p, { paragraph, spaceWidth }, width, movable) {
+export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
   const f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
@@ -186,7 +186,7 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable) {
     const space = u*spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
     for (const ch of textOf(t)) { if (ch === ' ' && at < text.trimEnd().length) used += space; wide.set(at++,ch === ' ' ? space : u); }
   }
-  let over = used-width;
+  let over = Math.min(used-width,grown*u);
   if (over <= 0) return;
   if (f.align === 'center' && !text.slice(0,gap?.index).trim()) return;
   if (!gap) { if (movable && f.first >= over) setFirstLine(p,f.first-over,f.size); return; }

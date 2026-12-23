@@ -289,3 +289,19 @@ test('正文后面的表格内容全部清除以后，不留下空表格',()=>{
   Object.assign(parsed.blocks.find(b => b.text === '审核栏目'),{disposition:'KEEP',slots:[]});
   assert.equal(write(parsed).body.filter(n => n.name === 'w:tbl').length,1);
 });
+test('靠空格顶到右边的文号，没有比来样长就一个空格也不动，长了只按多出来的缩',()=>{
+  // 按宽空格估算已经超出一行，来样实际放得下，说明本机空格更窄。
+  const line = para(' '.repeat(40)+'示教函〔2026〕46号'), masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'});
+  const spaces = doc_no => /^ */.exec(write(parseDocx(sample(masthead+line+head+closing)),{doc_no}).texts.find(t => t.includes('〔2027〕')))[0].length;
+  assert.equal(spaces('示教函〔2027〕8号'),40);
+  // 多两个字，少四个空格。
+  assert.equal(spaces('示教安全函〔2027〕46号'),36);
+});
+test('短标题只有一两处、多数标题后面接着正文时，按多数取样',()=>{
+  const long = i => para('（'+'一二三四'[i]+'）旧工作安排。各单位要对照任务清单逐项推进，明确责任人和完成时限，确保按期完成各项任务。',first);
+  const parsed = parseDocx(sample(head+[0,1,2,3].map(long).join('')+para('（五）旧任务分工表',{jc:'center'})+closing));
+  for (const b of parsed.blocks) if (/^（.）旧/.test(b.text)) Object.assign(b,{role:'h2',disposition:'FLOW',slots:[]});
+  const p = paragraphOf(write(parsed,{},'# 部署\n## 责任').body,'责任');
+  assert.equal(child(propsOf(p),'w:jc'),undefined);
+  assert.equal(indent(p)['w:firstLine'],'640');
+});
