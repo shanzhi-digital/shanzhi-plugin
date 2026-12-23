@@ -182,3 +182,13 @@ test('saying there is no body clears the body marker and shows as such',()=>{
   assert.deepEqual(lines(compileTemplate(finished(parsed)).cleanDocx).filter(Boolean),['⟦GWT:title⟧']);
   assert.equal(overview(parsed).items.find(x=>x.item==='body').status,'absent');
 });
+test('doubts are worked out once per state and again after any change',()=>{
+  const parsed=doc(line,'关于开展工作的通知','各单位：',line,'甲市教育局','2026年1月2日'), asked=openDoubts(parsed);
+  assert.equal(openDoubts({...parsed,images:[]}),asked);
+  for(const key of ['picks','accepted','manual','structure','blocks','edits']) {
+    const value=parsed[key], fresh=Array.isArray(value)?[...value]:value instanceof Map?new Map(value):value instanceof Set?new Set(value):key==='edits'||key==='manual'?new Map():key==='accepted'?new Set():{...value};
+    const again=openDoubts({...parsed,[key]:fresh});
+    assert.notEqual(again,asked,key);
+    assert.deepEqual(again,asked,key);
+  }
+});

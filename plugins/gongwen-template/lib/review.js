@@ -140,19 +140,31 @@ export function settle(parsed) {
   for (const d of [...recheck(parsed),...parsed.structure.doubts]) if (!d.soft && parsed.picks?.[d.item]) accepted.add(answered(d,byId));
   return accepted;
 }
+// 核对卡刷新、作答、保存都要用到疑问，每次都把选项重新试做一遍很慢，同一状态只算一次。
+// 归属、指定和手动修改都是换新的对象，不在原处改，所以有一样换了就重算。
+const computed = new WeakMap(), depends = ['base','docs','structure','picks','whole','accepted','manual','edits'];
 /** 尚未处理的疑问。识别核心与独立检查各报各的，同一处只问一次。 */
 export function openDoubts(parsed) {
+  const last = computed.get(parsed.blocks);
+  if (last && depends.every((key,i) => last.on[i] === parsed[key])) return last.doubts;
+  const doubts = findDoubts(parsed);
+  computed.set(parsed.blocks,{ on:depends.map(key => parsed[key]), doubts });
+  return doubts;
+}
+function findDoubts(parsed) {
   const { blocks, structure, accepted = new Set(), manual:touched = new Map(), picks:settled = {} } = parsed, byId = new Map(blocks.map(b => [b.id,b]));
   // 用户亲手改过归属的段落，不再拿最初的识别去问他。
   const first = structure.doubts.filter(d => !d.soft && ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => touched.has(id)));
   // 用户刚清除或改掉的段落，也不再问要不要算进正文。
   const second = recheck(parsed).filter(d => !d.soft && !(d.item.startsWith('body_') && d.alternatives.length && d.alternatives.every(a => Object.keys(a.pins).some(id => touched.has(id)))));
-  const merged = new Map();
+  const merged = new Map(), tried = new Map();
+  // 几处疑问给出同一种改法的，只试做一遍。
+  const attemptOnce = picks => { const key = JSON.stringify(picks); if (!tried.has(key)) tried.set(key,attempt(parsed,picks)); return tried.get(key); };
   for (const d of [...second,...first]) {
     const key = answered(d,byId);
     if (accepted.has(key)) continue;
     const now = d.item === 'kind' ? '' : describe(d.item,current(parsed,d.item),byId);
-    const options = d.item === 'kind' ? [{whole:true,text:'就是一份公文，按整份识别'}] : d.alternatives.map(a => respect(picksOf(parsed,d,a),d.item,settled)).map(picks => picks && { picks, next:attempt(parsed,picks) })
+    const options = d.item === 'kind' ? [{whole:true,text:'就是一份公文，按整份识别'}] : d.alternatives.map(a => respect(picksOf(parsed,d,a),d.item,settled)).map(picks => picks && { picks, next:attemptOnce(picks) })
       .filter(o => o?.next).map(({picks,next}) => ({ picks, text:explain(parsed,next,picks,d.item,byId) })).filter(o => o.text && o.text !== now), found = merged.get(d.item);
     // 识别和检查对同一项各有说法时，回答一次就都算答过。
     if (found) found.keys.push(key);
