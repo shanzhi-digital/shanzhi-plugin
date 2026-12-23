@@ -65,11 +65,11 @@ function inferType(title, lines, redHead) {
 // opening 表示还在版头位置，short 表示字号不大的机关名称也算。
 function bindMasthead(b, {align,red,size}, opening, short = opening) {
   const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
-  // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。
+  // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。打印稿里红头常是黑字，写着「某某文件」的照样算。
   const name = t.replace(/\s/g,''), person = name.length <= 3 && startsWithSurname(name) && !/[报要刊讯告函令电件]$/.test(name);
   if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
   const masthead = opening && t.length <= 40 && red && size >= 28 && (align === 'center' || align === 'distribute');
-  const titleLine = align === 'center' && size >= 20 && !red;
+  const titleLine = align === 'center' && size >= 20 && !red && !/文件$/.test(t);
   const small = short && t.length <= (b.box ? 30 : 40) && !titleLine &&
     (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
   if (!masthead && !small) return false;
@@ -77,6 +77,10 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
   else Object.assign(b,{disposition:'KEEP',role:'red_head'});
   return true;
 }
+// 页眉页脚里的机关名称、「某某人民政府规章」「某某发布」和文书名称，每一份都一样。带日期、期号和「关于」的是这一份的内容。
+const edgeText = /^(?!关于|各|请)[^\d,。;:]{2,30}(?:[局厅部委办会院校处科室所站]|中心|公司|政府|机关|大学|集团|支部)(?:规章|(?:行政)?规范性文件|文件|公报|发布)?$|^[\u4e00-\u9fa5]{2,10}(?:通知书|决定书|告知书|意见书|委托书|建议书|文书|稿纸)$/;
+// 简报、纪要的刊头，下面跟着期号。
+const mastTitle = /^[^\d,。;:]{2,30}(?:纪要|简报|快报|专报|通讯|动态|信息|参考)$/;
 const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
 const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
@@ -91,6 +95,7 @@ function bindKnown(blocks, styles, formatter) {
       const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
       if (optional) bind(b,optional,false);
       else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
+      else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && normal(b.text).length > 3) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
     // 版头在最前面，遇到长段文字、普通标题或过了开头几行就不再认红头。
@@ -102,9 +107,9 @@ function bindKnown(blocks, styles, formatter) {
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
     else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) b.disposition = 'REMOVE';
-    else if (/^(?:抄送|抄报|送)[:：]/.test(t) || /^[（(](?:抄送|抄报)[:：].*[）)]$/.test(t)) {
+    else if (/^(?:抄\s*送|抄\s*报|送)\s*[:：]/.test(t) || /^[（(](?:抄\s*送|抄\s*报)\s*[:：].*[）)]$/.test(t)) {
       // 「抄报」和写在括号里的，只替换冒号之后的机关名称。抄报和抄送分开填写。
-      const upward = /^[（(]?抄报/.test(t), inside = /^[（(]/.test(t);
+      const upward = /^[（(]?抄\s*报/.test(t), inside = /^[（(]/.test(t);
       if (upward || inside) {
         const start = b.text.search(/[:：]/)+1, value = b.text.slice(start).replace(inside ? /\s*[）)]\s*$/ : /[。.\s]*$/,'');
         bind(b,upward ? '抄报' : 'cc',false,[start+value.length-value.trimStart().length,start+value.length]);
@@ -117,7 +122,8 @@ function bindKnown(blocks, styles, formatter) {
       continue;
     } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60) {
       // 旧范文表格里仅有机关名的印记仍按原规则清除。
-      if (!b.cell || afterCc || hasPlaceholders || /日\s*印发$/.test(t)) bind(b,'print_info',false);
+      // 日期还没填的写成「【待补：印发日期】印发」「X月X日印发」。
+      if (!b.cell || afterCc || hasPlaceholders || /(?:日|[】\]])\s*印发$/.test(t)) bind(b,'print_info',false);
     } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
     else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
     else if (open && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
@@ -246,6 +252,8 @@ function bindSigner(b, line, dated) {
   if (day > from && b.text.slice(from,day).trim()) return splitDay(b,'signer',from,day);
   bindClosing(b,line,'signer');
   if (from) b.slots[0].start = from;
+  // 联合发文、单位和署名人各占一行时，一格里要能换行。
+  if (!b.cell) b.slots[0].kind = 'multi';
 }
 const beforeDay = '日期前的内容';
 // 日期和前面的文字写在同一行，各填各的。
@@ -376,7 +384,9 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     if (optional) bind(b,optional,false);
     else if (i < head && role !== 'doc_no' && issuedLine(b.text)) bindIssued(b,issuedLine(b.text),closed);
-    else if (role === 'red_head') bindMasthead(b,line,++opening <= 3);
+    else if (role === 'red_head' || role === 'pre' && !b.cell && mastTitle.test(normal(b.text)) && result.lines[i+1]?.role === 'doc_no') {
+      if (!bindMasthead(b,line,++opening <= 3) && result.lines[i+1]?.role === 'doc_no' && mastTitle.test(normal(b.text)) && !placeholder.test(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
+    }
     else if (pair) bindPair(b,parts[0].role,parts[1].role,pair,role === 'doc_no');
     else if (role === 'doc_no' || role === 'addressee') bind(b,role);
     else if (role === 'issuer_person') bind(b,role);

@@ -32,7 +32,7 @@ export function checkStructure(blocks, lines) {
   const remind = (item,at,reason) => doubts.push({ item, lines:at.map(x => x.index), alternatives:[], reason, soft:true });
   // 第一段长文字之前算文件开头。
   const long = free.find(x => x.t.length >= 45), opening = free.filter(x => !long || x.index < long.index).slice(0,14);
-  const centred = opening.filter(x => x.align === 'center' && !x.red && x.t.length >= 3 && x.t.length <= 70 && !x.keys.length && !isTitle(x));
+  const centred = opening.filter(x => x.align === 'center' && !x.red && x.t.length >= 3 && x.t.length <= 70 && !x.keys.length && !isTitle(x) && !(x.role === 'red_head' && x.disposition === 'KEEP'));
   const block = x => {
     // 同字号紧挨着的居中行算同一个标题。
     const group = [x];

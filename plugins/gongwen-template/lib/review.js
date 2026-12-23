@@ -1,3 +1,4 @@
+import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
 import { onlyLabels, recognize, recheck } from './structure.js';
@@ -227,6 +228,17 @@ export function overview(parsed) {
     return { item, label, text, count, ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
   return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
+}
+/** 版头里又宽又扁的图片多半是红头下面的横线。图片默认不保留，要告诉用户勾选。 */
+export function imageNotes({ blocks, images }) {
+  const notes = {}, start = blocks.findIndex(b => b.part === MAIN && (b.disposition === 'FLOW' || b.slots.some(s => s.key === 'title')));
+  for (const [i,b] of blocks.entries()) if (images.some(img => img.blockId === b.id) && (b.part.startsWith('word/header') || b.part === MAIN && i < start)) {
+    for (const drawn of all(b.node,'w:drawing')) {
+      const extent = all(drawn,'wp:extent')[0]?.attrs, wide = Number(extent?.cx), high = Number(extent?.cy);
+      if (wide > 1.8e6 && high < 2.6e5 && wide > high*15) for (const img of images) if (all(drawn,'a:blip').some(n => n.imageId === img.id)) notes[img.id] = '像是版头的横线，需要的话请勾选';
+    }
+  }
+  return notes;
 }
 /** 按现有的指定、手动修改和已答过的疑问，从头识别一遍。 */
 function rebuild(parsed) {

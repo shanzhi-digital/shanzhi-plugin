@@ -961,7 +961,7 @@ body[data-ds-dark-theme] .gwt {
           overLimit && h("div",{role:"alert",style:{color:"color-mix(in srgb, #e44736 80%, currentColor)",background:"#e4473614",padding:7,borderRadius:7}},
             "可填字段最多 12 项（当前 "+view.byKey.size+" 项），请将多余项改为固定保留或清除"),
           d.images.length>0 && !d.images.some(img=>changes.images?.[img.id]?.keep ?? img.keep) &&
-            h("div",{style:muted},"检测到 "+d.images.length+" 张图片（默认剥离），若含红头/徽标请在下方勾选保留"),
+            h("div",{style:muted},"检测到 "+d.images.length+" 张图片（默认剥离），"+(d.images.some(img=>img.note) ? "其中有版头的横线，" : "")+"若含红头/徽标请在下方勾选保留"),
           d.warnings.length>0 && h("div",{style:{...tones.amber,fontSize:12,padding:7,borderRadius:7,marginBottom:5}},
             d.warnings.map(w=>h("div",{key:w},w))),
           h("div",{style:muted},"仅上传干净母版，历史正文与未勾选图片将自动剥离"),
@@ -974,7 +974,8 @@ body[data-ds-dark-theme] .gwt {
               (img.thumbnail || img.thumbnailId) && h("img",{src:img.thumbnail || d.images.find(other=>other.id===img.thumbnailId)?.thumbnail,
                 alt:img.id,style:{width:62,height:46,objectFit:"contain"}}),
               toggle("保留 "+({header:"版头",body:"正文",footer:"页脚"})[img.placement]+" · "+(img.blockId || img.id)+" · "+img.format,
-                changes.images?.[img.id]?.keep ?? img.keep,keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported)))),
+                changes.images?.[img.id]?.keep ?? img.keep,keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported),
+              img.note && h("span",{style:{...tones.amber,background:"none",fontSize:12}},img.note)))),
           !stale && preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || busy,
             view:()=>run(()=>showDocument(preview.previewPath,viewer)),
             open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))})),
