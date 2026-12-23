@@ -16,6 +16,7 @@ const ole=Buffer.concat([Buffer.from('d0cf11e0a1b11ae1','hex'),Buffer.alloc(2000
 const changed=edit=>{const files=readZip(trackB());edit(files);return writeZip(files);};
 const main=edit=>changed(files=>files.set('word/document.xml',edit(files.get('word/document.xml').toString())));
 const letter=body=>fixture(p('市办〔2023〕17号')+p('关于工作的通知')+p('各单位：')+body+p('某办公室')+p('2023年12月3日'));
+const scan='<w:p><w:r><w:pict><v:shape id="a" style="width:500pt;height:700pt"/></w:pict></w:r></w:p>';
 const flip=(offset,change)=>{const b=Buffer.from(trackB()),at=b.indexOf('PK\x01\x02')+offset;b.writeUInt16LE(change(b.readUInt16LE(at)),at);return b;};
 
 test('读不了的文件都不崩，并说清该怎么办',async t=>{
@@ -31,7 +32,7 @@ test('读不了的文件都不崩，并说清该怎么办',async t=>{
     套了两百层:[letter('<w:sdt><w:sdtContent>'.repeat(200)+p('x')+'</w:sdtContent></w:sdt>'.repeat(200)),/内部格式不规范.*另存为/],
     表格套表格:[letter('<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc>'+p('里')+'</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>'),/表格套着表格.*重新导入/],
     没有内容:[fixture(''),/没有可以识别的内容/], 全是空段:[fixture(p('').repeat(9)),/没有文字.*扫描件/],
-    只有图片:[main(x=>x.replace(/<w:body>.*<\/w:body>/s,'<w:body>'+/<w:p><w:r><w:pict>.*?<\/w:pict><\/w:r><\/w:p>/.exec(x)[0]+'</w:body>')),/没有文字.*扫描件/],
+    只有图片:[fixture(scan),/没有文字.*扫描件/],
     一万多段:[letter(p('内容。').repeat(10001)),/超过一万段/], 一百多万字:[letter(p('字'.repeat(1000001))),/超过一百万字/]
   };
   for(const [name,[bytes,message]] of Object.entries(cases)){
@@ -42,6 +43,11 @@ test('读不了的文件都不崩，并说清该怎么办',async t=>{
     assert.match(result.message,message,name);
     assert.doesNotMatch(result.message,/XML|压缩包|WordprocessingML|undefined/,name);
   }
+});
+test('标签只写在页眉里的空白信纸照常导入',async t=>{
+  const {call,filePath}=await harness(t);
+  await writeFile(filePath,main(x=>x.replace(/<w:body>.*<\/w:body>/s,'<w:body>'+p('')+/<w:sectPr>.*<\/w:sectPr>/s.exec(x)[0]+'</w:body>')));
+  assert.ok((await call('gwt_import',{filePath})).draftId);
 });
 test('解开后过大的文件在解压前就拦下，不占内存',async t=>{
   const {call,filePath}=await harness(t);
@@ -192,18 +198,25 @@ test('保存目录：相对路径在联网前就提示，带引号照收，写�
   const blocked=join(dir,'占位');
   await writeFile(blocked,'x');
   await assert.rejects(rpc.submitSupplementAndRender(jobId,1,values,blocked,'s'),{code:'FILE_EEXIST',message:/同名的文件.*内容都还在/});
-  assert.equal((await rpc.getWritingJob(jobId)).fields.signer,'落款');
-  const {outputPath}=await rpc.submitSupplementAndRender(jobId,1,{},' "'+join(dir,'新 文件夹')+'" ','s');
+  const held=await rpc.getWritingJob(jobId);
+  assert.equal(held.fields.signer,'落款');
+  const {outputPath}=await rpc.submitSupplementAndRender(jobId,held.jobRevision,{},' "'+join(dir,'新 文件夹')+'" ','s');
   assert.ok(outputPath.includes('新 文件夹'));
 });
-test('磁盘给不出真实路径时（网络盘、虚拟盘）照常导入、预览和生成',async t=>{
-  const {call,rpc,server,filePath}=await harness(t);
+test('磁盘给不出真实路径时（网络盘、虚拟盘）照常导入、预览、生成和打开',async t=>{
+  const opened=[], {call,rpc,server,filePath}=await harness(t,{openExternal:path=>opened.push(path)});
   const restore=swap(t,fs.promises,'realpath',async()=>{throw Object.assign(Error('illegal operation'),{code:'EISDIR'});});
   try {
     const {draftId}=await call('gwt_import',{filePath});
-    await access((await rpc.previewImportDraft(draftId,1)).previewPath);
+    const {previewPath}=await rpc.previewImportDraft(draftId,1);
+    await access(previewPath);
+    await rpc.openDocument('preview',draftId,1,'s');
     const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
-    await access((await rpc.submitSupplementAndRender(jobId,1,values,'','s')).outputPath);
+    const {outputPath,jobRevision}=await rpc.submitSupplementAndRender(jobId,1,values,'','s');
+    await access(outputPath);
+    await rpc.openDocument('output',jobId,jobRevision,'s');
+    const saved=await rpc.previewTemplate(server.item.id,1,'clean',true);
+    assert.deepEqual(opened,[previewPath,outputPath,saved.previewPath]);
   } finally { restore(); }
 });
 test('导入途中文件被改短或删掉，提示重新导入',async t=>{

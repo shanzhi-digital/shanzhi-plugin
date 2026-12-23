@@ -13,8 +13,11 @@ const MESSAGES = {
   409:'这份模板刚在别处更新过，请刷新后再操作。', 413:'模板太大，服务没有接受。请少保留几张图片后重试。',
   415:'模板服务不认识这种上传格式，请升级小智办公后重试。', 429:'操作太频繁，请过一会儿再试。'
 };
-const SAVING = {
-  create:{ 400:'模板服务没有接受这份模板。每人最多存 50 份，如果已经满了，请先删除不用的再保存。',
+// 查列表和新建时还没选模板，这时的 404 是服务器没有这个功能。
+const ABSENT = '在线模板库还没有开通，或者服务器版本太旧。请联系管理员。';
+const TASKS = {
+  list:{ 404:ABSENT },
+  create:{ 404:ABSENT, 400:'模板服务没有接受这份模板。每人最多存 50 份，如果已经满了，请先删除不用的再保存。',
     409:'已经有同名的模板。请改一个名称；想替换原来那份，请在「模板详情与保存方式」里选择升级它。' },
   update:{ 404:'要升级的模板已经不在了。请点「刷新」，再把保存方式改为新建个人模板。',
     409:'没有保存：要升级的模板刚在别处更新过，或者名称和另一份模板重复。请点「刷新」后重新核对。' }
@@ -24,7 +27,7 @@ const offline = () => new TemplateError('NETWORK','无法连接在线模板库�
 const silent = () => new TemplateError('TIMEOUT','在线模板库一直没有回应，可能是网络太慢。请稍后再试。');
 const garbled = () => new TemplateError('BAD_RESPONSE','在线模板库返回的内容不对。如果当前网络需要先登录（例如单位或酒店的 Wi-Fi），请先完成网络登录，否则请稍后再试。');
 const mismatched = () => new TemplateError('HASH_MISMATCH','下载到的模板和保存时的不一致，没有使用它。请稍后再试，一直这样请重新导入单位的文件。');
-const refused = (status, task) => new TemplateError('HTTP_'+status,SAVING[task]?.[status] || MESSAGES[status] ||
+const refused = (status, task) => new TemplateError('HTTP_'+status,TASKS[task]?.[status] || MESSAGES[status] ||
   (status >= 500 ? '模板服务暂时出错，请过几分钟再试。' : '模板服务没有完成这次请求，请稍后再试。'));
 /** 换一次连接或过一会儿可能就好的故障。保存遇到这类故障时，服务器有没有存上是不确定的。 */
 export const transient = error => /^(?:NETWORK|TIMEOUT|BAD_RESPONSE|HTTP_(?:408|429|5\d\d))$/.test(error?.code);
@@ -179,7 +182,7 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
     return {
       origin, issuer:identity, verify, signal:abort,
       async list(query) {
-        const data = await request(query ? '?q='+encodeURIComponent(query) : '');
+        const data = await request(query ? '?q='+encodeURIComponent(query) : '',{task:'list'});
         if (!Array.isArray(data.items) || !data.items.every(isObject)) throw garbled();
         return data;
       },

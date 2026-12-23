@@ -198,30 +198,112 @@ test('保存确实没有成功时，改名再存照常，只有一份',async t=>
   assert.equal((await w.rpc.confirmImportDraft(id,2,next.cleanHash,'s')).name,'另一个名字');
   assert.equal(w.lib.rows.size,2);
 });
-test('生成时断网，本人填的内容留在补充卡里，修订号不变，助手不能覆盖',async t=>{
-  const w=await world(t), id=await job(w);
+test('模板库里原本就有同名同版式的模板时，不会误说成已保存',async t=>{
+  const w=await world(t), first=await draft(w), p=await w.rpc.previewImportDraft(first,1);
+  await w.rpc.confirmImportDraft(first,1,p.cleanHash,'s');
+  const again=await draft(w);
+  await w.rpc.updateImportDraft(again,1,{summary:'新的摘要'});
+  const {cleanHash}=await w.rpc.previewImportDraft(again,2);
+  assert.equal(cleanHash,p.cleanHash);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(w.rpc.confirmImportDraft(again,2,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  await assert.rejects(w.rpc.confirmImportDraft(again,2,cleanHash,'s'),{code:'HTTP_409',message:/已经有同名的模板/});
+  assert.equal((await w.rpc.getImportDraft(again,1,20)).summary,'新的摘要');
+});
+test('两份草稿升级同一份模板，断网的那份不会把别人的结果当成自己的',async t=>{
+  const w=await world(t), {id}=w.server.item, ready=async summary=>{
+    const d=await draft(w);
+    await w.rpc.updateImportDraft(d,1,{overwriteTemplateId:id,name:'通知模板',summary});
+    return {d,hash:(await w.rpc.previewImportDraft(d,2)).cleanHash};
+  };
+  const [one,two]=[await ready('甲'),await ready('乙')];
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(w.rpc.confirmImportDraft(two.d,2,two.hash,'s'),{code:'NETWORK'});
+  w.heal();
+  await w.rpc.confirmImportDraft(one.d,2,one.hash,'s');
+  assert.equal((await w.rpc.getImportDraft(two.d,1,20)).summary,'乙');
+  await assert.rejects(w.rpc.confirmImportDraft(two.d,2,two.hash,'s'),{code:'HTTP_409'});
+});
+test('升级其实已经成功、只是没收到回音时，刷新后显示已保存，不会再升一版',async t=>{
+  const w=await world(t), {id}=w.server.item, d=await draft(w);
+  await w.rpc.updateImportDraft(d,1,{overwriteTemplateId:id,summary:'新版'});
+  const {cleanHash}=await w.rpc.previewImportDraft(d,2);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(d,2,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  const card=await w.rpc.getImportDraft(d,1,20);
+  assert.deepEqual([card.status,card.version],['SAVED',2]);
+  assert.equal(w.lib.rows.get(id).currentVersion,2);
+});
+test('生成时断网，本人填的内容留在补充卡里，助手不能覆盖，原样再点就能接上',async t=>{
+  const w=await world(t), id=await job(w), submit=(revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
   w.inject(FILE,()=>{throw TypeError('fetch failed');});
-  await assert.rejects(w.rpc.submitSupplementAndRender(id,1,values,'','s'),e=>/内容都还在/.test(e.message));
+  await assert.rejects(submit(1,values),e=>/内容都还在/.test(e.message));
   const card=await w.rpc.getWritingJob(id);
-  assert.equal(card.jobRevision,1);
+  assert.equal(card.jobRevision,2);
   assert.equal(card.fields.signer,'落款');
   assert.equal(card.bodyMarkdown,'正文内容');
   assert.ok(card.protected.includes('bodyMarkdown'));
+  await assert.rejects(submit(1,values),{code:'NETWORK'});
+  assert.equal((await w.rpc.getWritingJob(id)).jobRevision,2);
   w.heal();
-  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{title:'擅改'}})).code,'USER_ONLY');
-  assert.equal((await w.rpc.submitSupplementAndRender(id,1,{},'','s')).status,'GENERATED');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:2,fields:{title:'擅改'}})).code,'USER_ONLY');
+  // 同一个窗口原样再点，或者改了其中一项再点，都不用刷新。
+  const result=await submit(1,{...values,title:'改过的标题'});
+  assert.equal(result.jobRevision,3);
+  assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/改过的标题/);
+  await assert.rejects(submit(1,values),{code:'REVISION_CONFLICT'});
 });
-test('助手生成时断网，内容已暂存，不用重发正文',async t=>{
+test('暂存的内容没让对方看过，就不会混进对方提交的成品',async t=>{
+  const w=await world(t), fail=()=>w.inject(FILE,()=>{throw TypeError('fetch failed');}), submit=(id,revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
+  const id=await job(w);
+  // 只让本人填三项，标题和正文由助手写，助手才改得动。
+  await w.call('gwt_render',{jobId:id,fields:{title:'第一稿',addressee:'部门'},bodyMarkdown:'第一稿正文'});
+  await submit(id,2,{date:'日期',signer:'落款',doc_no:'文号'});
+  fail();
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:3,fields:{title:'第二稿'},bodyMarkdown:'第二稿正文'})).code,'NETWORK');
+  w.heal();
+  await assert.rejects(submit(id,3,{doc_no:'新文号'}),{code:'REVISION_CONFLICT',message:/请刷新/});
+  assert.equal((await w.rpc.getWritingJob(id)).fields.title,'第二稿');
+  // 两个窗口都是本人时一样。
+  fail();
+  await assert.rejects(submit(id,4,{title:'甲窗口改的'}),{code:'NETWORK'});
+  w.heal();
+  await assert.rejects(submit(id,4,{doc_no:'乙窗口补的'}),{code:'REVISION_CONFLICT'});
+  assert.equal((await submit(id,5,{doc_no:'看过以后补的'})).status,'GENERATED');
+});
+test('助手生成时断网，内容已暂存，带上新修订号就不用重发正文',async t=>{
   const w=await world(t), id=await job(w);
   await w.rpc.submitSupplementAndRender(id,1,{date:'日期',signer:'落款',doc_no:'文号'},'','s');
   w.inject(FILE,()=>{throw TypeError('fetch failed');});
   const failed=await w.call('gwt_render',{jobId:id,expectedRevision:2,fields:{title:'标题',addressee:'部门'},bodyMarkdown:'断网前写好的正文'});
   assert.equal(failed.code,'NETWORK');
-  assert.match(failed.message,/已暂存.*不用重发/);
+  assert.match(failed.message,/已暂存.*expectedRevision 填 3.*不用重发/);
   w.heal();
-  const result=await w.call('gwt_render',{jobId:id,expectedRevision:2});
+  const result=await w.call('gwt_render',{jobId:id,expectedRevision:3});
   assert.equal(result.status,'GENERATED');
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/断网前写好的正文/);
+});
+test('断网时一直在点也算在操作，不会过期；真过期了不再说内容还在',async t=>{
+  const w=await world(t,{ttlMs:1500,waits:[20]}), d=await draft(w), j=await job(w), nap=ms=>new Promise(r=>setTimeout(r,ms));
+  const tries=[()=>w.rpc.getImportDraft(d,1,20),()=>w.rpc.submitSupplementAndRender(j,1,values,'','s'),()=>w.rpc.getWritingJob(j)];
+  w.inject(LIST,()=>{throw TypeError('fetch failed');},1e9);
+  for(let i=0;i<8;i++){
+    for(const run of tries) await assert.rejects(run(),{code:'NETWORK',message:/都还在/});
+    await nap(300);
+  }
+  w.heal();
+  assert.equal((await w.rpc.getImportDraft(d,1,20)).draftId,d);
+  assert.equal((await w.rpc.getWritingJob(j)).jobId,j);
+  w.inject(LIST,()=>{throw TypeError('fetch failed');},1e9);
+  await nap(3200);
+  for(const run of tries) await assert.rejects(run(),e=>e.code==='NETWORK' && !/还在/.test(e.message));
+});
+test('服务器没有开通模板库时，不说成「这份模板不在了」',async t=>{
+  const w=await world(t);
+  w.inject(LIST,()=>new Response('private',{status:404}));
+  await assert.rejects(w.rpc.listTemplates(),{code:'HTTP_404',message:/模板库.*没有开通.*联系管理员/});
 });
 test('保存失败后磁盘上不留半截成品',async t=>{
   const w=await world(t), id=await job(w), before=(await readdir(w.dir)).length;
