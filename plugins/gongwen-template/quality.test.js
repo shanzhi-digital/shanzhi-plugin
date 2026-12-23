@@ -244,6 +244,9 @@ test('抄送和印发都没填时，不留下空的版记框；填了一样就�
   // 版记的线也可以是画上去的直线。
   const drawn = '<w:p><w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
   assert.equal(write(parseDocx(sample(head+closing+para('')+drawn)),{print_info:''}).body.flatMap(n => all(n,'v:line')).length,0);
+  const spot = '<wp:positionV relativeFrom="paragraph"><wp:posOffset>127000</wp:posOffset></wp:positionV>', shape = '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic>';
+  const anchored = drawn.replace(/<w:pict>.*<\/w:pict>/,'<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor>'+spot+shape+'</wp:anchor></w:drawing>');
+  assert.equal(write(parseDocx(sample(head+closing+para('')+anchored)),{print_info:''}).body.flatMap(n => all(n,'w:drawing')).length,0);
   for (const imprint of [table,lines]) {
     const parsed = () => parseDocx(sample(head+closing+para('')+imprint));
     assert.equal(textOf(write(parsed(),{print_info:'',cc:''}).body.filter(n => n.name !== 'w:sectPr').at(-1)),fields.date);

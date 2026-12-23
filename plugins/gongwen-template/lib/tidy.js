@@ -87,7 +87,7 @@ const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
  */
 export function dropImprint(doc, imprint) {
   const body = bodyOf(doc), list = body.children, hosts = list.filter(n => solid(n) && own(n).some(p => p.keys?.some(imprint)));
-  const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !textOf(n).trim();
+  const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
   if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
   const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && edged(child(n,'w:pPr')) && bare(n) && !sectionOf(n);
   // 紧挨着的空边框段是版记的分隔线。
