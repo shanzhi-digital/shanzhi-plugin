@@ -35,6 +35,151 @@ function whole(bytes) {
 }
 const secret=/private|internal|王五|C:|Users|张三/;
 
+test('页码以外的域都展开成当前显示的文字，指令一律去掉',()=>{
+  const kinds={HYPERLINK:' HYPERLINK "https://internal.invalid/王五" ',REF:' REF _Ref王五 \\h ',PAGEREF:' PAGEREF _Toc1 \\h ',SEQ:' SEQ 图 \\* ARABIC ',
+    DATE:' DATE \\@ "yyyy年M月d日" ',TIME:' TIME \\@ "yyyy年" ',CREATEDATE:' CREATEDATE ',FILENAME:' FILENAME \\p ',AUTHOR:' AUTHOR 王五 ',USERNAME:' USERNAME ',
+    MERGEFIELD:' MERGEFIELD 张三 ',公式:' =SUM(ABOVE) \\# "0.00" ',IF:' IF 1 = 1 "王五" "张三" ',QUOTE:' QUOTE 王五 ',ADDIN:' ADDIN ZOTERO private ',STYLEREF:' STYLEREF "标题 1" ',
+    DOCPROPERTY:' DOCPROPERTY private ',INCLUDETEXT:' INCLUDETEXT "C:\\\\Users\\\\王五" ',FORMTEXT:' FORMTEXT ',不认识的:' AcmeCorp internal ',空的:'  '};
+  for(const [name,code] of Object.entries(kinds)) for(const build of [field,(c,t)=>simple(c.replaceAll('"','&quot;'),t)]){
+    const inline=para(run('根据')+build(code,'显示甲')+run('办理')), row='<w:tbl><w:tr><w:tc>'+p('姓名')+'</w:tc><w:tc>'+para(build(code,'显示乙'))+'</w:tc></w:tr></w:tbl>';
+    const {parsed,master,made}=whole(paper(letter(inline)+row,para(build(code,'显示丙')),para(build(code,'显示丁'))));
+    const seen=texts(parsed);
+    for(const text of ['根据显示甲办理','显示乙','显示丙','显示丁']) assert.ok(seen.includes(text),name+text);
+    for(const out of [master,made]) assert.doesNotMatch(out,/fldChar|instrText|fldSimple|显示[甲乙丙丁]/,name);
+    for(const out of [master,made]) assert.doesNotMatch(out,secret,name);
+  }
+});
+test('没有结果的域按空处理，带圈数字和复选框按看到的样子留下',()=>{
+  const shown=inner=>texts(parseDocx(fixture(letter(para(run('前')+inner+run('后'))))))[4];
+  for(const code of [' XE "王五" ',' TC "王五" ',' FILENAME ',' MERGEFIELD 张三 ']){
+    assert.equal(shown(field(code)),'前后',code);
+    assert.equal(shown(field(code,'')),'前后',code);
+    assert.equal(shown(simple(code.replaceAll('"','&quot;'),'')),'前后',code);
+  }
+  assert.equal(shown(mark('begin')+instr(' IF ')+run('王五')+instr(' = 1 ')+mark('end')),'前后');
+  assert.equal(shown(field(' eq \\o\\ac(○,3) ')),'前③后');
+  assert.equal(shown(field(' EQ \\* jc2 \\* "Font:宋体" \\o\\ad(\\s\\up 9(guan),观) ')),'前观后');
+  assert.equal(shown(field(' FORMCHECKBOX ')),'前□后');
+});
+test('嵌套、跨段和残缺的域都能打开，看得见的文字一字不丢',()=>{
+  const open=body=>{const x=whole(fixture(letter(body)));for(const out of [x.master,x.made]) assert.doesNotMatch(out,/fldChar|instrText|internal|王五/);return texts(x.parsed).slice(4,-2);};
+  assert.deepEqual(open(para(field(' HYPERLINK "internal" ',run('见')+field(' REF 王五 ','第三条')+run('规定')))),['见第三条规定']);
+  assert.deepEqual(open(para(mark('begin')+instr(' IF ')+field(' MERGEFIELD 王五 ','甲')+instr(' = "" ')+mark('separate')+run('结果')+mark('end'))),['结果']);
+  assert.deepEqual(open(para(mark('begin')+instr(' HYPERLINK "internal" ')+mark('separate')+run('第一段'))+p('第二段')+para(run('第三段')+mark('end')+run('以后'))),['第一段','第二段','第三段以后']);
+  assert.deepEqual(open(para(run('甲')+mark('begin')+instr(' REF 王五 ')+run('乙'))+p('丙')),['甲乙','丙']);
+  assert.deepEqual(open(para(run('甲')+mark('begin')+instr(' REF 王五 ')+mark('separate')+run('乙'))+p('丙')),['甲乙','丙']);
+  assert.deepEqual(open(para(run('甲')+mark('separate')+run('乙')+mark('end')+instr(' internal ')+run('丙'))),['甲乙丙']);
+  assert.deepEqual(open(para(run('甲')+mark('begin')+instr(' internal ')+run('乙'))+p('丙。')+para(mark('end')+run('丁'))),['甲乙','丙。','丁']);
+  // 文本框自成一段，框里残缺的域不牵连外面。
+  const box='<w:r><w:pict><v:shape id="s" style="width:9pt"><v:textbox><w:txbxContent>'+para(mark('begin')+instr(' internal ')+run('框'))+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r>';
+  assert.deepEqual(open(para(run('甲')+box+field(' REF 王五 ','乙')+run('丙'))),['甲乙丙','框']);
+  assert.deepEqual(open('<w:p><w:del w:id="1">'+field(' REF 王五 ','旧')+'</w:del>'+run('甲')+'</w:p>'),['甲']);
+});
+test('页码域照旧保留，各种数字格式都认，夹带的内容去掉',()=>{
+  const footer=inner=>{const {parsed,master,made}=whole(paper(letter(),'',para(inner)));
+    assert.equal(parsed.blocks.at(-1).disposition,'KEEP');assert.equal(parsed.blocks.at(-1).role,'page');
+    for(const out of [master,made]) assert.doesNotMatch(out,secret);
+    const doc=parseXml(made.slice(made.indexOf('<w:ftr'),made.indexOf('</w:ftr>')+8));
+    return (all(doc,'w:instrText').map(textOf).join('')||all(doc,'w:fldSimple')[0]?.attrs['w:instr']||'').replace(/\s+/g,' ').trim();};
+  for(const code of ['PAGE','page \\* MERGEFORMAT','PAGE \\* Arabic \\* MERGEFORMAT','PAGE \\* ArabicDash','PAGE \\* roman','PAGE \\* CHINESENUM3','PAGE \\# &quot;00&quot;','NUMPAGES','SECTIONPAGES \\* ROMAN'])
+    for(const build of [field,simple]) assert.equal(footer(build(' '+code+' ','1')),code.replaceAll('&quot;','"'),code);
+  assert.equal(footer(field(' PAGE internal \\* Arabic 王五 ','1')),'PAGE \\* Arabic');
+  assert.equal(footer(simple(' PAGE internal ','1')),'PAGE');
+  // 从第二页起编页码的写法，拆开就成了固定数字，每页都一样。
+  assert.equal(footer(mark('begin')+instr(' = ')+field(' PAGE ','3')+instr(' - 1 ')+mark('separate')+run('2')+mark('end')),'= PAGE - 1');
+});
+
+const entry=(text,page,style='T1',link=true)=>{const inner=run(text)+'<w:r><w:tab/></w:r>'+field(' PAGEREF _Toc'+page+' \\h ',String(page));
+  return ['<w:pStyle w:val="'+style+'"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8296"/></w:tabs>',link?'<w:hyperlink w:anchor="_Toc'+page+'">'+inner+'</w:hyperlink>':inner];};
+const styles={'word/styles.xml':'<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="T1"><w:name w:val="toc 1"/></w:style><w:style w:type="paragraph" w:styleId="T0"><w:name w:val="TOC Heading"/></w:style></w:styles>'};
+const old=['一、过去的总体要求','二、过去的重点任务','三、过去的保障措施'];
+const section=(refs='',type='')=>'<w:p><w:pPr><w:sectPr>'+refs+type+'<w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr></w:p>';
+/** Word 写出的自动目录：域从第一条开头开始，到最后一条后面的空段结束。 */
+const toc=(entries=old,{begin=mark('begin')+instr(' TOC \\o "1-3" \\h \\z \\u ')+mark('separate'),end=para(mark('end')),title=p('目  录')}={})=>title+
+  entries.map((text,i)=>{const [style,inner]=entry(text,i+1);return para((i?'':begin)+inner,style);}).join('')+end;
+const cover=p('某市重点工作手册','<w:pPr><w:jc w:val="center"/></w:pPr>');
+const sections=bytes=>all(parseXml(readZip(bytes).get(MAIN)),'w:sectPr').length;
+
+test('自动目录整段去掉，标上记号，说明一句，成品里不留旧标题',()=>{
+  const wrapped='<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent>'+toc(old,{title:para(run('目录'),'<w:pStyle w:val="T0"/>')})+'</w:sdtContent></w:sdt>';
+  for(const [name,block] of Object.entries({普通:toc(),控件:wrapped,英文标题:toc(old,{title:p('Contents')}),没有标题:toc(old,{title:''}),
+    写在一个域里:p('目录')+para('<w:fldSimple w:instr=" TOC \\o ">'+run(old[0]+'1')+'</w:fldSimple>'),
+    空目录:p('目录')+para(field(' TOC \\o ','未找到目录项。')),
+    没有结束标记:toc(old,{end:''}),
+    图表目录:p('图目录').replace('图目录','目录')+para(field(' TOC \\h \\c "图" ','图1过去的示意3'))})){
+    const {parsed,master,made}=whole(fixture(letter()+block,styles));
+    assert.ok(parsed.warnings.includes('已去掉旧目录，需要时请在成品里重新插入。'),name);
+    const gone=parsed.blocks.filter(b=>b.toc);
+    assert.ok(gone.length,name);
+    assert.ok(gone.every(b=>!b.text&&b.disposition==='REMOVE'&&b.drop),name);
+    // 从标题到最后一条连在一起，中间不剩空行。
+    assert.ok(parsed.blocks.slice(parsed.blocks.indexOf(gone[0]),parsed.blocks.indexOf(gone.at(-1))).every(b=>b.toc),name);
+    assert.ok(parsed.blocks.every(b=>!/过去|目\s*录|未找到/.test(b.text)),name);
+    for(const out of [master,made]) assert.doesNotMatch(out,/过去|目\s*录|TOC \\|PAGEREF|_Toc|未找到/,name);
+  }
+  assert.deepEqual(parseDocx(fixture(letter())).warnings,[]);
+});
+test('目录域里夹着的正文不会跟着丢，用户改过位置后旧目录也不回来',()=>{
+  const inside=p('本手册适用于全市各级单位，请遵照执行。');
+  const kept=parseDocx(fixture(letter()+toc(old,{end:inside+para(mark('end')+run('后记'))}),styles));
+  assert.ok(texts(kept).includes('本手册适用于全市各级单位，请遵照执行。'));
+  assert.ok(texts(kept).includes('后记'));
+  const parsed=parseDocx(fixture(toc()+letter(),styles)), title=parsed.blocks.find(b=>b.text.startsWith('关于开展'));
+  const again={...parsed,...pick(parsed,'title',[title.id])};
+  assert.ok(again.blocks.filter(b=>b.toc).every(b=>b.disposition==='REMOVE'&&!b.text));
+  assert.doesNotMatch(data(compileTemplate(settle(again)).cleanDocx),/过去/);
+  // 没有结束标记时只去掉一条条的目录，后面的正文留着，以制表位和数字结尾的也不动。
+  const phone=para(run('联系电话')+'<w:r><w:tab/></w:r>'+run('88886666')), open=texts(parseDocx(fixture(toc(old,{end:''})+letter(phone),styles)));
+  assert.ok(open.includes(words)&&open.includes('联系电话88886666')&&!open.some(t=>/过去/.test(t)));
+});
+test('转成普通文字的旧目录，只要用着目录样式、末尾是页码，也一并去掉',()=>{
+  const plain=old.map((t,i)=>para(run(t)+'<w:r><w:tab/></w:r>'+run(String(i+1)),'<w:pStyle w:val="T1"/>')).join('');
+  const boxed='<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent>'+p('目录')+p('过去的一条 3')+p('误写在目录里的话')+'</w:sdtContent></w:sdt>';
+  assert.deepEqual(texts(parseDocx(fixture(boxed+letter(),styles))).slice(0,4),['','','误写在目录里的话','市办〔2023〕17号']);
+  const {parsed,made}=whole(fixture(p('目录')+plain+letter()+para(run('借用目录样式的一段话。'),'<w:pStyle w:val="T1"/>'),styles));
+  assert.equal(parsed.blocks.filter(b=>b.toc).length,4);
+  assert.ok(texts(parsed).includes('借用目录样式的一段话。'));
+  assert.doesNotMatch(made,/过去/);
+});
+test('去掉目录后不留空白页：前后都有分页或分节时并成一处，下一节原来的页眉和起页方式不变',()=>{
+  const breaks=bytes=>all(parseXml(readZip(bytes).get(MAIN)),'w:br').filter(n=>n.attrs['w:type']==='page').length;
+  const make=body=>whole(fixture(body,styles)).docx;
+  assert.equal(breaks(make(cover+brk+toc()+brk+letter())),1);
+  assert.equal(breaks(make(toc()+brk+letter())),0);
+  // 目录和封面挨着时，只有后面这一处分页，要留下。
+  assert.equal(breaks(make(cover+toc()+brk+letter())),1);
+  assert.equal(breaks(make(cover+toc(old,{title:para('<w:r><w:br w:type="page"/></w:r>'+run('目录'))})+brk+letter())),1);
+  assert.equal(sections(make(cover+section()+toc()+section()+letter())),2);
+  assert.equal(sections(make(cover+section()+toc(old,{end:para(mark('end'),/<w:sectPr>.*<\/w:sectPr>/.exec(section())[0])})+letter())),2);
+  assert.equal(sections(make(cover+toc()+section()+letter())),2);
+  const header=story('header',para(run('某市办公室')+'<w:r><w:pict><v:line id="red" style="position:absolute" from="0,0" to="9pt,0"/></w:pict></w:r>'));
+  const parsed=parseDocx(fixture(cover+section()+toc()+section('<w:headerReference w:type="default" r:id="hh"/>')+letter(),{...styles,'word/header1.xml':header[1]},link('hd','header','header1.xml')+link('hh','header','header1.xml')));
+  const last=all(parsed.docs.get(MAIN),'w:sectPr').at(-1);
+  assert.equal(last.children.filter(n=>n.name==='w:headerReference').length,1);
+  const lone=parseDocx(fixture(cover+section()+toc()+section('<w:footerReference w:type="default" r:id="ff"/>','<w:type w:val="oddPage"/>')+letter(),{...styles,'word/footer1.xml':story('footer',para(field(' PAGE ','1')))[1]},link('ff','footer','footer1.xml')));
+  const end=all(lone.docs.get(MAIN),'w:sectPr').at(-1);
+  assert.equal(child(end,'w:footerReference').attrs['r:id'],'ff');
+  assert.equal(child(end,'w:type').attrs['w:val'],'oddPage');
+});
+
+test('同一段文字写了新旧两种写法时只取一种，表情符号取文字写法',()=>{
+  const alt=(a,b)=>'<mc:AlternateContent><mc:Choice Requires="wps">'+a+'</mc:Choice><mc:Fallback>'+b+'</mc:Fallback></mc:AlternateContent>';
+  const shown=body=>texts(parseDocx(fixture(letter(body)))).slice(4,-2);
+  assert.deepEqual(shown(para(run('甲')+alt(run('乙'),run('乙'))+run('丙'))),['甲乙丙']);
+  assert.deepEqual(shown('<w:p><w:r>'+alt('<w16se:symEx xmlns:w16se="urn:s" w16se:char="1F60A"/>','<w:t>☺</w:t>')+'</w:r></w:p>'),['☺']);
+  assert.deepEqual(shown(alt(p('整段'),p('整段'))),['整段']);
+  whole(fixture(letter(para(alt(run('乙'),run('乙'))))));
+});
+
+test('残缺的域和目录有几千处时也很快读完，不占满内存',()=>{
+  const broken=para(mark('begin')+instr(' REF 王五 ')+run('字')).repeat(4000), contents=para(mark('begin')+instr(' TOC ')+mark('separate')+run('字')+'<w:r><w:tab/></w:r>'+run('3')).repeat(4000);
+  for(const body of [broken,contents]){
+    const from=performance.now(), used=process.memoryUsage().heapUsed;
+    assert.equal(parseDocx(fixture(body)).blocks.length,4000);
+    assert.ok(performance.now()-from<8000);
+    assert.ok(process.memoryUsage().heapUsed-used<600e6);
+  }
+});
 // 以下是外壳和编码的写法。
 const main=(edit,extra={})=>{const files=readZip(paper(letter(),p('某市办公室'),para(field(' PAGE ','1'))));files.set(MAIN,edit(files.get(MAIN).toString()));for(const [k,v] of Object.entries(extra)) files.set(k,v);return writeZip(files);};
 const expect=['市办〔2023〕17号','关于开展工作的通知','各单位：',words,'某办公室','2023年12月3日'];

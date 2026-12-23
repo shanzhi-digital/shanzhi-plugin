@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { check, humanOnly } from './common.js';
+import { expandFields } from './fields.js';
 import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
@@ -22,33 +23,18 @@ export const token = key => '⟦GWT:' + key + '⟧';
 const val = n => n?.attrs?.['w:val'];
 export function runs(p) {
   const nodes = [];
-  walk(p, (n, parents) => {
+  walk(p, n => {
+    // 独立文本框段落分别处理。
     if (n !== p && n.name === 'w:p') return false;
-    if (n.name === 'w:t') {
-      // 独立文本框段落分别处理。同段内互斥的文字不能共用一组偏移。
-      check(!parents.some(a => a.name === 'mc:AlternateContent'), 'UNSUPPORTED',
-        '暂不支持同一段落内的文字兼容分支，请在 Word 中转为普通文字。');
-      nodes.push(n);
-    }
+    if (n.name === 'w:t') nodes.push(n);
   });
   return nodes;
 }
 export const logical = p => runs(p).map(textOf).join('');
 
-// 先剥离不可复用容器，再确定文本偏移。保留页码域，拒绝带外部数据的域。
+// 先剥离不可复用容器，再确定文本偏移。
 const drop = /^(?:w:(?:del|delText|delInstrText|moveFrom|move(?:From|To)Range\w+|comment\w+|annotationRef|footnoteReference|endnoteReference|object|control|altChunk|customXml\w*Range\w+|proofErr|rsids?|docVars|sdtPr|sdtEndPr|subDoc|attachedTemplate|people|embed\w*|.*PrChange|numberingChange|cellIns|cellDel|cellMerge|tblGridChange)|o:(?:OLEObject|ink|signatureline)|v:signatureline|w14:(?:conflictDel|contentPart))$/;
 export const unsafeMarkup = name => drop.test(name) || ['w:ins','w:moveTo','w:vanish','w:webHidden','w:dataBinding','w:sdt'].includes(name);
-const namedFields = new Set([
-  'TOC','PAGEREF','DATE','TIME','CREATEDATE','SAVEDATE','HYPERLINK','REF','SEQ','MERGEFIELD','DOCPROPERTY',
-  'DOCVARIABLE','INCLUDETEXT','INCLUDEPICTURE','AUTHOR','FILENAME','TITLE','IF','STYLEREF','QUOTE','ASK','FILLIN','SET'
-]);
-function unsupportedFieldMessage(instr) {
-  const key = /^\s*([A-Z]{2,20})(?=\s|$|\\)/i.exec(instr || '')?.[1].toUpperCase();
-  if (!namedFields.has(key)) return '仅支持页码域，请在 Word 中将其他域转成普通文字。';
-  const type = ['TOC','PAGEREF'].includes(key) ? '目录域（TOC/PAGEREF）' :
-    ['DATE','TIME','CREATEDATE','SAVEDATE'].includes(key) ? '自动日期域（DATE）' : '不受支持的域（'+key+'）';
-  return '检测到'+type+'，目前仅支持页码域，请在 Word 中将其他域转成普通文字后重试。';
-}
 const hidden = n => ['w:vanish','w:webHidden','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
 function hiddenRun(n, hiddenStyles) {
   const props = n.name === 'w:r' && child(n,'w:rPr');
@@ -61,23 +47,15 @@ function controlLabel(props) {
     .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
   return names.find(name => aliases.has(name.replace(/\s+/g,''))) || names[0];
 }
-// 超链接域只保留看得见的文字，网址随指令一起去掉。含其他域的嵌套写法仍按原规则拒绝。
-function linkFields(doc) {
-  const removed = new Set(), stack = [];
-  walk(doc,n => {
-    if (n.name === 'w:instrText' && stack.length) stack.at(-1).nodes.push(n);
-    if (n.name !== 'w:fldChar') return;
-    const type = n.attrs['w:fldCharType'];
-    if (type === 'begin') stack.push({nodes:[n]});
-    else if (stack.length) stack.at(-1).nodes.push(n);
-    if (type !== 'end' || !stack.length) return;
-    const {nodes} = stack.pop();
-    const instruction = nodes.filter(x => x.name === 'w:instrText').map(textOf).join('');
-    if (hyperlink.test(instruction)) for (const x of nodes) removed.add(x);
+/** 这一支里有没有直接写着的文字。文本框里的不算。 */
+function written(branch) {
+  let found = false;
+  walk(branch,n => {
+    if (found || n.name === 'w:txbxContent') return false;
+    found = n.name === 'w:t';
   });
-  return removed;
+  return found;
 }
-const hyperlink = /^\s*HYPERLINK(?=[\s"\\]|$)/i;
 // 图形的编号和属性常带作者起的名字，改成统一编号。含中文或邮箱的属性只保留字体名，直接写在属性里的图片一律去掉。
 function scrubShape(n, index) {
   if (n.name.startsWith('v:') && n.name !== 'v:shapetype' && n.attrs.id) n.attrs.id = 'GwtShape'+index;
@@ -90,12 +68,7 @@ function scrubShape(n, index) {
   }
 }
 function sanitize(doc, warnings, isStory, hiddenStyles) {
-  const fields = [], links = linkFields(doc);
   let shapeCount = 0;
-  function validateField(instr) {
-    check(/^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+(?:MERGEFORMAT|Arabic))*\s*$/i.test(instr),
-      'UNSUPPORTED_FIELD', unsupportedFieldMessage(instr));
-  }
   function visit(parent, control, hiddenParagraph = false) {
     if (parent.name === 'w:p') {
       const props = child(parent,'w:pPr');
@@ -109,7 +82,6 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         if (isStory && n.value.trim()) warnings.add('来样中的公式或特殊图形含有无法保留的内容，请在预览中核对。');
         return [];
       }
-      if (links.has(n)) return [];
       if (isSignature(n)) {
         warnings.add('已移除来样中的手写墨迹或签名栏。');
         return [];
@@ -125,18 +97,13 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         return [n];
       }
       if (['v:textpath','w:background','a:extLst','w:docPartObj','w:smartTagPr','w:customXmlPr'].includes(n.name)) return [];
-      if (n.name === 'w:fldChar') {
-        n.children = [];
-        const type = n.attrs['w:fldCharType'];
-        if (type === 'begin') fields.push({parts:[]});
-        else if (type === 'separate' || type === 'end') {
-          const field = fields.at(-1);
-          if (field?.parts) {
-            validateField(field.parts.join(''));
-            field.parts = null;
-          }
-          if (type === 'end') fields.pop();
-        }
+      // 表单域的名称和选项写在里面。
+      if (n.name === 'w:fldChar') n.children = [];
+      // 同一段内容写了新旧两种写法时只取一种，两种都留会重复。只有图形的仍按原样保留。
+      if (n.name === 'mc:AlternateContent' && n.children.some(written)) {
+        const kept = n.children.find(c => written(c) || containers.some(name => all(c,name).length));
+        visit(kept,control,hiddenParagraph);
+        return lift(n,lift(kept));
       }
       if (n.name === 'w:bookmarkStart') n.attrs['w:name'] = 'GwtMark' + String(n.attrs['w:id'] || '0').replace(/\D/g,'');
       if (n.name === 'w:dataBinding') return [];
@@ -146,6 +113,8 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         if (!content) return [];
         // 星数公文导出的控件标明了标题的位置，标题还没拟时靠它定位。
         if (/^xs:TITLE\|/.test(val(child(props,'w:alias')))) for (const p of parent.name === 'w:p' ? [parent] : all(content,'w:p')) p.titlePlace = true;
+        // Word 和 WPS 自动生成的目录外面套着一层控件。
+        if (/^Table of Contents$/i.test(val(child(child(props,'w:docPartObj'),'w:docPartGallery')))) for (const p of all(content,'w:p')) p.contents = true;
         if (label && !all(content, 'w:t').length) {
           (child(content, 'w:p') || content).children.push(el('w:r', {}, [el('w:t', {}, [txt('')])]));
         }
@@ -153,19 +122,6 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         return lift(n,lift(content));
       }
       if (control && n.name === 'w:t') n.control = control;
-      if (n.name === 'w:fldSimple') {
-        if (hyperlink.test(n.attrs['w:instr'])) {
-          visit(n,control,hiddenParagraph);
-          return lift(n);
-        }
-        validateField(n.attrs['w:instr']);
-      }
-      if (n.name === 'w:instrText') {
-        // Word 可在指令中间换 run，拼接时不能自行插入空格。
-        const parts = fields.at(-1)?.parts;
-        if (parts) parts.push(textOf(n));
-        else validateField(textOf(n));
-      }
       for (const key of Object.keys(n.attrs)) {
         if (/^(?:w:rsid\w*|w:author|w:date|w:initials|w:tblDescription|w:tblCaption|alt|w:tooltip|w:anchor|w:history|w:docLocation)$/.test(key)
           || /(?:^|:)(?:descr|title|href|tooltip|gfxdata)$/.test(key)) delete n.attrs[key];
@@ -182,8 +138,6 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
   if (all(doc, 'w:dataBinding').length) warnings.add('已移除数据绑定，请核对内容控件。');
   if (all(doc, 'w:object').length || all(doc,'w:altChunk').length) warnings.add('已移除不支持的嵌入对象。');
   visit(doc, null);
-  for (const field of fields) if (field.parts) validateField(field.parts.join(''));
-  check(!fields.length,'UNSUPPORTED_FIELD',unsupportedFieldMessage(''));
 }
 function explicit(p, text, cell, warnings) {
   const type = cell ? 'cell' : 'single';
@@ -368,8 +322,9 @@ export function parseDocx(bytes) {
   const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
   let misplaced = false, chunked = false;
   const hiddenStyles = new Set(), thumbnails = new Map();
-  if (files.has('word/styles.xml')) {
-    const styles = all(parseXml(files.get('word/styles.xml')),'w:style');
+  const styleDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : el('w:styles');
+  {
+    const styles = all(styleDoc,'w:style');
     const byId = new Map(styles.map(n=>[n.attrs['w:styleId'],n]));
     for (const style of styles) {
       let current = style;
@@ -396,6 +351,7 @@ export function parseDocx(bytes) {
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
     chunked ||= all(doc,'w:altChunk').length > 0;
     sanitize(doc, warnings, story.test(part), hiddenStyles);
+    if (story.test(part) && expandFields(doc,styleDoc)) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
     if (before.length) {
       lost.push(...lostGraphics(before,graphics(doc)));
       misplaced ||= before.some(missingPosition);
@@ -424,7 +380,9 @@ export function parseDocx(bytes) {
         const table = cell ? parents.find(a => a.name === 'w:tbl') : null;
         if (table && !tables.has(table)) tables.set(table,tables.size+1);
         const block = { id:'b' + (blocks.length+1), part, cell, box, ...(table ? {table:tables.get(table)} : {}), text, node:n, slots: flow ? [] : slots,
-          disposition, role: divider ? 'divider' : 'body', numbering:'manual' };
+          disposition, role: divider ? 'divider' : 'body', numbering:'manual',
+          // 旧目录的文字已经去掉，连同段落一起清除。画着图形的段落留下。
+          ...(n.toc && part === MAIN ? { toc:true, disposition:'REMOVE', drop:!containers.some(name => all(n,name).length) } : {}) };
         if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
         }
