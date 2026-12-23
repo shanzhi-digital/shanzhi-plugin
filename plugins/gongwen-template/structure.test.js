@@ -103,7 +103,7 @@ test('the sample document check reports a body or title that would look differen
 const wrong=list=>{
   const blocks=list.map(([text,align,size,to],i)=>({id:'b'+(i+1),text,disposition:to==='body'?'FLOW':to?'FIELD':'REVIEW',role:to||'body',slots:to&&to!=='body'?[{key:to,start:0,end:text.length}]:[]}));
   const at=list.map(([text,align,size],i)=>({id:'b'+(i+1),text,align,size,bold:false,red:false,font:'',indent:0,gap:0,rule:false,newPage:false,cell:false}));
-  return checkStructure(blocks,at).map(d=>[d.item,...d.alternatives.map(a=>Object.values(a.pins).join())]);
+  return checkStructure(blocks,at).filter(d=>!d.soft).map(d=>[d.item,...d.alternatives.map(a=>Object.values(a.pins).join())]);
 };
 test('independent checks notice confident mistakes from layout alone',()=>{
   const body=[long,'left',16,'body'];

@@ -108,9 +108,10 @@ test('graphics next to old text survive when only the text is replaced',()=>{
   assert.doesNotMatch(xml,/txbxContent|旧批注/);
 });
 test('keeping an attachment restores its fields and their locks',()=>{
-  let parsed=parse({date:lines.date+para('附件1')+table([['文号','{{编号}}'],['金额','金额：{{金额}} 元']])});
+  const parsed=parse({date:lines.date+para('附件1')+table([['文号','{{编号}}'],['金额','金额：{{金额}} 元']])});
   const before=parsed.base.filter(b=>b.cell&&b.slots.length).map(b=>b.slots);
-  parsed=itemise(parsed,'appendix_text');
+  // 附件里写了标记的，附件本身就是模板的一部分，不默认清除。
+  assert.deepEqual(overview(parsed).cleared,[]);
   const cells=parsed.blocks.filter(b=>b.cell&&b.text.includes('{{'));
   assert.deepEqual(cells.map(b=>b.disposition),['FIELD','FIELD']);
   assert.deepEqual(cells.map(b=>b.slots),before);
@@ -123,10 +124,10 @@ test('a later answer keeps earlier manual changes',async t=>{
   const {draftId}=await call('gwt_import',{filePath});
   let revision=1;
   const page=async()=>rpc.getImportDraft(draftId,1,50), line=p=>p.blocks.find(b=>b.text==='第二次会议');
-  const reply=async(pattern,choice)=>{const d=(await page()).outline.doubts.find(d=>pattern.test(d.item));await rpc.updateImportDraft(draftId,revision++,{answer:{id:d.id,choice}});};
-  await reply(/title/,0);
+  const point=async(item,...texts)=>{const {blocks}=await page();await rpc.updateImportDraft(draftId,revision++,{pick:{item,ids:texts.map(t=>blocks.find(b=>b.text===t).id)}});};
+  await point('title','示例工作领导小组','第二次会议');
   await rpc.updateImportDraft(draftId,revision++,{blocks:[{id:line(await page()).id,disposition:'KEEP'}]});
-  await reply(/body|signer/,0);
+  await point('body_end','特此通知。');
   assert.equal(line(await page()).disposition,'KEEP');
 });
 test('an accepted finding does not hide a new one about another line',()=>{

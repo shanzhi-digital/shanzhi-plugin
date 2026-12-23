@@ -191,7 +191,7 @@ export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.opti
 /** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。 */
 export function overview(parsed) {
   const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
-  const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item));
+  const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item)), seen = hints(parsed);
   const items = Object.entries(labels).map(([item,label]) => {
     let text = '', count = 0, kept = false;
     if (item === 'body') {
@@ -200,13 +200,17 @@ export function overview(parsed) {
       if (count) text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : '');
     } else {
       // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
-      const own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
+      let own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
+      // 签名栏里带着空白日期的，日期也跟着留给人手写。
+      if (item === 'date' && !own.length && !picks.date) own = main.filter(b => b.disposition === 'KEEP' && b.role === 'signer' && /年.*月.*日/.test(b.text));
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
       text = clip(own.map(b => { const s = b.slots.find(x => x.key === item); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
     }
-    return { item, label, text, count, status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
+    // at 是提醒所指的那一头，点「改」时直接打开它。
+    const note = seen.filter(h => h.item === item || item === 'body' && h.item.startsWith('body_'));
+    return { item, label, text, count, ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
   return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }

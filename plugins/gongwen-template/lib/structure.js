@@ -419,7 +419,8 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
     if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
-  const mark = (list,old) => { for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REMOVE',drop:true}); };
+  // 来样在附件里也写了标记的，附件就是模板的一部分，不能默认清掉。
+  const mark = (list,old) => { if (old === 'appendix' && list.some(b => b.given && b.role !== 'cell' || b.text.includes('{{'))) return; for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REMOVE',drop:true}); };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
   if (!itemised.has('contents_text')) mark(main.filter(b => b.role === 'contents'),'contents');

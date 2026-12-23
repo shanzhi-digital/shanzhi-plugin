@@ -48,9 +48,7 @@ export function checkStructure(blocks, lines) {
       // 纪要、简报的红色刊头也可能就是标题。
       const heads = opening.filter(x => x.role === 'red_head' && !/文件$/.test(x.t));
       const best = [...heads,...centred.filter(x => !dateShape.test(x.t) && !numberShape.test(x.t)).sort((a,b) => b.size-a.size || a.index-b.index)].slice(0,2);
-      // 一个像样的候选都没有时，只提醒一声，不拦着保存。
-      if (best.length) add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
-      else remind('title',[],'没有找到公文标题');
+      add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
     }
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
@@ -110,7 +108,8 @@ export function checkStructure(blocks, lines) {
   }
   if (!has('date').length && flow.length) {
     const day = free.findLast(x => x.index > flow.at(-1).index && !x.keys.some(k => k !== 'note') && x.t.length <= 24 && dateShape.test(x.t) && !/印发$/.test(x.t));
-    if (day?.old) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
+    // 「附件」两个字后面没几行就是日期的，多半是把落款也划进了附件，要问清楚。附件自己的日期只提醒。
+    if (day?.old && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
     else if (day && !doubts.some(d => d.item === 'date')) add('date',[],[pin([day],'date')],name(day)+'像是成文日期');
   }
   verify();
@@ -138,6 +137,8 @@ export function checkStructure(blocks, lines) {
     const sentenceLike = x => headingShape.test(x.t) || /^附件.{0,3}[:：]./.test(x.t) || x.align !== 'center' && x.align !== 'right' && !/^[（(]|^(?:注|备注|说明|附|联系|抄送|报送)/.test(x.t) && (/[。；;！!:：]$/.test(x.t) || x.t.length >= 32);
     const above = free.findLast(x => x.index < start.index && x.role === 'subtitle' && sentenceLike(x));
     if (above) remind('body_start',[above],name(above)+'当作了标题下的说明，看看是不是正文的开头');
+    const table = items.filter(x => x.cell && x.index < start.index && x.index > (title.at(-1)?.index ?? Infinity) && x.disposition === 'REVIEW');
+    if (table.length) remind('body_start',[],'标题和正文之间有一张表格，没有算进正文，请在下面逐格决定去留');
     const to = has('addressee');
     if (!to.length && /(?:通知|请示|批复|关于.*函)$/.test(whole)) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
     else if (to.length && !/^各.*[:：]$/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t !== ':' && !partyEnd.test(to.at(-1).t.replace(/[:：]$/,'')) && (to.at(-1).t.length > 12 || headingShape.test(to.at(-1).t) || !/[:：]$/.test(to.at(-1).t) || /[是为将已请现经]|决定/.test(to.at(-1).t))) remind('addressee',to,name(to.at(-1))+'不太像主送机关');

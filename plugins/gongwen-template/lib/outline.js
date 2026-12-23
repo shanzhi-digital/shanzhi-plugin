@@ -359,7 +359,7 @@ function score(lines,size,i) {
   // 文号、签发人和成文日期有固定骨架，版记和经办信息通常另起一行。
   const scores = {
     pre, red_head:redHead, doc_no:doc && !cited && !f.afterBody ? 58 : -43, issuer_person:issuer === 0 ? 56 : -42,
-    title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : -35, signer,
+    title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : signed ? 15 : -35, signer,
     date:alone ? 56 : -50, note, appendix, imprint:imprint ? 55 : -15,
     // 纯标点和分隔符不延长正文，表内普通栏目也没有正文身份。
     unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) ? 50 : -50,

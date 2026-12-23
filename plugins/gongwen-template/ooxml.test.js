@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
+import {overview} from './lib/review.js';
 import {renderDocument,previewDocument,sampleValueForSlot} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
@@ -628,11 +629,16 @@ test('only numbered, entirely placeholder attachment examples after a template s
   assert.ok(parsed.blocks.slice(5,-1).every(b=>b.disposition==='REMOVE' && !b.readOnly));
   const c=compileTemplate(parsed);
   assert.doesNotMatch(data(c.cleanDocx),/附件|×××|黑体3号|原单位/);
-  for(const extra of [p('实际费用×××元'),p('{{项目}}'),table(p('数据')),p('','<w:r><w:drawing/></w:r>')]){
+  // 附件里夹着实际内容的，按旧附件默认清除，说明一声。
+  for(const extra of [p('实际费用×××元'),table(p('数据')),p('','<w:r><w:drawing/></w:r>')]){
     const mixed=parseDocx(fixture(letter+samples+extra));
-    assert.equal(mixed.blocks[5].disposition,'REVIEW');
-    assert.throws(()=>compileTemplate(mixed),{code:'REVIEW'});
+    assert.deepEqual(overview(mixed).cleared.map(x=>x.id),['appendix_text']);
+    assert.doesNotMatch(data(compileTemplate(mixed).cleanDocx),/附件|×××|实际费用|数据/);
   }
+  // 附件里还有标记的，附件要留着，不能默认清掉。
+  const marked=parseDocx(fixture(letter+samples+p('{{项目}}')));
+  assert.equal(marked.blocks[5].disposition,'REVIEW');
+  assert.throws(()=>compileTemplate(marked),{code:'REVIEW'});
 });
 
 test('front table numbers retain cell slots and standalone issuers replace only the name',()=>{
