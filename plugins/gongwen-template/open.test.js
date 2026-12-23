@@ -121,6 +121,8 @@ test('自动目录整段去掉，标上记号，说明一句，成品里不留�
     const gone=parsed.blocks.filter(b=>b.toc);
     assert.ok(gone.length,name);
     assert.ok(gone.every(b=>!b.text&&b.disposition==='REMOVE'&&b.drop),name);
+    // 和手工敲的目录归作一类，用户改指别处重新识别以后也一样。
+    for(const q of [parsed,{...parsed,...pick(parsed,'title',[parsed.blocks.find(b=>b.text.startsWith('关于开展')).id])}]) assert.ok(q.blocks.filter(b=>b.toc).every(b=>b.old==='contents'),name);
     // 从标题到最后一条连在一起，中间不剩空行。
     assert.ok(parsed.blocks.slice(parsed.blocks.indexOf(gone[0]),parsed.blocks.indexOf(gone.at(-1))).every(b=>b.toc),name);
     assert.ok(parsed.blocks.every(b=>!/过去|目\s*录|未找到/.test(b.text)),name);
