@@ -164,6 +164,9 @@ test('联合落款和分行的主送，每行都和第一行同样缩进',()=>{
   assert.ok(at > 0,texts.join('|'));
   assert.equal(texts[at+1],'　'.repeat(14)+'云溪区消防救援大队');
   assert.deepEqual(indent(body[at+1]),indent(body[at]));
+  // 段前空两行的落款，只有第一行前面空。
+  const spaced = write(parseDocx(sample(head+para('示例市教育局',{jc:'right',props:'<w:spacing w:before="1120" w:after="80"/>'})+para('2026年10月7日',right))),{signer:'云溪区应急管理局\n云溪区消防救援大队'}).body;
+  assert.deepEqual(['云溪区应急管理局','云溪区消防救援大队'].map(t => child(propsOf(paragraphOf(spaced,t)),'w:spacing').attrs).map(a => [a['w:before'],a['w:after']]),[['1120','0'],['0','80']]);
   // 主送只在最后补冒号。
   assert.deepEqual(texts.slice(1,3),['各镇人民政府：','区直各部门：']);
 });

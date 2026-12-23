@@ -199,6 +199,9 @@ function splitLines(p, values) {
     const copy = structuredClone(p), last = i === count-1;
     copy.line = i;
     if (i) copy.attrs = {};
+    // 段前、段后的空只留在头尾两行外侧。
+    const gap = child(child(copy,'w:pPr'),'w:spacing')?.attrs || {};
+    for (const key of Object.keys(gap)) if (i && key.startsWith('w:before') || !last && key.startsWith('w:after')) gap[key] = '0';
     walk(copy,n => {
       if (n.children) n.children = n.children.filter(c => !(i && (containers.includes(c.name) || /^w:(?:bookmark\w+|pageBreakBefore)$/.test(c.name) || c.name === 'w:br' && c.attrs['w:type'] === 'page')) && (last || c.name !== 'w:sectPr'));
     });
