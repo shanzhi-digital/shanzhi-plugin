@@ -40,10 +40,12 @@ export function bodyLines(markdown, maxHeadingLevel) {
   check(typeof markdown === 'string' && markdown.length <= 60000 && !/⟦GWT:|\{\{/.test(markdown), 'BAD_BODY','正文上限 60000 字，不能包含模板标记。');
   const lines = markdown.split(/\r?\n/).map(t => t.trim()).filter(Boolean);
   check(lines.length <= 2000,'BAD_BODY','正文段落数超过上限 2000 段，请合并精简后重试。');
-  return lines.map(line => {
-    const match = /^(#{1,3})\s+(.+)/.exec(line);
-    const level = match?.[1].length || 0;
-    check(level <= maxHeadingLevel && (match || !/^(?:#|>|[*+-]\s|\x60{3}|\|)/.test(line)), 'BAD_BODY','正文仅支持普通段落和允许层级的 # 标题。');
+  // 说清是第几段、该怎么改，助手一次就能改对。
+  const deepest = maxHeadingLevel ? '这个模板最多用到 '+'#'.repeat(maxHeadingLevel)+' 标题，请改成高一级的标题或普通段落。' : '这个模板的正文不用标题，请改成普通段落。';
+  return lines.map((line,i) => {
+    const match = /^(#{1,3})\s+(.+)/.exec(line), level = match?.[1].length || 0, where = '正文第 '+(i+1)+' 段';
+    check(level <= maxHeadingLevel && (match || !line.startsWith('#')),'BAD_BODY',where+'的标题写法不对。标题用 # 加空格开头，'+deepest);
+    check(!/^(?:>|[*+-]\s|\x60{3}|\|)/.test(line),'BAD_BODY',where+'用了列表、引用或表格符号。正文只能是普通段落和 # 标题，条目请直接用「1.」「（1）」开头。');
     return { level, value:match ? match[2] : line };
   });
 }

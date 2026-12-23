@@ -38,6 +38,22 @@ test('notes state facts for formal documents and stay quiet for other forms',()=
   assert.match(notes({}, '请落实。',{manifest:bare})[0],/没有落款机关、成文日期的填写位置/);
   for(const docType of ['会议纪要','审批表','公文','',undefined]) assert.deepEqual(notes({}, '请落实。',{manifest:bare,docType}),[]);
 });
+test('正文开头又写了一遍标题或主送时提醒',()=>{
+  const full={title:'关于开展冬季安全检查的通知',addressee:'各镇人民政府：',signer:'市政府',date:'2026年1月1日'};
+  assert.match(notes(full,'# 关于开展冬季安全检查的通知\n各镇人民政府:\n请落实。')[0],/^正文开头重复了标题和主送机关/);
+  assert.match(notes(full,'各镇人民政府：\n请落实。')[0],/^正文开头重复了主送机关/);
+  // 正文里提到标题、本人手填的正文都不提醒。
+  assert.deepEqual(notes(full,'现将《关于开展冬季安全检查的通知》印发给你们。\n各镇人民政府要抓好落实。'),[]);
+  assert.deepEqual(notes(full,'各镇人民政府：\n请落实。',{bodyLocked:true}),[]);
+});
+test('正文写法不合要求时，说清是第几段、该怎么改',()=>{
+  const why=(body,max=2)=>{try{bodyLines(body,max);}catch(e){assert.equal(e.code,'BAD_BODY');return e.message;}};
+  assert.match(why('缘由。\n\n- 第一项'),/^正文第 2 段.*列表.*「1\.」/);
+  assert.match(why('缘由。\n| 表头 |'),/^正文第 2 段.*表格/);
+  assert.match(why('# 一级\n### 三级'),/^正文第 2 段.*最多用到 ##/);
+  assert.match(why('#### 四级',3),/^正文第 1 段.*最多用到 ###/);
+  assert.equal(why('# 一级\n1.第一项\n（1）第二项'),undefined);
+});
 test('paired bold markers are dropped without touching other asterisks',()=>{
   for(const [from,to] of [['**重点**工作','重点工作'],['**一、总体**\n正文**要求**。','一、总体\n正文要求。'],['5**2','5**2'],['带*号','带*号'],['** 空 **','** 空 **'],['***三星***','***三星***'],['**跨\n行**','**跨\n行**']])
     assert.equal(plain(from),to);
