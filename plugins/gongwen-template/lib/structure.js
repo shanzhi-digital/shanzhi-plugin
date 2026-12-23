@@ -399,6 +399,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
       const key = dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
+      // 一句话断成几行的，跟着第一行一起换掉。
+      else if (result.lines[i].tail) Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'});
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
     } else if (role === 'contents') b.role = 'contents';
     else if (role === 'date') bindDay(b,line,true);
@@ -559,7 +561,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const place = !picks.title && !blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title')) &&
     blocks.find(b => b.part === MAIN && !b.box && b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
   if (place) bind(place,'title');
-  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs);
+  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => byId.get(l.id).numbering === 'auto' ? {...l,auto:true} : l);
   const only = allowed(lines,picks);
   // 单位和日期同在一行，用户只指了日期时，前面的单位仍是落款。
   if (!picks.signer) for (const id of picks.date || []) if (unitFront(byId.get(id).text)) picked.set(id,'signer');

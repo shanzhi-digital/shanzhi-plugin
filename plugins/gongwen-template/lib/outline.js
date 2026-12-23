@@ -102,6 +102,10 @@ const unitEnd = '(?:[局厅部委会院校处室办所站社队馆]|中心|公�
 const issuing = new RegExp('^[^:。;,]{0,8}(?:单位|机关|机构):[^:。;,]{2,30}'+unitEnd+'$');
 const bracketUnit = new RegExp('^\\([^()]{2,}'+unitEnd+'\\)$');
 const names = new RegExp('^[^:。;《》\\d]{2,30}'+unitEnd+'(?:\\([^()]*\\))?$');
+// 主送的末尾是单位或者称呼。「现郑重承诺：」「遗失补办：」末尾是一件事，不是收件的人。
+const receiver = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学们人军户者]|中心|机关|单位|机构|集团|支部|小组|专班|代表|企业|同志|先生|女士|领导|委员|老师|家长|朋友|同学|公司|团体|海关|商会|协会)(?:\([^()]*\))?:?$/;
+// 引出下文的话，或者是一件事的名称。
+const leadIn = /(?:承诺|声明|同意|决定|通知|公告|通告|公布|公示|报告|说明|规定|要求|证明|确认|约定|表示|意见|建议|答复|批复|如下|事项|内容|办法|方式|流程|标准|条件|材料|时间|地点|补办|更改|变更|办理|申请|注意|提示)(?:\([^()]*\))?:$/;
 const section = /^(?:[一二三四五六七八九十]+、|\([一二三四五六七八九十\d]+\)|\d{1,2}[.、]|第[一二三四五六七八九十百\d]+(?:[章条节编篇]|部分)|[总附]则$)/;
 
 // 只在识别用的副本中折叠空白，分段位置始终以原文为准。
@@ -188,6 +192,41 @@ function contents(lines) {
   }
 }
 
+// 一句话被回车断成几行的，单看哪一行都会认错，先并成一块再判断。返回每一块包含哪几行。
+function gather(lines, options) {
+  const f = lines.map(describe), groups = lines.map((_,i) => [i]), plain = x => x && !x.cell && !x.newPage && !x.marker;
+  const tie = (a,b) => {
+    const whole = describe({...lines[a],text:lines.slice(a,b+1).map(x => x.text.trim()).join('')}), same = i => (options.pins?.[i] || '')+Object.values(options.only || {}).map(x => x.has(i));
+    // 用户只指了其中一行时照用户的来。合起来带着日期、文号的，要分开看。
+    if (whole.joined || whole.alone || whole.issuer >= 0 || lines.slice(a,b+1).some((_,k) => same(a+k) !== same(a) || groups[a+k].length !== 1)) return;
+    groups[a] = lines.slice(a,b+1).map((_,k) => a+k);
+    for (let k = a+1; k <= b; k++) groups[k] = [];
+  };
+  const open = t => (t.match(/\(/g) || []).length-(t.match(/\)/g) || []).length;
+  let listing = false;
+  for (let i = 0; i < f.length; i++) {
+    const x = f[i], next = f[i+1];
+    if (!groups[i].length) continue;
+    if (!plain(x)) { listing = false; continue; }
+    // 括号没有写完的，到右括号为止。
+    if (open(x.t) > 0) {
+      let k = i+1, left = open(x.t);
+      while (k < f.length && k <= i+3 && plain(f[k]) && !f[k].gap && !f[k].heading && (left += open(f[k].t)) > 0) k++;
+      if (left === 0 && k < f.length && k <= i+3 && plain(f[k])) { tie(i,k); continue; }
+    }
+    // 主送机关太多，断成几行。
+    if (i < 15 && /[,、]$/.test(x.t) && !x.center && plain(next) && !next.gap && next.colon && !next.heading && receiver.test(next.t)) { tie(i,i+1); continue; }
+    // 附件名称太长，断成两行。
+    listing = /^附件[^:]{0,3}:./.test(x.t) || listing && /^\d+[.、]/.test(x.t);
+    if (listing && !x.punct && x.t.length >= 12) {
+      const tail = y => plain(y) && !y.gap && !y.right && !y.heading && !y.punct && !y.colon && !y.alone && !y.joined && y.t.length <= 32 && !names.test(y.t);
+      const after = f[i+2];
+      if (tail(next) && (!after || /^\d+[.、]/.test(after.t) || after.marker || after.right || after.alone || after.center && after.gap)) tie(i,i+1);
+    }
+  }
+  return groups.filter(g => g.length);
+}
+
 // 从后往前看，每一行到文末的落款或附件为止，后面还有没有正文。夹在正文中间的联系电话、地址不是文末的经办信息。
 function foresee(lines) {
   let more = false;
@@ -197,6 +236,9 @@ function foresee(lines) {
     if (f.appended || f.marker || /^\(?(?:抄送|抄报|印发):|印发$/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
     else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
+  // 加粗的「遗失补办：」后面又有同样写法的几行，是各段的小标题，不是主送机关。
+  const looks = f => [f.size,f.bold,f.align,f.indent].join();
+  for (const [i,f] of lines.entries()) if (f.colon && f.bold && f.t.length <= 24 && !f.cell) f.twin = lines.slice(i+1,i+80).some(x => x.colon && x.bold && x.t.length <= 24 && looks(x) === looks(f));
   // 正文之前连着几行空栏目，如「承诺人：」「联系电话：」，是要填写的内容，不是主送机关。
   const blank = f => !f.cell && !f.afterBody && !f.heading && /^[^,、。;]{2,24}:_*$/.test(f.t) && !/^各|(?:如下|决定|同志|们):/.test(f.t);
   for (let i = 0, k; i < lines.length; i = k+1) {
@@ -353,11 +395,15 @@ function score(lines,size,i) {
   // 主送独占一行，以冒号收尾；缩进的长引句和编号条目通常仍属正文。
   // 只剩冒号的一行，是还没填的主送机关。
   // 主送机关后面漏写了冒号：标题下顶格写着一串单位名称，再下面才是缩进的正文。
+  // 「致：某某公司」后面常不写冒号。
+  const toward = /^致:?[^:。;]{3,40}:?$/.test(t) && !f.afterBody;
+  // 占位符和两三个字的姓名也算收件人。说的是一件事的不是主送，自动编号的和靠右的也不是。
+  const doubt = receiver.test(t) || len <= 5 || /[X×*_]{2}|[【\[(]/.test(t) || /^(?:各|尊敬|全体|致)/.test(t) ? 0 : leadIn.test(t) ? 60 : 12;
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。
   const listing = colon && t.slice(0,-1).split(/[、,]/).every(x => names.test(x));
-  const to = f.front ? -60 : roster ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
-    -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0) : -36;
+  const to = f.front || f.auto || f.twin ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
+    -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0)-doubt-(right ? 30 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
   const ending = /^(?:特此|专此|此复|此致)/.test(t), remark = /^注\d*:/.test(t);
   // 紧接着表格的居中短行是表名。
@@ -448,6 +494,22 @@ function review(lines,plan,pins,settled) {
   return doubts;
 }
 
+// 各项之间要对得上：落款到日期为止，标题中间不缺行。对不上的那几行调整分数，再排一遍。
+function mend(main, path, rows) {
+  let changed = false;
+  const has = (i,role) => path[i] === role || companion(main[i],path[i]) === role, adjust = (i,role,by) => { if (Number.isFinite(rows[i][role])) { rows[i][role] += by; changed = true; } };
+  const day = path.findIndex((_,i) => has(i,'date')), first = path.indexOf('signer');
+  // 双方协议里，后一方的落款后面还有自己的日期。日期后面另有一栏等人签字的也留着。
+  if (day >= 0 && first >= 0 && first <= day) for (let i = day+1; i < path.length; i++) {
+    if (path[i] === 'signer' && !main[i].sign && !path.slice(i,i+6).some((_,k) => has(i+k,'date') && !(k === 0 && /印发/.test(main[i].t)))) adjust(i,'signer',-160);
+  }
+  for (let i = 1; i < path.length-1; i++) {
+    const to = path.indexOf('title',i+1);
+    if (path[i] !== 'title' && path[i-1] === 'title' && to > 0 && to-i <= 2 && main.slice(i,to).every(f => !f.cell && f.center && f.size === main[i-1].size && !f.gap)) for (let k = i; k < to; k++) adjust(k,'title',160);
+  }
+  return changed;
+}
+
 /**
  * @param {Line[]} lines 主文档里有文字的段落，按出现顺序
  * @param {{pins?:Record<number,Role>, only?:Record<Role,{has(i:number):boolean}>, settled?:Set<string>, whole?:boolean, titled?:boolean}} options pins 是已经确定的段落身份，必须遵守。only 限定某种身份只能落在哪些行，settled 是用户已经定下、不必再问的项。whole 表示用户已确认整份就是一份公文，titled 表示标题的位置已经写明
@@ -455,6 +517,18 @@ function review(lines,plan,pins,settled) {
  */
 export function outline(lines, options = {}) {
   if (!lines.length) return {kind:'other',lines:[],doubts:[]};
+  const groups = gather(lines,options), first = groups.map(g => g[0]);
+  if (groups.length === lines.length) return read(lines,options);
+  const at = {}, pins = {}, only = {};
+  groups.forEach((g,k) => { for (const i of g) at[i] = k; if (options.pins?.[g[0]]) pins[k] = options.pins[g[0]]; });
+  for (const [role,rows] of Object.entries(options.only || {})) only[role] = {has:k => rows.has(first[k])};
+  const {kind,lines:made,doubts} = read(groups.map(g => ({...lines[g[0]],text:g.map((i,k) => k ? lines[i].text.trim() : lines[i].text).join('')})),{...options,pins,only});
+  const spread = list => list.flatMap(k => groups[k]);
+  return { kind, lines:lines.map((_,i) => ({...made[at[i]],...(first[at[i]] === i ? {} : {tail:true})})), doubts:doubts.map(d => ({ ...d, lines:spread(d.lines),
+    reason:d.reason.replace(/第 (\d+) 行/g,(_,n) => '第 '+(first[n-1]+1)+' 行'),
+    alternatives:d.alternatives.map(a => ({ ...a, pins:Object.fromEntries(Object.entries(a.pins).flatMap(([k,role]) => groups[k].map(i => [i,role]))), ...(a.at ? {at:spread(a.at)} : {}) })) })) };
+}
+function read(lines, options) {
   const pins = options.pins || {}, only = options.only || {}, all = lines.map(describe), size = bodySize(all);
   contents(all);
   const guess = classify(all,size,options), {split} = guess;
@@ -476,7 +550,8 @@ export function outline(lines, options = {}) {
     });
     // 同一个标题分成几行时，中间不会再空一行。
     const apart = i => main[i].gap && !pins[i] ? -80 : 0;
-    let plan = decode(rows(true),{title:4},transition,apart);
+    let table = rows(true), plan = decode(table,{title:4},transition,apart);
+    if (Number.isFinite(plan.score) && mend(main,plan.path,table)) plan = decode(table,{title:4},transition,apart);
     // 定下来的身份彼此矛盾、排不出任何顺序时，放宽限制重新判断，不能拿无效的结果往下走。
     if (!Number.isFinite(plan.score)) {
       plan = decode(rows(false),{title:4},transition,apart);
