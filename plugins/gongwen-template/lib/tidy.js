@@ -1,5 +1,5 @@
 import { all, child, textOf, walk } from './xml.js';
-import { containers } from './graphics.js';
+import { containers, isPlainLine } from './graphics.js';
 import { mergeSection } from './settings.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
@@ -87,7 +87,8 @@ const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
  */
 export function dropImprint(doc, imprint) {
   const body = bodyOf(doc), list = body.children, hosts = list.filter(n => solid(n) && own(n).some(p => p.keys?.some(imprint)));
-  if (!hosts.length || hosts.some(n => !bare(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
+  const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !textOf(n).trim();
+  if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
   const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && edged(child(n,'w:pPr')) && bare(n) && !sectionOf(n);
   // 紧挨着的空边框段是版记的分隔线。
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);

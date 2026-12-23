@@ -236,6 +236,14 @@ function splitSections(docs, blocks) {
     blocks.splice(i+1,0,{ id:b.id+'-section', node, part:MAIN, text:'', disposition:'FLOW', slots:[], role:'body' });
   }
 }
+/** 正文后面的表格，内容全部清除以后只剩空框，当作旧附件一起拿掉。签批栏不动。 */
+function dropEmptied(docs, blocks) {
+  const byNode = new Map(blocks.map(b => [b.node,b])), list = child(child(docs.get(MAIN),'w:document'),'w:body').children;
+  for (const table of list.slice(list.findLastIndex(n => byNode.get(n)?.disposition === 'FLOW')+1)) if (table.name === 'w:tbl') {
+    const own = all(table,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
+    if (own.length && own.every(b => b.disposition === 'REMOVE' && !b.readOnly)) for (const b of own) b.drop = true;
+  }
+}
 /** 用户整批清除的旧正文和旧附件，连同所在的表格从文档里拿掉。分节、保留的图片和签批栏留在原处。 */
 function dropOld(docs, parsed, blocks) {
   const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.blockId)), byNode = new Map(blocks.map(b => [b.node,b]));
@@ -352,6 +360,7 @@ function checkFlow(body, blocks) {
 export function compileTemplate(parsed) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   singleNote(blocks);
+  if (blocks.some(b => b.disposition === 'FLOW')) dropEmptied(docs,blocks);
   splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   // 样式显示名可由用户填写，沿用独立的敏感信息检查。

@@ -224,6 +224,11 @@ test('落款和日期不分在两页，也不会单独占一页',()=>{
   const {body} = write(parseDocx(sample(head+para('')+para('')+closing)),{signer:'云溪区应急管理局\n云溪区消防救援大队'}), at = body.findIndex(n => textOf(n).includes('新正文第二段'));
   // 正文最后一段、空行、两行落款都跟着下一段走，日期不用。
   assert.deepEqual(body.slice(at-1,at+6).map(n => !!child(propsOf(n),'w:keepNext')),[false,true,true,true,true,true,false]);
+  // 几个单位分开写的落款都算。
+  const joint = parseDocx(sample(head+para('示例市教育局',right)+para('示例市公安局',right)+para('2026年10月7日',right))), second = joint.blocks.find(b => b.text === '示例市公安局');
+  Object.assign(second,{disposition:'FIELD',role:'signer',slots:[{key:'field_2',label:'落款机关2',start:0,end:6,kind:'single',required:false,policy:'user_only'}]});
+  const units = write(joint,{field_2:'云溪区消防救援大队'}).body;
+  for (const text of ['新正文第二段',fields.signer,'云溪区消防救援大队']) assert.ok(child(propsOf(paragraphOf(units,text)),'w:keepNext'),text);
   // 落款前面另起一页的，照来样。
   const apart = write(parseDocx(sample(head+newPage+closing))).body;
   assert.equal(!!child(propsOf(paragraphOf(apart,'新正文第二段')),'w:keepNext'),false);
@@ -233,6 +238,9 @@ test('抄送和印发都没填时，不留下空的版记框；填了一样就�
   const edge = '<w:tcPr><w:tcBorders><w:top w:val="single"/><w:bottom w:val="single"/></w:tcBorders></w:tcPr>';
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+edge+para('抄送：市委办公室。')+'</w:tc></w:tr><w:tr><w:tc>'+edge+para('示例市教育局办公室　　　2026年10月7日印发')+'</w:tc></w:tr></w:tbl>'+para('');
   const lines = '<w:p><w:pPr><w:pBdr><w:top w:val="single"/></w:pBdr></w:pPr></w:p>'+'<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
+  // 版记的线也可以是画上去的直线。
+  const drawn = '<w:p><w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
+  assert.equal(write(parseDocx(sample(head+closing+para('')+drawn)),{print_info:''}).body.flatMap(n => all(n,'v:line')).length,0);
   for (const imprint of [table,lines]) {
     const parsed = () => parseDocx(sample(head+closing+para('')+imprint));
     assert.equal(textOf(write(parsed(),{print_info:'',cc:''}).body.filter(n => n.name !== 'w:sectPr').at(-1)),fields.date);
@@ -263,4 +271,15 @@ test('批注框里的说明清除以后，框也不留在标题旁边',()=>{
   const parsed = parseDocx(sample(box+head+closing));
   for (const b of parsed.blocks) if (b.text === '标题用二号小标宋') Object.assign(b,{disposition:'REMOVE',slots:[]});
   assert.equal(write(parsed).body.flatMap(n => all(n,'v:oval')).length,0);
+});
+test('正文后面的表格内容全部清除以后，不留下空表格',()=>{
+  const cell = text => '<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>'+para(text)+'</w:tc>', table = (...cells) => '<w:tbl><w:tblGrid><w:gridCol w:w="4500"/></w:tblGrid><w:tr>'+cells.map(cell).join('')+'</w:tr></w:tbl>'+para('');
+  const clear = parsed => { for (const b of parsed.blocks) if (b.cell && /旧/.test(b.text)) Object.assign(b,{disposition:'REMOVE',slots:[]}); return parsed; };
+  const gone = write(clear(parseDocx(sample(head+closing+table('旧单位【待补：日期】','')))));
+  assert.equal(gone.body.filter(n => n.name === 'w:tbl').length,0);
+  assert.equal(gone.texts.at(-1),fields.date);
+  // 只清除了一部分的表格照留。
+  const parsed = clear(parseDocx(sample(head+closing+table('旧单位名称','审核栏目'))));
+  Object.assign(parsed.blocks.find(b => b.text === '审核栏目'),{disposition:'KEEP',slots:[]});
+  assert.equal(write(parsed).body.filter(n => n.name === 'w:tbl').length,1);
 });

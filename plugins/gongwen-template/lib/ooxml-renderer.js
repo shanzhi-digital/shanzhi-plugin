@@ -229,7 +229,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       parts.push({value:slot.badge+value,fill:slot.fill});
     }
     if (parts.length) {
-      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key)) ? 'closing' : 'line';
+      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^落款/.test(values.get(key)?.label)) ? 'closing' : 'line';
       if (start < raw.length) parts.push({value:raw.slice(start)});
       replacements.set(node,parts);
     }
