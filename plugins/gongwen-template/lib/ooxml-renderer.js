@@ -4,7 +4,10 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
-import { blankTest, trimTail } from './tidy.js';
+import { blankTest, dropImprint, keepClosing, trimTail } from './tidy.js';
+import { areaWidth, fitLine, setHanging, setProp } from './adjust.js';
+import { createFormatter } from './format.js';
+import { containers } from './graphics.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -44,7 +47,21 @@ export function bodyLines(markdown, maxHeadingLevel) {
     return { level, value:match ? match[2] : line };
   });
 }
-function flowParagraphs(doc, prototypes, lines) {
+// 「附件：1.……」是正文末尾的附件说明。写成「附件：」单独一行、下面逐项列出的，把第一项接上去。
+const attached = /^附\s*件\s*[：:]\s*/, listed = /^(\d{1,2})([.．、])\s*/;
+function attachmentLines(lines) {
+  const at = lines.findLastIndex(line => !line.level && attached.test(line.value));
+  if (at < 0) return lines;
+  const list = lines.map(line => ({...line})), first = list[at], next = list[at+1];
+  if (!first.value.replace(attached,'') && next && !next.level && listed.test(next.value)) first.value += list.splice(at+1,1)[0].value;
+  // 序号占几个字宽。没有序号时折行和附件名称对齐。
+  const width = text => { const m = listed.exec(text); return m ? m[1].length/2+(m[2] === '.' ? 0.5 : 1) : 0; };
+  first.hang = [0,3+width(first.value.replace(attached,''))];
+  first.gap = at > 0;
+  for (let i = at+1; list[i] && !list[i].level && listed.test(list[i].value) && first.hang[1] > 3; i++) list[i].hang = [3,3+width(list[i].value)];
+  return list;
+}
+function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   const root = child(doc, 'w:document');
   const ns = Object.fromEntries(Object.entries(root.attrs).filter(([key]) => key.startsWith('xmlns')));
   const formats = new Map(), counters = [0,0,0,0];
@@ -53,8 +70,8 @@ function flowParagraphs(doc, prototypes, lines) {
   // 比它还高时从「一、」开始，其余跟着上移。
   const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
   const own = [1,2,3].find(level => styles['h'+level]) ?? 1, shift = highest-(highest < own ? 1 : own);
-  let size = 0;
-  return lines.map(({ level:given, value }) => {
+  let size = 0, look;
+  return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }) => {
     const level = given && given-shift;
     const style = styles['h'+level] || styles.body;
     check(style && typeof style.xml === 'string' && (size += style.xml.length) < 8000000);
@@ -68,13 +85,21 @@ function flowParagraphs(doc, prototypes, lines) {
     if (level) {
       counters.fill(0, level+1);
       const index = ++counters[level];
-      const prefix = ['', chinese(index)+'、', '（'+chinese(index)+'）', index+'.'][level];
+      // 编号的标点跟着来样走，如「1．」「(一)」。
+      const prefix = ['', chinese(index)+'、', style.mark === '()' ? '('+chinese(index)+')' : '（'+chinese(index)+'）', index+(/^[.．、] ?$/.test(style.mark) ? style.mark : '.')][level];
       value = value.replace(/^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, '');
       check(value);
       if (style.numbering !== 'auto') value = prefix + value;
     }
     child(p,'w:r').children.push(el('w:t',{'xml:space':'preserve'},[txt(value)]));
-    return p;
+    if (!hang) return [p];
+    look ??= createFormatter(stylesDoc).paragraph(p);
+    const start = (look.left+look.first)/look.size/20, [from,to] = hang;
+    setHanging(p,start+from,start+to,look.size);
+    if (!gap || style.gap === false) return [p];
+    const space = structuredClone(formats.get(style));
+    space.children = space.children.filter(n => n.name === 'w:pPr');
+    return [space,p];
   });
 }
 const samples = {
@@ -146,10 +171,43 @@ function inContext(value, before, after, slot, inCell) {
   }
   return value;
 }
+// 印发机关和日期分列两端：段落设有右对齐制表位时，日期前面换成制表符。
+const imprint = /^(.*[^\s\d〇○零一二三四五六七八九])\s*((?:\d{4}|[〇○零一二三四五六七八九]{4})\s*年.*)$/s;
+const splitEnds = (p, value) => all(child(p,'w:pPr'),'w:tab').some(n => n.attrs['w:val'] === 'right') ? value.replace(imprint,'$1\t$2') : value;
+/** 填写的内容里换行、制表符都要写成单独的元素。 */
+function pieces(value, attrs) {
+  return value.split(/(\r?\n|\t)/).flatMap(part => {
+    if (/^\r?\n$/.test(part)) return [el('w:br')];
+    if (part === '\t') return [el('w:tab')];
+    const node = el('w:t',{...attrs});
+    setText(node,part);
+    return [node];
+  });
+}
+/**
+ * 联合落款、几个主送分行写时，每行单独成段，和第一行一样的缩进和前导空格。用换行符的话第二行会掉到最左边。
+ * 标题居中，仍用换行。段落里另有固定文字的也不拆。
+ */
+function splitLines(p, values) {
+  const text = logical(p), tokens = [...text.matchAll(/⟦GWT:(\w+)⟧/g)], slot = tokens.length === 1 && values.get(tokens[0][1]);
+  if (!slot || slot.kind === 'cell' || slot.key === 'title' || text.replace(tokens[0][0],'').trim()) return [p];
+  const count = slot.value.trim().split(/\r?\n/).length;
+  if (count < 2) return [p];
+  return Array.from({length:count},(_,i) => {
+    const copy = structuredClone(p), last = i === count-1;
+    copy.line = i;
+    if (i) copy.attrs = {};
+    walk(copy,n => {
+      if (n.children) n.children = n.children.filter(c => !(i && (containers.includes(c.name) || /^w:(?:bookmark\w+|pageBreakBefore)$/.test(c.name) || c.name === 'w:br' && c.attrs['w:type'] === 'page')) && (last || c.name !== 'w:sectPr'));
+    });
+    return copy;
+  });
+}
 // 以原段落的逻辑文字判断相邻标点，避免跨 run、重复字段或预览编号影响判定。
 function resolveSlots(p, values, replacements, inCell, annotated) {
   const nodes = runs(p), text = nodes.map(textOf).join('');
   if (!text.includes('⟦GWT:')) return;
+  p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   let offset = 0;
   for (const node of nodes) {
     const raw = textOf(node), parts = [];
@@ -160,7 +218,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       if (start < m.index) parts.push({value:raw.slice(start,m.index)});
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
-      const value = inContext(slot.value,before,after,slot,inCell);
+      const whole = inContext(slot.value,before,after,slot,inCell);
+      const value = p.line === undefined ? slot.key === 'print_info' ? splitEnds(p,whole) : whole : whole.trim().split(/\r?\n/)[p.line];
       if (!annotated && isCopy(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
@@ -168,6 +227,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       parts.push({value:slot.badge+value,fill:slot.fill});
     }
     if (parts.length) {
+      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key)) ? 'closing' : 'line';
       if (start < raw.length) parts.push({value:raw.slice(start)});
       replacements.set(node,parts);
     }
@@ -187,9 +247,7 @@ function annotatedRuns(run, replacements) {
     if (t === props) continue;
     if (!replacements.has(t)) { append(t); continue; }
     for (const {value,fill} of replacements.get(t)) {
-      const node = el('w:t',{...t.attrs});
-      setText(node,value);
-      append(node,fill);
+      for (const node of pieces(value,t.attrs)) append(node,fill);
     }
   }
   return result;
@@ -202,17 +260,13 @@ function fill(doc, values, body, annotated) {
     if (n.name === 'w:r') {
       n.children = n.children.flatMap(t => {
         if (!replacements.has(t)) return [t];
-        const value = replacements.get(t).map(part=>part.value).join('');
-        return value.split(/\r?\n/).flatMap((line,i) => {
-          const node = el('w:t',{...t.attrs});
-          setText(node,line);
-          return i ? [el('w:br'), node] : [node];
-        });
+        return pieces(replacements.get(t).map(part=>part.value).join(''),t.attrs);
       });
       return;
     }
-    if (!body && !annotated) return;
+    const inCell = n.name === 'w:tc' || parents.some(a => a.name === 'w:tc');
     n.children = n.children.flatMap(c => {
+      if (!annotated && !inCell && c.name === 'w:p' && c.line === undefined && logical(c).includes('⟦GWT:') && !(body && logical(c) === token('BODY_FLOW'))) return splitLines(c,values);
       if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) {
         const fixed = c.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
         if (fixed.length) body[0].children.splice(body[0].children.findIndex(x => x.name === 'w:pPr')+1,0,...fixed);
@@ -256,7 +310,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
-  const files = readZip(cleanDocx);
+  const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
@@ -265,15 +319,21 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (part === 'word/document.xml' && manifest.flow) {
       const markdown = preview ? (annotated ? '【正文示例】' : '')+sampleBodyMarkdown.split('\n')
         .filter(line => /^#*/.exec(line)[0].length <= manifest.maxHeadingLevel).join('\n') : bodyMarkdown;
-      body = flowParagraphs(doc,prototypes,bodyLines(markdown,manifest.maxHeadingLevel));
+      body = flowParagraphs(doc,prototypes,bodyLines(markdown,manifest.maxHeadingLevel),stylesDoc);
       if (preview) for (const p of body) {
         preparePreview(p);
         if (annotated) for (const run of all(p,'w:r')) shade(run,'E8F1FE');
       }
     }
     if (story.test(part)) fill(doc,values,body,annotated);
-    // 可选字段留空后，文末可能只剩空段落。
-    if (part === 'word/document.xml') trimTail(doc,blankTest(files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null));
+    if (part === 'word/document.xml') {
+      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,areaWidth(doc,n),n.filled === 'closing'); });
+      const blank = blankTest(stylesDoc);
+      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; });
+      keepClosing(doc,blank,p => setProp(p,el('w:keepNext')));
+      // 可选字段留空后，文末可能只剩空段落。
+      trimTail(doc,blank);
+    }
     files.set(part, serializeXml(doc));
   }
   const docx = writeZip(files);

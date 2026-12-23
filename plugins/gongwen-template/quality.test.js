@@ -83,3 +83,184 @@ test('可选字段留空后，文末不留空段落；表格后面必须有的�
   const ruled = write(parseDocx(sample(head+closing+'<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr></w:p>'+para(''))));
   assert.equal(all(ruled.body.at(-2),'w:pBdr').length,1);
 });
+
+const xmlOf = node => JSON.stringify(node), propsOf = p => child(p,'w:pPr'), indent = p => child(propsOf(p),'w:ind')?.attrs || {};
+const paragraphOf = (body,text) => body.find(n => n.name === 'w:p' && textOf(n).includes(text));
+test('标题在来样里用换行分成几行，换上新标题后不留多余的空行',()=>{
+  const title = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="44"/></w:rPr><w:t>示例市教育局</w:t><w:br/><w:t>关于开展历史事项</w:t><w:br/><w:t>检查的通知</w:t></w:r></w:p>';
+  const {body} = write(parseDocx(sample(title+head.slice(head.indexOf('</w:p>')+6)+closing)));
+  assert.equal(all(paragraphOf(body,fields.title),'w:br').length,0);
+});
+test('来样正文首行靠打空格缩进时，新正文同样空两个字',()=>{
+  const body = ['　　为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','　　一、工作安排','　　各单位要对照任务清单逐项推进，确保按期完成。'].map(t => para(t)).join('');
+  const {body:out} = write(parseDocx(sample(para('关于历史事项的通知',{jc:'center',fmt:'<w:sz w:val="44"/>'})+para('各有关单位：')+body+closing)),{},'新正文第一段。\n# 时间安排\n新正文第二段。');
+  for (const text of ['新正文第一段','一、时间安排','新正文第二段']) assert.deepEqual([indent(paragraphOf(out,text))['w:firstLine'],indent(paragraphOf(out,text))['w:firstLineChars']],['640','200'],text);
+  // 本来就设了首行缩进的不重复加。
+  assert.equal(indent(paragraphOf(write(parseDocx(sample(head+closing))).body,'新正文第一段'))['w:firstLine'],'640');
+});
+test('标题靠缩进或空格摆在中间的，换上长短不同的标题仍然居中',()=>{
+  const big = {fmt:'<w:sz w:val="44"/>'}, rest = head.slice(head.indexOf('</w:p>')+6)+closing;
+  // 版心 9026，22 磅一个字 440。三行各自居中。
+  const lines = [['示例市教育局关于印发',2313],['《历史事项检查管理办法》',1873],['的通知',3853]].map(([t,left]) => para(t,{...big,ind:'w:left="'+left+'"'})).join('');
+  const {body} = write(parseDocx(sample(lines+rest))), title = paragraphOf(body,fields.title);
+  assert.equal(child(propsOf(title),'w:jc').attrs['w:val'],'center');
+  assert.equal(indent(title)['w:left'],'0');
+  const spaced = paragraphOf(write(parseDocx(sample(para('　　　　　关于历史事项的通知',big)+rest))).body,fields.title);
+  assert.equal(child(propsOf(spaced),'w:jc').attrs['w:val'],'center');
+  assert.equal(textOf(spaced),fields.title);
+  // 顶格的标题照旧顶格。
+  assert.equal(child(propsOf(paragraphOf(write(parseDocx(sample(para('关于历史事项的通知',{...big,fmt:'<w:b/><w:sz w:val="44"/>'})+rest))).body,fields.title)),'w:jc'),undefined);
+});
+test('空白模板里日期前面的下划线空格，填上日期后不留下来',()=>{
+  const u = '<w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr>', plain = '<w:rPr><w:sz w:val="32"/></w:rPr>';
+  const date = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>'+plain+'<w:t xml:space="preserve">                    </w:t></w:r><w:r>'+u+'<w:t xml:space="preserve">      </w:t></w:r>'+run('年',plain)+'<w:r>'+u+'<w:t xml:space="preserve">    </w:t></w:r>'+run('月',plain)+'<w:r>'+u+'<w:t xml:space="preserve">    </w:t></w:r>'+run('日',plain)+'</w:p>';
+  const out = paragraphOf(write(parseDocx(sample(head+para('示例市教育局',right)+date))).body,fields.date);
+  assert.equal(textOf(out),' '.repeat(20)+fields.date);
+  assert.equal(all(out,'w:r').filter(r => all(r,'w:u').length && textOf(r)).length,0);
+});
+test('提醒填写用的底色不带进成品，固定文字的底色照旧',()=>{
+  const mark = '<w:sz w:val="32"/><w:highlight w:val="yellow"/><w:shd w:val="clear" w:fill="FFFF00"/>';
+  const {body} = write(parseDocx(sample(para('关于【事项】的通知',{jc:'center',fmt:mark})+para('各有关单位：')+para('【此处填写正文，说明缘由和依据，语言简洁。】请结合实际认真抓好落实。',{...first,fmt:mark})+closing)),{},'新正文。\n# 新标题\n收尾。');
+  for (const text of [fields.title,'新正文','收尾']) assert.doesNotMatch(xmlOf(paragraphOf(body,text)),/highlight|FFFF00/,text);
+});
+const numbered = levels => '<w:numbering '+ns+'>'+levels.map((lvls,i) => '<w:abstractNum w:abstractNumId="'+i+'">'+lvls.map(([start,fmt,text,ind],k) => '<w:lvl w:ilvl="'+k+'"><w:start w:val="'+start+'"/><w:numFmt w:val="'+fmt+'"/><w:lvlText w:val="'+text+'"/>'+
+  (ind ? '<w:pPr><w:ind '+ind+'/></w:pPr>' : '')+'</w:lvl>').join('')+'</w:abstractNum>').join('')+levels.map((_,i) => '<w:num w:numId="'+(i+1)+'"><w:abstractNumId w:val="'+i+'"/></w:num>').join('')+'</w:numbering>';
+const num = (id,level=0) => '<w:numPr><w:ilvl w:val="'+level+'"/><w:numId w:val="'+id+'"/></w:numPr>';
+const listed = (body,levels) => {
+  const bytes = sample(body,portrait,{'word/numbering.xml':numbered(levels)},'<Relationship Id="num" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>'), zip = readZip(bytes);
+  zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
+  return parseDocx(writeZip(zip));
+};
+test('自动编号从头数起，下级标题不能随上级重新开始时改成手写编号',()=>{
+  const body = para('一、历史部署',first)+para('旧工作安排和旧责任分工已经完成，请各单位对照检查。',first)+para('旧措施落实',{...first,num:num(1)})+para('旧监督检查',{...first,num:num(1)})+para('旧保障措施',{...first,num:num(1)});
+  const {docx,body:out} = write(listed(head+body+closing,[[[2,'chineseCounting','%1、']]]),{},'# 总体要求\n新正文。');
+  assert.match(readZip(docx).get('word/numbering.xml').toString(),/<w:start w:val="1"\/>/);
+  assert.equal(textOf(paragraphOf(out,'总体要求')),'总体要求');
+  // 二级标题用的是另一个列表，换到下一个一级标题时会接着往下数。
+  const apart = para('旧部署',{...first,num:num(1)})+para('旧责任',{...first,num:num(2)})+para('旧分工',{...first,num:num(2)})+para('旧保障',{...first,num:num(1)})+para('旧经费',{...first,num:num(2)});
+  const parsed = listed(head+apart+closing,[[[1,'chineseCounting','%1、']],[[1,'chineseCounting','（%1）','w:left="1280" w:hanging="640"']]]);
+  for (const b of parsed.blocks) { if (/^旧(部署|保障)$/.test(b.text)) b.role = 'h1'; if (/^旧(责任|分工|经费)$/.test(b.text)) b.role = 'h2'; }
+  const second = write(parsed,{},'# 甲部分\n## 分项一\n## 分项二\n# 乙部分\n## 分项三').body;
+  assert.equal(textOf(paragraphOf(second,'分项三')),'（一）分项三');
+  assert.equal(child(child(propsOf(paragraphOf(second,'分项三')),'w:numPr'),'w:numId').attrs['w:val'],'0');
+});
+test('正文不带自动编号，条款由写作的人自己写',()=>{
+  const clause = t => para(t,{num:num(1)});
+  const parsed = listed(head.slice(0,head.indexOf('为做好')-200 > 0 ? head.lastIndexOf('<w:p>',head.indexOf('为做好')) : 0)+clause('为规范示例工作，提高办理质量，根据有关规定，结合实际制定本办法。')+clause('本办法适用于全市各级各类单位开展的示例工作，法律法规另有规定的从其规定。')+clause('示例工作坚持公开透明、注重实效的原则，按照职责分工推进。')+closing,[[[1,'chineseCounting','第%1条','w:left="640" w:hanging="0"']]]);
+  for (const b of parsed.blocks) if (b.numbering === 'auto') Object.assign(b,{role:'body',disposition:'FLOW'});
+  const p = paragraphOf(write(parsed).body,'新正文第一段');
+  assert.equal(child(child(propsOf(p),'w:numPr'),'w:numId').attrs['w:val'],'0');
+  assert.equal(indent(p)['w:firstLine'],'640');
+});
+test('手写编号的标点跟着来样走',()=>{
+  const body = para('一、历史部署',first)+para('(一)旧责任',first)+para('1．旧分工',first)+para('2．旧经费',first)+para('旧工作安排已经完成，请各单位对照检查。',first);
+  const {texts} = write(parseDocx(sample(head+body+closing)),{},'# 部署\n## 责任\n### 分工\n### 经费');
+  assert.deepEqual(texts.slice(2,6),['一、部署','(一)责任','1．分工','2．经费']);
+});
+test('联合落款和分行的主送，每行都和第一行同样缩进',()=>{
+  const signer = para('　　　　　　　　　　　　　　示例市教育局',{ind:'w:firstLine="640"'})+para('　　　　　　　　　　　　　　2026年10月7日',{ind:'w:firstLine="640"'});
+  const {body,texts} = write(parseDocx(sample(head+signer)),{signer:'云溪区应急管理局\n云溪区消防救援大队',addressee:'各镇人民政府：\n区直各部门'});
+  const at = texts.indexOf('　'.repeat(14)+'云溪区应急管理局');
+  assert.ok(at > 0,texts.join('|'));
+  assert.equal(texts[at+1],'　'.repeat(14)+'云溪区消防救援大队');
+  assert.deepEqual(indent(body[at+1]),indent(body[at]));
+  // 主送只在最后补冒号。
+  assert.deepEqual(texts.slice(1,3),['各镇人民政府：','区直各部门：']);
+});
+test('附注认成几段时，成品里只写一次',()=>{
+  const parsed = parseDocx(sample(head+closing+para('（联系人电话另行通知）',first)+para('（此件公开发布）',first)+para('说明：另行通知',first)));
+  for (const b of parsed.blocks) if (/通知）$|公开|^说明/.test(b.text)) Object.assign(b,{disposition:'FIELD',role:'note',given:false,slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
+  assert.equal(write(parsed,{note:'（此件公开发布）'}).texts.filter(t => t.includes('公开发布')).length,1);
+});
+test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=>{
+  const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr><w:ind w:left="320"/></w:pPr>'+run('示例市教育局办公室　　　　　　2026年10月7日印发','<w:rPr><w:sz w:val="28"/></w:rPr>')+'</w:p>';
+  const p = paragraphOf(write(parseDocx(sample(head+closing+line))).body,'印发'), stop = all(propsOf(p),'w:tab')[0].attrs;
+  // 版心 9026，左边空一个字，右边也空一个字。
+  assert.deepEqual([stop['w:val'],stop['w:pos']],['right',String(9026-280)]);
+  assert.equal(all(p,'w:r').flatMap(r => r.children.filter(n => n.name === 'w:tab')).length,1);
+  assert.equal(textOf(p),'云溪区应急管理局办公室2027年1月15日印发');
+  const cell = (t,w) => '<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/></w:tcPr>'+para(t,{fmt:'<w:sz w:val="28"/>'})+'</w:tc>';
+  const parsed = parseDocx(sample(head+closing+'<w:tbl><w:tblGrid><w:gridCol w:w="5400"/><w:gridCol w:w="3600"/></w:tblGrid><w:tr>'+cell('示例市教育局办公室',5400)+cell('2026年10月7日印发',3600)+'</w:tr></w:tbl>'+para('')));
+  const table = write(parsed).body.find(n => n.name === 'w:tbl');
+  assert.equal(all(table,'w:tc').length,1);
+  assert.equal(all(table,'w:gridSpan')[0].attrs['w:val'],'2');
+  assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9000');
+  assert.equal(all(table,'w:tab')[0].attrs['w:pos'],String(9000-216));
+});
+test('附件说明前空一行，第二项和第一项对齐；来样不空行的不空',()=>{
+  const markdown = '新正文。\n附件：1.任务分工表\n2.联系人名单\n10.材料清单';
+  const {body,texts} = write(parseDocx(sample(head+closing)),{},markdown), at = texts.indexOf('附件：1.任务分工表');
+  assert.equal(texts[at-1],'');
+  // Word 里 leftChars 是首行的起点，left 是折行后的位置。
+  assert.deepEqual([body[at],body[at+1],body[at+2]].map(p => ['leftChars','left','hangingChars','hanging'].map(k => indent(p)['w:'+k])),
+    [['200','1920','400','1280'],['500','1920','100','320'],['500','2080','150','480']]);
+  // 「附件：」单独一行时把第一项接上去。
+  assert.ok(write(parseDocx(sample(head+closing)),{},'新正文。\n附件：\n1.任务分工表\n2.联系人名单').texts.includes('附件：1.任务分工表'));
+  const tight = write(parseDocx(sample(head+para('附件：1.旧表',first)+closing)),{},markdown);
+  assert.equal(tight.texts[tight.texts.indexOf('附件：1.任务分工表')-1],'新正文。');
+});
+test('同一行靠空格隔开的内容变长时缩短空格，不折行；放得下时一个空格也不动',()=>{
+  const masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'})+para('示教〔2026〕3号'+'　'.repeat(9)+'签发人：张明');
+  const parsed = () => parseDocx(sample(masthead+head+closing));
+  const long = write(parsed(),{doc_no:'云溪应急委办函〔2027〕108号',issuer_person:'欧阳明远'}).texts.find(t => t.includes('签发人'));
+  assert.ok(/〕108号　{2,}签发人：欧阳明远$/.test(long) && [...long].reduce((n,ch) => n+(ch.codePointAt(0) > 255 ? 1 : 0.5),0) <= 28.2,long);
+  assert.ok(write(parsed(),{doc_no:'示教〔2027〕4号',issuer_person:'张明'}).texts.includes('示教〔2027〕4号'+'　'.repeat(9)+'签发人：张明'));
+});
+test('附件说明的条目不当作标题的样子',()=>{
+  const body = para('一、历史部署',first)+para('旧工作安排已经完成，请各单位对照检查。',first)+para('1.旧分工',first)+para('附件：1.旧任务分工表',first)+para('2.旧联系人名单',{ind:'w:firstLine="1600"'})+para('3.旧材料清单',{ind:'w:firstLine="1600"'})+closing;
+  const parsed = parseDocx(sample(head+body));
+  for (const b of parsed.blocks) if (/^\d\.旧/.test(b.text)) b.role = 'h3';
+  const {body:out,compiled} = write(parsed,{},'# 部署\n## 责任\n### 分工');
+  assert.equal(indent(paragraphOf(out,'分工'))['w:firstLine'],'640');
+  assert.equal(compiled.manifest.maxHeadingLevel,3);
+});
+test('来样正文开头是让人填写的下划线空白时，不当成首行缩进',()=>{
+  const blank = '<w:r><w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">            </w:t></w:r>';
+  const body = '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+blank+run('同志，经研究同意加入我单位，现将有关情况予以证明，请接洽办理为盼。','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
+  const {body:out} = write(parseDocx(sample(para('工作证明',{jc:'center',fmt:'<w:sz w:val="44"/>'})+body+closing)));
+  assert.equal(indent(paragraphOf(out,'新正文第一段'))['w:firstLine'],'640');
+});
+test('落款和日期不分在两页，也不会单独占一页',()=>{
+  const {body} = write(parseDocx(sample(head+para('')+para('')+closing)),{signer:'云溪区应急管理局\n云溪区消防救援大队'}), at = body.findIndex(n => textOf(n).includes('新正文第二段'));
+  // 正文最后一段、空行、两行落款都跟着下一段走，日期不用。
+  assert.deepEqual(body.slice(at-1,at+6).map(n => !!child(propsOf(n),'w:keepNext')),[false,true,true,true,true,true,false]);
+  // 落款前面另起一页的，照来样。
+  const apart = write(parseDocx(sample(head+newPage+closing))).body;
+  assert.equal(!!child(propsOf(paragraphOf(apart,'新正文第二段')),'w:keepNext'),false);
+  assert.equal(!!child(propsOf(paragraphOf(apart,fields.signer)),'w:keepNext'),true);
+});
+test('抄送和印发都没填时，不留下空的版记框；填了一样就照来样',()=>{
+  const edge = '<w:tcPr><w:tcBorders><w:top w:val="single"/><w:bottom w:val="single"/></w:tcBorders></w:tcPr>';
+  const table = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+edge+para('抄送：市委办公室。')+'</w:tc></w:tr><w:tr><w:tc>'+edge+para('示例市教育局办公室　　　2026年10月7日印发')+'</w:tc></w:tr></w:tbl>'+para('');
+  const lines = '<w:p><w:pPr><w:pBdr><w:top w:val="single"/></w:pBdr></w:pPr></w:p>'+'<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
+  for (const imprint of [table,lines]) {
+    const parsed = () => parseDocx(sample(head+closing+para('')+imprint));
+    assert.equal(textOf(write(parsed(),{print_info:'',cc:''}).body.filter(n => n.name !== 'w:sectPr').at(-1)),fields.date);
+    const kept = write(parsed(),{cc:''}).body;
+    assert.ok(kept.some(n => textOf(n).includes('印发')));
+    assert.equal(kept.filter(n => n.name === 'w:tbl' || child(propsOf(n),'w:pBdr')).length,imprint === table ? 1 : 2);
+  }
+});
+test('页脚里写死的页码换成会自己变的页码',()=>{
+  const footer = text => '<w:ftr '+ns+'><w:p><w:r><w:t>— </w:t></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>'+text+'</w:t></w:r></w:p></w:ftr>', link = '<Relationship Id="foot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';
+  const made = text => {
+    const zip = readZip(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':footer(text)},link));
+    zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
+    return parseXml(readZip(write(parseDocx(writeZip(zip))).docx).get('word/footer1.xml'));
+  };
+  const foot = made('11 —'), field = all(foot,'w:fldSimple');
+  assert.deepEqual(field.map(n => n.attrs['w:instr'].trim()),['PAGE']);
+  assert.match(xmlOf(field[0]),/"w:sz".*"28"/);
+  assert.equal(all(foot,'w:p').map(textOf).join(''),'— 1 —');
+});
+test('居中的一行靠空格隔开时，变长了同样缩短空格',()=>{
+  const line = para('〔2026〕3号'+' '.repeat(34)+'签发人：张明',{jc:'center'}), masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'});
+  const text = write(parseDocx(sample(masthead+line+head+closing)),{doc_no:'云应急发〔2027〕108号',issuer_person:'欧阳明远'}).texts.find(t => t.includes('签发人'));
+  assert.ok(/号 {2,}签发人：欧阳明远$/.test(text) && [...text].reduce((n,ch) => n+(ch.codePointAt(0) > 255 ? 1 : 0.5),0) <= 28.5,text);
+});
+test('批注框里的说明清除以后，框也不留在标题旁边',()=>{
+  const box = '<w:p><w:r><w:pict><v:oval style="position:absolute;width:100pt;height:40pt"><v:textbox><w:txbxContent>'+para('标题用二号小标宋')+'</w:txbxContent></v:textbox></v:oval></w:pict></w:r></w:p>';
+  const parsed = parseDocx(sample(box+head+closing));
+  for (const b of parsed.blocks) if (b.text === '标题用二号小标宋') Object.assign(b,{disposition:'REMOVE',slots:[]});
+  assert.equal(write(parsed).body.flatMap(n => all(n,'v:oval')).length,0);
+});

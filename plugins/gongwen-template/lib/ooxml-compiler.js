@@ -4,12 +4,14 @@ import { el, txt, child, all, textOf, walk, serializeXml, parseXml } from './xml
 import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints, flowSpacer, normal } from './ooxml-parser.js';
 import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
+import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
 import { layoutSettings, mergeSection } from './settings.js';
 import { createFormatter } from './format.js';
 import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, markTail, trimTail } from './tidy.js';
+import { alignImprint, areaWidth, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -27,6 +29,8 @@ export function setText(n, value) {
 }
 // 逆序写入，未命中的 run 和书签不移动。跨 run 的标记继承首字符格式，开头只是一小截空格或零星几个字时，改用后面的主体文字。
 function replaceSpans(p, spans) {
+  dropBreaks(p,spans);
+  removeTint(p);
   let nodes = runs(p);
   if (!nodes.length) {
     const t = el('w:t');
@@ -51,23 +55,28 @@ function replaceSpans(p, spans) {
     const longest = Math.max(...hits.map(h => h.length)), main = hits.find(h => h.length*3 >= longest);
     for (const h of hits) setText(h.n,h.before+(h === main ? token(s.key) : '')+h.after);
   }
+  // 和固定文字混在一起的不动，那是版式的一部分。
+  for (const r of all(p,'w:r')) if (nodes.some(n => r.children.includes(n)) && !textOf(r).replace(/⟦GWT:\w+⟧/g,'').trim()) removeTint(r);
 }
 function firstTextFormat(p) {
   const textRuns = all(p,'w:r').filter(r => child(r,'w:t'));
   return child(textRuns.find(r => textOf(r).trim()) || textRuns[0], 'w:rPr');
 }
-// 借用带自动编号的段落作正文样板时，要写明不编号，否则正文和下级标题都会带上编号。
-function withoutNumbering(props) {
-  const none = el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]), at = props.children.findIndex(n => n.name === 'w:numPr');
-  if (at >= 0) props.children[at] = none;
-  // 编号来自样式时，按规定的先后插在这几项之后。
-  else props.children.splice(props.children.findLastIndex(n => /^w:(?:pStyle|keepNext|keepLines|pageBreakBefore|framePr|widowControl)$/.test(n.name))+1,0,none);
-}
-function prototype(p, numbering, run, plain = false) {
+/**
+ * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
+ * lead 是来样段首打的空格，换算成首行缩进。
+ */
+function prototype(p, numbering, run, { level, lead = 0, format } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
-  if (plain && props) withoutNumbering(props);
   const fmt = run ? child(run,'w:rPr') : firstTextFormat(p);
   const clean = el('w:p', {}, [...(props ? [props] : []), el('w:r',{},fmt ? [structuredClone(fmt)] : [])]);
+  if (level) {
+    setProp(clean,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
+    foldIndent(clean,level,format.size);
+  }
+  if (lead) setFirstLine(clean,format.first+lead*format.size*20,format.size);
+  removeTint(clean);
+  removeTint(child(clean,'w:r'));
   walk(clean,n => {
     if (n.children) n.children = n.children.filter(c => !/^(?:w:(?:sectPr|drawing|pict|bookmark.*|t|object)|mc:AlternateContent)$/.test(c.name));
   });
@@ -246,34 +255,49 @@ function dropOld(docs, parsed, blocks) {
     return !(own.some(n.name === 'w:tbl' ? written : old) && own.every(p => old(p) || free(p) && byNode.get(p).disposition !== 'FIELD' && (!byNode.get(p).text.trim() || byNode.get(p).old && byNode.get(p).readOnly)));
   });
 }
-/** 旧正文上的批注框，文字已由用户清除、里面也没有要保留的图片时，连框拿掉。同一段里的其他图形不动。 */
+/** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
 function dropCleared(parsed, blocks) {
   const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.id)), byNode = new Map(blocks.map(b => [b.node,b]));
   const cleared = box => {
     const inside = all(box,'w:txbxContent').flatMap(n => all(n,'w:p')), written = inside.filter(p => byNode.get(p)?.text.trim());
     let picture = false;
     walk(box,n => { picture ||= kept.has(n.imageId); });
-    return !picture && written.length > 0 && written.every(p => byNode.get(p).disposition === 'REMOVE');
+    return !picture && written.length > 0 && written.every(p => byNode.get(p).disposition === 'REMOVE' && !byNode.get(p).readOnly);
   };
-  for (const b of blocks) if (b.disposition === 'FLOW') walk(b.node,n => {
+  for (const b of blocks) if (b.part === MAIN && !b.box) walk(b.node,n => {
     if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !cleared(c));
   });
 }
-const looks = f => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.indent/20)].join('|');
+/** 标题所在的几段：第一段填新标题，其余是它的后续行。 */
+function titleLines(blocks) {
+  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && b.text.trim()), at = own.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title')), rest = own.slice(at+1);
+  const end = rest.findIndex(b => continued(b) !== 'title');
+  return at < 0 ? [] : [own[at],...rest.slice(0,end < 0 ? rest.length : end)];
+}
+/** 附注认成好几段时只留一处填写，否则同一句话会在成品里重复出现。用户自己写的标记不动。 */
+function singleNote(blocks) {
+  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.given && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === 'note');
+  const best = own.find(b => /公开/.test(b.text)) || own[0];
+  for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
+}
+const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.indent/20+lead*f.size)].join('|');
+// 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，都不算。
+const leading = (b,f) => { const n = Math.round(blankLead(b)+f.tabs*21/f.size); return f.align === 'left' && n >= 1 && n <= 6 ? n : 0; };
 /**
  * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
  * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
  */
 export function flowSamples(blocks, stylesDoc) {
-  const { paragraph } = createFormatter(stylesDoc), groups = {};
-  for (const b of blocks) {
-    if (b.disposition !== 'FLOW' || !b.text.trim()) continue;
+  const { paragraph } = createFormatter(stylesDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
+  // 附件说明的各项按「附件：」后面对齐，不是标题的样子。
+  const listing = flow.findIndex(b => /^\s*附\s*件\s*[：:]/.test(b.text)), after = listing < 0 ? -1 : flow.findIndex((b,i) => i > listing && !/^\s*\d{1,2}\s*[.．、]/.test(b.text));
+  for (const b of flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after)) {
     const role = /^h[1-3]$/.test(b.role) ? b.role : 'body', format = paragraph(b.node), length = b.text.trim().length;
     // 「（一）加强领导。各单位要……」一类的段落，标题只是开头一截，后面是正文的样子。
     const heading = role !== 'body' && length <= 40;
-    const sample = { block:b, format, run:format.run };
+    const lead = leading(b,format), sample = { block:b, format, run:format.run, lead };
     const add = (key,weight) => {
-      const group = (groups[key] ??= new Map()), id = looks(format)+'|'+b.numbering, found = group.get(id);
+      const group = (groups[key] ??= new Map()), id = looks(format,lead)+'|'+b.numbering, found = group.get(id);
       if (found) found.weight += weight;
       else group.set(id,{...sample,weight,plain:[format.align,format.size,format.bold].join('|')});
     };
@@ -327,6 +351,7 @@ function checkFlow(body, blocks) {
 }
 export function compileTemplate(parsed) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
+  singleNote(blocks);
   splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   // 样式显示名可由用户填写，沿用独立的敏感信息检查。
@@ -336,18 +361,32 @@ export function compileTemplate(parsed) {
   }
   const fields = new Map(), anchors = [], styles = {}, deleted = new Set();
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
-  const samples = flowSamples(blocks,docs.get('word/styles.xml'));
+  const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
+  let above = null;
   for (const [role,sample] of Object.entries(samples)) if (sample) {
-    const borrowed = role === 'body' && sample.block.role !== 'body';
-    styles[role] = prototype(sample.block.node,borrowed ? 'manual' : sample.block.numbering,sample.run,borrowed && sample.block.numbering === 'auto');
+    const { block, run, lead, format } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
+    // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
+    const follows = level && role !== 'body' && (!level.lvl || !above || above.level?.numId === level.numId && above.level.level < level.level);
+    if (follows) restart(level);
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format });
+    const mark = !level && markOf(role,block.text);
+    if (mark) styles[role].mark = mark;
+    if (role !== 'body') above = { level:follows && level };
   }
+  // 来样的附件说明前面没有空行时，成品也不空。
+  const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
+  if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
   // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
   const byNode = new Map(blocks.map(b => [b.node,b]));
   let flow = false, inside = 0;
   const beside = [], unmerged = [];
+  const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
+  const { paragraph } = createFormatter(stylesDoc);
+  // 标题的样子要在清空以前量好，几行标题一起看。
+  const titles = titleLines(blocks);
   dropOld(docs,parsed,blocks);
   dropCleared(parsed,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
@@ -359,6 +398,8 @@ export function compileTemplate(parsed) {
     check(['FIELD','KEEP','REMOVE','FLOW'].includes(b.disposition), 'REVIEW','请先处理所有待确认段落。');
     check(!b.readOnly || b.disposition === (b.role === 'label' ? 'KEEP' : 'REMOVE'), 'READ_ONLY','签字审核栏必须留空。');
     if (b.disposition === 'KEEP') {
+      // 页脚里已经有会变的页码时，旁边写死的数字不是页码，不动。
+      if (b.role === 'page' && !live.has(b.part)) livePageNumber(p);
       const column = personIn(b.text);
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
       // 签批栏已经清空，页码和红头在识别时逐一核对过。
@@ -371,8 +412,9 @@ export function compileTemplate(parsed) {
     }
     if (b.disposition === 'FIELD') {
       check(b.slots.length);
+      const spans = fieldSpans(b);
       // 字段以外的文字也会留在母版里。
-      const rest = [...b.slots].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
+      const rest = [...spans].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
       check(!column,'RESIDUE','「'+column+'」后面还有具体姓名，会留在模板里。请在来样中把姓名换成 {{'+column+'}} 后重新导入，或清除这一段。');
       // 自动认出的字段，旁边只能留下栏目名。来样里自己写的标记，旁边的文字由用户核对。
       check(b.given || onlyLabels(rest),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
@@ -388,7 +430,12 @@ export function compileTemplate(parsed) {
         fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind });
         anchors.push({ key:s.key, part:b.part });
       }
-      replaceSpans(p,b.slots);
+      const imprint = b.part === MAIN && !b.box && spans.length === 1 && spans[0].key === 'print_info' && !rest.replace('_','').trim();
+      const host = imprint ? alignImprint(b,paragraph,main,n => byNode.get(n)?.disposition === 'REMOVE' && byNode.get(n).text.trim()) : p;
+      if (host === p) replaceSpans(p,spans);
+      else replaceSpans(host,[{key:'print_info',start:0,end:textOf(host).length}]);
+      const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
+      if (lines[0] === b) centerTitle(lines,paragraph,areaWidth(main,p));
       continue;
     }
     const hasContainer = all(p,'w:sectPr').length || all(p,'w:txbxContent').length || all(p,'w:drawing').length || all(p,'w:pict').length;
@@ -415,6 +462,7 @@ export function compileTemplate(parsed) {
         anchors.push({ part:MAIN,key:'BODY_FLOW' });
         const fmt = firstTextFormat(p);
         const anchor = el('w:r',{},[...(fmt ? [fmt] : []),el('w:t',{},[txt(token('BODY_FLOW'))])]);
+        removeTint(anchor);
         // 锚在正文首段的红线随占位段落保留，成稿时移到新正文的第一段。
         const lines = lineRuns(p);
         if (lines.dropped) notes.push('正文首段有 '+lines.dropped+' 个组合图形或非线条图形没有保留，需要时请在 Word 中移到单独的空段落');

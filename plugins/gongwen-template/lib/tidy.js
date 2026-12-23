@@ -9,17 +9,16 @@ const edged = props => (child(props,'w:pBdr')?.children || []).some(n => n.attrs
 const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
 const without = (p, section) => { const props = child(p,'w:pPr'); props.children = props.children.filter(n => n !== section); };
 const pageBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
+/** 里面没有文字，也没有图形、公式和域。 */
+function bare(node) {
+  let seen = false;
+  walk(node,n => { if (seen) return false; if (n !== node && visible.has(n.name) || n.name === 'w:t' && textOf(n).trim()) seen = true; });
+  return !seen;
+}
 /** 段落里没有任何看得见的东西。带边框的空段落常是红线或版记线，不算空。 */
 export function blankTest(stylesDoc) {
   const lined = new Set(all(stylesDoc,'w:style').filter(n => edged(child(n,'w:pPr'))).map(n => n.attrs['w:styleId']));
-  return p => {
-    if (p.name !== 'w:p') return false;
-    const props = child(p,'w:pPr');
-    if (edged(props) || lined.has(val(child(props,'w:pStyle')))) return false;
-    let seen = false;
-    walk(p,n => { if (seen) return false; if (visible.has(n.name) || n.name === 'w:t' && textOf(n).trim()) seen = true; });
-    return !seen;
-  };
+  return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
 }
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
@@ -80,4 +79,29 @@ function trailingBreak(p) {
   const parts = [];
   walk(p,n => { if (n.name === 'w:t' && textOf(n).trim()) { text = true; parts.length = 0; } else if (pageBreak(n)) parts.push(n); });
   if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
+}
+const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+/**
+ * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。
+ * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段。
+ */
+export function dropImprint(doc, imprint) {
+  const body = bodyOf(doc), list = body.children, hosts = list.filter(n => solid(n) && own(n).some(p => p.keys?.some(imprint)));
+  if (!hosts.length || hosts.some(n => !bare(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
+  const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && edged(child(n,'w:pPr')) && bare(n) && !sectionOf(n);
+  // 紧挨着的空边框段是版记的分隔线。
+  for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
+  body.children = list.filter(n => !gone.has(n));
+}
+/** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
+export function keepClosing(doc, blank, join) {
+  const list = bodyOf(doc).children, last = list.findLastIndex(n => n.filled === 'closing');
+  if (last < 0) return;
+  const open = n => n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
+  let from = last;
+  while (from > 0 && last-from < 20 && open(list[from-1])) {
+    from--;
+    if (!blank(list[from]) && list[from].filled !== 'closing') break;
+  }
+  if (last-from < 20) for (const p of list.slice(from,last)) join(p);
 }

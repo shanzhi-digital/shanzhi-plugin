@@ -63,11 +63,17 @@ export function createFormatter(stylesDoc) {
     return { ...format, align:aligns[jc] || jc, indent:Math.max(0,left+first), left, first, line:attr(list,'w:spacing','w:line') || '',
       text, tabs, run:main?.run || null };
   }
-  return { paragraph };
+  /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
+  function spaceWidth(run, p) {
+    const own = child(run,'w:rPr'), list = layers(own,[val(child(own,'w:rStyle')),val(child(child(p,'w:pPr'),'w:pStyle')) || normal],'w:rPr',baseRun);
+    return /times|arial|calibri|cambria|georgia|verdana|tahoma|helvetica|minor|major/i.test(attr(list,'w:rFonts','w:ascii','w:asciiTheme') || '') ? 0.25 : 0.5;
+  }
+  return { paragraph, spaceWidth };
 }
 /** 版心宽度，单位为二十分之一磅。读不到时按 A4 常用边距。 */
-export function textAreaWidth(mainDoc) {
-  const section = all(mainDoc,'w:sectPr').at(-1), size = child(section,'w:pgSz')?.attrs, margin = child(section,'w:pgMar')?.attrs;
+export const textAreaWidth = mainDoc => sectionWidth(all(mainDoc,'w:sectPr').at(-1));
+export function sectionWidth(section) {
+  const size = child(section,'w:pgSz')?.attrs, margin = child(section,'w:pgMar')?.attrs;
   const width = Number(size?.['w:w']) - Number(margin?.['w:left']) - Number(margin?.['w:right']);
   return width > 2000 ? width : 8845;
 }
