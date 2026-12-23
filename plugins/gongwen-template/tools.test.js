@@ -64,7 +64,8 @@ test('draft preservation, protected fields, revision conflict, human confirmatio
   assert.equal((await call('gwt_render',update)).code,'HASH_MISMATCH');
   server.badHash=false;
   const output=await call('gwt_render',update);
-  assert.equal(output.jobRevision,4);
+  // 校验失败的那次已把新内容收进任务，占了修订 4。
+  assert.equal(output.jobRevision,5);
   assert.equal(output.version,1);
   assert.match(readZip(await readFile(output.outputPath)).get('word/document.xml').toString(),/人工标题.*全体同事.*请办理/);
   assert.equal(server.calls.filter(c=>c.pathname.endsWith('/versions/1/clean-docx')).length,3);

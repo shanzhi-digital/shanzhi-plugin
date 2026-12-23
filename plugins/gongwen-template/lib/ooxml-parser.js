@@ -13,6 +13,8 @@ export { pageNumber };
 
 export const LEGACY_MESSAGE = '该文件为旧版 .doc/.wps 格式，暂不支持直接导入，请先用 Word 或 WPS 另存为 .docx 后重试。';
 const ole2 = Buffer.from('d0cf11e0a1b11ae1', 'hex');
+// 设了打开密码的 .docx 和旧版 .doc 用同一种外壳，靠里面的条目名区分。
+const encrypted = Buffer.from('EncryptedPackage', 'utf16le');
 export const TYPES = '[Content_Types].xml';
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 export const story = /^word\/(?:document|header\d*|footer\d*)\.xml$/;
@@ -359,9 +361,11 @@ function formRows(doc, byNode) {
   }
 }
 export function parseDocx(bytes) {
-  check(!ole2.every((byte, i) => bytes[i] === byte), 'BAD_FILE', LEGACY_MESSAGE);
+  const legacy = ole2.every((byte, i) => bytes[i] === byte);
+  check(!legacy || !Buffer.from(bytes).includes(encrypted), 'BAD_FILE', '这个文件设了打开密码，读不出来。请在 Word 或 WPS 里取消密码，另存后再导入。');
+  check(!legacy, 'BAD_FILE', LEGACY_MESSAGE);
   const files = readZip(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
-  check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '请使用未加密的标准 .docx 文件。');
+  check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '这不是 Word 文档，或者内容不完整。请确认选对了文件，或用 Word、WPS 打开后另存为 .docx 再导入。');
   parseXml(files.get(TYPES));
   const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
   let misplaced = false;
@@ -385,7 +389,7 @@ export function parseDocx(bytes) {
     }
   }
   for (const [part, data] of files) {
-    check(!/(?:^_xmlsignatures\/|EncryptedPackage|EncryptionInfo|vbaProject|signature\.xml)/i.test(part), 'UNSUPPORTED', '不支持数字签名、加密或宏文档。');
+    check(!/(?:^_xmlsignatures\/|EncryptedPackage|EncryptionInfo|vbaProject|signature\.xml)/i.test(part), 'UNSUPPORTED', '暂不支持带宏、数字签名或加密的文件。请在 Word 或 WPS 里另存为普通的 .docx 后再导入。');
     if (/^word\/(?:embeddings|activeX|charts|diagrams|footnotes|endnotes)/i.test(part)) warnings.add('将剥离嵌入对象、图表、脚注与尾注，请核对预览。');
     if (!supported.test(part)) continue;
     const doc = parseXml(data);
@@ -403,7 +407,7 @@ export function parseDocx(bytes) {
     }
     if (story.test(part)) {
       const root = part === MAIN ? 'w:document' : part.includes('header') ? 'w:hdr' : 'w:ftr';
-      check(child(doc,root), 'UNSUPPORTED','仅支持常规 WordprocessingML 文档、页眉和页脚。');
+      check(child(doc,root), 'UNSUPPORTED','这个文件的内部写法不常见，读不出来。请用 Word 或 WPS 打开，另存为新的 .docx 后再导入。');
     }
     docs.set(part, doc);
     const links = new Map(), raw = files.get(relPath(part));
@@ -418,7 +422,7 @@ export function parseDocx(bytes) {
     if (!story.test(part)) continue;
     const placement = part === MAIN ? 'body' : part.includes('header') ? 'header' : 'footer';
     walk(doc, (n, parents) => {
-      if (n.name === 'w:tbl') check(!parents.some(a => a.name === 'w:tbl'), 'NESTED_TABLE', '请将嵌套表格改为简单表格。');
+      if (n.name === 'w:tbl') check(!parents.some(a => a.name === 'w:tbl'), 'NESTED_TABLE', '文档里有表格套着表格，暂时处理不了。请在 Word 或 WPS 里把里层的表格改成文字或挪到外面，再重新导入。');
       if (n.name === 'w:p') {
         const cell = parents.some(a => a.name === 'w:tc'), box = parents.some(a => a.name === 'w:txbxContent');
         const text = logical(n), slots = explicit(n, text, cell, warnings);
@@ -461,7 +465,10 @@ export function parseDocx(bytes) {
     });
     formRows(doc, byNode);
   }
-  check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length && blocks.length <= 10000, 'INVALID_DOCX', '不支持此文档结构或段落数量。');
+  check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
+  check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
+  // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一百万字。
+  check(originalTexts.reduce((sum,text) => sum+text.length,0) <= 1e6, 'INVALID_DOCX', '文档超过一百万字，太长了。请只留下一份公文，另存后再导入。');
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
   const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
   const found = recognize(base,docs);
