@@ -1,0 +1,255 @@
+{
+ "带页眉图形的通知": {
+  "cleanDocx": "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",
+  "cleanHash": "40e2790b649056358433dec0eb56cc0fe6dd8e8b91d226ca9073b3134ce6e8b1",
+  "manifest": {
+   "fields": [
+    {
+     "key": "doc_no",
+     "label": "发文字号",
+     "required": true,
+     "policy": "user_only",
+     "kind": "single"
+    },
+    {
+     "key": "title",
+     "label": "公文标题",
+     "required": true,
+     "policy": "model",
+     "kind": "single"
+    },
+    {
+     "key": "addressee",
+     "label": "主送机关",
+     "required": true,
+     "policy": "model",
+     "kind": "single"
+    },
+    {
+     "key": "signer",
+     "label": "落款机关",
+     "required": true,
+     "policy": "user_only",
+     "kind": "single"
+    },
+    {
+     "key": "date",
+     "label": "成文日期",
+     "required": true,
+     "policy": "user_only",
+     "kind": "single"
+    }
+   ],
+   "flow": true,
+   "maxHeadingLevel": 2
+  },
+  "bindings": {
+   "anchors": [
+    {
+     "key": "doc_no",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "title",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "addressee",
+     "part": "word/document.xml"
+    },
+    {
+     "part": "word/document.xml",
+     "key": "BODY_FLOW"
+    },
+    {
+     "key": "signer",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "date",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "title",
+     "part": "word/header1.xml"
+    },
+    {
+     "key": "title",
+     "part": "word/header1.xml"
+    }
+   ]
+  },
+  "prototypes": "{\"h1\":{\"xml\":\"<w:p><w:pPr><w:pStyle w:val=\\\"Local\\\"/></w:pPr><w:r/></w:p>\",\"numbering\":\"manual\"},\"h2\":{\"xml\":\"<w:p><w:r/></w:p>\",\"numbering\":\"manual\"},\"body\":{\"xml\":\"<w:p><w:r/></w:p>\",\"numbering\":\"manual\"}}",
+  "fields": {
+   "doc_no": "新发文字号",
+   "title": "新公文标题",
+   "addressee": "新主送机关",
+   "signer": "新落款机关",
+   "date": "新成文日期"
+  },
+  "bodyMarkdown": "现将有关事项通知如下。\n# 工作要求\n请按时完成。",
+  "product": [
+   "某市人民政府文件",
+   "新发文字号",
+   "",
+   "新公文标题",
+   "新主送机关：",
+   "现将有关事项通知如下。",
+   "一、工作要求",
+   "请按时完成。",
+   "新落款机关",
+   "新成文日期",
+   "",
+   "",
+   "",
+   "新公文标题",
+   "新公文标题",
+   "新公文标题",
+   "新公文标题"
+  ]
+ },
+ "审批表": {
+  "cleanDocx": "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",
+  "cleanHash": "2b086303a30614f19ed32afefbd80a079115f4e89e333ff1519e9f0874ab5a20",
+  "manifest": {
+   "fields": [
+    {
+     "key": "field_50b5b1d2abef",
+     "label": "姓名",
+     "required": true,
+     "policy": "model",
+     "kind": "cell"
+    }
+   ],
+   "flow": false,
+   "maxHeadingLevel": 0
+  },
+  "bindings": {
+   "anchors": [
+    {
+     "key": "field_50b5b1d2abef",
+     "part": "word/document.xml"
+    }
+   ]
+  },
+  "prototypes": "{}",
+  "fields": {
+   "field_50b5b1d2abef": "新姓名"
+  },
+  "bodyMarkdown": "",
+  "product": [
+   "姓名",
+   "新姓名",
+   "审核意见",
+   "",
+   "领导签字",
+   ""
+  ]
+ },
+ "带排版设置的红头通知": {
+  "cleanDocx": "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",
+  "cleanHash": "87dea8d4b0e281a55788441c60f92da5907878d7342672cf7f70c646c554e8d0",
+  "manifest": {
+   "fields": [
+    {
+     "key": "doc_no",
+     "label": "发文字号",
+     "required": true,
+     "policy": "user_only",
+     "kind": "single"
+    },
+    {
+     "key": "title",
+     "label": "公文标题",
+     "required": true,
+     "policy": "model",
+     "kind": "single"
+    },
+    {
+     "key": "addressee",
+     "label": "主送机关",
+     "required": true,
+     "policy": "model",
+     "kind": "single"
+    },
+    {
+     "key": "signer",
+     "label": "落款机关",
+     "required": false,
+     "policy": "user_only",
+     "kind": "single"
+    },
+    {
+     "key": "date",
+     "label": "成文日期",
+     "required": false,
+     "policy": "user_only",
+     "kind": "single"
+    },
+    {
+     "key": "cc",
+     "label": "抄送机关",
+     "required": false,
+     "policy": "model",
+     "kind": "single"
+    }
+   ],
+   "flow": true,
+   "maxHeadingLevel": 2
+  },
+  "bindings": {
+   "anchors": [
+    {
+     "key": "doc_no",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "title",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "addressee",
+     "part": "word/document.xml"
+    },
+    {
+     "part": "word/document.xml",
+     "key": "BODY_FLOW"
+    },
+    {
+     "key": "signer",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "date",
+     "part": "word/document.xml"
+    },
+    {
+     "key": "cc",
+     "part": "word/document.xml"
+    }
+   ]
+  },
+  "prototypes": "{\"body\":{\"xml\":\"<w:p><w:r/></w:p>\",\"numbering\":\"manual\"},\"h1\":{\"xml\":\"<w:p><w:r/></w:p>\",\"numbering\":\"manual\"},\"h2\":{\"xml\":\"<w:p><w:r/></w:p>\",\"numbering\":\"manual\"}}",
+  "fields": {
+   "doc_no": "新发文字号",
+   "title": "新公文标题",
+   "addressee": "新主送机关",
+   "signer": "新落款机关",
+   "date": "新成文日期",
+   "cc": "新抄送机关"
+  },
+  "bodyMarkdown": "现将有关事项通知如下。\n# 工作要求\n请按时完成。",
+  "product": [
+   "示例市发展局文件",
+   "新发文字号",
+   "新公文标题",
+   "新主送机关：",
+   "现将有关事项通知如下。",
+   "一、工作要求",
+   "请按时完成。",
+   "新落款机关",
+   "新成文日期",
+   "抄送：新抄送机关。"
+  ]
+ }
+}
