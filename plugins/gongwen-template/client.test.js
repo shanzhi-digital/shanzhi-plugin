@@ -319,8 +319,39 @@ test('an unlikely document offers cancelling, and long text or column names neve
   await card.click('清除其中 1 段零散文字');
   assert.match(card.text(),/待确认段落（1 项）.*附件正文/s);
 });
+test('an item that is being asked about never says it does not block saving',async()=>{
+  const items=outline().items.map(x=>x.item==='body'?{...x,status:'ask',hint:'来样的正文后面还有表格',at:'body_end'}:x);
+  const card=await mountCard(review,{folded:true,respond:()=>({...draft,outline:{...outline([{id:'s',item:'body_start',reason:'开头拿不准',options:['从「甲」开始']}]),items}})});
+  assert.match(card.text(),/请确认/);
+  assert.doesNotMatch(card.text(),/建议看一眼|不影响保存/);
+});
+test('a reminder explains itself beside its row, opens the right end of the body and does not block saving',async()=>{
+  const items=outline().items.map(x=>x.item==='body'?{...x,hint:'来样的正文后面还有表格',at:'body_end'}:x);
+  const card=await mountCard(review,{folded:true,openFile:()=>{},respond:(method,args)=>method==='getImportDraft'?{...draft,outline:{...outline(),items}}:
+    method==='listPickLines'?pickLines(args.item,{selected:[]}):method==='updateImportDraft'?{draftRevision:2}:preview(args)});
+  assert.match(card.text(),/建议看一眼.*来样的正文后面还有表格.*1 项不影响保存/s);
+  assert.match(card.text(),/已自动识别/);
+  await card.click('修改正文');
+  assert.equal(card.calls.at(-1).args.item,'body_end');
+  await card.click('预览模板效果');
+  assert.ok(!card.button('确认并保存模板').props.disabled);
+});
+test('old content cleared by default takes one line and can be handled one by one or cleared again',async()=>{
+  let itemised=false;
+  const card=await mountCard(review,{folded:true,respond:(method,args)=>{
+    if(method==='updateImportDraft'){itemised=args.patch.answer.choice===null;return {draftRevision:2};}
+    return {...draft,outline:{...outline(),cleared:[{id:'appendix_text',itemised,text:itemised?'旧附件改为逐段处理':'已清除旧附件（3 段文字和表格）'}]}};
+  }});
+  const sent=()=>picked(card.calls.filter(c=>c.method==='updateImportDraft').at(-1).args.patch);
+  assert.match(card.text(),/已清除旧附件（3 段文字和表格）/);
+  assert.doesNotMatch(card.text(),/需要您确认/);
+  await card.click('改为逐段处理');
+  assert.deepEqual(sent(),{answer:{id:'appendix_text',choice:null}});
+  await card.click('改回一起清除');
+  assert.deepEqual(sent(),{answer:{id:'appendix_text',choice:0}});
+});
 test('paragraphs covered by an open question are not listed one by one until the person chooses to',async()=>{
-  const ask={id:'x',item:'appendix_text',reason:'后面还有附件（2 段文字和表格），要不要清除？',options:['清除旧附件']};
+  const ask={id:'x',item:'other_text',reason:'还有 2 段文字没有归入正文，要不要清除？',options:['清除这些文字']};
   const old=asked=>['附件标题','附件单元格'].map((t,i)=>({...block('b'+(6+i),'REVIEW','appendix',t,{clearable:false}),...(asked?{asked}:{})}));
   let data={...draft,total:7,reviewCount:2,askedCount:2,blocks:[...draft.blocks,...old(true)],outline:outline([ask])};
   const card=await mountCard(review,{folded:true,openFile:()=>{},respond(method){

@@ -103,7 +103,7 @@ test('the sample document check reports a body or title that would look differen
 const wrong=list=>{
   const blocks=list.map(([text,align,size,to],i)=>({id:'b'+(i+1),text,disposition:to==='body'?'FLOW':to?'FIELD':'REVIEW',role:to||'body',slots:to&&to!=='body'?[{key:to,start:0,end:text.length}]:[]}));
   const at=list.map(([text,align,size],i)=>({id:'b'+(i+1),text,align,size,bold:false,red:false,font:'',indent:0,gap:0,rule:false,newPage:false,cell:false}));
-  return checkStructure(blocks,at).map(d=>[d.item,...d.alternatives.map(a=>Object.values(a.pins).join())]);
+  return checkStructure(blocks,at).filter(d=>!d.soft).map(d=>[d.item,...d.alternatives.map(a=>Object.values(a.pins).join())]);
 };
 test('independent checks notice confident mistakes from layout alone',()=>{
   const body=[long,'left',16,'body'];
@@ -230,7 +230,7 @@ test('two findings about the same line are asked once and settled together',()=>
 test('attachments and column names stay out of the bulk clear, and the overview never invents text',()=>{
   const appendix=para('附件1','left',16,{extra:'<w:pageBreakBefore/>'})+para('示例工作任务分工表','center',22)+para(long)+para(long);
   const parsed=parseDocx(doc({date:lines().date+appendix})),rest=parsed.blocks.filter(b=>b.role==='appendix');
-  assert.ok(rest.length>=3 && rest.every(b=>b.disposition==='REVIEW' && !clearable(b)));
+  assert.ok(rest.length>=3 && rest.every(b=>b.disposition==='REMOVE' && b.drop && !clearable(b)));
   assert.deepEqual(shape(parsed),usual);
   assert.ok(!clearable({role:'body',text:'经办部门',cell:true}) && clearable({role:'body',text:'王某某 2026',cell:true}) && !clearable({role:'body',text:long}));
   const {items}=overview(parseDocx(doc({number:'',to:''})));
@@ -256,25 +256,29 @@ test('a notice followed by a long attached table is still a notice, and the old 
   const parsed=parseDocx(doc({date:lines().date+attached+imprint}));
   assert.equal(parsed.structure.kind,'single');
   assert.deepEqual(shape(parsed),usual);
-  const [doubt,...others]=openDoubts(parsed);
-  assert.equal(doubt.item,'appendix_text');
-  assert.equal(others.length,0);
-  const master=readZip(compileTemplate(settle(parsed,()=>0)).cleanDocx).get('word/document.xml').toString();
+  assert.deepEqual(openDoubts(parsed),[]);
+  assert.match(overview(parsed).cleared[0].text,/^已清除旧附件（2 段文字和表格），从「附件」开始$/);
+  const master=readZip(compileTemplate(parsed).cleanDocx).get('word/document.xml').toString();
   assert.equal(master.match(/<w:tbl>/g).length,1);
   assert.match(master,/GWT:cc/);
   assert.doesNotMatch(master,/序号|某单位|示例名单/);
   // 选择逐段处理时，表格保持待确认，不会被一键清掉。
-  const kept=settle(parsed,()=>null);
+  const kept={...parsed,...answer(parsed,'appendix_text',null)};
   assert.deepEqual(openDoubts(kept),[]);
+  assert.equal(overview(kept).cleared[0].itemised,true);
+  // 改主意时还能回到默认的一起清除，重复点不起作用。
+  assert.equal(answer(kept,'appendix_text',null),null);
+  assert.deepEqual({...kept,...answer(kept,'appendix_text',0)}.blocks.map(b=>b.disposition),parsed.blocks.map(b=>b.disposition));
   const fewer={...kept,blocks:kept.blocks.map(b=>b.text==='示例名单' ? {...b,disposition:'REMOVE'} : b)};
   assert.deepEqual(openDoubts(fewer),[],'处理了其中一段，不再重复问');
   assert.ok(kept.blocks.some(b=>b.cell && b.disposition==='REVIEW') && !kept.blocks.some(b=>b.old && clearable(b)));
 });
 test('body text around a table is one body, and clearing it leaves no empty table behind',()=>{
   const parsed=parseDocx(doc({b3:lines().b3+grid('项目','金额')+para('二、有关要求','left',16,{indent:640})+para(long,'left',16,{indent:640})}));
-  assert.deepEqual(openDoubts(parsed).map(d=>d.item),['body_text']);
+  assert.deepEqual(openDoubts(parsed),[]);
+  assert.match(overview(parsed).cleared[0].text,/旧正文里的表格和后面的内容（3 段文字和表格）/);
   assert.equal(value(parsed,'signer'),'示例市人民政府办公室');
-  const master=readZip(compileTemplate(settle(parsed,()=>0)).cleanDocx).get('word/document.xml').toString();
+  const master=readZip(compileTemplate(parsed).cleanDocx).get('word/document.xml').toString();
   assert.doesNotMatch(master,/<w:tbl>|有关要求|金额/);
   assert.match(master,/BODY_FLOW.*GWT:signer/);
 });
@@ -292,7 +296,8 @@ test('a circular that issues another document treats what follows as its attachm
   const issued=para('示例工作管理办法','center',22)+para('第一章 总则','center')+para('第一条 '+long)+para('第二条 '+long);
   const parsed=parseDocx(doc({title:para('关于印发《示例工作管理办法》的通知','center',22),date:lines().date+issued}));
   assert.equal(parsed.structure.kind,'single');
-  assert.deepEqual(openDoubts(parsed).map(d=>d.item),['appendix_text']);
+  assert.deepEqual(overview(parsed).cleared.map(x=>x.id),['appendix_text']);
+  assert.deepEqual(openDoubts(parsed),[]);
   assert.deepEqual(flow(parsed),usual.flow);
 });
 test('confirming that a doubtful file is one document recognises it as a whole',()=>{

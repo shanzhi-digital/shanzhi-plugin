@@ -25,14 +25,14 @@ const block=(parsed,text)=>parsed.blocks.find(b=>b.text.trim()===text);
 const change=(parsed,text,values)=>({...parsed,blocks:parsed.blocks.map(b=>b.text.trim()===text?{...b,...values}:b)});
 const plain=xml=>xml.toString().replace(/<\/w:p>/g,'\n').replace(/<[^>]+>/g,'');
 const main=bytes=>readZip(bytes).get('word/document.xml').toString();
-// 选择整批清除。
-const clear=(parsed,item)=>{
-  const doubt=openDoubts(parsed).find(d=>d.items.includes(item));
-  assert.ok(doubt,'应当询问 '+item);
-  const ids=new Set(answer(parsed,doubt.id,0).changes.map(c=>c.id));
-  return {...parsed,blocks:parsed.blocks.map(b=>ids.has(b.id)?{...b,disposition:'REMOVE',drop:true,slots:[]}:b)};
+// 旧内容默认已经清除，只说明一声，不提问。
+const cleared=(parsed,item)=>{
+  assert.ok(overview(parsed).cleared.some(x=>x.id===item&&!x.itemised),'应当说明已清除 '+item);
+  assert.ok(!openDoubts(parsed).some(d=>d.item===item));
+  return parsed;
 };
 const accept=(parsed,item)=>({...parsed,...answer(parsed,openDoubts(parsed).find(d=>d.items.includes(item)).id,null)});
+const itemise=(parsed,item)=>({...parsed,...answer(parsed,item,null)});
 const discard=parsed=>({...parsed,blocks:parsed.blocks.map(b=>b.disposition==='REVIEW'?{...b,disposition:'REMOVE'}:b)});
 const product=(compiled,fields)=>plain(main(renderDocument({...compiled,bodyMarkdown:'新正文。',
   fields:{...Object.fromEntries(compiled.manifest.fields.map(f=>[f.key,'新'+f.label.slice(0,4)])),...fields}}).docx)).trim().split('\n');
@@ -62,7 +62,7 @@ test('a dated cell in a table does not break the whole recognition',()=>{
 });
 test('clearing an old attachment leaves the closing imprint alone',()=>{
   const imprint=table([['抄送：示例机关。'],['示例办公室 2026年11月8日印发']]);
-  const parsed=clear(parse({date:lines.date+para('附件1')+table([['项目','内容'],['示例','说明']])+para('')+imprint+para('（共印10份）')}),'appendix_text');
+  const parsed=cleared(parse({date:lines.date+para('附件1')+table([['项目','内容'],['示例','说明']])+para('')+imprint+para('（共印10份）')}),'appendix_text');
   assert.deepEqual(['cc','print_info'].map(key=>compileTemplate(parsed).manifest.fields.some(f=>f.key===key)),[true,true]);
   // 抄送机关写了几行时，后面的几行也属于版记，不算附件。
   const wrapped=parse({date:lines.date+para('附件1')+para(long)+para('抄送：市委各部门，示例机关，')+para('市法院，市检察院。')+para('示例办公室 2026年11月8日印发')});
@@ -76,13 +76,13 @@ test('a stray line after the copies is left for the user',()=>{
 });
 test('a roster whose last row mentions printing is still an old attachment',()=>{
   const parsed=parse({date:lines.date+para('附件1')+table([['序号','名称'],['1','某某办法'],['2','某局关于印发某某办法的通知']])});
-  assert.equal(compileTemplate(clear(parsed,'appendix_text')).cleanDocx.length>0,true);
-  assert.doesNotMatch(plain(main(compileTemplate(clear(parsed,'appendix_text')).cleanDocx)),/序号|某某办法/);
+  assert.equal(compileTemplate(cleared(parsed,'appendix_text')).cleanDocx.length>0,true);
+  assert.doesNotMatch(plain(main(compileTemplate(cleared(parsed,'appendix_text')).cleanDocx)),/序号|某某办法/);
 });
 test('the institution named in the masthead may appear again elsewhere',()=>{
   const name='示例市政府办公室（大数据服务管理局）', parsed=parse({number:para(name,'center',36,{red:true})+lines.number,date:lines.date+para('附件1')+para(name+'负责解释。')+para(name)});
   assert.equal(block(parsed,name).disposition,'KEEP');
-  assert.match(plain(main(compileTemplate(clear(parsed,'appendix_text')).cleanDocx)),/大数据服务管理局/);
+  assert.match(plain(main(compileTemplate(cleared(parsed,'appendix_text')).cleanDocx)),/大数据服务管理局/);
 });
 test('an approval table between the body and the signature is not part of the old body',()=>{
   const parsed=parse({extra:table([['领导签字：'],[''],['经办人签字：']])});
@@ -108,9 +108,10 @@ test('graphics next to old text survive when only the text is replaced',()=>{
   assert.doesNotMatch(xml,/txbxContent|旧批注/);
 });
 test('keeping an attachment restores its fields and their locks',()=>{
-  let parsed=parse({date:lines.date+para('附件1')+table([['文号','{{编号}}'],['金额','金额：{{金额}} 元']])});
+  const parsed=parse({date:lines.date+para('附件1')+table([['文号','{{编号}}'],['金额','金额：{{金额}} 元']])});
   const before=parsed.base.filter(b=>b.cell&&b.slots.length).map(b=>b.slots);
-  parsed=accept(parsed,'appendix_text');
+  // 附件里写了标记的，附件本身就是模板的一部分，不默认清除。
+  assert.deepEqual(overview(parsed).cleared,[]);
   const cells=parsed.blocks.filter(b=>b.cell&&b.text.includes('{{'));
   assert.deepEqual(cells.map(b=>b.disposition),['FIELD','FIELD']);
   assert.deepEqual(cells.map(b=>b.slots),before);
@@ -123,10 +124,10 @@ test('a later answer keeps earlier manual changes',async t=>{
   const {draftId}=await call('gwt_import',{filePath});
   let revision=1;
   const page=async()=>rpc.getImportDraft(draftId,1,50), line=p=>p.blocks.find(b=>b.text==='第二次会议');
-  const reply=async(pattern,choice)=>{const d=(await page()).outline.doubts.find(d=>pattern.test(d.item));await rpc.updateImportDraft(draftId,revision++,{answer:{id:d.id,choice}});};
-  await reply(/title/,0);
+  const point=async(item,...texts)=>{const {blocks}=await page();await rpc.updateImportDraft(draftId,revision++,{pick:{item,ids:texts.map(t=>blocks.find(b=>b.text===t).id)}});};
+  await point('title','示例工作领导小组','第二次会议');
   await rpc.updateImportDraft(draftId,revision++,{blocks:[{id:line(await page()).id,disposition:'KEEP'}]});
-  await reply(/body|signer/,0);
+  await point('body_end','特此通知。');
   assert.equal(line(await page()).disposition,'KEEP');
 });
 test('an accepted finding does not hide a new one about another line',()=>{
@@ -282,15 +283,16 @@ test('the import result counts only what the person has to deal with',async t=>{
   const {call,filePath}=await harness(t);
   await writeFile(filePath,doc({date:lines.date+para('附件','left',16,{extra:'<w:pageBreakBefore/>'})+para('示例人员名单','center',22)+table([['姓名','单位'],['某某','某单位'],['某某','某单位']])}));
   const old=await call('gwt_import',{filePath});
-  assert.equal(old.doubtCount,1);
-  assert.equal(old.pendingCount,0,'整批提问里的段落不再另算');
+  assert.deepEqual([old.doubtCount,old.pendingCount],[0,0],'默认清除的旧附件不用用户处理');
   assert.ok(!('blockCount' in old) && !('reviewCount' in old),'总数会被当成待处理数');
-  assert.match(old.hint,/有 1 处需要点选/);
+  assert.match(old.hint,/没有需要点选的地方/);
+  assert.match(old.hint,/旧附件.*已默认清除/);
   assert.doesNotMatch(old.hint,/段待确认|张图片/);
   await writeFile(filePath,doc());
   const clean=await call('gwt_import',{filePath});
   assert.deepEqual([clean.doubtCount,clean.pendingCount],[0,0]);
   assert.match(clean.hint,/没有需要点选的地方/);
+  assert.doesNotMatch(clean.hint,/清除/);
   await writeFile(filePath,doc({extra:para('零散说明','center',12)}));
   const loose=await call('gwt_import',{filePath});
   assert.ok(loose.doubtCount+loose.pendingCount>=1);
