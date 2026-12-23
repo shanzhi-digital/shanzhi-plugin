@@ -25,6 +25,12 @@ function repeatedOpening(markdown, fields) {
   const plain = text => normal(text || '').replace(/^#+/,'').replace(/[\s：:]+/g,''), opening = markdown.split(/\r?\n/).map(plain).filter(Boolean).slice(0,2);
   return [['title','标题'],['addressee','主送机关']].filter(([key]) => plain(fields[key]) && opening.includes(plain(fields[key]))).map(([,label]) => label).join('和');
 }
+/** 正文里与字段重复的内容。只用通用说法，不带正文和字段的原话，可以直接交给助手去改。 */
+export function bodyNotes({manifest,fields,bodyMarkdown,bodyLocked}) {
+  if (!manifest.flow || bodyLocked || !bodyMarkdown) return [];
+  const repeated = repeatedOpening(bodyMarkdown,fields), written = closingInBody(bodyMarkdown);
+  return [repeated && '正文开头重复了'+repeated+'，请核对',written && '正文末尾疑似由助手写了'+written+'，请核对'].filter(Boolean);
+}
 /** 生成后给用户看的内容提醒。只陈述事实，不替用户判断对错。 */
 export function contentNotes({docType,manifest,fields,bodyMarkdown,bodyLocked}) {
   const notes = [], blank = blankClosing(manifest,fields).map(s => closing[canonical(s)]);
@@ -34,9 +40,5 @@ export function contentNotes({docType,manifest,fields,bodyMarkdown,bodyLocked}) 
     const absent = Object.keys(closing).filter(key => !keys.has(key)).map(key => closing[key]);
     if (absent.length) notes.push('模板里没有'+absent.join('、')+'的填写位置，请确认版式中已有固定文字或另行补充');
   }
-  const repeated = manifest.flow && !bodyLocked && repeatedOpening(bodyMarkdown,fields);
-  if (repeated) notes.push('正文开头重复了'+repeated+'，请核对');
-  const written = manifest.flow && !bodyLocked && closingInBody(bodyMarkdown);
-  if (written) notes.push('正文末尾疑似由助手写了'+written+'，请核对');
-  return notes;
+  return [...notes,...bodyNotes({manifest,fields,bodyMarkdown,bodyLocked})];
 }

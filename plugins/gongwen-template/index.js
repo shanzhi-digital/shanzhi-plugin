@@ -64,7 +64,7 @@ export function setupGongwenTemplate(ctx, deps = {}) {
   register('gwt_render','生成或修改公文。改稿必须传最新修订号。缺项时停止，等待用户在核对卡补充。',{
     jobId:string,expectedRevision:{type:'integer',minimum:1},
     fields:{type:'object',additionalProperties:{type:['string','null']},description:'字段键或唯一中文标签。省略或 null 沿用之前值。禁止填写 user_only。纪实字段照用户的原话写：只改正明显的错别字和标点，不扩写、不润色、不补充用户没说的内容。'},
-    bodyMarkdown:{type:'string',maxLength:60000,description:'完整替换正文，省略则保留。仅普通段落和 # 至 ### 标题，最高一级标题用 #，标题不带编号。'}
+    bodyMarkdown:{type:'string',maxLength:60000,description:'完整替换正文，省略则保留。仅普通段落和 # 至 ### 标题，最高一级标题用 #，标题不带编号。条目直接用「1.」「（1）」开头，不用列表符号、表格和 ** 加粗。不重复标题、主送，不写落款和日期。有附件时在最后列附件说明，第一行写「附件：1.名称」，以后每行写「2.名称」。'}
   },store.render);
   registerRemote(ctx,store.remote,deps.typert || typert);
   const registerSkills = c => {

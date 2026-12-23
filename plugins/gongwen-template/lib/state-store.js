@@ -16,7 +16,7 @@ import { answer, awaiting, clearable, openDoubts, overview, pick, pickList } fro
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
-import { blankClosing, contentNotes } from './content.js';
+import { blankClosing, bodyNotes, contentNotes } from './content.js';
 import { schema, missingFields, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
@@ -465,8 +465,11 @@ export function createStore(ctx, options = {}) {
       }
       if (missing.length) {
         commit();
-        return {...pin,kind:'gongwen-draft-supplement',status:'WAITING_USER',draftPreserved:true,missing,
-          hint:'草稿已保留，请等待用户在核对卡补充，停止重复调用。'};
+        // 正文的问题现在就告诉助手，免得用户补完字段、生成出来才发现要重写。这一次没交正文的不再催。
+        const found = human || args.bodyMarkdown === undefined ? [] : bodyNotes({manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
+        return {...pin,kind:'gongwen-draft-supplement',status:'WAITING_USER',draftPreserved:true,missing,...(found.length ? {contentNotes:found} : {}),
+          hint:found.length ? '草稿已保留。请先按 contentNotes 改好正文，把 expectedRevision 填 '+pin.jobRevision+' 再调用一次，只改一次；核对后确实没有问题就不用改。然后等待用户在核对卡补充，停止重复调用。' :
+            '草稿已保留，请等待用户在核对卡补充，停止重复调用。'};
       }
       let sound = true, outputPath, audit;
       try {
