@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
 import {crc32,deflateRawSync} from 'node:zlib';
 import {fixture,ns,p,run} from './fixtures.js';
 import {MAIN,parseDocx} from './lib/ooxml-parser.js';
@@ -8,6 +9,7 @@ import {renderDocument} from './lib/ooxml-renderer.js';
 import {pick} from './lib/review.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
+import {harness} from './test-support.js';
 
 // 各家办公软件存得出来的写法都要能打开、能保存、能写作，旧内容和域指令不残留。
 const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
@@ -129,6 +131,15 @@ test('自动目录整段去掉，标上记号，说明一句，成品里不留�
     for(const out of [master,made]) assert.doesNotMatch(out,/过去|目\s*录|TOC \\|PAGEREF|_Toc|未找到/,name);
   }
   assert.deepEqual(parseDocx(fixture(letter())).warnings,[]);
+});
+test('导入时请助手转告旧目录已去掉，不带条目原文',async t=>{
+  const {call,filePath}=await harness(t);
+  for(const [bytes,expected] of [[fixture(toc()+letter(),styles),true],[fixture(letter()),false]]){
+    await writeFile(filePath,bytes);
+    const {hint}=await call('gwt_import',{filePath});
+    assert.equal(/旧目录已去掉，需要时请在成品里重新插入/.test(hint),expected);
+    assert.doesNotMatch(hint,/过去/);
+  }
 });
 test('目录域里夹着的正文不会跟着丢，用户改过位置后旧目录也不回来',()=>{
   const inside=p('本手册适用于全市各级单位，请遵照执行。');
