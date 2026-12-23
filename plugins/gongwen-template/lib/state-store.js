@@ -12,7 +12,9 @@ import { INPUT_LIMIT } from './zip.js';
 import { parseDocx, fieldBlock, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
 import { compileTemplate } from './ooxml-compiler.js';
 import { all } from './xml.js';
-import { schema, missingFields, bodyLines, previewDocument, renderDocument, sampleValueForSlot } from './ooxml-renderer.js';
+import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
+import { blankClosing, contentNotes } from './content.js';
+import { schema, missingFields, bodyLines, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
 function requestId(d,hash) {
@@ -195,7 +197,7 @@ function mergeFields(job, input, human) {
     check(typeof value === 'string' && value.length <= (kind === 'single' ? 500 : 8000)
       && !(kind === 'single' && /[\r\n]/.test(value)) && !/⟦GWT:|\{\{/.test(value),'BAD_VALUE',
       '字段「'+label+'」不符合要求（单行上限 500 字且不可换行，多行上限 8000 字，且不可含模板标记）。');
-    fields[key] = value;
+    fields[key] = human ? value : plain(value);
     if (human) locked.add(key);
   }
   return {fields,locked};
@@ -203,15 +205,21 @@ function mergeFields(job, input, human) {
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
   const savedPreviews = new Map(), activeOpens = new Map();
+  const layout = createLayoutChecker(ctx,options);
+  const ttl = options.ttlMs ?? 30*60*1000;
+  // 来样只为测量短暂留在内存。草稿保存、取消、过期或账号切换时立即中止并释放。
+  function endMeasuring(d) { d.measuring?.abort(Error('草稿已结束')); }
   function clearPreview(path) {
     if (!previews.has(path)) return;
     remove(path);
     previews.delete(path);
   }
   function clear() {
+    for (const d of drafts.values()) endMeasuring(d);
     drafts.clear();
     jobs.clear();
     savedPreviews.clear();
+    layout.clear();
     for (const path of previews) {
       try { clearPreview(path); } catch { /* 下次清理重试 */ }
     }
@@ -221,6 +229,7 @@ export function createStore(ctx, options = {}) {
     for (const map of [drafts,jobs]) for (const [id,x] of map) {
       if (!x.busy && Date.now() > x.expires) {
         map.delete(id);
+        endMeasuring(x);
         try { clearPreview(x.preview?.previewPath); } catch { /* 退出时重试 */ }
       }
     }
@@ -247,7 +256,7 @@ export function createStore(ctx, options = {}) {
     const turn = events.findLast(e => e.type === 'tool/call' && e.data?.callId === exec.callId)?.data?.turn
       ?? events.findLast(e => e.type === 'turn/start')?.data?.turn ?? null;
     return { sessionId, session, turn, callId:exec.callId || null, accountId:env.accountId,issuer:env.issuer,
-      expires:Date.now()+(options.ttlMs ?? 30*60*1000) };
+      expires:Date.now()+ttl };
   }
   function validateSession(x,sessionId) {
     const sessions = ctx.get('sessions');
@@ -261,6 +270,8 @@ export function createStore(ctx, options = {}) {
     env.client.verify();
     stale(x && x.expires > Date.now() && x.issuer === env.issuer && x.accountId === env.accountId);
     validateSession(x,sessionId);
+    // 有效期从最近一次操作算起，正在核对或改稿时不会中途失效。
+    x.expires = Date.now()+ttl;
   }
   function record(x,result) {
     try {
@@ -276,12 +287,16 @@ export function createStore(ctx, options = {}) {
   }
   async function stage({filePath},exec) {
     const env = await online(exec.signal);
-    const parsed = parseDocx(await readSample(filePath));
+    const sample = await readSample(filePath);
+    const parsed = parseDocx(sample);
     env.client.verify();
     check([...drafts.values()].filter(d => d.parsed).length < 5,'LIMIT','请先处理已有导入草稿。');
     const draftId = randomUUID(), draftRevision = 1;
     const meta = {name:templateName(filePath,parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
-    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed });
+    // 后台量好来样的红线和页码位置，草稿里只留下测量数字。
+    const measuring = new AbortController();
+    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:hasPageNumber(sample),
+      sampleLayout:layout.measure(withoutControls(sample),AbortSignal.any([measuring.signal,AbortSignal.timeout(ttl)]),{sure:true}) });
     const reviews = parsed.blocks.filter(b => b.disposition === 'REVIEW');
     return {kind:'gongwen-template-review',draftId,draftRevision,blockCount:parsed.blocks.length,imageCount:parsed.images.length,
       reviewCount:reviews.length,review:reviews.slice(0,20).map(({id,part,role}) => ({id,part,role})),
@@ -308,6 +323,24 @@ export function createStore(ctx, options = {}) {
       modelFields:fields.filter(f=>f.policy === 'model').map(f=>f.key),
       userOnlyFields:fields.filter(f=>f.policy === 'user_only').map(f=>f.key)}};
   }
+  // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
+  async function checkMaster(d,compiled,signal) {
+    const rest = {damaged:isDamaged(compiled.cleanDocx),notes:compiled.notes,numbered:d.numbered,
+      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && b.text.trim() && !b.readOnly)};
+    try {
+      const docx = refill(compiled,d.parsed.blocks);
+      return await layout.compare(() => d.sampleLayout,sure => layout.measure(docx,signal,{cache:true,sure}),rest);
+    } catch { return layout.verdict(null,null,rest); }
+  }
+  // 来样不留存，生成时改与母版的示例稿比对。旧版母版丢失的位置直接从文件结构判断。
+  async function checkProduct(template,docx,signal) {
+    if (isDamaged(template.cleanDocx)) return layout.verdict(null,null,{damaged:true});
+    try {
+      const reference = sampleDocument(template);
+      return await layout.compare(sure => layout.measure(reference,signal,{cache:true,sure}),sure => layout.measure(docx,signal,{sure}),
+        {firstPageLines:true,numbered:hasPageNumber(template.cleanDocx)});
+    } catch { return layout.verdict(null,null); }
+  }
   async function render(args,exec,human = false) {
     const env = await online(exec.signal);
     const sessionId = exec.agent?.id || exec.sessionId;
@@ -321,7 +354,8 @@ export function createStore(ctx, options = {}) {
       const edits = mergeFields(job,args.fields ?? {},human);
       if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
       if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
-      const bodyMarkdown = args.bodyMarkdown === undefined ? job.bodyMarkdown : args.bodyMarkdown;
+      const bodyMarkdown = args.bodyMarkdown === undefined ? job.bodyMarkdown :
+        human || typeof args.bodyMarkdown !== 'string' ? args.bodyMarkdown : plain(args.bodyMarkdown);
       if (bodyMarkdown || args.bodyMarkdown !== undefined) {
         check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
         bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel);
@@ -329,7 +363,10 @@ export function createStore(ctx, options = {}) {
       const {jobId,templateId,version,cleanHash} = job;
       const pin = {jobId,jobRevision:job.jobRevision+1,templateId,version};
       const missing = missingFields(job.manifest,edits.fields,bodyMarkdown);
-      const next = { ...edits,bodyMarkdown,jobRevision:pin.jobRevision };
+      // 落款和日期空着时先请本人核对一次，本人提交过核对卡后不再拦。
+      const confirmed = human || job.confirmed === true;
+      if (!confirmed) missing.push(...blankClosing(job.manifest,edits.fields));
+      const next = { ...edits,bodyMarkdown,confirmed,jobRevision:pin.jobRevision };
       function commit() {
         if (!human) {
           const source = bind(env,exec);
@@ -347,7 +384,10 @@ export function createStore(ctx, options = {}) {
       check(detail.id === templateId && detail.version === version && detail.cleanHash === cleanHash,'HASH_MISMATCH','模板版本已变化。');
       const cleanDocx = await env.client.download(templateId,version,cleanHash);
       validate(job,env,sessionId);
-      const {docx,audit} = renderDocument({...detail,cleanDocx,fields:edits.fields,bodyMarkdown});
+      const template = {...detail,cleanDocx};
+      const {docx,audit} = renderDocument({...template,fields:edits.fields,bodyMarkdown});
+      audit.layout = await checkProduct(template,docx,env.client.signal);
+      audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
       const dir = (human && args.outputDir) || options.outputDir || job.workspace || join(homedir(),'Documents','小智办公');
       check(typeof dir === 'string' && isAbsolute(dir));
       await mkdir(dir,{recursive:true});
@@ -495,6 +535,7 @@ export function createStore(ctx, options = {}) {
         const previewMode = mode === 'clean' ? 'clean' : 'annotated';
         const compiled = compileTemplate(d.parsed);
         const bytes = previewDocument(compiled,previewMode);
+        const checked = await checkMaster(d,compiled,env.client.signal);
         const previewPath = join(options.tempDir || tmpdir(),'gwt-preview-'+randomUUID()+'.docx');
         const file = await open(previewPath,'wx',0o600);
         previews.add(previewPath);
@@ -503,7 +544,7 @@ export function createStore(ctx, options = {}) {
           validate(d,env);
           clearPreview(d.preview?.previewPath);
           d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
-          return {...d.preview,mode:previewMode};
+          return {...d.preview,mode:previewMode,layout:checked};
         } catch (e) { clearPreview(previewPath); throw e; }
       });
     },
@@ -554,6 +595,8 @@ export function createStore(ctx, options = {}) {
         check(saved.cleanHash === cleanHash,'HASH_MISMATCH','服务返回的模板校验值不一致。');
         d.saved = {draftId,kind:'gongwen-template-saved',status:'SAVED',...summary(saved),version:saved.version,cleanHash};
         delete d.parsed;
+        endMeasuring(d);
+        delete d.sampleLayout;
         clearPreview(d.preview.previewPath);
         delete d.preview;
         record(d,d.saved);
@@ -562,11 +605,13 @@ export function createStore(ctx, options = {}) {
     },
     async cancelImportDraft(draftId) {
       const d = drafts.get(draftId);
-      stale(d && !d.saved && !d.busy);
+      stale(d && !d.saved);
+      check(!d.busy,'BUSY','正在处理，请稍后再取消。');
       // 取消仅销毁本机内容，断网时也应能立即清理。
       validateSession(d);
       clearPreview(d.preview?.previewPath);
       drafts.delete(draftId);
+      endMeasuring(d);
       const result = {kind:'gongwen-template-cancelled',draftId,status:'CANCELLED'};
       record(d,result);
       return result;
@@ -577,7 +622,8 @@ export function createStore(ctx, options = {}) {
       validate(j,env);
       return {jobId,jobRevision:j.jobRevision,templateId:j.templateId,templateName:j.templateName,version:j.version,
         hasBody:!!j.manifest.flow,bodyMarkdown:j.bodyMarkdown,
-        fields:{...j.fields},slots:schema(j.manifest),protected:[...j.locked],missing:missingFields(j.manifest,j.fields,j.bodyMarkdown)};
+        fields:{...j.fields},slots:schema(j.manifest),protected:[...j.locked],missing:missingFields(j.manifest,j.fields,j.bodyMarkdown),
+        unconfirmed:j.confirmed ? [] : blankClosing(j.manifest,j.fields).map(s => s.key)};
     },
     submitSupplementAndRender(jobId,expectedRevision,userFields,outputDir,sessionId,signal) {
       check(isObject(userFields));

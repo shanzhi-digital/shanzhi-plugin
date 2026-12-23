@@ -35,6 +35,12 @@ export function walk(node, visit, parents = []) {
   for (const item of node.children) walk(item, visit, parents);
   parents.pop();
 }
+/** 去掉外层节点时，把它声明的命名空间交给留下的子节点，避免前缀失效。 */
+export function lift(wrapper, children = wrapper.children) {
+  const spaces = Object.entries(wrapper.attrs || {}).filter(([key]) => key.startsWith('xmlns'));
+  if (spaces.length) for (const n of children) if (n.attrs) n.attrs = {...Object.fromEntries(spaces),...n.attrs};
+  return children;
+}
 export const textOf = node => all(node, '#text').map(n => n.value).join('');
 export function parseXml(input) {
   const s = (typeof input === 'string' ? input : new TextDecoder('utf8', { fatal: true }).decode(input)).replace(/^\ufeff/, '');

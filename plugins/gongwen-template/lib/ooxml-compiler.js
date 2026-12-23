@@ -1,13 +1,17 @@
 import { posix } from 'node:path';
 import { check, sha256, MASTER_LIMIT, humanOnly, validKey } from './common.js';
 import { el, txt, child, all, textOf, walk, serializeXml, parseXml } from './xml.js';
-import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints, flowSpacer } from './ooxml-parser.js';
+import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, supported, fingerprints, flowSpacer, normal } from './ooxml-parser.js';
 import { writeZip, readZip } from './zip.js';
+import { personIn } from './person.js';
+import { layoutSettings, mergeSection } from './settings.js';
+import { graphicItems, graphics, hasShape, isPosition, lineRuns, lostGraphics } from './graphics.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
 const types = { document:'wordprocessingml.document.main', header:'wordprocessingml.header', footer:'wordprocessingml.footer',
   styles:'wordprocessingml.styles', numbering:'wordprocessingml.numbering', fontTable:'wordprocessingml.fontTable', theme:'theme' };
+const SETTINGS = 'word/settings.xml';
 const typeOf = part => posix.basename(part).replace(/\d*\.xml$/,'');
 function relationships(links) {
   return serializeXml(el('Relationships', { xmlns:'http://schemas.openxmlformats.org/package/2006/relationships' },
@@ -51,14 +55,15 @@ function prototype(p, numbering) {
   });
   return { xml:serializeXml(clean), numbering };
 }
-function cleanPart(doc, approved, links, output, files, part) {
+function cleanPart(doc, approved, links, output, files, part, settings) {
   const used = new Map();
   function prune(n) {
     if (n.imageId && !approved.has(n.imageId)) return false;
     if (['w:drawing','w:pict','mc:AlternateContent','v:shape','pic:pic'].includes(n.name)) {
       const refs = [];
       walk(n, c => { if (c.imageId) refs.push(c.imageId); });
-      if (refs.length && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length && !all(n,'v:line').length) return false;
+      // 图片与线条组合在一起时只去掉图片，不连带删掉线条。
+      if (refs.length && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length && !hasShape(n)) return false;
     }
     if (['a:blip','v:imagedata','asvg:svgBlip'].includes(n.name) && !n.imageId) return false;
     if (n.children) n.children = n.children.filter(prune);
@@ -80,17 +85,26 @@ function cleanPart(doc, approved, links, output, files, part) {
   for (const [id, link] of links) {
     if (supported.test(link.path) && typeOf(link.path) === link.type) used.set(id,link);
   }
-  if (used.size) output.set(relPath(part), relationships([...used].map(([id, link]) =>
-    [id,link.type,posix.relative(posix.dirname(part),link.path)])));
+  const list = [...used].map(([id, link]) => [id,link.type,posix.relative(posix.dirname(part),link.path)]);
+  if (part === MAIN && settings) {
+    let id = 'GwtSettings';
+    while (used.has(id)) id += '_';
+    list.push([id,'settings',posix.basename(SETTINGS)]);
+  }
+  if (list.length) output.set(relPath(part), relationships(list));
 }
 function pack(parsed, docs) {
   const out = new Map();
   const approved = new Set(parsed.images.filter(i => i.keep === true && i.supported).map(i => i.id));
   const overrides = [];
   for (const [part,doc] of docs) {
-    cleanPart(doc, approved, parsed.rels.get(part), out, parsed.files, part);
+    cleanPart(doc, approved, parsed.rels.get(part), out, parsed.files, part, parsed.settings);
     overrides.push(el('Override',{ PartName:'/'+part, ContentType:content+types[typeOf(part)]+'+xml' }));
     out.set(part, serializeXml(doc));
+  }
+  if (parsed.settings) {
+    out.set(SETTINGS,parsed.settings);
+    overrides.push(el('Override',{ PartName:'/'+SETTINGS, ContentType:content+'wordprocessingml.settings+xml' }));
   }
   const defaults = { rels:'application/vnd.openxmlformats-package.relationships+xml', xml:'application/xml' };
   for (const part of out.keys()) {
@@ -110,6 +124,23 @@ function descriptiveAttribute(name,key,value) {
   if (key === 'w:val') return /^w:(?:name|alias|tag|tblCaption|tblDescription|description|caption|title|text|helpText|statusText)$/.test(name);
   return /^(?:\w+:)?(?:alt|descr|description|title|name|caption|tooltip|text|string|author|initials|docLocation)$/i.test(key);
 }
+// 图形位置是数字，不参与历史文字比对。
+function proseOf(doc) {
+  let text = '';
+  walk(doc,(n,parents) => {
+    if (isPosition(parents.at(-1),n)) return false;
+    if (n.name === '#text') text += n.value;
+  });
+  return text;
+}
+/** 列出整个文档包里各部件的浮动图形。 */
+export function packageGraphics(bytes) {
+  const found = [];
+  for (const [part,data] of readZip(bytes)) {
+    if (story.test(part)) found.push(...graphics(parseXml(data)).map(item => part+'|'+item));
+  }
+  return found;
+}
 function auditAttribute(value) {
   check(!fingerprints(value).length, 'RESIDUE', '文档属性中仍有历史日期、文号、联系方式或金额，请清理后重试。');
 }
@@ -119,23 +150,30 @@ export function auditPackage(bytes, compiling = false) {
   const texts = [], anchors = new Map();
   for (const [part, data] of files) {
     if (/^word\/media\/[^/]+\.(png|jpe?g|gif|bmp)$/i.test(part)) continue;
+    if (part === SETTINGS) {
+      check(layoutSettings(parseXml(data)) === data.toString('utf8'),'INTEGRITY','文档设置含未许可内容。');
+      continue;
+    }
     check(supported.test(part) || part === TYPES || /^(?:word\/)?_rels\/[^/]*\.rels$/.test(part), 'INTEGRITY', '文档含未许可部件。');
     const doc = parseXml(data);
     if (part === MAIN) check(child(child(doc,'w:document'),'w:body'), 'INTEGRITY','缺少正文结构。');
     if (part === TYPES) check(all(doc,'Override').some(n => n.attrs.PartName === '/'+MAIN), 'INTEGRITY','主文档内容类型缺失。');
     if (part === '_rels/.rels') check(all(doc,'Relationship').some(n => n.attrs.Target === MAIN && n.attrs.Type === word+'officeDocument'),'INTEGRITY','主文档关系缺失。');
-    const isStory = story.test(part);
+    const isStory = story.test(part), described = isStory || part === 'word/numbering.xml';
+    const targets = part.endsWith('.rels') ? all(doc,'Relationship').map(n => n.attrs.Id) : [];
+    check(new Set(targets).size === targets.length,'INTEGRITY','文档关系编号重复。');
     const links = isStory && files.get(relPath(part));
     const ids = new Set(links ? all(parseXml(links),'Relationship').map(n=>n.attrs.Id) : []);
     walk(doc, (n, parents) => {
       check(!unsafeMarkup(n.name) && n.name !== '#comment', 'INTEGRITY', '仍有批注、修订或隐藏内容。');
-      if (isStory && n.attrs) {
+      if (described && n.attrs) {
         for (const [key,id] of Object.entries(n.attrs)) {
+          check(!/^\s*data:/i.test(id),'INTEGRITY','文档图形中仍有内嵌数据。');
           if (compiling && descriptiveAttribute(n.name,key,id)) {
             auditAttribute(id);
             texts.push(id);
           }
-          if (/^r:|^o:relid$/.test(key)) check(ids.has(id), 'INTEGRITY','文档关系未解析。');
+          if (isStory && /^r:|^o:relid$/.test(key)) check(ids.has(id), 'INTEGRITY','文档关系未解析。');
         }
       }
       if (n.name === 'w:t') check(story.test(part) && parents.some(a => a.name === 'w:p'), 'INTEGRITY','存在段落外文本。');
@@ -152,7 +190,7 @@ export function auditPackage(bytes, compiling = false) {
         }
       }
     });
-    const text = textOf(doc);
+    const text = proseOf(doc);
     const raw = data.toString('utf8') + '\n' + text;
     check(!/\{\{[^{}]*\}\}/.test(raw) && (compiling || !raw.includes('⟦GWT:')), 'UNRESOLVED', '仍有未填标记，请检查核对卡。');
     if (isStory) texts.push(text);
@@ -195,7 +233,10 @@ export function compileTemplate(parsed) {
     if (name) auditAttribute(name);
   }
   const fields = new Map(), anchors = [], styles = {}, deleted = new Set();
-  let flow = false;
+  // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
+  const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
+  let flow = false, inside = 0;
+  const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
   for (const b of blocks) {
     const p = b.node;
     if (b.disposition === 'KEEP' || b.disposition === 'FLOW') {
@@ -203,10 +244,18 @@ export function compileTemplate(parsed) {
     }
     check(['FIELD','KEEP','REMOVE','FLOW'].includes(b.disposition), 'REVIEW','请先处理所有待确认段落。');
     check(!b.readOnly || b.disposition === (b.role === 'label' ? 'KEEP' : 'REMOVE'), 'READ_ONLY','签字审核栏必须留空。');
-    if (b.disposition === 'KEEP') continue;
+    if (b.disposition === 'KEEP') {
+      const column = b.role !== 'red_head' && personIn(b.text);
+      check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
+      continue;
+    }
     if (b.disposition === 'FIELD') {
       check(b.slots.length);
+      // 字段以外的文字也会留在母版里。
+      const rest = [...b.slots].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
+      check(!column,'RESIDUE','「'+column+'」后面还有具体姓名，会留在模板里。请在来样中把姓名换成 {{'+column+'}} 后重新导入，或清除这一段。');
       for (const s of b.slots) {
+        check(!personIn(s.label),'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
         check(validKey(s.key));
         const previous = fields.get(s.key);
         const policy = humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
@@ -219,11 +268,18 @@ export function compileTemplate(parsed) {
     }
     const hasContainer = all(p,'w:sectPr').length || all(p,'w:txbxContent').length || all(p,'w:drawing').length || all(p,'w:pict').length;
     if (b.disposition === 'FLOW') {
-      // 正文中间的空分节段只保留版式，不充当正文原型或第二个锚点。
-      const section = child(child(p,'w:pPr'),'w:sectPr');
-      if (flow && section && !b.text.trim() && b.part === MAIN && !b.cell && !b.box && !all(p,'w:txbxContent').length) continue;
+      // 正文中间的空分节段不充当正文原型或第二个锚点。能并入下一节就并入，否则落款总会另起一页。
+      const props = child(p,'w:pPr'), section = child(props,'w:sectPr');
+      if (flow && section && !b.text.trim() && b.part === MAIN && !b.cell && !b.box && !all(p,'w:txbxContent').length) {
+        if (mergeSection(all(docs.get(MAIN),'w:sectPr'),section)) {
+          props.children = props.children.filter(n => n !== section);
+          if (!all(p,'w:drawing').length && !all(p,'w:pict').length) deleted.add(p);
+        } else notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
+        continue;
+      }
       check(b.part === MAIN && !b.cell && !b.box && !all(p,'w:sectPr').length && !all(p,'w:txbxContent').length,
         'BAD_FLOW','正文区仅支持主文档内无分节符的普通段落。');
+      if (flow && (all(p,'wp:anchor').length || all(p,'v:line').length)) inside++;
       const role = /^h[1-3]$/.test(b.role) ? b.role : 'body';
       styles[role] ??= prototype(p, b.numbering);
       if (!flow) {
@@ -234,7 +290,12 @@ export function compileTemplate(parsed) {
         anchors.push({ part:MAIN,key:'BODY_FLOW' });
         const fmt = firstTextFormat(p);
         const anchor = el('w:r',{},[...(fmt ? [fmt] : []),el('w:t',{},[txt(token('BODY_FLOW'))])]);
-        p.children = [...p.children.filter(n => n.name === 'w:pPr'),anchor];
+        // 锚在正文首段的红线随占位段落保留，成稿时移到新正文的第一段。
+        const lines = lineRuns(p);
+        if (lines.dropped) notes.push('正文首段有 '+lines.dropped+' 个组合图形或非线条图形没有保留，需要时请在 Word 中移到单独的空段落');
+        p.children = [...p.children.filter(n => n.name === 'w:pPr'),...lines.runs,anchor];
+        exempt.add(p);
+        expected.push(...lines.runs.flatMap(r => graphics(r)).map(item => b.part+'|'+item));
         continue;
       }
     }
@@ -243,10 +304,12 @@ export function compileTemplate(parsed) {
       if (b.readOnly) p.children = p.children.filter(n => n.name === 'w:pPr');
     } else deleted.add(p);
   }
+  if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
   for (const doc of docs.values()) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));
   });
-  check(anchors.length && fields.size <= 12, 'SLOT_COUNT','请设置至少一个槽位，可填字段最多 12 项。');
+  check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
+  check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
   if (flow) styles.body ??= prototype(el('w:p'), 'manual');
@@ -254,12 +317,17 @@ export function compileTemplate(parsed) {
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
   const cleanDocx = pack(parsed,docs);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
+  for (const [part,items] of placed) {
+    for (const {item,owners} of items) if (!owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
+  }
+  const lost = [...parsed.lostGraphics,...lostGraphics(expected,packageGraphics(cleanDocx))];
+  check(!lost.length,'LAYOUT','有 '+lost.length+' 处线条或文本框在整理后丢失或移位，模板未保存。请在 Word 中把它移到单独的空段落后重新导入。');
   const { texts, anchors:found } = auditPackage(cleanDocx,true);
   verifyBindings(found,bindings);
-  const contents = (texts.join('\n') + JSON.stringify(manifest)).replace(/\s/g,'');
+  const contents = normal(texts.join('\n') + JSON.stringify(manifest));
   for (const fingerprint of parsed.historical) {
     check(!contents.includes(fingerprint), 'RESIDUE','检测到历史日期、文号、联系方式、金额或原句，请检查固定保留内容。');
   }
-  return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes,
+  return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes, notes,
     compileAudit:{ historicalResidue:0, unresolvedReviews:0, slotCount:anchors.length, sizeBytes:cleanDocx.length } };
 }

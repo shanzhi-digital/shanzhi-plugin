@@ -178,8 +178,10 @@ test('generated jobs allow human completion of optional fields and later changes
   for(const field of server.detail.manifest.fields) if(field.policy==='user_only') field.required=false;
   const {jobId}=await call('gwt_prepare',{templateName:'通知模板'});
   const first=await call('gwt_render',{jobId,fields:{title:'通知',addressee:'各单位'},bodyMarkdown:'原稿'});
-  assert.equal(first.status,'GENERATED');
+  assert.equal(first.status,'WAITING_USER');
+  assert.deepEqual(first.missing.map(s=>[s.key,s.required]),[['signer',false],['date',false]]);
   const before=assertLossless(await rpc.getWritingJob(jobId));
+  assert.deepEqual(before.unconfirmed,['signer','date']);
   assert.equal(before.hasBody,true);
   assert.equal(before.bodyMarkdown,'原稿');
   assert.deepEqual(before.missing,[]);

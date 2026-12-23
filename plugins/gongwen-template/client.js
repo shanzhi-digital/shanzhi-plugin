@@ -725,6 +725,19 @@ body[data-ds-dark-theme] .gwt {
             fixed.filter(b=>!(merged && pages.includes(b)) && (showBlanks || !isBlankSpacer(b))).map(block),
             view.blank>0 && toggle("显示排版空行（"+view.blank+" 个）",showBlanks,setBlanks))));
     }
+    // 版式比对结论。旧记录没有这一项时不显示，避免把未检查说成通过。
+    function LayoutNote({layout,target}) {
+      if (!layout) return null;
+      if (layout.status==="review") return h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
+        h("strong",null,"版式待核对"),
+        (layout.issues || []).map((text,i)=>h("div",{key:i},"· "+text)));
+      return h("div",{style:muted},layout.status==="ok" ? "✓ 已与"+target+"自动比对"+(layout.checked || []).join("、")+"，未发现错位" :
+        layout.status==="none" ? "前两页没有需要比对的红线和页码" : "本机未能自动比对版式，请人工核对红线和页码位置");
+    }
+    function NoteList({notes}) {
+      return notes?.length ? h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
+        h("strong",null,"内容待核对"),notes.map((text,i)=>h("div",{key:i},"· "+text))) : null;
+    }
     function PreviewBar({preview,current,generate,view,open,disabled}) {
       return h("div",{style:{...group,...tones.neutral,padding:8,borderRadius:9,borderTop:0}},
         h("div",{style:line},[["annotated","标注模式"],["clean","成稿效果"]].map(([mode,label])=>{
@@ -733,6 +746,7 @@ body[data-ds-dark-theme] .gwt {
             style:{...link,flex:1,textAlign:"center",padding:5,...(selected?{...tones.blue,fontWeight:600}:{})}},label);
         })),
         current ? h("div",null,
+          h(LayoutNote,{layout:preview.layout,target:"来样"}),
           h("div",{style:muted},"✓ 预览已生成（侧栏使用通用字体防乱码，母版与成品保留原字体）"),
           h("div",{style:{...row,justifyContent:"center"}},button("右侧查看",view),button("Word/WPS 打开",open)),
           h("div",{style:{...muted,...truncate,userSelect:"text"},title:preview.previewPath},preview.previewPath)) :
@@ -857,7 +871,8 @@ body[data-ds-dark-theme] .gwt {
       async function load() {
         const data = await rpcCall(connection,"getWritingJob",{jobId});
         setJob(data);
-        setOptional(!data.missing.length);
+        // 落款、日期待本人确认时直接展开，不藏在折叠项里。
+        setOptional(!data.missing.length || !!data.unconfirmed?.length);
         setFilled(!data.missing.length);
         setFields({});
       }
@@ -894,6 +909,8 @@ body[data-ds-dark-theme] .gwt {
             noBody && h("div",{style:muted},"正文尚缺。可在下方手填，或让助手补写正文。"),
             slots.filter(s=>missing.has(s.key)).map(editor)),
           optionalManual.length>0 && h("div",{style:group},disclosure("更多选填人工项（"+previewLabels+"）",showOptional,setOptional),
+            job.unconfirmed?.length>0 && h("div",{style:{...tones.amber,padding:7,borderRadius:7}},
+              "请核对"+slots.filter(s=>job.unconfirmed.includes(s.key)).map(s=>s.label).join("、")+"，确实不需要时可以留空。"),
             showOptional && h("div",{style:muted},"留空则不在成品中显示，填写后仅限本人修改。"),
             showOptional && optionalManual.map(editor)),
           filled.length>0 && h("div",{style:group},disclosure("已填写内容（可微调）",showFilled,setFilled),
@@ -913,8 +930,9 @@ body[data-ds-dark-theme] .gwt {
       if (item.status==="SAVED") return h("section",{style},
         h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)));
       return h("section",{style},
-        h("div",{style:line},pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
-        h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),notice,
+        h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
+        h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
+        h(NoteList,{notes:item.audit?.notes}),h(LayoutNote,{layout:item.audit?.layout,target:"模板"}),notice,
         h("div",{style:row},
           item.outputPath && button("在右侧 Word 预览",()=>run(()=>showDocument(item.outputPath,{openFile,sidebarRight,sessionId})),busy,true),
           item.outputPath && item.jobId && sessionId && button("用本机 Word/WPS 打开",()=>run(()=>rpcCall(connection,"openDocument",{
