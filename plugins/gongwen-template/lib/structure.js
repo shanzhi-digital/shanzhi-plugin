@@ -78,6 +78,8 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
   return true;
 }
 const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
+// 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
+const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
 // 有固定写法、一看便知的段落。其余交给整篇识别。
 function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
@@ -117,7 +119,7 @@ function bindKnown(blocks, styles, formatter) {
       // 旧范文表格里仅有机关名的印记仍按原规则清除。
       if (!b.cell || afterCc || hasPlaceholders || /日\s*印发$/.test(t)) bind(b,'print_info',false);
     } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
-    else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
+    else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
     else if (open && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
       Object.assign(b,{disposition:'KEEP',role:'red_head'});
     }
@@ -261,6 +263,8 @@ function unitFront(text) {
 function bindDay(b, line, signed) {
   const day = dateIndex(b.text), front = day < 0 ? '' : b.text.slice(0,day);
   if (!front.trim() || dayLabel(front)) return bindClosing(b,line,'date');
+  // 前面并排着别的空栏目时，栏目名留下，只换日期。
+  if (onlyLabels(front)) return bind(b,'date',false,[day,b.text.trimEnd().length]);
   splitDay(b,!signed && unitFront(b.text) ? 'signer' : beforeDay,0,day);
 }
 /** 按用户指定的位置归类。标题、文号、主送只写在 host 那一段，其余几段清除。body 由整篇识别去排。 */
@@ -381,11 +385,14 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
       else bind(b,'title');
       title = true;
     } else if (role === 'subtitle') {
+      if (/[:：][\s_]*$/.test(b.text)) { bindColumn(b,'aux'); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
       const key = dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
-    } else if (role === 'signer' || role === 'date') bindClosing(b,line,role);
+    } else if (role === 'contents') b.role = 'contents';
+    else if (role === 'date') bindDay(b,line,true);
+    else if (role === 'signer') bindSigner(b,line,false);
     else if (role === 'aux') bindColumn(b,'aux');
     else if (role === 'pre') bindMark(b);
     else if (role === 'note') bind(b,'note',false);
@@ -415,6 +422,7 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   const mark = (list,old) => { for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id)) Object.assign(b,{old},b.readOnly ? {} : {disposition:'REMOVE',drop:true}); };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
+  if (!itemised.has('contents_text')) mark(main.filter(b => b.role === 'contents'),'contents');
   if (!itemised.has('body_text')) mark(main.slice(flow+1,end+1),'body');
   if (start >= 0 && !itemised.has('appendix_text')) mark(main.slice(start,stop),'appendix');
 }

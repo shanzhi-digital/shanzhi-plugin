@@ -5,7 +5,7 @@ import { dateIndex } from './outline.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
-const roleNames = { title:'是标题', subtitle:'只是标题下的说明', doc_no:'是文号或期号', addressee:'是主送机关', body:'属于正文', signer:'是落款',
+const roleNames = { title:'是标题', subtitle:'只是标题下的说明', contents:'是目录', doc_no:'是文号或期号', addressee:'是主送机关', body:'属于正文', signer:'是落款',
   date:'是成文日期', aux:'是联系人等信息', note:'是附注', appendix:'是附件', imprint:'是版记', pre:'是标题前的标注', red_head:'是红头', issuer_person:'是签发人' };
 const questions = { title:'标题是哪一段？', doc_no:'文号是哪一段？', addressee:'主送机关是哪一段？', body_start:'正文从哪一段开始？', body_end:'正文到哪一段结束？',
   appendix:'附件从哪一段开始？', signer:'落款是哪一段？', date:'成文日期是哪一段？' };
@@ -123,7 +123,7 @@ function leftovers(blocks) {
     reason:'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？' }] : [];
 }
 // 旧附件、旧正文里的表格每次都要重写，默认已经清除，只告诉用户一声。选了逐段处理以后还可以改回来。
-const olds = { body_text:['body','旧正文里的表格和后面的内容'], appendix_text:['appendix','旧附件'] };
+const olds = { contents_text:['contents','旧目录'], body_text:['body','旧正文里的表格和后面的内容'], appendix_text:['appendix','旧附件'] };
 function swept({ blocks, accepted = new Set() }) {
   return Object.entries(olds).flatMap(([id,[old,name]]) => {
     if (accepted.has(id)) return [{ id, itemised:true, text:name+'改为逐段处理，请在下面逐段决定' }];
