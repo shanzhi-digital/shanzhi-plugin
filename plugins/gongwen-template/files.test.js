@@ -30,7 +30,6 @@ test('读不了的文件都不崩，并说清该怎么办',async t=>{
     标签不闭合:[main(()=>'<w:document><w:body>'),/内部格式不规范.*另存为/], 实体声明:[main(x=>'<!DOCTYPE a [<!ENTITY b "c">]>'+x),/内部格式不规范.*另存为/],
     编码不明:[main(x=>Buffer.concat([Buffer.from(x.slice(0,-20)),Buffer.from([0xff,0xc0]),Buffer.from(x.slice(-20))])),/内部格式不规范.*另存为/],
     套了上千层:[letter('<w:sdt><w:sdtContent>'.repeat(500)+p('x')+'</w:sdtContent></w:sdt>'.repeat(500)),/嵌套得太深.*再导入/],
-    表格套表格:[letter('<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc>'+p('里')+'</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>'),/表格套着表格.*重新导入/],
     网页导出:[fixture('<w:altChunk r:id="c"/>',{'word/afchunk.mht':'x'},'<Relationship Id="c" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="afchunk.mht"/>'),/网页导出的.*用 Word 打开.*另存为/],
     没有内容:[fixture(''),/没有可以识别的内容/], 全是空段:[fixture(p('').repeat(9)),/没有文字.*扫描件/],
     只有图片:[fixture(scan),/没有文字.*扫描件/],

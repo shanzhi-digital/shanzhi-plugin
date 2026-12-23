@@ -255,10 +255,23 @@ function bindStandaloneCell(group,name) {
     Object.assign(last,{disposition:'FIELD',role:'cell',slots:[slot(name,end,end,'cell')]});
   }
 }
+// 单元格自己的段落。里面再套的表格另成一组，按它自己的行列去认。
+function cellBlocks(cell, byNode) {
+  const own = [], inner = [];
+  // 从单元格往里走，上层节点里不会有外面的表格。
+  walk(cell,(n,parents) => {
+    const b = n.name === 'w:p' && byNode.get(n);
+    if (b) (parents.some(a => a.name === 'w:tbl') ? inner : own).push(b);
+  });
+  return { own, inner };
+}
 function formRows(doc, byNode) {
   for (const row of all(doc, 'w:tr')) {
-    const cells = row.children.filter(n => n.name === 'w:tc');
-    const groups = cells.map(c => all(c, 'w:p').map(p => byNode.get(p)).filter(Boolean));
+    const cells = row.children.filter(n => n.name === 'w:tc').map(c => cellBlocks(c,byNode));
+    const groups = cells.map(c => c.own);
+    // 外层是签批栏的，里面的表格已经跟着清空。
+    if (groups.flat().some(b => b.readOnly)) continue;
+    const seal = i => cells[i]?.inner.forEach(clearApproval);
     const names = groups.map(formLabel);
     const approvals = groups.map((group,i)=>{
       // 原有双列签批词还允许部门前缀或「确认」等后缀，只对标签列沿用宽匹配。
@@ -281,7 +294,9 @@ function formRows(doc, byNode) {
       const adjacent = approvals[i+1] && (!approvals[i] || /[：:]/.test(group[0].text) || group.length > 1) &&
         (/[：:]/.test(values[0].text) || values.length > 1);
       if (approvals[i]) {
-        // 并排的「签发：」「会签：」各自带有意见区。
+        // 并排的「签发：」「会签：」各自带有意见区。意见区里再套的表格一并清空。
+        seal(i);
+        seal(i+1);
         protectApproval(group,approvals[i],!values || adjacent || group.length > approvals[i]);
         if (adjacent) protectApproval(values,approvals[i+1],true);
         else values?.forEach(clearApproval);
@@ -289,12 +304,15 @@ function formRows(doc, byNode) {
       }
       if (!values && /^(?:审核意见|领导签字|审批意见|签章|签名)/.test(group[0]?.text.replace(/\s/g,''))) {
         group.forEach(clearApproval);
+        seal(i);
         continue;
       }
       if (!values?.length || adjacent || /^[^：:]{1,16}[：:]\s*$/.test(values[0].text)) {
         bindStandaloneCell(group,t);
-        if (adjacent) protectApproval(values,approvals[i+1],true);
-        else if (values) bindStandaloneCell(values,names[i+1]);
+        if (adjacent) {
+          protectApproval(values,approvals[i+1],true);
+          seal(i+1);
+        } else if (values) bindStandaloneCell(values,names[i+1]);
         continue;
       }
       if (!t || (!formFields.has(t) && (group.length > 1 || !values[0].slots.length))) continue;
@@ -369,7 +387,6 @@ export function parseDocx(bytes) {
     if (!story.test(part)) continue;
     const placement = part === MAIN ? 'body' : part.includes('header') ? 'header' : 'footer';
     walk(doc, (n, parents) => {
-      if (n.name === 'w:tbl') check(!parents.some(a => a.name === 'w:tbl'), 'NESTED_TABLE', '文档里有表格套着表格，暂时处理不了。请在 Word 或 WPS 里把里层的表格改成文字或挪到外面，再重新导入。');
       if (n.name === 'w:p') {
         const cell = parents.some(a => a.name === 'w:tc'), box = parents.some(a => a.name === 'w:txbxContent');
         const text = logical(n), slots = explicit(n, text, cell, warnings);

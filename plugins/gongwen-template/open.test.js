@@ -162,6 +162,43 @@ test('去掉目录后不留空白页：前后都有分页或分节时并成一�
   assert.equal(child(end,'w:type').attrs['w:val'],'oddPage');
 });
 
+const grid=(...rows)=>'<w:tbl>'+rows.map(cells=>'<w:tr>'+cells.map(c=>'<w:tc>'+(c.startsWith('<')?c:p(c))+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+test('表格套表格能打开、能保存、能写作，里外两层的栏目各认各的',()=>{
+  const nested=grid(['申请事项登记表'],[grid(['姓名','张三丰'],['联系电话','13800001111'],['其他说明','过去的说明'])+p('')],['经办人签字：',p('过去的签名')+grid(['过去的意见'])+p('')]);
+  const {parsed,master,made,docx}=whole(fixture(nested));
+  const at=text=>parsed.blocks.find(b=>b.text===text), after=text=>parsed.blocks[parsed.blocks.indexOf(at(text))+1];
+  for(const name of ['姓名','联系电话']){
+    assert.equal(at(name).disposition,'KEEP',name);
+    assert.equal(after(name).slots[0]?.label,name);
+  }
+  assert.equal(at('其他说明').disposition,'REVIEW');
+  // 签字栏里再套的表格同样清空，不许改。
+  assert.ok(at('过去的意见').readOnly&&at('过去的意见').disposition==='REMOVE');
+  // 拿不准的格子留给用户核对，不擅自留下或清除。
+  assert.equal(at('过去的说明').disposition,'REVIEW');
+  for(const out of [master,made]) assert.doesNotMatch(out,/张三丰|13800001111|过去/);
+  for(const text of ['姓名','联系电话','经办人签字']) assert.ok(made.includes(text),text);
+  const doc=parseXml(readZip(docx).get(MAIN));
+  assert.equal(all(doc,'w:tbl').length,3);
+  assert.ok(all(doc,'w:tc').every(c=>c.children.at(-1).name==='w:p'));
+});
+test('签批栏旁边或里面再套的表格都清空，外层栏目不把里层的内容认成自己的',()=>{
+  const inner=grid(['姓名','过去的姓名'],['审核意见','过去的结论']);
+  for(const rows of [[['审核意见',inner+p('')]],[['审核意见：',p('过去的话')+inner+p('')]],[[p('审核意见：')+inner+p('')]],[['拟稿人：','签发：'+''],[p('签发：')+inner+p(''),p('会签：')+inner+p('')]]]){
+    const {parsed,made}=whole(fixture(p('{{标题}}')+grid(...rows)));
+    assert.ok(parsed.blocks.filter(b=>/过去|^姓名$/.test(b.text)).every(b=>b.readOnly&&b.disposition==='REMOVE'),JSON.stringify(rows[0][0]));
+    assert.doesNotMatch(made,/过去/);
+  }
+  // 「内容」右边的格子里只有一张表，空着的那一段是填写处，表里的内容交给用户核对。
+  const {blocks}=parseDocx(fixture(grid(['内容',grid(['过去的第一项','过去的第二项'])+p('')])));
+  assert.deepEqual(blocks.map(b=>[b.text,b.disposition]),[['内容','KEEP'],['过去的第一项','REVIEW'],['过去的第二项','REVIEW'],['','FIELD']]);
+});
+test('正文后面的多层表格照样整批清除；四层表格和表格里的版记也不出错',()=>{
+  const deep=grid([grid([grid([grid(['最里面的过去内容'])+p('')])+p('')])+p('')]);
+  const {parsed,made}=whole(fixture(letter(deep)+grid([grid(['抄送：过去的单位'],['某办公室','2023年12月3日印发'])+p('')])));
+  assert.ok(texts(parsed).includes('最里面的过去内容'));
+  assert.doesNotMatch(made,/过去/);
+});
 test('同一段文字写了新旧两种写法时只取一种，表情符号取文字写法',()=>{
   const alt=(a,b)=>'<mc:AlternateContent><mc:Choice Requires="wps">'+a+'</mc:Choice><mc:Fallback>'+b+'</mc:Fallback></mc:AlternateContent>';
   const shown=body=>texts(parseDocx(fixture(letter(body)))).slice(4,-2);

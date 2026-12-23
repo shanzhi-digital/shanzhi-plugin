@@ -77,7 +77,7 @@ test('unknown blocks require explicit action and historical fingerprint audit bl
   assert.throws(()=>compileTemplate(parsed),{code:'RESIDUE'});
 });
 test('unsupported structures rejected, embedded objects and data binding warned and stripped',()=>{
-  for(const bytes of [fixture(p('{{标题}}'),{'_xmlsignatures/sig1.xml':'x'}),fixture('<w:tbl><w:tbl>'+p('x')+'</w:tbl></w:tbl>')]) assert.throws(()=>parseDocx(bytes));
+  for(const part of ['_xmlsignatures/sig1.xml','word/vbaProject.bin','EncryptedPackage']) assert.throws(()=>parseDocx(fixture(p('{{标题}}'),{[part]:'x'})),{code:'UNSUPPORTED'});
   const parsed = parseDocx(fixture('<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>'+p('{{标题}}')+'</w:sdtContent></w:sdt>',{'word/embeddings/ole.bin':'secret'}));
   assert.ok(parsed.warnings.length>=2);
   assert.doesNotMatch(data(compileTemplate(parsed).cleanDocx),/secret|dataBinding/);
