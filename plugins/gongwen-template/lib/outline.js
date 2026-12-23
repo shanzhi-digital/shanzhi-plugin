@@ -297,7 +297,7 @@ function score(lines,size,i) {
   const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$/.test(t);
   // 正文后面的签字栏，和写明了是哪一家出的文的那一行。括号里写着单位的，要靠右又挨着日期才算。
   const signed = f.afterBody && !f.more && (f.sign && (!bracket || (right || center) && after?.alone && !before?.right) || issuing.test(t) && (after?.alone || f.ended) || /(?:单位|机构|企业|公司)(?:名称|全称)?:_*$/.test(t) && after?.sign);
-  const aux = !signed && !f.more && (/^.{0,8}(?:负责人|[承经]办人|联系人|电话)[^:，,。]{0,4}:/.test(t) ||
+  const aux = !signed && !alone && !f.more && (/^.{0,8}(?:负责人|[承经]办人|联系人|电话)[^:，,。]{0,4}:/.test(t) ||
     f.afterBody && /^(?:出席|列席|请假)[^:]{0,4}:/.test(t) ||
     // 承诺书、证明末尾连着几行空的栏目，如「身份证号：」「联系电话：」。
     f.afterBody && colon && len <= 16 && !heading && !/如下:$/.test(t) && column.test(t) && (after?.colon && after.t.length <= 16 || after?.alone));
@@ -362,7 +362,7 @@ function score(lines,size,i) {
     title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : signed ? 15 : -35, signer,
     date:alone ? 56 : -50, note, appendix, imprint:imprint ? 55 : -15,
     // 纯标点和分隔符不延长正文，表内普通栏目也没有正文身份。
-    unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) ? 50 : -50,
+    unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) && to < 0 ? 50 : -50,
   };
   if (f.cell) for (const role of roles) if (!cellRoles.has(role)) scores[role] = -Infinity;
   return scores;
@@ -401,6 +401,8 @@ function review(lines,plan,pins,settled) {
     }
     flips.sort((a,b) => scores[b]-scores[a] || a-b);
     if (!flips.length || plan.score-scores[flips[0]] >= threshold) continue;
+    // 最后一段算正文还是算附注、附件，都是要换掉的旧内容，不影响模板有哪些字段，提醒一声就够了。
+    const [line,state] = [Math.floor(flips[0]/states.length),flips[0]%states.length], minor = last && [path[line],states[state]].every(r => ['body','aux','note','appendix','imprint','unknown'].includes(r));
     // 回溯完整备选，按这一项最后落在哪几行去重，把最可能的几种都交给用户挑。
     const alternatives = [], seen = new Set([selected.join()]);
     let reason;
@@ -417,7 +419,7 @@ function review(lines,plan,pins,settled) {
       seen.add(at.join());
       alternatives.push({pins:changes,at});
     }
-    doubts.push({item,lines:selected,alternatives,reason,...(plan.score-scores[flips[0]] >= firm[item] ? {soft:true} : {})});
+    doubts.push({item,lines:selected,alternatives,reason,...(plan.score-scores[flips[0]] >= firm[item] || minor ? {soft:true} : {})});
   }
   return doubts;
 }
