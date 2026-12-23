@@ -2,12 +2,17 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
-import {trackA,trackB,trackC,fixture,p,ns,run,hiddenSample} from './fixtures.js';
+import {trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
 import {renderDocument,previewDocument,sampleValueForSlot} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
+// 用例把文字格式写在段落属性里，这里移到文字上。Word 不会把段落标记的格式用到文字。
+const p = (t,props='') => {
+  const fmt = /<w:rPr>.*?<\/w:rPr>/.exec(props)?.[0] || '';
+  return '<w:p>'+props.replace(fmt,'')+run(t,fmt)+'</w:p>';
+};
 const xml = (buf,name=MAIN) => readZip(buf).get(name).toString();
 const data = buf => [...readZip(buf).values()].map(b=>b.toString()).join('');
 const bodyMarkdown='# 一、部署\n## （一）责任\n按时办结。';
@@ -610,8 +615,8 @@ test('placeholder dates and manually indented signatures stay outside the body',
     const {docx}=renderDocument({...c,fields,bodyMarkdown:'新正文'});
     assert.deepEqual(all(parseXml(xml(docx)),'w:p').slice(-2).map(textOf),[indent+fields.signer,indent+fields.date]);
   }
-  const invalid=parseDocx(fixture(p('校办〔    〕×号')+p('关于项目的通知')+p('     旧正文')+p('20__年__月__日')));
-  assert.equal(invalid.blocks[0].disposition,'REVIEW');
+  const invalid=parseDocx(fixture(p('校办〔    〕×号')+p('关于项目的通知')+p('     请按时办理。')+p('20__年__月__日')));
+  assert.equal(invalid.blocks[0].slots[0].key,'doc_no');
   assert.equal(invalid.blocks[2].disposition,'FLOW');
 });
 
@@ -672,7 +677,11 @@ test('only opening text boxes with masthead features become fixed or fillable ag
     p('未分类').repeat(12)+box('某学院文件',red)]){
     assert.equal(parseDocx(fixture(body)).blocks.find(b=>b.box).disposition,'REVIEW');
   }
-  assert.throws(()=>compileTemplate(parseDocx(fixture(box('联系13800001111文件',red)+p('{{标题}}')))),{code:'RESIDUE'});
+  // 带号码的红字不会自动保留，用户硬要保留时也会被拦下。
+  const numbered=parseDocx(fixture(box('联系13800001111文件',red)+p('{{标题}}'))), phone=numbered.blocks.find(b=>b.box);
+  assert.equal(phone.disposition,'REVIEW');
+  phone.disposition='KEEP';
+  assert.throws(()=>compileTemplate(numbered),{code:'RESIDUE'});
   const prose='请各部门于本周五前报送预算调整文件';
   const ambiguous=parseDocx(fixture(box(prose)+p('{{标题}}')));
   const line=ambiguous.blocks.find(b=>b.box);
@@ -863,7 +872,7 @@ test('inline body tags retain fixed text and automatic flow stops at structural 
     assert.throws(()=>compileTemplate(parsed),{code:'BAD_FLOW',message:'正文区段落须连续排列，不能跨越表格或固定段落，请调整分段归属。'});
   }
   const afterTable=parseDocx(fixture(p('有关通知')+table(p('{{标题}}'))+p('各部门：')+p('后段。')));
-  assert.deepEqual(afterTable.blocks.slice(-2).map(b=>b.disposition),['REVIEW','REVIEW']);
+  assert.deepEqual(afterTable.blocks.slice(-2).map(b=>b.slots[0]?.key || b.disposition),['addressee','FLOW']);
   const split=parseDocx(fixture(p('{{正文}}')+p('中间文字')+p(' ')+p('','<w:pPr><w:sectPr/></w:pPr>')+p('{{正文}}')));
   split.blocks[1].disposition='KEEP';
   assert.throws(()=>compileTemplate(split),{code:'BAD_FLOW'});

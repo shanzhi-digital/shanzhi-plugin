@@ -303,8 +303,8 @@ export function sampleDocument(template) {
  * 正文直接放回清理后的原段落，不经过标题和编号的重新排版。
  */
 export function refill(compiled, blocks) {
-  // 带分节符的空段落本来就留在母版里，不再放回一次。
-  const originals = new Map(), flow = blocks.filter(b => b.disposition === 'FLOW' && !all(b.node,'w:sectPr').length);
+  // 带分节符的空段落本来就留在母版里，不再放回一次。有文字的照常放回，分节符已经挪到后面的空段落。
+  const originals = new Map(), flow = blocks.filter(b => b.disposition === 'FLOW' && (b.text.trim() || !all(b.node,'w:sectPr').length));
   for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
     const key = b.part+':'+s.key;
     originals.set(key,[...(originals.get(key) || []),b.text.slice(s.start,s.end)]);
@@ -319,7 +319,8 @@ export function refill(compiled, blocks) {
         if (p.name !== 'w:p' || !p.children.some(r => r.name === 'w:r' && textOf(child(r,'w:t')) === token('BODY_FLOW'))) return [p];
         const lines = p.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
         return flow.map((b,i) => {
-          const copy = withoutGraphics(b.node);
+          const copy = withoutGraphics(b.node), props = child(copy,'w:pPr');
+          if (props) props.children = props.children.filter(x => x.name !== 'w:sectPr');
           if (!i) copy.children.splice(copy.children.findIndex(x => x.name === 'w:pPr')+1,0,...lines);
           return copy;
         });

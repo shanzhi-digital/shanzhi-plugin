@@ -91,7 +91,7 @@ test('TurnTail passes the viewer and caller from conversation context, never fro
 });
 
 // Retain hook state across simulated clicks on a card or plugin slot.
-async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWorkspace,slot,props,siblings=[]}={}){
+async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWorkspace,slot,props,siblings=[],folded=false}={}){
   const hooks=[],nodes=[],calls=[],slots=new Map();
   let cursor=0;
   const react={
@@ -131,6 +131,9 @@ async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWor
   await new Promise(resolve=>setImmediate(resolve));
   render();
   const button=label=>nodes.find(n=>n.type==='button' && (n.children.includes(label) || n.props['aria-label']===label));
+  // 多数用例检查逐段明细，默认展开。
+  const detail=button('逐段查看和修改 ▸');
+  if(detail && !folded){detail.props.onClick();render();}
   return {
     nodes,calls,button,initial,
     async settle(){await new Promise(resolve=>setImmediate(resolve));render();},
@@ -198,6 +201,58 @@ test('Review auto-saves edits, previews the new revision, switches views and con
   await card.click('确认并保存模板');
   assert.deepEqual(card.calls.at(-1),{method:'confirmImportDraft',args:{draftId:'d',expectedRevision:3,expectedCleanHash:'master',sessionId:'s'}});
   assert.match(card.text(),/已保存.*新模板 · v1/s);
+});
+const outline=(doubts=[])=>({kind:'single',doubts,items:[
+  {item:'title',label:'标题',text:'关于示例工作的通知',count:1,status:doubts.length?'ask':'found'},
+  {item:'doc_no',label:'文号',text:'',count:0,status:'missing'},{item:'body',label:'正文',text:'现将有关事项 …… 特此通知。',count:4,status:'found'}]});
+test('the first screen shows the summary, asks one tap per doubt and keeps saving closed until none remain',async()=>{
+  const doubts=['t','a','b','c'].map((id,i)=>({id,item:'title',reason:'疑问'+i,options:['「甲」是标题','「乙」是标题']}));
+  let data={...draft,outline:outline(doubts)};
+  const card=await mountCard(review,{folded:true,openFile:()=>{},respond(method,args){
+    if(method==='getImportDraft') return data;
+    if(method==='updateImportDraft'){
+      data={...data,draftRevision:data.draftRevision+1,outline:outline(data.outline.doubts.filter(d=>d.id!==args.patch.answer.id))};
+      return {draftRevision:data.draftRevision};
+    }
+    return preview(args);
+  }});
+  for(const words of ['关于示例工作的通知','请确认','来样里没有','✓ 已认出','有 4 处需要您确认']) assert.ok(card.text().includes(words),words);
+  assert.match(card.text(),/待确认 4 项/);
+  assert.doesNotMatch(card.text(),/需要填写 \/ 生成的区域|疑问3/);
+  await card.click('查看其余 1 处');
+  assert.match(card.text(),/疑问3/);
+  await card.click('预览模板效果');
+  assert.ok(card.button('请先确认上面 4 处').props.disabled);
+  for(let i=0;i<4;i++){
+    await card.click(i%2?'现在这样就对':'「乙」是标题');
+    const {args}=card.calls.filter(c=>c.method==='updateImportDraft').at(-1);
+    assert.deepEqual(JSON.parse(JSON.stringify(args)),{draftId:'d',expectedRevision:i+1,patch:{answer:{id:doubts[i].id,choice:i%2?null:1}}});
+  }
+  assert.match(card.text(),/已自动识别/);
+  await card.click('预览模板效果');
+  assert.ok(!card.button('确认并保存模板').props.disabled);
+});
+test('an unlikely document offers cancelling, and long text or column names never leave with the bulk clear',async()=>{
+  const kind={id:'k',item:'kind',reason:'这份文件看起来不像一份公文',options:['就是一份公文，按整份识别']};
+  const blocks=[...draft.blocks,block('b6','REVIEW','body','零散文字',{clearable:true}),block('b7','REVIEW','appendix','附件正文',{clearable:false})];
+  const card=await mountCard(review,{folded:true,respond:()=>({...draft,blocks,total:7,reviewCount:2,outline:outline([kind])})});
+  assert.ok(card.button('就是一份公文，按整份识别') && card.button('保持现在的识别') && card.button('取消导入') && !card.button('现在这样就对'));
+  assert.match(card.text(),/其中 1 段是大段文字、附件或表格栏目名/);
+  await card.click('清除其中 1 段零散文字');
+  assert.match(card.text(),/待确认段落（1 项）.*附件正文/s);
+});
+test('paragraphs covered by an open question are not listed one by one until the person chooses to',async()=>{
+  const ask={id:'x',item:'appendix_text',reason:'后面还有附件（2 段文字和表格），要不要清除？',options:['清除旧附件']};
+  const old=asked=>['附件标题','附件单元格'].map((t,i)=>({...block('b'+(6+i),'REVIEW','appendix',t,{clearable:false}),...(asked?{asked}:{})}));
+  let data={...draft,total:7,reviewCount:2,askedCount:2,blocks:[...draft.blocks,...old(true)],outline:outline([ask])};
+  const card=await mountCard(review,{folded:true,openFile:()=>{},respond(method){
+    if(method==='updateImportDraft'){data={...data,draftRevision:2,askedCount:0,blocks:[...draft.blocks,...old()],outline:outline()};return {draftRevision:2};}
+    return data;
+  }});
+  assert.match(card.text(),/待确认 1 项/);
+  assert.doesNotMatch(card.text(),/待确认段落|附件单元格/);
+  await card.click('我要逐段选择');
+  assert.match(card.text(),/待确认段落（2 项）.*附件单元格/s);
 });
 test('Review keeps manual actions after sidebar errors and exposes the selected overwrite target',async()=>{
   const files=[];
@@ -271,8 +326,8 @@ test('bulk removal stays local until preview, allows single-row undo and refresh
 
 test('bulk removal submits only writable pending rows on this page and leaves the next page for review',async t=>{
   const {rpc,call,filePath,server}=await harness(t);
-  await writeFile(filePath,fixture(p('{{标题}}')+'<w:tbl><w:tr><w:tc>'+p('领导签字')+p('旧签名')+
-    '</w:tc></w:tr></w:tbl>'+p('历史文字').repeat(48)));
+  await writeFile(filePath,fixture(p('{{标题}}')+p('{{正文}}')+'<w:tbl><w:tr><w:tc>'+p('领导签字')+p('旧签名')+
+    '</w:tc></w:tr></w:tbl>'+p('历史文字').repeat(47)));
   const item=await call('gwt_import',{filePath});
   const card=await mountCard(item,{openFile:()=>{},respond:(method,args)=>rpc[method](...structuredClone(Object.values(args)))});
   await card.click('本页待确认全部清除');
@@ -280,7 +335,7 @@ test('bulk removal submits only writable pending rows on this page and leaves th
   assert.ok(!card.button('本页待确认全部清除') && !card.button('全部设为清除历史'));
   await card.click('下一页');
   const patch=card.calls.find(c=>c.method==='updateImportDraft').args.patch;
-  assert.deepEqual(Array.from(patch.blocks,b=>({...b})),Array.from({length:47},(_,i)=>({id:'b'+(i+4),disposition:'REMOVE'})));
+  assert.deepEqual(Array.from(patch.blocks,b=>({...b})),Array.from({length:46},(_,i)=>({id:'b'+(i+5),disposition:'REMOVE'})));
   assert.equal(mode(card,51).props.value,'REVIEW');
   await card.click('全部设为清除历史');
   await card.click('预览模板效果');

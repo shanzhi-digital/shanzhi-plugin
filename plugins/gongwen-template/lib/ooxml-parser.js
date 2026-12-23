@@ -1,13 +1,18 @@
 import { posix } from 'node:path';
-import { check, humanOnly, validKey, sha256 } from './common.js';
+import { check, humanOnly } from './common.js';
 import { readZip } from './zip.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
+import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
+import { pageNumber, recognize } from './structure.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
+
+export { MAIN, fieldBlock, normal };
+export { datePattern, fingerprints, flowSpacer } from './blocks.js';
+export { pageNumber };
 
 export const LEGACY_MESSAGE = '该文件为旧版 .doc/.wps 格式，暂不支持直接导入，请先用 Word 或 WPS 另存为 .docx 后重试。';
 const ole2 = Buffer.from('d0cf11e0a1b11ae1', 'hex');
-export const MAIN = 'word/document.xml';
 export const TYPES = '[Content_Types].xml';
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 export const story = /^word\/(?:document|header\d*|footer\d*)\.xml$/;
@@ -15,31 +20,6 @@ export const supported = /^word\/(?:document|header\d*|footer\d*|styles|numberin
 export const relPath = part => posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
 export const token = key => '⟦GWT:' + key + '⟧';
 const val = n => n?.attrs?.['w:val'];
-const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
-  copy_no: '份号', secret_level: '密级和保密期限', urgency: '紧急程度',
-  red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
-const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
-for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
-  密级:'secret_level', 密级与保密期限:'secret_level', 保密期限:'secret_level', 缓急:'urgency', 缓急程度:'urgency',
-  发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
-  主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
-const optionalHead = {
-  copy_no:/^(?:\d{6}|[X×_]{6})$/,
-  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)$/,
-  urgency:/^(?:特急|加急|特提|平急)$/
-};
-const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optionalHead[key].test(text));
-function slot(label, start, end, kind = 'single') {
-  label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
-  check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
-  const name = label.replace(/\s+/g,'');
-  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
-  return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
-    policy: humanOnly(key, label) ? 'user_only' : 'model' };
-}
-export function fieldBlock(block, label) {
-  return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
-}
 export function runs(p) {
   const nodes = [];
   walk(p, (n, parents) => {
@@ -233,255 +213,6 @@ function explicit(p, text, cell, warnings) {
   }
   return result.sort((a,b) => a.start - b.start);
 }
-function heading(text, props, inherited, level) {
-  if (/^[一二三四五六七八九十百]+、/.test(text)) return 'h1';
-  if (/^[（(][一二三四五六七八九十百]+[）)]/.test(text)) return 'h2';
-  if (/^\d+[.．、]/.test(text)) return 'h3';
-  level = val(child(props,'w:outlineLvl')) ?? val(child(inherited,'w:outlineLvl')) ?? level;
-  if (/^[012]$/.test(level)) return 'h' + (Number(level) + 1);
-  const style = /(?:heading|标题)\s*([123])/i.exec(val(child(props,'w:pStyle')));
-  return style ? 'h' + style[1] : 'body';
-}
-function paragraphFormat(b, styles) {
-  const props = child(b.node, 'w:pPr');
-  const style = styles.get(val(child(props, 'w:pStyle')));
-  const inherited = child(style,'w:pPr');
-  const num = child(props,'w:numPr'), base = child(inherited,'w:numPr');
-  // 段落的 0 显式取消样式编号，残留的 ilvl 也不表示标题。
-  const id = val(child(num,'w:numId')) ?? val(child(base,'w:numId'));
-  const auto = /^0*[1-9]\d*$/.test(id);
-  const level = auto ? val(child(num,'w:ilvl')) ?? val(child(base,'w:ilvl')) : null;
-  b.numbering = auto ? 'auto' : 'manual';
-  if (!b.cell) b.role = heading(b.text.trim(), props, inherited, level);
-
-  const run = child(b.node.children.find(n => n.name === 'w:r' && child(n,'w:t')), 'w:rPr');
-  const font = key => val(child(run,key)) ?? val(child(child(props,'w:rPr'),key)) ?? val(child(child(style,'w:rPr'),key));
-  const align = val(child(props,'w:jc')) || val(child(inherited,'w:jc'));
-  const color = font('w:color') || '', size = Number(font('w:sz'));
-  const rgb = /^([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color)?.slice(1).map(v => parseInt(v,16));
-  const red = /^(?:red|darkRed)$/i.test(color) || (rgb && rgb[0] >= 128 && rgb[0] >= 2 * Math.max(rgb[1],rgb[2]));
-  return { align, red, size, titleLine:align === 'center' && size >= 40 && !red };
-}
-const placeholder = /X{3,}|×{3,}|_{3,}/;
-// 只用于去空白并转半角之后的文字。
-export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
-export const datePattern = /^(?:20\d{2}([-./])\d{1,2}\1\d{1,2}|[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20[X×_]{2}|[X×_]{4})年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
-// 年份括号常被写成方括号或圆括号，数字也常带空格或全角，都按文号识别，保留原写法。
-const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［(（]\s*(?:[2２][0０][\d０-９]{2}|20[X×_]{2}|[X×_]{4})\s*[〕】\]］)）]\s*第?\s*[\d０-９X×_]+\s*号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
-function bind(b, role, required = true, range) {
-  Object.assign(b, fieldBlock(b,role), {role});
-  b.slots[0].required = required;
-  if (range) [b.slots[0].start,b.slots[0].end] = range;
-}
-function bindPair(b, first, second, ranges, required) {
-  b.role = first;
-  b.disposition = 'FIELD';
-  b.slots = [first,second].map((key,i) => ({
-    ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
-  }));
-}
-export function pageNumber(b) {
-  if (b.slots.length) return false;
-  // sanitize 已限定域类型。只忽略完整页码域的结果，独立文本框另行判定。
-  let found = false, depth = 0, outside = '', cached = '';
-  walk(b.node,n => {
-    if (n !== b.node && n.name === 'w:p') return false;
-    if (n.name === 'w:fldSimple') { found = true; cached += textOf(n); return false; }
-    if (n.name === 'w:instrText') found = true;
-    if (n.name === 'w:fldChar') {
-      const type = n.attrs['w:fldCharType'];
-      if (type === 'begin') depth++;
-      if (type === 'end' && depth) depth--;
-    }
-    if (n.name === 'w:t') { if (depth) cached += textOf(n); else outside += textOf(n); }
-  });
-  // 页码域里存着上次的显示结果，混入其他文字时交给用户核对。
-  if (found && !/^[\dIVXLCivxlc—\-–－\s]*$/.test(cached)) return false;
-  if (found) return !depth && /^[—\-–－\s第页共/\d·.]*$/.test(outside);
-  return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
-}
-function inferType(title, lines, redHead) {
-  const type = text => /(请示|报告|批复|通知|函|纪要)$/.exec(text.replace(/\s/g,''))?.[1];
-  const fromTitle = type(title);
-  if (fromTitle) return fromTitle;
-  for (const b of lines.slice().reverse()) {
-    const t = b.text.replace(/\s/g,'');
-    if (/^(?:妥否|以上请示).*请批(?:示|复)/.test(t)) return '请示';
-    const closing = /^(?:特此|专此|此)(请示|报告|批复|通知|函)[。！]?$/.exec(t);
-    if (closing) return closing[1];
-  }
-  return type(redHead) || (redHead ? '红头文件' : '公文');
-}
-function classifyMasthead(b,{align,red,size,titleLine},opening) {
-  const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
-  if (b.box && (!(red && (size >= 36 || align === 'center' || align === 'distribute')) ||
-      /[，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)/.test(t))) return false;
-  const masthead = red && size >= 56 && (align === 'center' || align === 'distribute');
-  const short = opening && t.length <= (b.box ? 30 : 40) && !titleLine &&
-    (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
-  if (!masthead && !short) return false;
-  if (placeholder.test(t) || (b.box && /[X×_]/.test(t))) bind(b,'red_head');
-  else Object.assign(b,{disposition:'KEEP',role:'red_head'});
-  return true;
-}
-function classify(blocks, styles) {
-  const main = blocks.filter(b => b.part === MAIN && !b.box);
-  const content = blocks.filter(b => b.part === MAIN && b.text.trim());
-  const lines = content.filter(b => !b.cell && !b.box);
-  const formats = new Map();
-  const hasPlaceholders = main.some(b => placeholder.test(b.text));
-  let afterCc = false;
-  for (const b of blocks) {
-    const t = b.text.trim();
-    if (b.part !== MAIN) {
-      if (b.readOnly || b.role === 'label') continue;
-      const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
-      if (optional) bind(b,optional,false);
-      else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
-      continue;
-    }
-    if (!t || b.readOnly || b.role === 'label') continue;
-    const format = paragraphFormat(b,styles);
-    formats.set(b,format);
-    if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
-    const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text);
-    if (issuer && b.disposition === 'REVIEW') bind(b,'issuer_person',true,issuer.indices[1]);
-    else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
-    else if (/^(?:抄送|送)[:：]/.test(t)) {
-      bind(b,'cc',false);
-      afterCc = true;
-      continue;
-    } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
-      b.disposition = 'REMOVE';
-      continue;
-    } else if (/印发$/.test(t)) {
-      // 旧范文表格里仅有机关名的印记仍按原规则清除。
-      if (!b.cell || afterCc || hasPlaceholders || /日\s*印发$/.test(t)) bind(b,'print_info',false);
-    } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
-    afterCc = false;
-  }
-
-  // 控件明确标出的空标题位置，优先于按版式猜标题。
-  const place = !blocks.some(b => b.slots.some(s => s.key === 'title')) &&
-    main.find(b => b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
-  if (place) bind(place,'title');
-  const {title,start} = classifyTitle(place ? blocks.filter(b => b === place || content.includes(b)) : content,formats,place);
-  classifySignature(lines,formats);
-  if (start) {
-    classifyBody(main,formats,start);
-    classifyAttachmentSamples(main);
-  }
-  return inferType(title,lines,content.findLast(b=>b.role==='red_head')?.text || '');
-}
-function classifySignature(lines,formats) {
-  const date = lines.findLastIndex(b => datePattern.test(normal(b.text)));
-  if (date >= 0) {
-    const b = lines[date], prev = lines[date-1];
-    const indent = line => /^[\s\u3000]{6,}/.exec(line?.text)?.[0].length || 0;
-    const right = formats.get(prev)?.align === 'right' || indent(prev) > 0;
-    const optional = right || /[X×_]/.test(b.text);
-    if (b.disposition === 'REVIEW') bind(b,'date',!optional,[indent(b),b.text.length]);
-    if (prev?.disposition === 'REVIEW' && (right || (prev.role === 'body' && prev.text.trim().length <= 40 &&
-        !/[。；！？：:]$/.test(prev.text.trim()) && !optional))) bind(prev,'signer',!optional,[indent(prev),prev.text.length]);
-  }
-}
-const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
-function classifyTitle(lines,formats,place) {
-  let inHead = true, opening = 0;
-  for (const [i,b] of lines.entries()) {
-    const t = b.text.trim(), format = formats.get(b);
-    if (b.disposition === 'FLOW') break;
-    if (b.slots.some(s => s.key === 'title')) {
-      if (!b.cell && !b.box) return {title:t,start:b};
-      inHead = false;
-    }
-    if (b.disposition !== 'REVIEW') continue;
-    // 有的稿纸把固定表头放在表格之后，标题值格不能遮住它。
-    if (!b.box && (format.align === 'center' || (b.cell && format.align === 'distribute')) &&
-        formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
-      Object.assign(b,{disposition:'KEEP',role:'red_head'});
-      continue;
-    }
-    if (!inHead || ((b.cell || b.box) && i >= 12)) continue;
-    if (b.box) {
-      classifyMasthead(b,format,true);
-      continue;
-    }
-    const optional = optionalHeadKey(t);
-    if (optional) { bind(b,optional,false); continue; }
-    const number = headPattern.exec(b.text);
-    if (number) {
-      if (number[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
-      else bind(b,'doc_no');
-      continue;
-    }
-    if (classifyMasthead(b,format,!b.cell && ++opening <= 3)) continue;
-    if (b.cell || place) continue;
-    if (datePattern.test(normal(t))) continue;
-    // 纪要的刊头下常有同排的机关和日期，保留两者之间的排版空白。
-    const masthead = /^\s*(\S+)\s+(\S+)\s*$/d.exec(b.text);
-    if (format.align === 'center' && masthead && datePattern.test(normal(masthead[2]))) {
-      bindPair(b,'signer','date',masthead.indices.slice(1),false);
-      continue;
-    }
-    if (format.align !== 'center' && !/(?:通知|报告|请示|批复|通报|决定|意见|公告|函|纪要)$/.test(t)) continue;
-    bind(b,'title');
-    const next = lines[i+1];
-    if (format.titleLine && next?.disposition === 'REVIEW' && !next.cell && !next.box && formats.get(next).titleLine) {
-      Object.assign(next,{disposition:'REMOVE',role:'title_continuation'});
-      return {title:t+next.text.trim(),start:next};
-    }
-    return {title:t,start:b};
-  }
-  return {title:''};
-}
-export function flowSpacer(b) {
-  return !b.text.trim() && !b.slots.length && b.role === 'body' && b.disposition === 'KEEP' &&
-    !['w:drawing','w:pict','w:br','w:txbxContent'].some(key => all(b.node,key).length);
-}
-function classifyBody(main,formats,start) {
-  const region = [];
-  for (const b of main.slice(main.indexOf(start)+1)) {
-    if (b.cell || b.readOnly || (b.disposition !== 'REVIEW' && !flowSpacer(b))) break;
-    region.push(b);
-  }
-  const next = region.find(b => b.disposition === 'REVIEW');
-  if (next && formats.get(next).align !== 'center' &&
-      /^.{1,60}[:：]$/.test(next.text.trim()) && !/如下[:：]$/.test(next.text.trim())) {
-    bind(next,'addressee');
-  }
-  if (main.some(b => b.disposition === 'FLOW')) return;
-  const candidate = b => b.disposition === 'REVIEW';
-  const first = region.findIndex(candidate);
-  if (first < 0) return;
-  for (const b of region.slice(first,region.findLastIndex(candidate)+1)) b.disposition = 'FLOW';
-}
-// 识别落款后的编号附件样例。正文须有占位附件说明，整组只有编号、占位符和排版提示才可清除。
-function classifyAttachmentSamples(main) {
-  const date = main.findLastIndex(b=>b.role==='date' && /[X×_]/.test(b.text));
-  if (date < 1 || !main.some(b=>b.disposition==='FLOW' && /^\s*附件[:：]/.test(b.text) && placeholder.test(b.text))) return;
-  const examples = [];
-  let lines = 0;
-  for (const b of main.slice(date+1)) {
-    if (['cc','print_info','banji'].includes(b.role)) break;
-    if (!examples.length && b.role === 'note') continue;
-    if (b.cell || b.slots.length) return;
-    if (flowSpacer(b)) continue;
-    if (b.disposition !== 'REVIEW' || ['w:txbxContent','w:pict','w:drawing','w:sectPr'].some(k=>all(b.node,k).length)) return;
-    const t = b.text.replace(/\s/g,'');
-    if (/^附件\d+$/.test(t)) {
-      if (examples.length && lines < 2) return;
-      lines = 0;
-    } else {
-      const sample = t.replace(/^(?:关于|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.．])/,'')
-        .replace(/[一二三]级标题|[23]号小标宋|(?:黑体|楷体|仿宋)3号/g,'');
-      if (!examples.length || !placeholder.test(sample) || !/^[X×_()（） 。]+$/.test(sample)) return;
-      lines++;
-    }
-    examples.push(b);
-  }
-  if (lines >= 2) for (const b of examples) b.disposition = 'REMOVE';
-}
 const formFields = new Set([
   '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
   '申请日期','填表人','职务','性别','年龄','工作单位','申请事由','申请内容','联系电话','文号','发文字号','时间','地点',
@@ -627,15 +358,12 @@ function formRows(doc, byNode) {
     }
   }
 }
-export function fingerprints(text) {
-  return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|¥?\d[\d,.]*(?:万元|亿元|元)/g)].map(m => m[0]);
-}
 export function parseDocx(bytes) {
   check(!ole2.every((byte, i) => bytes[i] === byte), 'BAD_FILE', LEGACY_MESSAGE);
   const files = readZip(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
   check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '请使用未加密的标准 .docx 文件。');
   parseXml(files.get(TYPES));
-  const images = [], blocks = [], lost = [], byNode = new Map(), originalTexts = [];
+  const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
   let misplaced = false;
   const hiddenStyles = new Set(), thumbnails = new Map();
   if (files.has('word/styles.xml')) {
@@ -698,7 +426,9 @@ export function parseDocx(bytes) {
           !text.slice(0,slots[0].start).trim() && !text.slice(slots[0].end).trim();
         const divider = all(n,'w:pBdr').length || all(n,'v:line').length;
         const disposition = flow ? 'FLOW' : slots.length ? 'FIELD' : text.trim() ? 'REVIEW' : 'KEEP';
-        const block = { id:'b' + (blocks.length+1), part, cell, box, text, node:n, slots: flow ? [] : slots,
+        const table = cell ? parents.find(a => a.name === 'w:tbl') : null;
+        if (table && !tables.has(table)) tables.set(table,tables.size+1);
+        const block = { id:'b' + (blocks.length+1), part, cell, box, ...(table ? {table:tables.get(table)} : {}), text, node:n, slots: flow ? [] : slots,
           disposition, role: divider ? 'divider' : 'body', numbering:'manual' };
         if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
@@ -732,28 +462,13 @@ export function parseDocx(bytes) {
     formRows(doc, byNode);
   }
   check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length && blocks.length <= 10000, 'INVALID_DOCX', '不支持此文档结构或段落数量。');
-  const styles = new Map(all(docs.get('word/styles.xml'),'w:style').map(n => [n.attrs['w:styleId'], n]));
-  const docType = classify(blocks, styles);
-  const historical = new Set();
-  // 保留同段签批清理前的历史指纹。
-  for (const [i,b] of blocks.entries()) {
-    const text = originalTexts[i];
-    for (const item of fingerprints(text)) historical.add(item);
-    const normalized = normal(text);
-    if (datePattern.test(normalized) || headPattern.test(normalized)) historical.add(normalized);
-    if (b.role !== 'red_head') {
-      let offset = 0;
-      for (const span of [...b.slots, {start:text.length,end:text.length}]) {
-        const fixed = normal(text.slice(offset,span.start));
-        for (const sentence of fixed.split(/[。!?;]/)) if (sentence.length >= 12) historical.add(sentence);
-        offset = span.end;
-      }
-    }
-  }
+  // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
+  const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
+  const found = recognize(base,docs);
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');
   let settings = '';
   // 设置不规范时只是少了排版开关，不影响导入。
   try { if (files.has('word/settings.xml')) settings = layoutSettings(parseXml(files.get('word/settings.xml'))); }
   catch { warnings.add('来样的排版设置无法读取，表格位置可能有细微偏移，请在预览中核对。'); }
-  return { files, docs, rels, images, blocks, settings, lostGraphics:lost, docType, warnings:[...warnings], historical };
+  return { files, docs, rels, images, base, ...found, settings, lostGraphics:lost, warnings:[...warnings] };
 }

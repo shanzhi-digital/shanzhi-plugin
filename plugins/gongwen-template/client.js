@@ -612,7 +612,7 @@ body[data-ds-dark-theme] .gwt {
       }
       const manual = [...byKey.values()].filter(s=>s.manual).length;
       return {blocks,byKey,infoFor:(s,id)=>byKey.get(fieldKey(s,id)),manual,model:byKey.size-manual,
-        review:count(d.reviewCount,b=>b.disposition==="REVIEW"), flow:count(d.flowCount,b=>b.disposition==="FLOW"),
+        review:count(d.reviewCount-(d.askedCount || 0),b=>b.disposition==="REVIEW" && !b.asked), flow:count(d.flowCount,b=>b.disposition==="FLOW"),
         blank:count(d.blankCount,isBlankSpacer), keep:count(d.keepCount,b=>b.disposition==="KEEP" && !isBlankSpacer(b)),
         fixed:count((d.keepCount || 0)+(d.removeCount || 0),fixed)};
     }
@@ -673,19 +673,49 @@ body[data-ds-dark-theme] .gwt {
             h("div",{style:muted},"原始定位："+blockLabel(b)+" · 原文「"+(b.text || "空行或图形")+"」")));
       });
     }
+    // 第一屏：六项识别结果，加上需要用户点一下的疑问。
+    function Overview({outline,reply,cancel}) {
+      const [all,showAll] = useState(false);
+      const {items,doubts} = outline, shown = all ? doubts : doubts.slice(0,3);
+      const status = {
+        found:h("span",{style:{...tones.green,background:"none"}},"✓ 已认出"),
+        ask:h("span",{style:{...tones.amber,background:"none",fontWeight:600}},"请确认"),
+        kept:h("span",{style:muted},"签名栏，原样保留"),
+        missing:h("span",{style:muted},"来样里没有")
+      };
+      return h("div",null,
+        h("div",{role:"group","aria-label":"识别结果",style:{border,borderRadius:9,padding:"3px 10px",margin:"8px 0"}},
+          items.map((x,i)=>h("div",{key:x.item,style:{...line,padding:"5px 0",...(i?{borderTop:border}:{})}},
+            h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
+            h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
+            h("span",{style:{fontSize:12,flexShrink:0}},status[x.status])))),
+        doubts.length>0 && h("div",{role:"group","aria-label":"需要确认的地方",style:{...tones.amber,borderRadius:9,padding:"8px 10px",margin:"8px 0"}},
+          h("strong",null,"有 "+doubts.length+" 处需要您确认"),
+          shown.map(d=>h("div",{key:d.id,style:{marginTop:8}},
+            h("div",null,d.reason),
+            h("div",{style:{...row,margin:"5px 0 0"}},
+              d.options.map((text,i)=>h("span",{key:i},button(text,()=>reply(d.id,i)))),
+              button(d.item==="kind" ? "保持现在的识别" : d.item.endsWith("_text") ? "我要逐段选择" : "现在这样就对",()=>reply(d.id,null)),
+              d.item==="kind" && cancel))),
+          doubts.length>shown.length && h("button",{type:"button",style:{...link,marginTop:6,fontWeight:550},onClick:()=>showAll(true)},
+            "查看其余 "+(doubts.length-shown.length)+" 处")));
+    }
     function ReviewGroups({view,changes,edit}) {
       const [expanded,expand] = useState({}), [showFlow,setFlow] = useState(false);
-      const [showFixed,setFixed] = useState(false), [showPages,setPages] = useState(false), [showBlanks,setBlanks] = useState(false);
+      const [showAll,setAll] = useState(false), [showFixed,setFixed] = useState(false), [showPages,setPages] = useState(false), [showBlanks,setBlanks] = useState(false);
       const {blocks,infoFor} = view;
-      const reviews = blocks.filter(b=>b.disposition==="REVIEW");
+      // 上面的提问已经包含的段落不再逐段列出。
+      const reviews = blocks.filter(b=>b.disposition==="REVIEW" && !b.asked);
       const pending = reviews.filter(b=>!b.readOnly);
+      // 大段文字、附件和表格栏目名不随其他段落一起清除，避免误删。
+      const minor = pending.filter(b=>b.clearable!==false), major = pending.length-minor.length;
       const flows = blocks.filter(b=>b.disposition==="FLOW");
       const fixed = blocks.filter(b=>["KEEP","REMOVE"].includes(b.disposition));
       const pages = fixed.filter(b=>b.role==="page" && b.disposition==="KEEP" && !b.slots?.length && !changes.blocks?.[b.id]);
       const merged = pages.length>1;
       function clearPending() {
         const updates = {...changes.blocks};
-        for (const {id} of pending) updates[id] = {id,disposition:"REMOVE"};
+        for (const {id} of minor) updates[id] = {id,disposition:"REMOVE"};
         edit({blocks:updates});
       }
       function changeBlock(b,patch,key,fieldPatch) {
@@ -707,17 +737,19 @@ body[data-ds-dark-theme] .gwt {
         view.review>0 && h("div",{style:{...tones.amber,padding:8,borderRadius:8,marginTop:8}},
           h("div",{style:{...row,margin:0,justifyContent:"space-between"}},
             h("strong",null,"待确认段落（"+view.review+" 项）"),
-            pending.length>0 && h("button",{type:"button",onClick:clearPending,
+            minor.length>0 && h("button",{type:"button",onClick:clearPending,
               style:{...link,border,padding:"3px 8px",fontSize:12,marginLeft:"auto"}},
-              pending.length===view.review?"全部设为清除历史":"本页待确认全部清除")),
+              major>0?"清除其中 "+minor.length+" 段零散文字":pending.length===view.review?"全部设为清除历史":"本页待确认全部清除")),
+          major>0 && h("div",{style:muted},"其中 "+major+" 段是大段文字、附件或表格栏目名，不会随零散文字一起清除。"),
           reviews.map(block),reviews.length<view.review && h("div",{style:muted},"其他页还有待确认段落，请翻页核对。")),
-        h("div",{style:group},h("strong",null,"需要填写 / 生成的区域"),
+        h("div",{style:group},disclosure("逐段查看和修改",showAll,setAll)),
+        showAll && h("div",{style:group},h("strong",null,"需要填写 / 生成的区域"),
           blocks.filter(b=>b.disposition==="FIELD").map(block),
           view.flow>0 && h("div",{style:{borderTop:border,paddingTop:4}},
             h("div",{style:line},badge("正"),disclosure("正文内容 · "+view.flow+" 段样式原型 · AI 撰写",showFlow,setFlow)),
             showFlow && flows.map(block),
             showFlow && flows.length<view.flow && h("div",{style:muted},"其他正文段落可翻页查看。"))),
-        (view.fixed>0 || view.blank>0 || fixed.length>0) && h("div",{style:group},
+        showAll && (view.fixed>0 || view.blank>0 || fixed.length>0) && h("div",{style:group},
           disclosure("已自动锁定 "+view.fixed+" 项固定版式（红头、页码等）",showFixed,setFixed),
           showFixed && h("div",null,
             merged && disclosure("页脚页码（已合并 "+pages.length+" 处）",showPages,setPages),
@@ -801,6 +833,14 @@ body[data-ds-dark-theme] .gwt {
           }
         });
       }
+      function reply(id,choice) {
+        return run(async()=>{
+          const expectedRevision = await persist(), patch = {answer:{id,choice}};
+          setPreview(null);
+          try { await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision,patch}); }
+          finally { await load(page); }
+        });
+      }
       function changePage(target) {
         return run(async()=>{await persist();await load(target);});
       }
@@ -809,6 +849,7 @@ body[data-ds-dark-theme] .gwt {
       if (!d) return h("section",{style},h("strong",null,"模板识别核对卡"),notice,
         h("div",{style:row},button("重新加载",()=>run(()=>load(page)),busy),cancel));
       const current = {...d,...changes}, view = reviewView(d,changes,stale);
+      const doubts = d.outline?.doubts.length || 0, waiting = view.review+doubts;
       const overLimit = view.byKey.size>12;
       const ready = !stale && !!preview && !dirty && preview.draftRevision===d.draftRevision;
       function confirm() {
@@ -821,10 +862,11 @@ body[data-ds-dark-theme] .gwt {
       return h("section",{style},
         h("fieldset",{disabled:busy,style:fieldset},
           h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
-            view.review ? pill("待确认 "+view.review+" 项","amber") : pill("已自动识别","green"),
+            waiting ? pill("待确认 "+waiting+" 项","amber") : pill("已自动识别","green"),
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
           h("fieldset",{disabled:stale,style:fieldset},
+          d.outline && h(Overview,{outline:d.outline,reply,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
           disclosure("模板详情与保存方式",details,setDetails),
@@ -858,7 +900,7 @@ body[data-ds-dark-theme] .gwt {
             open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))})),
           notice,
           h("div",{style:{...line,...group,justifyContent:"space-between"}},cancel,
-            ready ? button(current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy,true) :
+            ready ? button(doubts?"请先确认上面 "+doubts+" 处":current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy || doubts>0,true) :
               button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit,true))));
     }
     function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {

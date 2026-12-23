@@ -1,0 +1,58 @@
+import { check, humanOnly, validKey, sha256 } from './common.js';
+import { all } from './xml.js';
+
+// 段落归属的公共定义：字段名称、别名，以及把一段设成字段的写法。
+export const MAIN = 'word/document.xml';
+const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
+  copy_no: '份号', secret_level: '密级和保密期限', urgency: '紧急程度',
+  red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
+export const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
+for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
+  密级:'secret_level', 密级与保密期限:'secret_level', 保密期限:'secret_level', 缓急:'urgency', 缓急程度:'urgency',
+  发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
+  主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
+export const optionalHead = {
+  copy_no:/^(?:\d{6}|[X×_]{6})$/,
+  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)$/,
+  urgency:/^(?:特急|加急|特提|平急)$/
+};
+export const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optionalHead[key].test(text));
+export const placeholder = /X{3,}|×{3,}|_{3,}/;
+// 只用于去空白并转半角之后的文字。
+export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
+export function slot(label, start, end, kind = 'single') {
+  label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
+  check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
+  const name = label.replace(/\s+/g,'');
+  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
+  return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
+    policy: humanOnly(key, label) ? 'user_only' : 'model' };
+}
+export function fieldBlock(block, label) {
+  return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
+}
+export function bind(b, role, required = true, range) {
+  Object.assign(b, fieldBlock(b,role), {role});
+  b.slots[0].required = required;
+  if (range) [b.slots[0].start,b.slots[0].end] = range;
+}
+export function bindPair(b, first, second, ranges, required) {
+  b.role = first;
+  b.disposition = 'FIELD';
+  b.slots = [first,second].map((key,i) => ({
+    ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
+  }));
+}
+/** 正文里只起排版作用的空行。 */
+export function flowSpacer(b) {
+  return !b.text.trim() && !b.slots.length && b.role === 'body' && b.disposition === 'KEEP' &&
+    !['w:drawing','w:pict','w:br','w:txbxContent'].some(key => all(b.node,key).length);
+}
+export const datePattern = /^(?:20\d{2}([-./])\d{1,2}\1\d{1,2}|[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20[X×_]{2}|[X×_]{4})年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
+// 年份括号常被写成方括号或圆括号，数字也常带空格或全角，都按文号识别，保留原写法。
+export const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［(（]\s*(?:[2２][0０][\d０-９]{2}|20[X×_]{2}|[X×_]{4})\s*[〕】\]］)）]\s*第?\s*[\d０-９X×_]+\s*号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
+// 年月的骨架。数字可以是占位符，也可以没填。
+export const dateShape = /^[(（]?[^。；，、：:]{0,16}年[^。；，、：:]{0,8}月[^。；，、：:]{0,6}日?[)）]?$/;
+export function fingerprints(text) {
+  return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|¥?\d[\d,.]*(?:万元|亿元|元)/g)].map(m => m[0]);
+}

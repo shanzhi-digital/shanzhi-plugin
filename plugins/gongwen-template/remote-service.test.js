@@ -372,7 +372,7 @@ test('template names prefer a sanitized stem, clean fixed masthead, type then de
 test('editing a signer leaves its unchanged optional date and a separate required date intact',async t=>{
   const {call,rpc,filePath}=await rpcHarness(t);
   const center='<w:pPr><w:jc w:val="center"/></w:pPr>';
-  await writeFile(filePath,fixture(p('示例机关 2026年5月1日',center)+p('工作通知')+p('{{日期}}')));
+  await writeFile(filePath,fixture(p('示例机关 2026年5月1日',center)+p('工作通知')+p('请各单位按时办理。')+p('{{日期}}')));
   const {draftId}=await call('gwt_import',{filePath});
   const [pair]=(await rpc.getImportDraft(draftId,1,10)).blocks;
   assert.deepEqual(pair.slots.map(s=>s.key),['signer','date']);

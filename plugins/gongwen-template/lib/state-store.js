@@ -11,6 +11,8 @@ import { check, isObject, humanOnly, safeError, TemplateError } from './common.j
 import { INPUT_LIMIT } from './zip.js';
 import { parseDocx, fieldBlock, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
 import { compileTemplate } from './ooxml-compiler.js';
+import { answer, awaiting, clearable, openDoubts, overview } from './review.js';
+import { checkSample } from './sample-check.js';
 import { all } from './xml.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
 import { blankClosing, contentNotes } from './content.js';
@@ -83,7 +85,8 @@ function flowEligible(b) {
 }
 function reviewBlock(block) {
   const {node,...data} = block;
-  return {...data,flowEligible:flowEligible(block)};
+  delete data.original;
+  return {...data,flowEligible:flowEligible(block),...(data.disposition === 'REVIEW' ? {clearable:clearable(block)} : {})};
 }
 function remove(path) {
   if (!path) return;
@@ -115,24 +118,9 @@ async function readSample(path) {
     return data;
   } finally { await handle.close(); }
 }
-function edit(d, patch, items, clearPreview) {
-  check(isObject(patch));
-  const meta = {...d.meta};
-  for (const [key,limit] of Object.entries({name:120,docType:64,summary:500})) {
-    if (!Object.hasOwn(patch,key)) continue;
-    const value = patch[key];
-    check(typeof value === 'string' && value.trim().length <= limit && (key === 'summary' || value.trim()),'INVALID_ARGUMENT','请检查模板名称、文种与摘要。');
-    meta[key] = value.trim();
-  }
-  if (Object.hasOwn(patch,'overwriteTemplateId')) {
-    const target = items.find(t => t.id === patch.overwriteTemplateId);
-    check(!patch.overwriteTemplateId || target);
-    if (target && patch.expectedVersion != null) conflict(patch.expectedVersion,target.currentVersion);
-    meta.overwriteTemplateId = target?.id || null;
-    meta.expectedVersion = target?.currentVersion || null;
-  }
-  const blocks = d.parsed.blocks.slice(), images = d.parsed.images.slice(), shared = new Map();
-  for (const change of patch.blocks || []) {
+function editBlocks(source, changes) {
+  const blocks = source.slice(), shared = new Map();
+  for (const change of changes) {
     const i = blocks.findIndex(b => b.id === change.id);
     let b = blocks[i];
     check(b && !b.readOnly,'READ_ONLY','审核签字栏不可修改。');
@@ -159,7 +147,8 @@ function edit(d, patch, items, clearPreview) {
       }
       return {...s,label:label.trim(),required,policy,kind};
     });
-    blocks[i] = {...b, disposition, slots};
+    // drop 表示连同所在的段落和表格一起删掉，不留空表。
+    blocks[i] = {...b, disposition, slots, drop:disposition === 'REMOVE' && change.drop === true};
   }
   // 按键合并跨页修改，不修改原草稿或覆盖各处的文本偏移和单元格类型。
   if (shared.size) {
@@ -172,6 +161,46 @@ function edit(d, patch, items, clearPreview) {
       blocks[i] = {...b,slots:b.slots.map(s=>({...s,...shared.get(s.key),...(b.cell ? {kind:'cell'} : {})}))};
     }
   }
+  return blocks;
+}
+function edit(d, patch, items, clearPreview) {
+  check(isObject(patch));
+  const meta = {...d.meta};
+  for (const [key,limit] of Object.entries({name:120,docType:64,summary:500})) {
+    if (!Object.hasOwn(patch,key)) continue;
+    const value = patch[key];
+    check(typeof value === 'string' && value.trim().length <= limit && (key === 'summary' || value.trim()),'INVALID_ARGUMENT','请检查模板名称、文种与摘要。');
+    meta[key] = value.trim();
+  }
+  if (Object.hasOwn(patch,'overwriteTemplateId')) {
+    const target = items.find(t => t.id === patch.overwriteTemplateId);
+    check(!patch.overwriteTemplateId || target);
+    if (target && patch.expectedVersion != null) conflict(patch.expectedVersion,target.currentVersion);
+    meta.overwriteTemplateId = target?.id || null;
+    meta.expectedVersion = target?.currentVersion || null;
+  }
+  let parsed = d.parsed, changes = patch.blocks || [], manual = d.manual || [];
+  if (patch.answer != null) {
+    const {id,choice} = patch.answer;
+    check(isObject(patch.answer) && typeof id === 'string' && (choice === null || Number.isSafeInteger(choice)) && !patch.blocks?.length);
+    const found = answer(parsed,id,choice);
+    check(found,'NOT_FOUND','这处疑问已经变化，请刷新核对卡。');
+    const {chosen,...rest} = found;
+    if (found.changes) changes = found.changes;
+    else parsed = {...parsed,...rest};
+    // 重新识别后，把用户先前亲手改过的归属放回去。只有这一次点选的段落以点选为准。
+    if (chosen) {
+      manual = manual.filter(change => !Object.hasOwn(chosen,change.id));
+      parsed.touched = new Set(manual.map(change => change.id));
+      parsed.blocks = editBlocks(parsed.blocks,manual);
+      if (meta.docType === d.parsed.docType) meta.docType = parsed.docType;
+    }
+  }
+  const images = parsed.images.slice(), blocks = editBlocks(parsed.blocks,changes);
+  if (changes.length) {
+    manual = [...manual,...changes];
+    parsed = {...parsed,touched:new Set(manual.map(change => change.id))};
+  }
   for (const change of patch.images || []) {
     const i = images.findIndex(n => n.id === change.id);
     check(i >= 0 && (!change.keep || images[i].supported));
@@ -179,8 +208,9 @@ function edit(d, patch, items, clearPreview) {
   }
   clearPreview(d.preview?.previewPath);
   d.preview = null;
+  d.manual = manual;
   d.meta = meta;
-  Object.assign(d.parsed,{blocks,images});
+  d.parsed = {...parsed,blocks,images};
   d.draftRevision++;
 }
 function mergeFields(job, input, human) {
@@ -297,9 +327,8 @@ export function createStore(ctx, options = {}) {
     const measuring = new AbortController();
     drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:hasPageNumber(sample),
       sampleLayout:layout.measure(withoutControls(sample),AbortSignal.any([measuring.signal,AbortSignal.timeout(ttl)]),{sure:true}) });
-    const reviews = parsed.blocks.filter(b => b.disposition === 'REVIEW');
     return {kind:'gongwen-template-review',draftId,draftRevision,blockCount:parsed.blocks.length,imageCount:parsed.images.length,
-      reviewCount:reviews.length,review:reviews.slice(0,20).map(({id,part,role}) => ({id,part,role})),
+      reviewCount:parsed.blocks.filter(b => b.disposition === 'REVIEW').length,doubtCount:openDoubts(parsed).length,
       hint:'请在模板识别核对卡逐项核对，预览并确认保存。'};
   }
   async function prepare({templateId,templateName},exec) {
@@ -325,7 +354,7 @@ export function createStore(ctx, options = {}) {
   }
   // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
   async function checkMaster(d,compiled,signal) {
-    const rest = {damaged:isDamaged(compiled.cleanDocx),notes:compiled.notes,numbered:d.numbered,
+    const rest = {damaged:isDamaged(compiled.cleanDocx),notes:[...compiled.notes,...checkSample(compiled,d.parsed)],numbered:d.numbered,
       removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && b.text.trim() && !b.readOnly)};
     try {
       const docx = refill(compiled,d.parsed.blocks);
@@ -512,11 +541,11 @@ export function createStore(ctx, options = {}) {
     getImportDraft(draftId,page,pageSize) {
       return draftAction(draftId,null,(d,env) => {
         if (d.saved) return d.saved;
-        const {blocks,images,warnings} = d.parsed;
+        const {blocks,images,warnings} = d.parsed, asked = awaiting(d.parsed);
         check(Number.isSafeInteger(page) && page>0 && Number.isSafeInteger(pageSize) && pageSize>0 && pageSize<=100);
         return {draftId,draftRevision:d.draftRevision,...d.meta,templates:env.items.map(summary),total:blocks.length,images,warnings,
-          ...draftSummary(blocks),
-          blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(reviewBlock)};
+          ...draftSummary(blocks),askedCount:asked.size,outline:overview(d.parsed),
+          blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(b => ({...reviewBlock(b),...(asked.has(b.id) ? {asked:true} : {})}))};
       });
     },
     updateImportDraft(draftId,expectedRevision,patch) {
@@ -583,6 +612,8 @@ export function createStore(ctx, options = {}) {
         conflict(expectedRevision,d.draftRevision);
         check(expectedCleanHash && expectedCleanHash === (d.saved?.cleanHash || d.preview?.cleanHash),'HASH_MISMATCH','请重新预览当前版本。');
         if (d.saved) return d.saved;
+        const open = openDoubts(d.parsed).length;
+        check(!open,'DOUBTS','还有 '+open+' 处识别没有把握，请先在核对卡上方逐项确认。');
         const compiled = compileTemplate(d.parsed);
         check(expectedCleanHash === compiled.cleanHash,'HASH_MISMATCH','预览已变化，请重新核对。');
         const {name,docType,summary:description,overwriteTemplateId,expectedVersion} = d.meta;

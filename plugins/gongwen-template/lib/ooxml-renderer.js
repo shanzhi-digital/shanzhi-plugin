@@ -81,7 +81,7 @@ const samples = {
 const labelSamples = [
   [/份号/,samples.copy_no], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
   [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
-  [/抄送/,samples.cc], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
+  [/抄送/,samples.cc], [/抄报/,'市委办公室，市人大常委会办公室'], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
   [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],
   [/部门|处室|科室/,'综合协调处'], [/金额|预算|经费/,'12,800.00 元'], [/单位|机关|落款|署名/,samples.signer],
   [/附注/,samples.note], [/事项|事由|项目名称/,'重点工作专项督查']
@@ -109,14 +109,17 @@ function shade(run, fill) {
   }
   props.children.push(el('w:shd',{'w:val':'clear','w:color':'auto','w:fill':fill}));
 }
+// 抄送和抄报的写法相同，只是抬头不一样。
+const isCopy = slot => slot?.key === 'cc' || slot?.label === '抄报';
 function dedicatedCc(before, after) {
-  return /^\s*(?:(?:抄送|送|分送)[:：]\s*)?$/.test(before) && /^\s*[。.]?\s*$/.test(after);
+  return /^\s*[（(]?\s*(?:(?:抄送|抄报|送|分送)[:：]\s*)?$/.test(before) && /^\s*[。.]?\s*[）)]?\s*$/.test(after);
 }
 function inContext(value, before, after, slot, inCell) {
-  const ccBefore = /(?:抄送|送|分送)[:：]\s*$/.test(before);
-  const ccPrefix = /^(?:抄送|送|分送)[:：]\s*/;
+  const ccBefore = /(?:抄送|抄报|送|分送)[:：]\s*$/.test(before);
+  const ccPrefix = /^(?:抄送|抄报|送|分送)[:：]\s*/;
   const colonAfter = /^[:：]/.test(after), periodAfter = /^[。.]/.test(after);
   if (ccBefore) value = value.replace(ccPrefix,'');
+  if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/[。.]+$/,'');
   if (/签发人[:：]\s*$/.test(before)) value = value.replace(/^签发人[:：]\s*/,'');
   if (/[（(]\s*$/.test(before) && /^\s*[）)]/.test(after)) {
     value = value.replace(/^(?:（(.*)）|\((.*)\))$/s,'$1$2');
@@ -127,7 +130,7 @@ function inContext(value, before, after, slot, inCell) {
       !before.trim() && !after.trim() && !/[:：]\s*$/.test(value)) {
     value = value.trimEnd() + '：';
   }
-  if (slot?.key === 'cc') {
+  if (isCopy(slot)) {
     const trimmed = value.trim();
     if (!trimmed.replace(ccPrefix,'').replace(/[。.]+$/,'').trim()) return '';
     if (!before.trim() && !after.trim()) {
@@ -152,7 +155,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
       const value = inContext(slot.value,before,after,slot,inCell);
-      if (!annotated && slot.key === 'cc' && !value && dedicatedCc(before,after)) {
+      if (!annotated && isCopy(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
       }
@@ -232,7 +235,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   check(slots.every(s => keys.has(s.key)) && keys.has('BODY_FLOW') === !!manifest.flow, 'BAD_BINDINGS','槽位清单不完整。');
   const annotated = preview && mode !== 'clean';
   const values = new Map(slots.map((s,i) => [s.key,{
-    key:s.key, kind:s.kind,
+    key:s.key, label:s.label, kind:s.kind,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
