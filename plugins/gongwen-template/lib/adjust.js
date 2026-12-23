@@ -1,5 +1,6 @@
 import { all, child, el, textOf, txt, walk } from './xml.js';
-import { runs } from './ooxml-parser.js';
+import { logical, runs } from './ooxml-parser.js';
+import { containers } from './graphics.js';
 import { sectionWidth, textWidth } from './format.js';
 
 // 来样里靠空格、换行、手调缩进摆出来的样子，换了内容就会散掉。编译时改成同样效果、又不怕内容长短的写法。
@@ -23,7 +24,10 @@ export function setFirstLine(p, twips, size) {
 }
 // 底色是提醒人填写用的，写进成品就成了瑕疵。白色和自动底纹看不出来，不动。
 const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && !/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '');
+// 白字靠深色底才看得见，底色是版式的一部分，不去。
+const pale = r => { const rgb = val(child(child(r,'w:rPr'),'w:color')); return /^[a-f\d]{6}$/i.test(rgb) && rgb.match(/../g).every(v => parseInt(v,16) > 200); };
 export function removeTint(node) {
+  if ([node,...all(node,'w:r')].some(pale)) return;
   for (const props of [child(node,'w:rPr'),child(node,'w:pPr')]) if (props) props.children = props.children.filter(n => !tinted(n));
 }
 /** 带下划线的字各在第几个。下划线上的空白是让人手填的，不是排版用的空格。 */
@@ -40,15 +44,15 @@ function underlines(p) {
   return found;
 }
 /** 段首用来排版的空格相当于缩进几个字。 */
-export const blankLead = b => leadOf(b.text.slice(0,Math.min(...underlines(b.node),b.text.length)));
-/** 字段两头的空格是排版用的，留在字段外面。日期前面带下划线的空白是让人手填的，随字段一起换掉。 */
+export const blankLead = b => leadOf(b.text.slice(0,[...underlines(b.node)][0]));
+/** 字段两头的空格是排版用的，留在字段外面。日期前面带下划线的空白是让人手填的，随字段一起换掉。来样里自己写的标记，旁边的空白不动。 */
 export function fieldSpans(b) {
   const underlined = underlines(b.node);
   return b.slots.map(s => {
     const text = b.text.slice(s.start,s.end), tail = text.length-text.trimEnd().length;
     if (!text.trim()) return s;
     let start = s.start+text.length-text.trimStart().length;
-    if (start === s.start) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
+    if (start === s.start && !b.given) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
     return {...s,start,end:s.end-tail};
   });
 }
@@ -63,11 +67,18 @@ export function dropBreaks(p, spans) {
   });
   if (gone.size) walk(p,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
 }
-/** 这一段所在的版心宽度。 */
-export function areaWidth(main, p) {
-  let section = null, passed = false;
-  walk(main,n => { if (section) return false; if (n === p) passed = true; if (passed && n.name === 'w:sectPr') section = n; });
-  return sectionWidth(section || all(main,'w:sectPr').at(-1));
+/** 各段落所在的版心宽度，返回按段落查宽度的函数。 */
+export function areaWidths(main) {
+  const found = new Map();
+  let waiting = [], width = sectionWidth();
+  walk(main,n => {
+    if (n.name === 'w:p') waiting.push(n);
+    if (n.name !== 'w:sectPr') return;
+    width = sectionWidth(n);
+    for (const p of waiting) found.set(p,width);
+    waiting = [];
+  });
+  return p => found.get(p) ?? width;
 }
 /** 标题没有设居中、靠空格或缩进摆在中间的，改成真正的居中。几行标题要都在中间才算。 */
 export function centerTitle(lines, format, width) {
@@ -85,7 +96,9 @@ export function centerTitle(lines, format, width) {
   }
   // 字段前后剩下的空格和制表符会让居中偏向一边。
   let begun = false;
-  for (const r of all(first,'w:r')) {
+  const own = [];
+  walk(first,n => { if (n !== first && n.name === 'w:p') return false; if (n.name === 'w:r') own.push(n); });
+  for (const r of own) {
     const t = child(r,'w:t');
     if (!begun) r.children = r.children.filter(n => n.name !== 'w:tab');
     begun ||= !!t && !!textOf(t).trim();
@@ -152,16 +165,21 @@ export function alignImprint(b, format, main, cleared) {
     if (dated.test(text)) {
       const names = left && all(left,'w:p').filter(p => cleared(p));
       if (!names?.length || all(left,'w:p').length > names.length || all(cells[at],'w:p').length > 1 || [left,cells[at]].some(c => child(child(c,'w:tcPr'),'w:vMerge'))) return host;
-      const [a,c] = [left,cells[at]].map(x => child(child(x,'w:tcPr'),'w:tcW')?.attrs), props = child(left,'w:tcPr'), total = span(left)+span(cells[at]);
-      if (a && c && a['w:type'] === c['w:type']) a['w:w'] = String(Number(a['w:w'])+Number(c['w:w']));
-      if (props) props.children = props.children.filter(n => n.name !== 'w:gridSpan');
-      if (props) props.children.splice(props.children.findLastIndex(n => /^w:(?:cnfStyle|tcW)$/.test(n.name))+1,0,el('w:gridSpan',{'w:val':String(total)}));
+      // 日期那一格要拿掉，里面有图形或图片时不并。
+      if (containers.some(name => all(cells[at],name).length)) return host;
+      const [a,c] = [left,cells[at]].map(x => child(child(x,'w:tcPr'),'w:tcW')?.attrs), total = span(left)+span(cells[at]);
+      if (!child(left,'w:tcPr')) left.children.unshift(el('w:tcPr'));
+      const props = child(left,'w:tcPr'), summed = a && c && a['w:type'] === c['w:type'] && [a,c].every(x => /^\d+$/.test(x['w:w']));
+      // 两格的宽度没法直接相加时不写宽度，按表格的列宽算。
+      if (summed) a['w:w'] = String(Number(a['w:w'])+Number(c['w:w']));
+      props.children = props.children.filter(n => n.name !== 'w:gridSpan' && (summed || n.name !== 'w:tcW'));
+      props.children.splice(props.children.findLastIndex(n => /^w:(?:cnfStyle|tcW)$/.test(n.name))+1,0,el('w:gridSpan',{'w:val':String(total)}));
       row.children = row.children.filter(n => n !== cells[at]);
       host = names[0];
       if (format(host).align !== 'left') setProp(host,el('w:jc',{'w:val':'left'}));
       width = cellWidth(left,table);
     } else width = cellWidth(cells[at],table);
-  } else width = areaWidth(main,host);
+  } else width = areaWidths(main)(host);
   const tabs = child(child(host,'w:pPr'),'w:tabs')?.children || [], f = format(host), u = f.size*20;
   if (!width || tabs.some(n => val(n) === 'right')) return host;
   // 左边空一个字的，右边也空一个字。
@@ -184,7 +202,8 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
   let at = 0, used = f.left+f.first+textWidth(text.replace(/ /g,''),f.size);
   for (const t of nodes) {
     const space = u*spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
-    for (const ch of textOf(t)) { if (ch === ' ' && at < text.trimEnd().length) used += space; wide.set(at++,ch === ' ' ? space : u); }
+    // 生僻字占两个位置，统一按字符串里的位置数。
+    for (const ch of textOf(t)) { if (ch === ' ' && at < text.trimEnd().length) used += space; wide.set(at,ch === ' ' ? space : u); at += ch.length; }
   }
   let over = Math.min(used-width,grown*u);
   if (over <= 0) return;
@@ -195,7 +214,7 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
   if (over > 0) return;
   at = 0;
   for (const t of nodes) {
-    const kept = [...textOf(t)].filter(() => !cut.has(at++)).join('');
+    const kept = textOf(t).split('').filter(() => !cut.has(at++)).join('');
     if (t.children[0]) t.children[0].value = kept;
   }
 }

@@ -5,7 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropImprint, keepClosing, trimTail } from './tidy.js';
-import { areaWidth, fitLine, setHanging, setProp } from './adjust.js';
+import { areaWidths, fitLine, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 
@@ -186,6 +186,7 @@ function pieces(value, attrs) {
     return [node];
   });
 }
+const isTurn = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /**
  * 联合落款、几个主送分行写时，每行单独成段，和第一行一样的缩进和前导空格。用换行符的话第二行会掉到最左边。
  * 标题居中，仍用换行。段落里另有固定文字的也不拆。
@@ -195,6 +196,11 @@ function splitLines(p, values) {
   if (!slot || slot.kind === 'cell' || slot.key === 'title' || text.replace(tokens[0][0],'').trim()) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
   if (count < 2) return [p];
+  const after = new Set();
+  let passed = false;
+  walk(p,n => { if (n.name === 'w:t' && textOf(n).includes(tokens[0][0])) passed = true; else if (passed && isTurn(n)) after.add(n); });
+  // 字段后面的分页跟着最后一行，前面的留在第一行。
+  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n));
   return Array.from({length:count},(_,i) => {
     const copy = structuredClone(p), last = i === count-1;
     copy.line = i;
@@ -202,8 +208,9 @@ function splitLines(p, values) {
     // 段前、段后的空只留在头尾两行外侧。
     const gap = child(child(copy,'w:pPr'),'w:spacing')?.attrs || {};
     for (const key of Object.keys(gap)) if (i && key.startsWith('w:before') || !last && key.startsWith('w:after')) gap[key] = '0';
+    const extra = new Set(all(copy,'w:br').filter(isTurn).filter((_,k) => turns[k] ? !last : i));
     walk(copy,n => {
-      if (n.children) n.children = n.children.filter(c => !(i && (containers.includes(c.name) || /^w:(?:bookmark\w+|pageBreakBefore)$/.test(c.name) || c.name === 'w:br' && c.attrs['w:type'] === 'page')) && (last || c.name !== 'w:sectPr'));
+      if (n.children) n.children = n.children.filter(c => !extra.has(c) && !(i && (containers.includes(c.name) || /^w:(?:bookmark\w+|pageBreakBefore)$/.test(c.name))) && (last || c.name !== 'w:sectPr'));
     });
     return copy;
   });
@@ -224,7 +231,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
       const whole = inContext(slot.value,before,after,slot,inCell);
-      const value = p.line === undefined ? slot.key === 'print_info' ? splitEnds(p,whole) : whole : whole.trim().split(/\r?\n/)[p.line];
+      const line = p.line === undefined ? whole : whole.trim().split(/\r?\n/)[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
       if (!annotated && isCopy(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
@@ -335,9 +342,10 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     }
     if (story.test(part)) fill(doc,values,body,annotated);
     if (part === 'word/document.xml') {
-      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,areaWidth(doc,n),n.filled === 'closing',n.grown); });
+      const width = areaWidths(doc);
+      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,width(n),n.filled === 'closing',n.grown); });
       const blank = blankTest(stylesDoc);
-      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; });
+      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },new Set(body));
       keepClosing(doc,blank,p => setProp(p,el('w:keepNext')));
       // 可选字段留空后，文末可能只剩空段落。
       trimTail(doc,blank);
