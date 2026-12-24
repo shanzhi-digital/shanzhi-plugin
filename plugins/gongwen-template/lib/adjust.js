@@ -260,18 +260,19 @@ const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
 /** 并排写几个单位的落款，中点和日期的中点差几个字。只有一个单位，或位置算不出来时为 0。 */
 export function aimOf(signer, date, { paragraph }, width) {
   if (!signer || !date || !sideBySide(signer.text)) return 0;
-  return Math.round((middleOf(date,paragraph,width)-middleOf(signer,paragraph,width))/paragraph(signer.node).size/2)/10;
+  return Math.round((middleOf({...date,from:date.slots?.[0]?.start},paragraph,width)-middleOf(signer,paragraph,width))/paragraph(signer.node).size/2)/10;
 }
 /** 缩进是按字数写的，返回字号；不是的返回 0。 */
 export const charSize = (p, { paragraph }) => Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']) > 0 ? paragraph(p).size : 0;
-/** 一行字的中点离版心左边多远。 */
-function middleOf({ node, text }, paragraph, width) {
-  const f = spotOf(node,paragraph(node)), own = textWidth(text.trim(),f.size);
-  return f.align === 'right' ? width-rightOf(node,f.size)-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
+/** 一行字的中点离版心左边多远。from 表示只看从第几个字开始的一段，如「联系电话：」后面的日期。 */
+function middleOf({ node, text, from = 0 }, paragraph, width) {
+  const f = spotOf(node,paragraph(node)), line = text.trimEnd(), at = from+/^\s*/.exec(line.slice(from))[0].length, start = f.left+f.first;
+  const room = width-rightOf(node,f.size)-textWidth(line,f.size), side = f.align === 'right' ? room : f.align === 'center' ? (start+room)/2 : start;
+  return side+textWidth(line.slice(0,at),f.size)+textWidth(line.slice(at),f.size)/2;
 }
 /** 几家单位分两行并排写的，第一行已经改为对着日期，后面几行也对过去。 */
 export function follow(p, date, { paragraph }, width) {
-  const f = spotOf(p,paragraph(p)), text = textOf(p), gap = middleOf({node:date,text:textOf(date)},paragraph,width)-middleOf({node:p,text},paragraph,width);
+  const f = spotOf(p,paragraph(p)), text = textOf(p), day = textOf(date), gap = middleOf({node:date,text:day,from:Math.max(0,day.search(/\S{4}年/))},paragraph,width)-middleOf({node:p,text},paragraph,width);
   const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(text.trimEnd(),f.size)-spare*f.size*20, shift = Math.min(gap,Math.max(0,room));
   if (f.align === 'left' && !f.tabs && f.first >= 0 && shift > f.size*20) setFirstLine(p,f.first+shift,f.size,f.first,charSize(date,{paragraph}));
 }

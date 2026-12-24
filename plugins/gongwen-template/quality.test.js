@@ -934,3 +934,48 @@ test('后面几节清空以后并不进来的，页码借给正文，第一页�
   // 横排那一节的页码是按横排的宽度摆的，不借。
   assert.ok(!shapeOf(made(landscape)[0]).foot.includes('default:arab'));
 });
+const narrow = portrait.replace('w:left="1440"','w:left="1800"').replace('w:bottom="1440"','w:bottom="850"'), opening2 = para('关于历史事项的通知',{jc:'center',fmt:'<w:sz w:val="44"/>'})+para('各有关单位：');
+test('正文和落款之间分了节、页边距又差得多的，落款接着正文排，不单独占一页',()=>{
+  const text = para('一、为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',first), note = para('（此件公开发布）',first), imprint = para('示例市教育局办公室　　　2026年10月7日印发');
+  const rule = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="000000"/></w:pBdr></w:pPr></w:p>';
+  for (const [name,rest] of Object.entries({ 只有落款:closing, 有附注:closing+note, 有附注和版记:closing+note+imprint, 有签名横线:para('示例市教育局',right)+rule+para('2026年10月7日',right), 和一段正文同在后一节:text+closing })) for (const [one,two] of [[portrait,narrow],[footLink('arab')+portrait,narrow],[portrait,footLink('arab')+narrow],[portrait,'<w:type w:val="oddPage"/>'+narrow+'<w:docGrid w:type="lines" w:linePitch="312"/>']]) {
+    const {sections,compiled} = write(settled(longDoc([[opening2+chapter,one],[rest,two]])));
+    assert.equal(sections.length,1,name);
+    assert.match(JSON.stringify(sections[0]),/"w:left":"1440"/,name);
+    assert.equal(child(sections[0],'w:type')?.attrs['w:val'],undefined);
+    assert.ok(!compiled.notes.some(n => /另起一页/.test(n)),name);
+    // 页码无论原来写在哪一节，都还在。
+    if ((one+two).includes('arab')) assert.ok(shapeOf(sections[0]).foot.includes('default:arab'),name);
+  }
+});
+test('分节的设置写明「关闭」和没写是一回事，照样合并；版面一样的，落款后面有保留的内容也合并',()=>{
+  const form = '<w:tbl><w:tr><w:tc>'+para('审批意见')+'</w:tc></w:tr></w:tbl>', made = (one,two,rest='') => write(settled(longDoc([[opening2+chapter,one],[closing+rest,two]]),b => b.text === '审批意见' ? keep : undefined)).sections.length;
+  assert.equal(made(portrait+'<w:rtlGutter w:val="0"/>',narrow),1);
+  assert.equal(made(portrait+'<w:bidi w:val="0"/>',portrait),1);
+  assert.equal(made(portrait+'<w:rtlGutter/>',narrow),2);
+  assert.equal(made(portrait,portrait,form),1);
+});
+test('落款那一节横排、分栏，或者还有保留的内容时不动，落款真的会另起一页才提醒',()=>{
+  const form = '<w:tbl><w:tr><w:tc>'+para('审批意见')+'</w:tc></w:tr></w:tbl>', made = parts => { const {sections,compiled} = write(settled(longDoc(parts),b => b.text === '审批意见' ? keep : b.text === '附件一览' ? {...keep,role:'aux'} : undefined)); return [sections.length,compiled.notes.some(n => /落款会另起一页/.test(n))]; };
+  const main = opening2+chapter, columns = '<w:cols w:num="2" w:space="425"/>';
+  assert.deepEqual(made([[main,portrait],[closing,landscape]]),[2,true]);
+  assert.deepEqual(made([[main,portrait+columns],[closing,narrow]]),[2,true]);
+  assert.deepEqual(made([[main,portrait],[closing,narrow+columns]]),[2,true]);
+  assert.deepEqual(made([[main,portrait],[closing+form,narrow]]),[2,true]);
+  assert.deepEqual(made([[main,portrait],[closing+para('附件一览')+para(''),narrow]]),[2,true]);
+  // 接着排的分节不换页，不用提醒。
+  assert.deepEqual(made([[main,portrait],[closing,'<w:type w:val="continuous"/>'+narrow]]),[2,false]);
+  // 落款就在正文那一节，后面只是保留的附件或自己占一页的版记，也不用提醒。
+  assert.deepEqual(made([[main+closing,portrait],[para('附件一览'),landscape]]),[2,false]);
+  assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[2,false]);
+});
+test('日期那一行前面还有别的栏目，或者带着左缩进居中的，落款对着日期本身',()=>{
+  const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '承诺单位：'+' '.repeat(13)+'（盖章）：', width = (11906-2880)/320;
+  const spot = (date,props) => { const {body} = write(parseDocx(sample(head+para(pair)+para(date,props)))), p = paragraphOf(body,fields.signer), day = body.find(n => textOf(n).includes(fields.date)); return [(Number(indent(p)['w:firstLine']) || 0)/320+wide(fields.signer)/2,textOf(day)]; };
+  // 「联系电话：」后面空出一大段才是日期，中点只看日期。
+  const [name,text] = spot('联系电话：'+' '.repeat(18)+'2026年10月7日',{}), at = text.indexOf(fields.date);
+  assert.ok(Math.abs(name-(wide(text.slice(0,at))+wide(fields.date)/2)) <= 1,[name,text].join());
+  // 居中的一行，左缩进和行首的空格都会把字往右推。
+  const [other] = spot(' '.repeat(14)+'2026年10月7日',{jc:'center',ind:'w:left="2100"'}), left = 2100/320;
+  assert.ok(Math.abs(other-(left+(width-left)/2+14*0.5/2)) <= 1,String(other));
+});
