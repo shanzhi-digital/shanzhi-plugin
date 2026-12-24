@@ -1,6 +1,7 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { containers, hasRedLine, isPlainLine } from './graphics.js';
 import { setProp } from './adjust.js';
+import { typeOf } from './settings.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
 const visible = new Set([...containers,'w:tbl','w:object','w:fldChar','w:fldSimple','w:instrText','w:sym','m:oMath','m:oMathPara']);
@@ -50,6 +51,83 @@ export function trimTail(doc, blank, merge) {
     list.splice(at,1);
   }
 }
+/**
+ * 旧封面、旧目录、旧附件拿掉以后，一节里没有任何要留下或要填写的内容，留着就是一张空白页：整节去掉，版面设置由 hand 交给后一节。
+ * written 判断一节原来有没有字。
+ * 连着的几处分页也只留一处。leads 判断一段是不是自己就另起一页。
+ */
+export function dropBlankPages(doc, blank, hand, leads, written) {
+  const body = bodyOf(doc), sections = all(doc,'w:sectPr'), empty = n => n.name === 'w:p' && idle(sectionOf(n) ? {...n,children:n.children.filter(c => c.name !== 'w:pPr')} : withoutBreaks(n),blank);
+  const gone = new Set();
+  let at = 0, from = 0;
+  body.children.forEach((n,i) => {
+    const count = all(n,'w:sectPr').length + (n.name === 'w:sectPr' ? 1 : 0);
+    if (!count) return;
+    const held = body.children.slice(from,i+1), next = sections[at+count];
+    // 来样的第一节原来就没有字、又和后面接着排在同一页上的，空着的位置是留给红头的。
+    if (n.name === 'w:p' && sectionOf(n) && next && held.every(x => mark(x) || empty(x)) && (at > 0 || typeOf(next) !== 'continuous' || written(sections[at]))) {
+      hand(sections[at]);
+      for (const x of held) if (!mark(x)) gone.add(x);
+    }
+    at += count;
+    from = i+1;
+  });
+  body.children = body.children.filter(n => !gone.has(n));
+  // fresh 表示这里已经是一页的开头，waiting 是这一页上到目前为止的空行，turned 是最近一处分页。
+  const cut = (p, only) => walk(p,n => { if (n.children) n.children = n.children.filter(c => !only.has(c)); }), extra = new Set(), left = all(doc,'w:sectPr');
+  let fresh = true, waiting = [], turned = null, place = 0, spare = [];
+  // 换页前面的空行看不见，封面的旧文字清掉、标题变长以后却会溢出，多撑出一页空白。整页垂直居中的，空行也占位置，不动。
+  const drain = () => { if (['top',undefined].includes(val(child(left[place],'w:vAlign')))) for (const x of spare) extra.add(x); spare = []; };
+  for (const n of body.children) {
+    if (mark(n)) continue;
+    const breaks = n.name === 'w:p' ? all(n,'w:br').filter(pageBreak) : [], section = n.name === 'w:p' && sectionOf(n), hollow = empty(n);
+    if (hollow && breaks.length) {
+      if (fresh) {
+        for (const x of waiting) extra.add(x);
+        if (section) cut(n,new Set(breaks)); else extra.add(n);
+      } else {
+        cut(n,new Set(breaks.slice(1)));
+        drain();
+        turned = n;
+        fresh = true;
+      }
+      waiting = [];
+    } else if (hollow && !section) {
+      (fresh ? waiting : spare).push(n);
+    } else if (!hollow) {
+      if (!fresh && leads(n)) drain();
+      spare = [];
+      // 段落自己就另起一页的，前面空着的几行、紧挨着的分页都会多占一页。
+      if (fresh && leads(n)) {
+        for (const x of waiting) extra.add(x);
+        if (turned && empty(turned)) extra.add(turned);
+      }
+      fresh = breaks.length > 0 && closes(n);
+      waiting = [];
+      turned = fresh ? n : null;
+    }
+    const count = all(n,'w:sectPr').length;
+    if (section && left[place+count] && typeOf(left[place+count]) !== 'continuous') drain();
+    place += count;
+    if (!section || !left[place] || typeOf(left[place]) === 'continuous') continue;
+    // 分节本来就换页，紧挨着它前面的分页多余了。
+    if (fresh && turned) {
+      if (empty(turned) && turned !== n) extra.add(turned);
+      else cut(turned,new Set(all(turned,'w:br').filter(pageBreak).slice(-1)));
+    }
+    fresh = true;
+    turned = null;
+    waiting = [];
+  }
+  body.children = body.children.filter(n => !extra.has(n));
+}
+// 分页写在一段文字的末尾。
+const closes = p => {
+  let last = null;
+  walk(p,n => { if (pageBreak(n) || n.name === 'w:t' && textOf(n).trim() || containers.includes(n.name)) last = n; });
+  return !!last && pageBreak(last);
+};
+const withoutBreaks = p => ({...p,children:p.children.map(function strip(n) { return n.children ? {...n,children:n.children.filter(c => !pageBreak(c)).map(strip)} : n; })});
 /** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件。 */
 export function markTail(doc, blank, isFlow, old) {
   const list = bodyOf(doc).children.filter(solid), start = list.findLastIndex(isFlow);
@@ -85,7 +163,7 @@ export function closeGaps(doc, tail, blank, apart, merge) {
     }
     // 前后版面相同就并成一节，版记不必另起一页。版面不同时保留，由后面的内容自己起一节。
     const section = own && next && !split && sectionOf(own);
-    if (!section || !merge(section)) continue;
+    if (!section || !merge(section,next.node)) continue;
     without(own,section);
     if (own !== before) body.children = body.children.filter(n => n !== own);
   }

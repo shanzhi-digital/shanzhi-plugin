@@ -22,10 +22,15 @@ export function setProp(p, node) {
 }
 /** 开头的空格相当于几个字宽。 */
 export const leadOf = text => [...(/^\s*/.exec(text)[0])].reduce((n,ch) => n+(ch === '\u3000' ? 1 : 0.5),0);
-/** 首行缩进写成字数和磅值两种，字号变了也对得上。 */
-export function setFirstLine(p, twips, size) {
+// 顶到右边的落款留出十分之一个字。算得刚好放下时，各软件的字宽和取整差一点，最后一个字就会掉到下一行。
+const spare = 0.1;
+/** 首行缩进写成字数和磅值两种，字号变了也对得上。字数往下取整，同样是怕放不下。 */
+export function setFirstLine(p, twips, size, was, chars) {
   const {'w:hanging':_,'w:hangingChars':__,...kept} = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, first = Math.max(0,Math.round(twips));
-  setProp(p,el('w:ind',{...kept,'w:firstLineChars':String(Math.round(first*5/size)),'w:firstLine':String(first)}));
+  // 有的软件按样式的字号算字数，样式和正文字号不同时会差出好几个字。来样只写了多宽的，也只写多宽。was 是原来的宽度，样式里另有缩进时对不上。
+  // 原来没有缩进、靠空格摆位的，跟着日期那一行：chars 是它的字号，没写字数的是 0。字号不同时按字数算会各偏各的，只写多宽。
+  const plain = kept['w:firstLineChars'] === undefined && was !== undefined && was === (Number(kept['w:firstLine']) || 0) && !(chars === size && !was);
+  setProp(p,el('w:ind',{...kept,...(plain ? {} : {'w:firstLineChars':String(Math.floor(first*5/size+1e-6))}),'w:firstLine':String(first)}));
 }
 // 底色是提醒人填写用的，写进成品就成了瑕疵。白色和自动底纹看不出来，不动。
 const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && !/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '');
@@ -237,8 +242,8 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
     }
   }
   let over = Math.min(used-width,grown*u);
-  if (over <= 0) return;
-  if (!gap) { if (movable && f.first >= over) setFirstLine(p,f.first-over,f.size); return; }
+  if (over <= (gap || !movable ? 0 : -spare*u)) return;
+  if (!gap) { over = Math.min(used-width+spare*u,grown*u); if (movable && over > 0 && f.first >= over) setFirstLine(p,f.first-over,f.size,f.first); return; }
   const least = gap.index && text.slice(0,gap.index).trim() ? 2 : 0, cut = new Set();
   for (let i = gap.index+gap[0].length-1; i >= gap.index+least && over > 0; i--) { cut.add(i); over -= wide.get(i); }
   if (over > 0) return;
@@ -255,22 +260,31 @@ const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
 /** 并排写几个单位的落款，中点和日期的中点差几个字。只有一个单位，或位置算不出来时为 0。 */
 export function aimOf(signer, date, { paragraph }, width) {
   if (!signer || !date || !sideBySide(signer.text)) return 0;
-  const middle = ({node,text}) => {
-    const f = spotOf(node,paragraph(node)), own = textWidth(text.trim(),f.size);
-    return f.align === 'right' ? width-rightOf(node,f.size)-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
-  };
-  return Math.round((middle(date)-middle(signer))/paragraph(signer.node).size/2)/10;
+  return Math.round((middleOf(date,paragraph,width)-middleOf(signer,paragraph,width))/paragraph(signer.node).size/2)/10;
+}
+/** 缩进是按字数写的，返回字号；不是的返回 0。 */
+export const charSize = (p, { paragraph }) => Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']) > 0 ? paragraph(p).size : 0;
+/** 一行字的中点离版心左边多远。 */
+function middleOf({ node, text }, paragraph, width) {
+  const f = spotOf(node,paragraph(node)), own = textWidth(text.trim(),f.size);
+  return f.align === 'right' ? width-rightOf(node,f.size)-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
+}
+/** 几家单位分两行并排写的，第一行已经改为对着日期，后面几行也对过去。 */
+export function follow(p, date, { paragraph }, width) {
+  const f = spotOf(p,paragraph(p)), text = textOf(p), gap = middleOf({node:date,text:textOf(date)},paragraph,width)-middleOf({node:p,text},paragraph,width);
+  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(text.trimEnd(),f.size)-spare*f.size*20, shift = Math.min(gap,Math.max(0,room));
+  if (f.align === 'left' && !f.tabs && f.first >= 0 && shift > f.size*20) setFirstLine(p,f.first+shift,f.size,f.first,charSize(date,{paragraph}));
 }
 /**
  * 靠空格或缩进摆在右边的落款，本来是对着日期居中的。换成长短不同的单位名称后从同一处写起就会偏到一边，
  * 所以按差出来的一半挪动缩进，中点留在原处。grown 是比来样多出几个字。
  * 来样一行并排写几个单位的，只填一个时改为对着日期，aim 是两者的中点差几个字。
  */
-export function keepCenter(p, { paragraph }, width, grown, aim) {
+export function keepCenter(p, { paragraph }, width, grown, aim, chars) {
   const f = spotOf(p,paragraph(p)), u = f.size*20;
   if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
-  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size), shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
-  if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size);
+  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
+  if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size,f.first,chars);
 }
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
