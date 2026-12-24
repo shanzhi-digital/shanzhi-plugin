@@ -325,14 +325,82 @@ function single(blocks, manual) {
 }
 // 几家单位联合落款、几段日期前面都有文字时，各有各的字段。family 记下它们本来是同一类。
 const families = { signer:'落款机关', front:beforeDay };
-/** 用户给字段改的名称和限制记在哪里：一般跟着字段走，联合落款跟着段落走。 */
-export const settingKey = (b,s) => s.family ? s.family+'@'+b.id : s.key;
+/** 用户给字段改的名称和限制记在哪里：一般跟着字段走，联合落款和表格里分开填的同名栏目跟着段落走。 */
+export const settingKey = (b,s) => s.family ? s.family+'@'+b.id : s.holder ? 'cell@'+s.holder : s.key;
+// 用来区分同名栏目的话会成为字段名，只认通用的词，免得把来样里的人名和单位带进去。
+const whoShape = new RegExp('^(?:'+columnWords+'|校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|副|正|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|员|[甲乙丙丁]方|第?[一二三四五六七八九十\\d]+|[-—]+)+$');
+const whoWord = text => { const t = normal(text); return t.length <= 16 && whoShape.test(t) ? t : ''; };
+// 「项目负责人：」「配偶姓名」后面的电话、职务是这个人的。
+function personBeside({left = []} = {}, label) {
+  for (const text of left) {
+    const own = normal(text).replace(/:$/,''), t = own.replace(/(.)(?:姓名|名称)$/,'$1');
+    if (own === label) continue;
+    if (/(?:人|员|长|主任|代表|配偶|父亲|母亲|子女|[甲乙丙丁校业]方)$/.test(t)) return whoWord(t);
+  }
+  return '';
+}
+const sectionAbove = ({above = ''} = {}) => whoWord(normal(above).replace(/^(?:附?表[一二三四五六七八九十\d]+(?:\(附\))?[-—:、.]*|\(?[一二三四五六七八九十\d]+[)、.]+)/,'').replace(/\([^()]*\)$/,''));
+// 全篇只有一个的，几张表里写的是同一样东西。
+const wholeDocument = /^(?:title|doc_no|addressee|cc|print_info|red_head|copy_no|secret_level|urgency)$/, wholeLabel = /^(?:项目名称|文件名称|文件标题|文件编号)$/;
+const unwritten = text => !text.trim() || /[X×_*○□☐]|\.{3}|…/.test(text);
+/** 表格里、文末几处同名的栏目，写的不是同一个人时各填各的。用户清除其中几处以后重新排一遍。 */
+function separate(main, tables) {
+  const groups = new Map();
+  for (const b of main) for (const s of b.disposition === 'FIELD' ? b.slots : [b.spare]) {
+    // 来样里自己写的标记，同名的照来样的意思填一样的内容。
+    const auto = b.cell ? b.role === 'cell' && !b.text.includes('{{') : !b.given && ['aux','pre'].includes(b.role) && s.key.startsWith('field_');
+    if (auto) { s.origin ||= {key:s.key,label:s.label,required:s.required}; Object.assign(s,s.origin); }
+    const key = s.origin?.key || s.key;
+    (groups.get(key) || groups.set(key,[]).get(key)).push({b,s,auto,text:b.text.slice(s.start,s.end).trim()});
+  }
+  for (const [key,list] of groups) {
+    const cells = list.filter(x => x.auto);
+    if (!cells.length) continue;
+    const placed = cells.map(x => x.b.table), whole = (wholeDocument.test(key) || wholeLabel.test(normal(cells[0].s.origin.label))) && new Set(placed).size === placed.length;
+    // 原文相同的是同一样东西。空着的、只写着「XXX」的，看不出是不是同一个，各算各的。
+    const kinds = [];
+    for (const x of list) {
+      // 并排签字的两栏是同一天签的。
+      const same = kinds.find(k => whole || !x.auto && !k[0].auto || !unwritten(x.text) && k[0].text === x.text ||
+        key === 'date' && k[0].b.spot && k[0].b.table === x.b.table && k[0].b.spot.row === x.b.spot?.row);
+      if (same) same.push(x); else kinds.push([x]);
+    }
+    // 表格外面也有同一项的，改设置时跟着那一项走。
+    for (const k of kinds) for (const x of k) if (x.auto) x.s.holder = wholeDocument.test(key) || k.some(y => !y.auto) ? undefined : k[0].b.id;
+    if (kinds.length < 2) continue;
+    // 不在表格里的那一处是这一项本来的位置，名称不动。
+    const home = kinds.find(k => k.some(x => !x.auto || !x.b.cell)), rest = kinds.filter(k => k !== home), base = key === 'date' ? '日期' : cells[0].s.origin.label;
+    const names = namesFor(rest.map(k => k[0]),tables,normal(base));
+    for (const [i,k] of rest.entries()) {
+      const {name,vague} = names[i], label = k[0].b.cell ? base+'（'+name+'）' : base+(i+2), first = !home && i === 0;
+      const next = first && !key.startsWith('field_') ? {key,label} : {...slot(label,0,0),label};
+      // 只能按行号区分的，多半是一张名单，人数不够时后面几行可以空着。
+      for (const x of k) Object.assign(x.s,{key:next.key,label,required:x.s.origin.required && (first || !vague) && !/选填/.test(x.b.spot?.above || '')},humanOnly(key,x.s.origin.label) ? {policy:'user_only',policyLocked:true} : {});
+    }
+  }
+}
+/** 能说清是谁的用称呼，重名的加上第几张表，再不行就写第几行、第几处。 */
+function namesFor(list, tables, label) {
+  const found = list.map(({b:{spot,table}}) => {
+    const at = tables.length > 1 ? '表 '+(tables.indexOf(table)+1)+' ' : '', who = personBeside(spot,label) || sectionAbove(spot);
+    return spot ? [who,who && at+who,at+'第 '+spot.row+' 行'] : ['','',''];
+  });
+  const counts = new Map(), seen = new Map();
+  for (const names of found) for (const name of new Set(names)) counts.set(name,(counts.get(name) || 0)+1);
+  return found.map(names => {
+    const name = names.find(x => x && counts.get(x) === 1), row = names[2];
+    if (name) return {name,vague:name === row};
+    seen.set(row,(seen.get(row) || 0)+1);
+    return {name:row+'第 '+seen.get(row)+' 处',vague:true};
+  });
+}
 /**
  * 归属都定下来以后，统一给联合落款编号，再把用户改过的名称、必填、填写人和行数放到同名字段上。
  * 识别完和每次手动修改后都要走这一步，后面不再单独改字段。
  */
 export function harmonize(blocks, edits = new Map()) {
   const main = blocks.filter(b => b.part === MAIN && b.disposition === 'FIELD'), counts = {};
+  separate(blocks.filter(b => b.part === MAIN && (b.disposition === 'FIELD' || b.spare && b.disposition !== 'REVIEW' && !b.slots.length)),[...new Set(blocks.filter(b => b.part === MAIN && b.table).map(b => b.table))]);
   // 来样里自己写了几处同名标记的，照来样的意思填同样的内容，编号时让开。
   const taken = new Set(main.filter(b => b.given).flatMap(b => b.slots.map(s => s.key)));
   for (const b of main) if (!b.given) for (const s of b.slots) {
@@ -354,6 +422,12 @@ export function harmonize(blocks, edits = new Map()) {
   }
   // 有一处只许人填，同名的几处就都只许人填。
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
+}
+/** 可填的位置超过上限时，名单后面可以不填的几行留空给人手写，里面原有的旧内容清掉。用户亲手定过的不动。 */
+function leaveBlank(blocks, manual) {
+  const fields = blocks.filter(b => b.disposition === 'FIELD'), count = new Set(fields.flatMap(b => b.slots.map(s => s.key))).size;
+  const free = fields.filter(b => b.part === MAIN && b.role === 'cell' && b.slots[0].holder && !b.slots[0].required && !manual.has(b.id));
+  if (count > 12) for (const b of free.slice(-(count-12))) Object.assign(b,{disposition:b.text.trim() ? 'REMOVE' : 'KEEP',spare:b.slots[0],slots:[]});
 }
 function apply(blocks, lines, result, itemised, picked, picking, manual) {
   const byId = new Map(blocks.map(b => [b.id,b])), at = i => byId.get(lines[i].id);
@@ -628,6 +702,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:slots.map(s => ({...s}))}); }
   single(blocks,manual);
   harmonize(blocks,edits);
+  leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));
   const isTitle = b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title');
   const titled = blocks.find(b => b.part === MAIN && isTitle(b)) || blocks.find(isTitle);

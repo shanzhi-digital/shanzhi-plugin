@@ -6,7 +6,7 @@ import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
-import { pageNumber, recognize } from './structure.js';
+import { onlyLabels, pageNumber, recognize } from './structure.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
 
 export { MAIN, fieldBlock, normal };
@@ -270,6 +270,43 @@ function cellBlocks(cell, byNode) {
   });
   return { own, inner };
 }
+// 名册的表头「姓名｜单位｜职务」每一格都是栏目名，不是「栏目｜内容」成对的。
+const headWord = /(?:姓名|名称|名单|单位|机构|主体|部门|职务|职称|岗位|电话|手机号?码?|邮箱|年龄|性别|民族|籍贯|学历|学位|专业|特长|关系|面貌|日期|年月|时间|地点|地址|内容|备注|说明|数量|规模|金额|经费|资金|单价|价格?|指导价|规格|型号|编号|序号|号码|类别|类型|情况|依据|方式|任务|要求|标准|小计|合计|期限|比例|来源|用途|进度|成果|成员)$/;
+const plainHead = '(?:姓名|称谓|性别|年龄|民族|籍贯|出生年月日?|出生日期|政治面貌|学历|学位|职务|职称|职级|岗位|专业|(?:工作|所在|所属)?(?:单位|部门)|单位名称|学院|学号|工号|班级|年级|手机号?码?|联系方式|联系电话|办公电话|电话|(?:电子)?邮箱|(?:联系)?地址|地点|时间|日期|(?:工作|详细)?内容|备注|说明|小计|合计|金额|单价|报价|数量|规格|型号|负责人|联系人|主持人|签名|编号|序号|与本人关系|关系)';
+const plainHeads = new RegExp('^'+plainHead+'(?:[/、及和]'+plainHead+')*$');
+function columnHeads(groups) {
+  const texts = groups.map(g => normal(g.map(b => b.text).join('')).replace(/(.)[(][^()]*[)]$/,'$1'));
+  if (texts.length < 2 || groups.flat().some(b => b.slots.length || b.box) || texts.every(t => !t) || texts.some(t => /[:：。]|^(?:请|填|输入)/.test(t))) return false;
+  // 「姓名」右边写着「年龄」，填的不会是这两个字。
+  if (texts.some((t,i) => i%2 && plainHeads.test(t) && formFields.has(texts[i-1]))) return true;
+  if (texts.length === 2) return false;
+  const heads = texts.filter(t => formFields.has(t) || headWord.test(t)).length;
+  return texts.every(t => t && t.length <= 24) && (heads === texts.length || texts[0] === '序号' && heads >= texts.length/2);
+}
+/** 记下每个表格字段在第几行、左边写着什么、上面最近的小标题是什么，同名的几栏靠这些起不同的名字。 */
+function placeCells(doc, byNode) {
+  for (const table of all(doc,'w:tbl')) {
+    const merged = new Map();
+    let above = '', row = 0;
+    for (const tr of table.children.filter(n => n.name === 'w:tr')) {
+      const cells = tr.children.filter(n => n.name === 'w:tc'), left = [];
+      let column = 0, text = '';
+      row++;
+      for (const cell of cells) {
+        const {own} = cellBlocks(cell,byNode), props = child(cell,'w:tcPr'), merge = child(props,'w:vMerge');
+        text = own.map(b => b.text).join('').trim();
+        // 上下合并的格子，文字写在最上面一格。
+        if (!merge) merged.delete(column);
+        else if (merge.attrs?.['w:val'] === 'restart') merged.set(column,text);
+        else text ||= merged.get(column) || '';
+        for (const b of own) if (b.role === 'cell' && b.slots.length) b.spot = {row,left:left.slice(),above};
+        if (text) left.unshift(text);
+        column += Number(child(props,'w:gridSpan')?.attrs['w:val']) || 1;
+      }
+      if (cells.length === 1 && text) above = text;
+    }
+  }
+}
 function formRows(doc, byNode) {
   for (const row of all(doc, 'w:tr')) {
     const cells = row.children.filter(n => n.name === 'w:tc').map(c => cellBlocks(c,byNode));
@@ -292,6 +329,11 @@ function formRows(doc, byNode) {
         b.role = 'banji';
         if (!b.slots.length) b.disposition = 'REMOVE';
       }
+      continue;
+    }
+    // 只管本来会配错的行。有签批栏的一行要格外小心，每一格都是栏目名才算表头。
+    if (names.some((t,i) => i%2 === 0 && groups[i+1] && formFields.has(t)) && columnHeads(groups) && (!approvals.some(Boolean) || groups.every(g => { const t = normal(g.map(b => b.text).join('')); return headWord.test(t) || plainHeads.test(t) || isApprovalLabel(t); }))) {
+      for (const b of groups.flat()) if (onlyLabels(b.text) || plainHeads.test(normal(b.text))) Object.assign(b,{disposition:'KEEP',role:'label'});
       continue;
     }
     for (let i = 0; i < groups.length; i += 2) {
@@ -442,6 +484,7 @@ export function parseDocx(bytes) {
       }
     });
     formRows(doc, byNode);
+    placeCells(doc, byNode);
   }
   // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
   check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
@@ -452,6 +495,8 @@ export function parseDocx(bytes) {
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
   const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
   const found = recognize(base,docs);
+  const spare = found.blocks.filter(b => b.spare).length;
+  if (spare) warnings.add('表格里要填的地方超过 12 处，后面 '+spare+' 处同名的空栏先留空，请在成品里手工填写。想一次填好，可以把来样拆成几份再导入。');
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');
   let settings = '';
   // 设置不规范时只是少了排版开关，不影响导入。
