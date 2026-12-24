@@ -94,14 +94,16 @@ export function settleRefs(sections, numbered) {
 export function lendPages(section, next, numbered) {
   const own = kind => section.children.find(n => refKey(n) === kind), foot = next?.children.find(n => refKey(n) === 'w:footerReference default');
   if (!foot || !numbered(foot.attrs['r:id']) || on(child(section,'w:titlePg')) || ['w:headerReference default','w:footerReference default'].some(kind => numbered(own(kind)?.attrs['r:id']))) return;
-  const refs = section.children.filter(n => isRef(n) && refKey(n) !== 'w:footerReference default'), rest = section.children.filter(n => !isRef(n) && n.name !== 'w:titlePg');
+  // 奇偶页不同时，第二页用的是偶数页的页脚。
+  const lent = next.children.filter(n => /^w:footerReference (?:default|even)$/.test(refKey(n)) && numbered(n.attrs['r:id']));
+  const refs = section.children.filter(n => isRef(n) && !lent.some(x => refKey(x) === refKey(n))), rest = section.children.filter(n => !isRef(n) && n.name !== 'w:titlePg');
   for (const kind of ['w:headerReference','w:footerReference']) {
     const usual = own(kind+' default');
     if (usual && !own(kind+' first')) refs.push(el(kind,{...usual.attrs,'w:type':'first'}));
   }
   const i = rest.findIndex(n => tail.includes(n.name));
   rest.splice(i < 0 ? rest.length : i,0,el('w:titlePg'));
-  refs.push(el(foot.name,{...foot.attrs}));
+  refs.push(...lent.map(n => el(n.name,{...n.attrs})));
   section.children = [...refs.filter(n => n.name === 'w:headerReference'),...refs.filter(n => n.name === 'w:footerReference'),...rest];
 }
 /**

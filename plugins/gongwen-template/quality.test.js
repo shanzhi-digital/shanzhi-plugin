@@ -682,6 +682,10 @@ test('版记单独成一节、只有那一节带页码时，正文写长了第�
     const names = sections[0].children.map(n => n.name);
     assert.ok(names.indexOf('w:titlePg') < names.indexOf('w:docGrid') && names.indexOf('w:titlePg') > names.indexOf('w:pgMar'),names.join());
   }
+  // 奇偶页的页脚分开写的，第二页用的是偶数页那一个，也要带上。
+  const even = '<w:footerReference w:type="even" r:id="even"/>', more = rels+'<Relationship Id="even" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer3.xml"/>';
+  const both = write(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+imprint,even+ref('paged')+portrait+start,{...parts,'word/footer3.xml':parts['word/footer2.xml']},more)));
+  assert.deepEqual(refs(both.sections[0]).sort(),[['default','paged'],['even','even']]);
   // 后面是保留下来的附件时，正文没有页码是来样的意思，不加。
   const kept = write(settled(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+para('附件')+para('填表说明',{jc:'center'}),ref('paged')+portrait+start,parts,rels)),b => /^(?:附件|填表说明)$/.test(b.text) ? keep : undefined));
   assert.equal(child(kept.sections[0],'w:titlePg'),undefined);
