@@ -77,6 +77,16 @@ export function lostGraphics(expected, actual) {
     return i < 0;
   });
 }
+/** 图形类型没写明是第几种时，小智办公自带的转换器整份打不开。编号就在类型的名字里，照着补上。 */
+export function typeShapes(doc) {
+  let found = false;
+  walk(doc,n => {
+    const spt = n.name === 'v:shapetype' && !n.attrs['o:spt'] && /^_x0000_t(\d+)$/.exec(n.attrs.id || '')?.[1];
+    if (spt) found = !!(n.attrs['o:spt'] = spt);
+  });
+  const root = found && doc.children.find(n => n.attrs);
+  if (root) root.attrs['xmlns:o'] ||= 'urn:schemas-microsoft-com:office:office';
+}
 export const missingPosition = item => /(?:^|\|)anchor\|.*:\?(?:\||$)/.test(item);
 
 // 排版线条只有直线、直连接符和矩形三种画法。手绘签名、文本框、艺术字和图片都不算。

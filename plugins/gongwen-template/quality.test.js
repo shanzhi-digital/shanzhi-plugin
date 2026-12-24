@@ -886,3 +886,15 @@ test('落款原来靠空格摆位的，缩进的写法跟着日期那一行',()=
   assert.ok(Number(at('w:firstLineChars="1800" w:firstLine="5760"')['w:firstLineChars']) > 0);
   assert.equal(at('w:firstLine="5760"')['w:firstLineChars'],undefined);
 });
+test('艺术字换成的文本框写明是哪种图形，不写的话小智办公自带的转换器整份打不开',()=>{
+  const art = (id,name,more) => '<w:p><w:r><w:pict><v:shapetype id="_x0000_t136" path="m@7,l@8,m@5,21600l@6,21600e"><v:textpath on="t" fitshape="t"/></v:shapetype><v:shape id="'+id+'" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:60pt" '+more+'><v:textpath on="t" fitshape="t" style="font-family:&quot;宋体&quot;" string="'+name+'"/></v:shape></w:pict></w:r></w:p>';
+  // 来样声明过和没声明过这个命名空间的都要能用。
+  for (const more of ['fillcolor="red"','fillcolor="red" xmlns:o="urn:schemas-microsoft-com:office:office" o:spid="_x0000_s1026"']) {
+    const {docx} = write(settled(parseDocx(sample(art('a','示例市教育局文件',more)+head+closing)),b => b.box ? {...keep,role:'red_head'} : undefined));
+    const xml = readZip(docx).get(MAIN).toString(), types = xml.match(/<v:shapetype [^>]*>/g) || [];
+    assert.equal(types.length,1);
+    assert.match(types[0],/o:spt="202"/);
+    assert.match(xml.match(/<w:document [^>]*>/)[0],/xmlns:o="urn:schemas-microsoft-com:office:office"/);
+    parseXml(xml);
+  }
+});
