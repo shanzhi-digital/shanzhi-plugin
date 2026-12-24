@@ -362,7 +362,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     const b = at(i), {parts} = roles[i], t = b.text.trim(), item = picked.get(b.id);
     // 「某某公司（盖章）」是落款，不是经办栏。
     const role = roles[i].role === 'aux' && new RegExp(signMark+'$').test(normal(t)) && !/[:：]/.test(t) ? 'signer' : roles[i].role;
-    if (line.cell && role !== 'title' && !item) continue;
+    if (line.cell && role !== 'title' && !item && !(roles[i].frame && ['signer','date'].includes(role))) continue;
     // 只圈住要换的文字，排版空白和「签发人：」留在原处。
     const pair = parts.length === 2 && parts.map(p => {
       const own = b.text.slice(p.start,p.end), skip = p.role === 'issuer_person' ? /^\s*签\s*发\s*人\s*[:：]\s*/ : /^\s*/;
@@ -420,6 +420,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
 // 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号 old 默认清除。用户选了逐段处理的只记 apart，留给他逐段定。
 function markOld(blocks, lines, roles, given, itemised, chosen) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
+  // 用表格摆放的落款不是旧正文。
+  const framed = new Set(lines.filter((_,i) => roles[i].frame).map(x => x.id));
   const flow = main.findLastIndex(b => b.disposition === 'FLOW');
   // 只有签批栏目、没有其他旧文字的表格是固定格式，不算旧正文。
   const unsettled = new Set(main.filter(b => b.disposition === 'REVIEW' && b.text.trim()).map(b => b.table));
@@ -428,7 +430,7 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   let end = flow;
   for (let i = flow+1; flow >= 0 && !given && i < main.length; i++) {
     const b = main[i];
-    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) : role.get(b.id) !== 'body')) break;
+    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || framed.has(b.id) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
   // 来样在附件里也写了标记的，附件就是模板的一部分，不能默认清掉。
@@ -561,7 +563,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const place = !picks.title && !blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title')) &&
     blocks.find(b => b.part === MAIN && !b.box && b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
   if (place) bind(place,'title');
-  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => byId.get(l.id).numbering === 'auto' ? {...l,auto:true} : l);
+  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
   const only = allowed(lines,picks);
   // 单位和日期同在一行，用户只指了日期时，前面的单位仍是落款。
   if (!picks.signer) for (const id of picks.date || []) if (unitFront(byId.get(id).text)) picked.set(id,'signer');

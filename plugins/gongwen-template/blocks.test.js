@@ -51,3 +51,42 @@ test('only a receiver is an addressee, not a lead-in or a run-in heading',()=>{
     assert.deepEqual(got(q).to,[to]); assert.deepEqual(openDoubts(q),[],to);
   }
 });
+const cells=(...rows)=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map(p=>'<w:tc>'+p+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+const letter=(...tail)=>parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),tail);
+test('contact lines and remarks after the text are one block outside the body',()=>{
+  const q=letter(body('联系人：王小明　　电　话：0000-1234567　　传真：0000-1234568'),para('电子邮箱：shili@example.com。'),closing);
+  assert.deepEqual([got(q).last,got(q).signer],[more,['示例市教育局']]);
+  const noted=letter(body('备注：'),body('示例会议室最多可容纳20人，可供使用的设备有一体机、电子屏、无线话筒和投影幕布，使用前请先登记。'),closing);
+  assert.equal(got(noted).last,more);
+});
+test('contact lines stay in the body when a section is about them or the text goes on',()=>{
+  const q=parse(title('《示例办法》政策解读'),blank,body('一、制定背景'),body(long),body('二、解读机关、解读人及联系方式'),body('解读单位：示例市教育局'),body('解读人：王小明'),body('联系电话：1234567'));
+  assert.equal(got(q).last,'联系电话：1234567');
+  const numbered=letter(body('1.通过信函方式寄至示例市示例路1号；'),body('2.通过电子邮件发送至指定邮箱；'),body('3.电话联系：0000-1234567'),closing);
+  assert.equal(got(numbered).last,'3.电话联系：0000-1234567');
+  const goes=letter(body('备注：'),body('以上名额按单位分配。'),cells([para('姓名'),para('票数')]),body('二、报送要求'),body(long),closing);
+  // 表格以后的正文本来就按旧内容清除，备注在正文中间，留在正文里。
+  assert.deepEqual(goes.blocks.filter(b=>/^(?:备注|以上名额)/.test(b.text)).map(b=>b.disposition),['FLOW','FLOW']);
+});
+test('places for several parties to sign form one closing',()=>{
+  const names=['出让人：示例市自然资源局','代表：','竞得人：','代表：'];
+  const q=parse(title('示例成交确认书'),blank,body(long),body(more),body('特此确认。'),blank,names.map(body),blank,right('2026年　月　日'));
+  assert.deepEqual([got(q).last,got(q).signer],['特此确认。',names]);
+  const lines=['承诺企业法人代表（签章）　　　地区销售经理（签章）','____________________　　　____________________'];
+  const blanks=parse(title('示例承诺书'),blank,body(long),body(more),lines.map(t=>para(t)),right('年　月　日'));
+  assert.deepEqual([got(blanks).last,got(blanks).signer.length],[more,2]);
+});
+test('a closing laid out in a small table is still the closing',()=>{
+  const q=letter(cells([para('示例市教育局','center')],[para('2026年11月8日','center')]));
+  assert.deepEqual([got(q).signer,got(q).date,got(q).last],[['示例市教育局'],['2026年11月8日'],more]);
+  // 正文后面装着数据的表格照旧当作旧内容清除。
+  const data=letter(cells([para('单位'),para('名额')],[para('示例学校'),para('3')]),closing);
+  assert.ok(data.blocks.filter(b=>b.cell).every(b=>b.disposition==='REMOVE')); assert.deepEqual(got(data).signer,['示例市教育局']);
+});
+test('a list of attachments on a new page still belongs to the text',()=>{
+  const turned=t=>para(t,'left',16,{extra:'<w:pageBreakBefore/>'});
+  const q=letter(turned('附件：'),body('1.示例通告'),body('2.示例告知书'),turned('附件1'),title('示例通告'),body(long));
+  assert.equal(got(q).last,'2.示例告知书');
+  const alone=letter(closing,turned('附件：1'),title('示例登记表'),body(long));
+  assert.equal(got(alone).last,more);
+});
