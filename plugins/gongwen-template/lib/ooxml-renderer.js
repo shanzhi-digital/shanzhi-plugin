@@ -4,7 +4,7 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
-import { blankTest, dropImprint, dropUnfilled, keepClosing, trimRuns, trimTail } from './tidy.js';
+import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
 import { areaWidths, fitLine, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -352,7 +352,10 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       const blank = blankTest(stylesDoc), flow = new Set(body);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
-      if (body) trimRuns(doc,blank,flow);
+      if (body) {
+        trimCover(doc,blank,flow);
+        trimRuns(doc,blank,flow);
+      }
       keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));
       // 可选字段留空后，文末可能只剩空段落。
       trimTail(doc,blank);

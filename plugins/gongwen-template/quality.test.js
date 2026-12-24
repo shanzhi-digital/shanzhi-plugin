@@ -533,6 +533,15 @@ test('版记前一长串空行不把版记推到下一页',()=>{
   assert.equal(blanks(texts,fields.date,'印发'),3);
   assert.equal(blanks(write(parseDocx(sample(head+closing+para('').repeat(5)+stamped))).texts,fields.date,'印发'),5);
 });
+test('单独一页的封面，标题变长后不多出一页空白',()=>{
+  const cover = end => write(settled(parseDocx(sample(title+para('').repeat(12)+end+rest+closing)))), named = body => body.findIndex(n => textOf(n) === fields.title);
+  for (const end of [newPage,sectionEnd(portrait)]) {
+    const {body} = cover(end), at = named(body);
+    assert.ok(all(body[at+1],end === newPage ? 'w:br' : 'w:sectPr').length,body.map(textOf).join('|'));
+  }
+  // 封面内容上下居中的，空行影响位置，不动。
+  assert.equal(all(cover(sectionEnd(portrait+'<w:vAlign w:val="center"/>')).body[1],'w:sectPr').length,0);
+});
 test('正文里没有保留的图片不留空行，文末白色边框的空段和空图片也不多撑一页',()=>{
   const picture = '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="304800" cy="304800"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
   const white = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:color="FFFFFF"/></w:pBdr></w:pPr></w:p>';

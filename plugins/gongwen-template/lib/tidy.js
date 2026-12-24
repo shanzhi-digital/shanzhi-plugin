@@ -153,6 +153,17 @@ export function trimRuns(doc, blank, flow) {
   }
   body.children = list.filter(n => !gone.has(n));
 }
+/** 分页前面的空行看不见，封面标题变长以后却会把分页挤到下一页，多出一页空白。上下居中的一节，空行影响位置，不动。 */
+export function trimCover(doc, blank, flow) {
+  const body = bodyOf(doc), list = body.children, gone = new Set();
+  list.slice(0,Math.max(0,list.findIndex(n => flow.has(n)))).forEach((n,i) => {
+    if (!solid(n) || !turns(n) || !blank(n)) return;
+    const section = sectionOf(n);
+    if (section && (val(child(section,'w:type')) === 'continuous' || child(section,'w:vAlign'))) return;
+    for (let k = i-1; k >= 0 && solid(list[k]) && idle(list[k],blank); k--) gone.add(list[k]);
+  });
+  body.children = list.filter(n => !gone.has(n));
+}
 /** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
 export function keepClosing(doc, blank, flow, join) {
   const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n));
