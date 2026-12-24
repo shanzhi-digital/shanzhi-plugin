@@ -11,7 +11,7 @@ import { carryRefs, continuePages, layoutSettings, mergeSection } from './settin
 import { createFormatter, isRed, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, closeUp, edged, markTail, trimTail } from './tidy.js';
-import { alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp } from './adjust.js';
+import { alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -76,6 +76,7 @@ function prototype(p, numbering, run, { level, lead = 0, format } = {}) {
     foldIndent(clean,level,format.size);
   }
   if (lead) setFirstLine(clean,format.first+lead*format.size*20,format.size);
+  if (props) sortProps(child(clean,'w:pPr'));
   removeTint(clean);
   removeTint(child(clean,'w:r'));
   walk(clean,n => {
@@ -598,6 +599,7 @@ export function compileTemplate(parsed) {
   if (title >= 0 && start > title) area.children.splice(title+1,start-title-1,...closeUp(area.children.slice(title+1,start),new Set([...deleted].filter(p => byNode.get(p)?.text.trim())),blank));
   for (const doc of docs.values()) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));
+    if (n.name === 'w:pPr') sortProps(n);
     // 整篇旧正文放在一格里的，清空以后只留几行，否则光空行就占好几页。
     if (n.name === 'w:tc') {
       const idle = n.children.filter(c => byNode.get(c)?.disposition === 'REMOVE' && byNode.get(c).text.trim() && blank(c));

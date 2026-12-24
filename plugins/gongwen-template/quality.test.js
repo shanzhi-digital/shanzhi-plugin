@@ -553,4 +553,8 @@ test('改动段落属性时，来样里次序不对的属性一并按规范排�
   const messy = '<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:line="560"/><w:ind w:right="640"/></w:pPr>'+run('示例市教育局')+'</w:p>'+para('2026年10月7日',right);
   const names = propsOf(paragraphOf(write(parseDocx(sample(head+messy))).body,fields.signer)).children.map(n => n.name);
   assert.deepEqual(names,['w:keepNext','w:spacing','w:ind','w:jc']);
+  // 没有改动过的段落、照来样写的正文同样排好。
+  const loose = text => '<w:p><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="640"/></w:pPr>'+run(text)+'</w:p>';
+  const {body} = write(parseDocx(sample(title+loose('为做好相关工作，现将有关事项通知如下，请结合实际抓好落实。')+loose('各单位要对照任务清单逐项推进，确保按期完成。')+closing)));
+  assert.deepEqual(propsOf(paragraphOf(body,'新正文第一段')).children.map(n => n.name),['w:ind','w:jc']);
 });

@@ -8,12 +8,17 @@ const val = n => n?.attrs?.['w:val'];
 const order = ('pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap ' +
   'overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc ' +
   'textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange').split(' ').map(name => 'w:'+name);
-/** 写入一项段落属性，按规范要求的先后放置。来样自己的次序不对时一并排好，否则严格的软件会说文件损坏。 */
+/** 段落属性按规范要求的先后排好。有的来样自己就是乱的，严格的软件会说文件损坏。 */
+export function sortProps(props) {
+  const place = n => { const i = order.indexOf(n.name); return i < 0 ? order.length : i; };
+  props.children.sort((a,b) => place(a)-place(b));
+}
+/** 写入一项段落属性。 */
 export function setProp(p, node) {
   let props = child(p,'w:pPr');
   if (!props) p.children.unshift(props = el('w:pPr'));
-  const place = n => { const i = order.indexOf(n.name); return i < 0 ? order.length : i; };
-  props.children = [...props.children.filter(n => n.attrs && n.name !== node.name),node].sort((a,b) => place(a)-place(b));
+  props.children = [...props.children.filter(n => n.attrs && n.name !== node.name),node];
+  sortProps(props);
 }
 /** 开头的空格相当于几个字宽。 */
 export const leadOf = text => [...(/^\s*/.exec(text)[0])].reduce((n,ch) => n+(ch === '\u3000' ? 1 : 0.5),0);
