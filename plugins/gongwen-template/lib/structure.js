@@ -101,6 +101,8 @@ function bindKnown(blocks, styles, formatter) {
       const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
       if (optional) bind(b,optional,false);
       else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
+      // 红头也有画在页眉里的大红字，和写在正文上面的按同样的条件认。
+      else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && bindMasthead(b,formatter.paragraph(b.node),true,false)) continue;
       else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }

@@ -150,3 +150,10 @@ test('a standard or a set of review criteria is not taken for an official docume
   for(const [t,rest] of [['示例奖学金评审实施细则',[]],['示例学校考核办法',[scores]],['示例工程验收方案',[]],['关于印发示例地方标准的通知',[]]]) assert.equal(kind(parse(title(t),blank,body('第一条　'+long),body('第二条　'+more),rest,closing)),'',t);
   assert.equal(kind(parse(title('《示例处置技术要求》团体标准编制说明'),blank,body('一、任务来源'),body(long),body('本文件按照GB/T 1.1—2020的规定起草。'),body(more))),'');
 });
+test('large red text drawn in the page header is the masthead',()=>{
+  const drawn=(t,size,color)=>'<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:pPr><w:jc w:val="distribute"/></w:pPr><w:r><w:rPr><w:color w:val="'+color+'"/><w:sz w:val="'+size*2+'"/></w:rPr><w:t>'+t+'</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>';
+  const at=(t,size=48,color='FF0000')=>parseDocx(fixture([title('关于提请审议示例事项的请示'),blank,para('校长办公会：'),body(long),body(more),closing].flat().join(''),{'word/header1.xml':'<w:hdr '+ns+'>'+drawn(t,size,color)+'</w:hdr>'},'<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>')).blocks.find(b=>b.text===t);
+  assert.deepEqual([at('示例学院校长办公会会议材料').disposition,at('示例学院校长办公会会议材料').role],['KEEP','red_head']);
+  // 写着这一次的年份、届次、事项的，不是每份都有的红头，仍由用户决定。小字和黑字也一样。
+  for(const [t,...look] of [['2026全球示例教育国际会议'],['示例学院第三次党委会材料'],['关于示例工作的材料'],['示例学院内部资料',12],['示例学院校长办公会会议材料',48,'000000']]) assert.equal(at(t,...look).disposition,'REVIEW',t);
+});
