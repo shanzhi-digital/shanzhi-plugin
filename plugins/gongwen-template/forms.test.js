@@ -6,6 +6,7 @@ import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {change} from './lib/edit.js';
+import {pick} from './lib/review.js';
 import {all,parseXml,textOf} from './lib/xml.js';
 import {readZip} from './lib/zip.js';
 const p=t=>'<w:p><w:r><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>', heading=t=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="44"/></w:rPr><w:t>'+t+'</w:t></w:r></w:p>';
@@ -115,3 +116,70 @@ test('handlers signing in several places outside a table are separate too',()=>{
   const got=q.blocks.flatMap(b=>b.slots).filter(s=>/经办人/.test(s.label));
   if(got.length>1) assert.deepEqual(got.map(s=>s.label),['经办人','经办人2']);
 });
+const cellOf=(q,text,n=0)=>q.blocks.filter(b=>b.cell&&b.text===text)[n].id, slotOf=(q,id)=>q.blocks.find(b=>b.id===id).slots[0];
+const right=t=>'<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>'+t+'</w:t></w:r></w:p>', long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
+test('fields outside the tables with the same name keep their own place',()=>{
+  // 表格里的日期和其中一家落款的日期相同，和另一家的不同。
+  const q=parseDocx(fixture([heading('示例合作协议'),table(['联系电话','','日期','2023年12月3日']),p(long),p(long),right('示例市教育局'),right('2023年12月3日'),right('示例市财政局'),right('2023年12月5日')].join('')));
+  assert.ok(q.blocks.length);
+  let m=doc(table(['姓名','王小明','职务','科员']),table(['说明事项一','王小明','说明事项二','李小红']));
+  for(const t of ['王小明','李小红']) m=change(m,[{id:m.blocks.findLast(b=>b.text===t).id,disposition:'FIELD',label:'姓名'}]);
+  assert.equal(m.blocks.filter(b=>['王小明','李小红'].includes(b.text)&&b.disposition==='FIELD').length,3);
+});
+test('a long section heading does not get in the way of saving',()=>{
+  const q=doc(table([['申报单位及项目负责人基本情况',{span:4}]],['姓名','','职务',''],[['项目负责人及团队核心成员其他基本情况',{span:4}]],['姓名','','职务','']));
+  assert.deepEqual(fields(q),['姓名（申报单位及项目负责人）','职务（申报单位及项目负责人）','姓名（第 4 行）','职务（第 4 行）']);
+  assert.ok(compileTemplate(settle(q)));
+});
+test('leaving spare cells blank keeps the labels, and is only done when it helps',()=>{
+  const q=doc(table(...Array.from({length:7},()=>['姓名：','联系电话：']))), texts=all(parseXml(readZip(compileTemplate(settle(q)).cleanDocx).get('word/document.xml')),'w:tc').map(textOf);
+  assert.equal(texts.filter(t=>t.startsWith('姓名：')).length,7); assert.equal(texts.filter(t=>t.startsWith('联系电话：')).length,7);
+  // 留空的是最后几项，留完正好 12 项。
+  const n=doc(table(...Array.from({length:12},(_,i)=>['姓名','示例人'+i,'性别',i%2?'男':'女']))); assert.equal(new Set(keys(n)).size,12);
+  assert.ok(compileTemplate(settle(n)));
+  // 留空也降不到 12 项的，一处都不动。
+  const many=doc(table(...['姓名','部门','单位','事项','事由','电话','金额','地址','编号','备注','内容','职务','性别','年龄'].map(t=>[t,''])),table(['姓名',''],['姓名','']));
+  assert.equal(many.blocks.filter(b=>b.spare).length,0); assert.deepEqual(many.warnings,[]);
+});
+test('values that happen to be equal do not tie two people together',()=>{
+  const q=doc(table(['姓名','王小明','职务','科员'],['姓名','李小红','职务','主任科员'],['姓名','赵小刚','职务','科员']));
+  assert.deepEqual(fields(q).filter(f=>/职务/.test(f)),['职务（第 1 行）','职务（第 2 行）','职务（第 3 行）']);
+  // 两张表写着同一个单位的共用，和第三张不同时说明有几处。
+  const u=doc(table(['单位','示例市教育局']),table(['单位','示例市教育局']),table(['单位','示例市财政局']));
+  assert.deepEqual(fields(u),['单位（表 1 第 1 行等 2 处）','单位（表 1 第 1 行等 2 处）','单位（表 3 第 1 行）']);
+});
+test('settings stay with the cell they were made for',()=>{
+  // 共用一个字段的，清掉第一处以后设置还在。
+  let q=doc(table(['单位','示例市教育局']),table(['单位','示例市教育局']));
+  const [a,b]=[0,1].map(n=>cellOf(q,'示例市教育局',n));
+  q=change(q,[{id:a,disposition:'FIELD',label:'报送单位',required:false}]); assert.equal(slotOf(q,b).label,'报送单位');
+  q=change(q,[{id:a,disposition:'REMOVE'}]); assert.deepEqual([slotOf(q,b).label,slotOf(q,b).required],['报送单位',false]);
+  // 两处各有各的设置，清掉一处不会串到另一处。
+  let d=doc(table(['文号','','事项',''],['文号','','事项','']));
+  const [x,y]=d.blocks.filter(v=>v.slots.some(s=>/文号|字号/.test(s.label))).map(v=>v.id);
+  d=change(d,[{id:x,disposition:'FIELD',label:'来文字号',required:false}]); d=change(d,[{id:y,disposition:'FIELD',label:'复文字号',required:true}]);
+  d=change(d,[{id:x,disposition:'REMOVE'}]); assert.deepEqual([slotOf(d,y).label,slotOf(d,y).required],['复文字号',true]);
+  // 另设一个同名字段，不影响改过名的那一处。
+  let m=doc(table(['姓名','王小明']),table(['说明事项','王小明'])); const own=cellOf(m,'王小明',0), other=cellOf(m,'王小明',1);
+  m=change(m,[{id:own,disposition:'FIELD',label:'申请人姓名',required:false}]); m=change(m,[{id:other,disposition:'FIELD',label:'姓名'}]);
+  assert.deepEqual([slotOf(m,own).label,slotOf(m,own).required,slotOf(m,other).label],['申请人姓名',false,'姓名']);
+});
+test('the note about spare cells follows what is really left blank',()=>{
+  let q=parseDocx(fixture(heading('示例登记表')+table(...Array.from({length:14},()=>['姓名',''])))); assert.match(q.warnings.join(),/后面 2 处/);
+  q=change(q,q.blocks.filter(b=>b.cell&&b.slots.length).slice(0,3).map(b=>({id:b.id,disposition:'REMOVE'})));
+  const title=q.blocks.find(b=>b.text==='示例登记表').id, again={...q,...pick(q,'title',[title])};
+  assert.equal(again.blocks.filter(b=>b.spare).length,0); assert.doesNotMatch(again.warnings.join(),/先留空/);
+});
+test('what the last person wrote never names a field',()=>{
+  const q=doc(table(['姓名','王小明','职务','副主任','联系电话','0000-0000001'],['姓名','李小红','职务','主任','联系电话','0000-0000002']));
+  assert.deepEqual(fields(q).filter(f=>/电话/.test(f)),['联系电话（第 1 行）','联系电话（第 2 行）']);
+  for(const head of ['值班电话13800001111','证件号320102']) for(const f of fields(doc(table([[head,{span:2}]],['姓名',''],[['联系人',{span:2}]],['姓名',''])))) assert.doesNotMatch(f,/\d{3}/);
+});
+test('a filled row is not taken for column heads',()=>{
+  for(const [row,want] of [[['部门','财务部门','事项','申请专项经费'],['部门','事项']],[['单位','示例市检测机构','部门','示例市办公室综合部门'],['单位','部门']],[['事由','赴示例县调研项目进度','地点','示例县会议地点'],['事由','地点']],[['姓名','王小明','职务','联系人'],['姓名','职务']],[['部门','财务部门','职务','负责人'],['部门','职务']]])
+    assert.deepEqual(fields(doc(table(row))),want,row.join());
+});
+test('two kinds of information kept under one name are told apart by their own labels',()=>{
+  assert.deepEqual(fields(doc(table(['密级','','保密期限','']))),['密级和保密期限（密级）','密级和保密期限（保密期限）']);
+});
+

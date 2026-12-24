@@ -1,6 +1,6 @@
 import { check, humanOnly } from './common.js';
 import { fieldBlock, flowEligible } from './blocks.js';
-import { harmonize, settingKey } from './structure.js';
+import { harmonize, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
 const settable = ['label','required','policy','kind'];
@@ -30,11 +30,13 @@ export function change(parsed, changes) {
   // 同名字段有几处时，以改的这一处为准。一次改了几处的，后面几处只取明确写了的那几样。
   const first = new Set();
   for (const {i,index,next,asked} of edited) if (blocks[i].disposition === 'FIELD') {
-    const key = settingKey(blocks[i],blocks[i].slots[index]), old = edits.get(key);
+    const keys = settingKeys(blocks,blocks[i],blocks[i].slots[index]), key = keys[0], old = edits.get(key);
     const taken = settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
     first.add(key);
-    edits.delete(key);
-    edits.set(key,{...old,...Object.fromEntries(taken.map(k => [k,next[k]]))});
+    for (const k of keys) {
+      edits.delete(k);
+      edits.set(k,{...old,...Object.fromEntries(taken.map(k => [k,next[k]]))});
+    }
   }
   harmonize(blocks,edits);
   for (const {id} of changes) {

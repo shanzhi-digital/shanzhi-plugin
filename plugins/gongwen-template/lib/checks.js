@@ -202,7 +202,8 @@ export function checkStructure(blocks, lines) {
     if (odd) remind('signer',[odd],name(odd)+'不太像单位名称或姓名',1);
     const attached = free.find(x => x.role === 'appendix');
     // 「附件：1.某某表」是写在正文末尾的清单，附件本身从单独一行「附件1」开始。
-    if (attached && /^附(?:件|表|图|录)[\d一二三四五六七八九十]*[:：].*[^\d.、．\s]/.test(attached.t)) remind('body_end',[attached],name(attached)+'像是正文末尾列的附件清单，现在当作附件清除了');
+    const signed = free.some(x => attached && x.index < attached.index && x.keys.some(k => k === 'signer' || k === 'date'));
+    if (attached && !signed && /^附(?:件|表|图|录)[\d一二三四五六七八九十]*[:：].*[^\d.、．\s]/.test(attached.t)) remind('body_end',[attached],name(attached)+'像是正文末尾列的附件清单，现在当作附件清除了');
     else if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
   }
   /** 版式上的旁证。单独一条说明不了问题，合起来够分才提醒。负分说明这样写很正常。 */

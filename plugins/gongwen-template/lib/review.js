@@ -1,7 +1,7 @@
 import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
-import { onlyLabels, recognize, recheck } from './structure.js';
+import { noteSpare, onlyLabels, recognize, recheck } from './structure.js';
 import { dateIndex } from './outline.js';
 import { sides } from './checks.js';
 
@@ -63,7 +63,7 @@ export function reconcile(parsed) {
     if (now.length && !/^body_|^appendix$/.test(item)) picks[item] = left;
     else delete picks[item];
   }
-  return { ...parsed, picks, accepted:forget(parsed.accepted,changed) };
+  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare(parsed.warnings || [],parsed.blocks) };
 }
 /** 用户先前亲手定的段落里，哪些要给这一次指定的位置让位。 */
 function displaced({ blocks }, manual, wanted) {
@@ -292,8 +292,8 @@ function attempt(parsed, wanted) {
 const signedOn = (parsed,id) => onColumn(parsed,id) || dateIndex(parsed.blocks.find(b => b.id === id).text) > 0;
 // 交回重新识别后变了的部分。
 function outcome(parsed) {
-  const { picks, whole, blocks, docType, historical, structure, manual } = parsed;
-  return { picks, whole, blocks, docType, historical, structure, manual, accepted:settle(parsed) };
+  const { picks, whole, blocks, docType, historical, structure, manual, warnings } = parsed;
+  return { picks, whole, blocks, docType, historical, structure, manual, warnings, accepted:settle(parsed) };
 }
 function place(parsed, wanted) {
   const next = attempt(parsed,wanted);

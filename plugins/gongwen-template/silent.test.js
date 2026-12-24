@@ -149,6 +149,11 @@ test('a standard or a set of review criteria is not taken for an official docume
   assert.match(kind(parse(title('示例医院评审标准实施细则（2026年版）'),blank,body(long),body(more),scores)),/评审标准.*不是.*公文/);
   // 正常的办法、细则、方案，还有提到标准的通知和编制说明，都不问。
   for(const [t,rest] of [['示例奖学金评审实施细则',[]],['示例学校考核办法',[scores]],['示例工程验收方案',[]],['关于印发示例地方标准的通知',[]]]) assert.equal(kind(parse(title(t),blank,body('第一条　'+long),body('第二条　'+more),rest,closing)),'',t);
+  // 公告后面附着标准全文的，前面仍是公文。编制说明写到标准的几个部分，也不是标准本身。
+  const notice=parse(title('关于发布《示例林地转型技术规程》团体标准的公告'),blank,body(long),body(more),closing,para('附件'),cover,text);
+  assert.doesNotMatch(kind(notice),/不是公文/); assert.ok(field(notice,'title').length&&flow(notice).length);
+  for(const t of [[title('《示例处置技术要求》团体标准编制说明')],[title('团体标准'),title('《示例处置技术要求》'),title('编制说明')]])
+    assert.doesNotMatch(kind(parse(t,blank,body('一、工作简况'),body(long),body('本文件按照GB/T 1.1—2020的规定起草。'),body('本文件由示例学会提出并归口。'),para('规范性引用文件'),body(long),para('术语和定义'),body(more))),/不是公文/);
   assert.equal(kind(parse(title('《示例处置技术要求》团体标准编制说明'),blank,body('一、任务来源'),body(long),body('本文件按照GB/T 1.1—2020的规定起草。'),body(more))),'');
 });
 test('large red text drawn in the page header is the masthead',()=>{
@@ -156,7 +161,7 @@ test('large red text drawn in the page header is the masthead',()=>{
   const at=(t,size=48,color='FF0000')=>parseDocx(fixture([title('关于提请审议示例事项的请示'),blank,para('校长办公会：'),body(long),body(more),closing].flat().join(''),{'word/header1.xml':'<w:hdr '+ns+'>'+drawn(t,size,color)+'</w:hdr>'},'<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>')).blocks.find(b=>b.text===t);
   assert.deepEqual([at('示例学院校长办公会会议材料').disposition,at('示例学院校长办公会会议材料').role],['KEEP','red_head']);
   // 写着这一次的年份、届次、事项的，不是每份都有的红头，仍由用户决定。小字和黑字也一样。
-  for(const [t,...look] of [['2026全球示例教育国际会议'],['示例学院第三次党委会材料'],['关于示例工作的材料'],['示例学院内部资料',12],['示例学院校长办公会会议材料',48,'000000']]) assert.equal(at(t,...look).disposition,'REVIEW',t);
+  for(const [t,...look] of [['2026全球示例教育国际会议'],['示例学院第三次党委会材料'],['关于示例工作的材料'],['王小明先进事迹报告会'],['示例市首届运动会'],['示例学院内部资料',12],['示例学院校长办公会会议材料',48,'000000']]) assert.equal(at(t,...look).disposition,'REVIEW',t);
 });
 test('the list of attachments cleared together with them, or a signature turned into a note above the text, is pointed out',()=>{
   const redo=(q,change)=>({...q,blocks:q.blocks.map(b=>({...b,...change(b)}))}), items=q=>[...openDoubts(q).flatMap(d=>d.items),...hints(q).map(h=>h.item)];
@@ -168,6 +173,9 @@ test('the list of attachments cleared together with them, or a signature turned 
   const r=parse(title('关于开展示例工作的方案'),blank,body(long),body(more),body('附件：1.示例工作安排表'),body('2.示例工作联系表'),para('附件1'),title('示例工作安排表'),body(long));
   assert.deepEqual(items(r),[]);
   assert.ok(items(redo(r,b=>/^附件：|^2\./.test(b.text)?gone:{})).includes('body_end'));
+  // 写在落款后面的「附件1：某某方案」是附件本身，用户指定从这里开始清除时不提醒。
+  const own=parse(title('关于开展示例工作的通知'),blank,para('各有关单位：'),body(long),body(more),closing,para('附件1：示例工作实施方案'),body(long)), at=own.blocks.find(b=>b.text.startsWith('附件1')).index;
+  assert.ok(!hints(redo(own,b=>b.index>=at||b.text.startsWith('附件1')?gone:{})).some(h=>/附件清单/.test(h.text||h.reason||JSON.stringify(h))));
   // 讲话稿的署名写在标题下面，当成附注时要指出来。
   const t=parse(title('在示例工作会议上的讲话'),title('示例市市长　王小明',16),blank,body('同志们：'),body(long),body(more)), by=t.blocks.find(b=>/王小明/.test(b.text));
   assert.ok(by); const u=redo(t,b=>b.id===by.id?{disposition:'FIELD',role:'note',slots:[slot('附注',0,b.text.length)]}:{});

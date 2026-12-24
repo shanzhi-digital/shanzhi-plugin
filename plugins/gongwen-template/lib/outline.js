@@ -329,9 +329,13 @@ const blankForm = /(?:回执|(?:报名|申请|申报|登记|汇总|审批|推荐
 // 填报用的表、说明怎么操作的手册和各种名录，不是公文。「清单」「编制说明」也有作公文印发的，不算在内。
 const paperwork = /(?:申报书|项目申请书|手册|(?:使用|填写|填报|填表|指标)说明|流程|常见问题|答疑|目录|名录|样例|选题|提纲|[考试]题|操作指南|课题指南|表)(?:\([^()]*\))?$/;
 const formal = /(?:通知|公告|通告|公示|函|规程|办法|方案|指南|简章|章程|细则|规定|制度|意见)(?:\([^()]*\))?$/;
-// 标准有自己的封面和固定的几节。普通公文也会提到其中一两样，凑够四样才算。
+// 标准有自己的封面和固定的几节，前四样写在封面上。普通公文也会提到其中一两样，发布标准的公告还会附上全文，所以要从头就是封面，并且凑够四样才算。
 const standardSigns = [/^ICS[\d.]*$/i, /^CCS[A-Z]?\d*$/i, /^(?:团体|行业|地方|国家|企业)标准$/, /^(?:T\/[A-Z]|GB|DB\d|[A-Z]{2,4}\/T)[^\u4e00-\u9fa5]{2,}$/,
   /按照GB\/T1\.1/, /^\d*规范性引用文件$/, /^\d*术语和定义$/, /^本(?:文件|标准)由.{2,40}(?:归口|提出)/];
+const isStandard = lines => {
+  const top = lines.slice(0,15), cover = standardSigns.slice(0,4).filter(r => top.some(f => r.test(f.t))), first = lines.findIndex(f => cover.some(r => r.test(f.t)));
+  return cover.length >= 2 && first <= 3 && !top.some(f => /编制说明$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
+};
 // 「某某评审标准实施细则」内容大半是逐条打分的表格时，是一套标准。没有表格的评审细则、考核办法是正常公文。
 const criteria = /(?:评审|评定|评价|评估|考核|考评|评分|验收|检查)(?:标准|指标)(?:体系)?(?:实施)?(?:细则)?(?:\([^()]*\))?$/;
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
@@ -411,7 +415,7 @@ function classify(lines,size,{pins = {},whole,marked}) {
   const cover = lines.slice(0,15).filter(f => f.center && !f.red && !f.afterBody && !f.appended && f.t.length >= 3), head = Math.max(0,...cover.map(f => f.size));
   const name = cover.filter(f => f.size === head).map(f => f.t).join(''), sheet = !number && paperwork.test(name);
   // 来样里自己写了标记的，做模板的意思很明确，不再判断。
-  const nature = marked || whole ? undefined : standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4 ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : undefined;
+  const nature = marked || whole ? undefined : isStandard(lines) ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : undefined;
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
     single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
