@@ -582,6 +582,9 @@ test('版记的文字都清除以后，画的线也不留下',()=>{
   const line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>', drawn = text => '<w:p>'+line+run(text)+'</w:p>';
   const {body} = write(settled(parseDocx(sample(head+closing+para('')+drawn('内部传阅：各科室。')+drawn('存档二份'))),b => /传阅|存档/.test(b.text) ? remove : undefined));
   assert.equal(body.flatMap(n => all(n,'v:line')).length,0);
+  // 线也可以是上面一串带下划线的空格。
+  const rule = '<w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">                    </w:t></w:r></w:p>';
+  assert.equal(textOf(write(settled(parseDocx(sample(head+closing+para('').repeat(3)+rule+para('内部传阅：各科室。'))),b => /传阅/.test(b.text) ? remove : undefined)).body.at(-2)),fields.date);
 });
 test('一格里清掉整篇旧正文以后，不留下几页空白',()=>{
   const cell = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+para('事迹材料',{jc:'center'})+Array.from({length:60},(_,i) => para('旧正文第'+i+'段内容。')).join('')+'</w:tc></w:tr></w:tbl>'+para('');

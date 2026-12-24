@@ -98,7 +98,7 @@ function trailingBreak(p) {
 }
 const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 /** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
-const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
+export const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
 const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
 /**

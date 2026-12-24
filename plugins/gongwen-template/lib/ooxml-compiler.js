@@ -10,7 +10,7 @@ import { onlyLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, layoutSettings, mergeSection, settleRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
-import { blankTest, closeGaps, closeUp, edged, markTail, trimTail } from './tidy.js';
+import { blankTest, closeGaps, closeUp, edged, markTail, separator, trimTail } from './tidy.js';
 import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -334,10 +334,17 @@ function dropTicks(blocks) {
   for (const b of blocks) if (b.disposition === 'FLOW' && !b.cell && !b.box && b.text.trim()) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !tick(c)); });
 }
 /** 版记的文字全部清除、后面也没有别的内容时，画的线没有了用处。 */
-function dropBareLines(blocks) {
+function dropBareLines(main, blocks) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE');
   if (!own.some(b => b.disposition === 'FLOW')) return;
-  for (const b of own.slice(last+1)) if (!b.cell && b.text.trim() && !b.readOnly && isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
+  const body = child(child(main,'w:document'),'w:body');
+  for (const b of own.slice(last+1)) if (!b.cell && b.text.trim() && !b.readOnly) {
+    if (isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
+    const at = body.children.indexOf(b.node);
+    let from = at;
+    while (from > 0 && separator(body.children[from-1])) from--;
+    if (from < at) body.children.splice(from,at-from);
+  }
 }
 /** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
 function dropCleared(parsed, blocks) {
@@ -506,7 +513,7 @@ export function compileTemplate(parsed) {
   dropTicks(blocks);
   dropCleared(parsed,blocks);
   anchorFooterLine(main,blocks);
-  dropBareLines(blocks);
+  dropBareLines(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
   for (const b of blocks) {
     const p = b.node;
