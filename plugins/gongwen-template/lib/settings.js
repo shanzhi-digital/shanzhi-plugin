@@ -67,6 +67,25 @@ const isRef = n => /^w:(?:header|footer)Reference$/.test(n.name);
 const refKey = n => n.name+' '+(n.attrs['w:type'] || 'default');
 const on = n => !!n && !['0','false','off'].includes(n.attrs['w:val']);
 const tail = ['w:textDirection','w:bidi','w:rtlGutter','w:docGrid','w:printerSettings','w:sectPrChange'];
+const order = ['w:footnotePr','w:endnotePr','w:type','w:pgSz','w:pgMar','w:paperSrc','w:pgBorders','w:lnNumType','w:pgNumType','w:cols','w:formProt','w:vAlign','w:noEndnote','w:titlePg',...tail];
+/** 按规范的先后放进一个设置，原来有的换掉。 */
+const put = (section, n) => {
+  const rest = section.children.filter(c => c.name !== n.name), at = rest.findIndex(c => order.indexOf(c.name) > order.indexOf(n.name));
+  rest.splice(at < 0 ? rest.length : at,0,n);
+  section.children = rest;
+};
+const paged = (section, numbered) => section.children.some(n => /Reference default$/.test(refKey(n)) && numbered(n.attrs['r:id']));
+const startOf = section => child(section,'w:pgNumType')?.attrs['w:start'];
+/** 从哪里开始：另起一页、接着排、从单数页起。 */
+export const typeOf = section => child(section,'w:type')?.attrs['w:val'] || 'nextPage';
+/** 空出来的一节去掉以前，把版面设置交给后一节：沿用它的页眉页脚，从它写的那一页数起。后一节原来接着排的，改成和它一样另起一页。 */
+export function handOver(section, next, numbered) {
+  for (const n of next.children) if (n.from === section.at) delete n.from;
+  if (typeOf(next) === 'continuous') put(next,el('w:type',{'w:val':typeOf(section)}));
+  // 从 0 数起的那一页是不显示页码的封面，封面去掉以后从 1 数。
+  const start = startOf(section);
+  if (start !== undefined && startOf(next) === undefined && paged(section,numbered) && paged(next,numbered)) put(next,el('w:pgNumType',{...child(next,'w:pgNumType')?.attrs,'w:start':String(Math.max(1,Number(start) || 0))}));
+}
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
 /** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
 export function carryRefs(sections) {
@@ -109,10 +128,12 @@ export function lendPages(section, next, numbered) {
 /**
  * 页码从头连续数。来样后面几节常写着从第几页起，前面的内容换掉以后就对不上了。
  * at 是正文所在的那一节，first 是来样第一节写的起始页码。
+ * 前面还有封面的，正文第一页写着 0 就改成 1。
  */
 export function continuePages(sections, at, first) {
   sections.forEach((s,i) => {
     const n = child(s,'w:pgNumType');
+    if (n && i === at && i > 0 && Number(n.attrs['w:start']) === 0 && !on(child(s,'w:titlePg'))) n.attrs['w:start'] = '1';
     if (!n || i <= at && !(Number(n.attrs['w:start']) > 1)) return;
     const {'w:start':_,...kept} = n.attrs;
     n.attrs = i === 0 && first !== undefined ? {...kept,'w:start':first} : kept;
@@ -122,8 +143,9 @@ export function continuePages(sections, at, first) {
  * 来样常在正文中间插入分节符，让第一页不显示页码。模板的正文长短不定，分节符留着会把落款强行推到新的一页。
  * 前后两节版面相同时合并成一节，第一页的不同之处改用「首页不同」表示。版面不同，或后一节另有自己的首页页眉页脚时不动，返回 false。
  * numbered 判断一个页眉或页脚里有没有页码。borrow 表示后一节只剩空壳，只借它的页码。
+ * front 表示标题就在这一节里。封面另有一节的，正文第一页不是公文的第一页，不用「首页不同」。
  */
-export function mergeSection(sections, first, numbered = () => false, borrow = false) {
+export function mergeSection(sections, first, numbered = () => false, borrow = false, front = true) {
   const at = sections.indexOf(first), next = sections[at+1];
   if (at < 0 || !next || !alike(first,next)) return false;
   // 某一节没有写的页眉页脚沿用上一节。
@@ -134,15 +156,16 @@ export function mergeSection(sections, first, numbered = () => false, borrow = f
   const later = new Map(inherited), id = (map, key) => map.get(key)?.attrs['r:id'], foot = 'w:footerReference default';
   // 从已经拿掉的附件那一节沿用来的，不是后一节自己的：只在前一节没有页码时借它的页脚，页眉不借。
   const theirs = next.children.filter(isRef).map(n => [refKey(n),n]), written = theirs.filter(([,n]) => n.from === undefined && !borrow), lent = theirs.find(([key]) => key === foot)?.[1];
-  const merged = new Map([...inherited,...written]), paged = map => ['w:footerReference default','w:headerReference default'].some(key => numbered(id(map,key)));
+  const merged = new Map([...inherited,...written]), shown = map => ['w:footerReference default','w:headerReference default'].some(key => numbered(id(map,key)));
   // 前一节有页码、后一节没有的，后一节多半只放版记，页眉页脚都照前一节。
-  if (!paged(inherited) || paged(merged)) for (const [key,n] of written) later.set(key,n);
-  if (lent && !paged(later) && numbered(lent.attrs['r:id'])) later.set(foot,lent);
-  const kinds = ['w:headerReference','w:footerReference'], own = on(child(first,'w:titlePg'));
-  const differs = own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
-  const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first'), firstOf = kind => kind+(own ? ' first' : ' default');
-  if (on(child(next,'w:titlePg')) && kinds.some(kind => id(later,kind+' first') !== id(inherited,firstOf(kind)))) return false;
-  if (differs) for (const kind of kinds) {
+  if (!shown(inherited) || shown(merged)) for (const [key,n] of written) later.set(key,n);
+  if (lent && !shown(later) && numbered(lent.attrs['r:id'])) later.set(foot,lent);
+  const kinds = ['w:headerReference','w:footerReference'], own = on(child(first,'w:titlePg')), plain = !front && !own;
+  // 这时页码只看真正显示的那一节：前一节没有的，连起始页码和首页设置一起照后一节。
+  const fresh = plain && !shown(inherited) && shown(later), differs = plain ? fresh && on(child(next,'w:titlePg')) : own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
+  const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first' || plain && differs), firstOf = kind => kind+(own ? ' first' : ' default');
+  if (!plain && on(child(next,'w:titlePg')) && kinds.some(kind => id(later,kind+' first') !== id(inherited,firstOf(kind)))) return false;
+  if (differs && !plain) for (const kind of kinds) {
     const source = inherited.get(firstOf(kind));
     if (source) refs.push(el(kind,{...source.attrs,'w:type':'first'}));
   }
@@ -157,7 +180,7 @@ export function mergeSection(sections, first, numbered = () => false, borrow = f
   };
   if (child(first,'w:type')) insert(child(first,'w:type'),rest.map(n => n.name).filter(name => !/^w:(?:footnotePr|endnotePr)$/.test(name)));
   // 页码从前一节的起点连续往下数，样式以真正显示页码的后一节为准。
-  const {'w:start':_,...style} = child(next,'w:pgNumType')?.attrs || {}, start = child(first,'w:pgNumType')?.attrs['w:start'];
+  const {'w:start':_,...style} = child(shown(inherited) && !shown(merged) ? first : next,'w:pgNumType')?.attrs || {}, start = startOf(fresh ? next : first);
   if (start !== undefined) style['w:start'] = start;
   if (Object.keys(style).length) insert(el('w:pgNumType',style),['w:cols','w:formProt','w:vAlign','w:noEndnote',...tail]);
   if (differs) insert(el('w:titlePg'),tail);

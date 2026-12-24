@@ -732,3 +732,71 @@ test('图片做的项目符号去掉图以后，编号定义里不留空壳',()=
   assert.doesNotMatch(made,/numPicBullet|lvlPicBulletId/);
   assert.match(made,/<w:lvlText w:val="·"\/>/);
 });
+// 长文档：封面、目录、正文、附件各自成节。下面几条来自按两两组合自造的一批来样。
+const pageFoot = '<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>';
+const longDoc = parts => {
+  const rels = ['arab','roman'].map((id,i) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
+  const body = parts.map(([content,section],i) => content+(i < parts.length-1 ? sectionEnd(section) : '')).join('');
+  const parsed = parseDocx(sample(body,parts.at(-1)[1],{'word/footer1.xml':pageFoot,'word/footer2.xml':pageFoot},rels)), start = parsed.blocks.findIndex(b => b.text.startsWith('为做好相关工作'));
+  // 正文从「为做好相关工作」那一段起，前面的空段不算正文。
+  return {...parsed,blocks:parsed.blocks.map((b,i) => i < start && b.disposition === 'FLOW' ? {...b,...(b.text.trim() ? remove : keep)} : b)};
+};
+const footLink = (id,type='default') => '<w:footerReference w:type="'+type+'" r:id="'+id+'"/>', begin = (n,fmt='') => '<w:pgNumType'+(fmt ? ' w:fmt="'+fmt+'"' : '')+' w:start="'+n+'"/>';
+const cover = para('')+para('关于历史事项的通知',{jc:'center',fmt:'<w:sz w:val="44"/>'})+para(''), contents = para('目录',{jc:'center'})+para('第一章历史情况……………1')+para('第二章历史措施……………3');
+const chapter = para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',first)+para('各单位要对照任务清单逐项推进，确保按期完成。',first);
+const sweep = b => /目录|……/.test(b.text) ? {...remove,drop:true} : /^资料页/.test(b.text) ? remove : undefined;
+const shapeOf = s => ({ foot:s.children.filter(n => n.name === 'w:footerReference').map(n => n.attrs['w:type']+':'+n.attrs['r:id']), start:child(s,'w:pgNumType')?.attrs['w:start'], fmt:child(s,'w:pgNumType')?.attrs['w:fmt'], first:!!child(s,'w:titlePg'), type:child(s,'w:type')?.attrs['w:val'] });
+test('目录和资料页清掉以后，它们占的那几节整节去掉，页眉页脚和起始页码交给正文',()=>{
+  // 正文没有自己写页脚，沿用的是目录那一节的。
+  const {sections,body} = write(settled(longDoc([[cover,portrait],[para('资料页一'),portrait],[contents,footLink('arab')+portrait+begin(1)],[chapter+closing,portrait]]),sweep));
+  assert.equal(sections.length,2);
+  assert.deepEqual(shapeOf(sections[1]),{foot:['default:arab'],start:'1',fmt:undefined,first:false,type:undefined});
+  assert.ok(all(body[body.findIndex(n => textOf(n).includes('新正文第一段'))-1],'w:sectPr').length);
+  // 正文写着自己的页脚时照正文的，目录的罗马数字不带过来。
+  const own = write(settled(longDoc([[cover,portrait],[contents,footLink('roman')+portrait+begin(1,'upperRoman')],[chapter+closing,footLink('arab')+portrait+begin(1,'decimal')]]),sweep)).sections;
+  assert.deepEqual(own.map(shapeOf).at(-1),{foot:['default:arab'],start:'1',fmt:'decimal',first:false,type:undefined});
+  assert.equal(own.length,2);
+});
+test('整页封面清掉以后，标题排在第一页，页码从 1 数起',()=>{
+  // 封面不显示页码、从 0 数起，去掉以后正文不能从 0 开始，也不能不显示。
+  const {sections,body} = write(settled(longDoc([[para('资料页封面',{jc:'center'}),footLink('arab')+portrait+begin(0)+'<w:titlePg/>'],[head+closing,portrait]]),sweep));
+  assert.equal(sections.length,1);
+  assert.deepEqual(shapeOf(sections[0]),{foot:['default:arab'],start:'1',fmt:undefined,first:false,type:undefined});
+  assert.equal(textOf(body.find(n => textOf(n).trim())),fields.title);
+  // 红头图片那一节和标题在同一页上时，空着的位置留给人补红头。
+  assert.equal(write(settled(longDoc([[para('')+para(''),portrait],[head+closing,'<w:type w:val="continuous"/>'+portrait]]))).sections.length,2);
+});
+test('正文接着目录排在同一页的，目录去掉以后正文另起一页',()=>{
+  const {sections} = write(settled(longDoc([[cover,portrait],[contents,footLink('arab')+portrait+begin(1)],[chapter+closing,'<w:type w:val="continuous"/>'+portrait]]),sweep));
+  assert.deepEqual(sections.map(shapeOf)[1],{foot:['default:arab'],start:'1',fmt:undefined,first:false,type:'nextPage'});
+  assert.equal(sections.length,2);
+});
+test('封面单独成节时，正文几节合并后每页都有页码，从来样写的那一页数起',()=>{
+  // 前言没有页码，后面的正文才有：合并以后整个正文都有。
+  for (const start of [begin(1),begin(1,'numberInDash')]) {
+    const {sections} = write(settled(longDoc([[cover,portrait],[chapter,portrait],[chapter+closing,footLink('arab')+portrait+start]])));
+    assert.equal(sections.length,2);
+    assert.deepEqual(shapeOf(sections[1]),{foot:['default:arab'],start:'1',fmt:/Dash/.test(start) ? 'numberInDash' : undefined,first:false,type:undefined});
+  }
+  // 标题就在正文第一页上的，第一页照来样不显示。
+  const {sections} = write(settled(longDoc([[head,portrait],[chapter+closing,footLink('arab')+portrait+begin(2)]])));
+  assert.deepEqual(sections.map(shapeOf),[{foot:['default:arab'],start:undefined,fmt:undefined,first:true,type:undefined}]);
+});
+test('正文中间夹着横排的图时，图去掉以后前后合成一节，落款接着正文排',()=>{
+  const wide = para('资料页横排图',{jc:'center'}), {sections,texts,compiled} = write(settled(longDoc([[head,footLink('arab')+portrait],[wide,landscape],[chapter+closing,portrait]]),b => /横排图/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined));
+  assert.equal(sections.length,1);
+  assert.match(JSON.stringify(sections[0]),/"w:w":"11906"/);
+  assert.deepEqual(compiled.notes.filter(n => /分节/.test(n)),[]);
+  assert.ok(texts.at(-2) === fields.signer && texts.at(-1) === fields.date);
+});
+test('连着的几处分页只留一处，最前面的和分节前后多出来的都去掉',()=>{
+  const count = out => out.body.filter(n => all(n,'w:br').some(isBreak)).length, at = out => out.body.findIndex(n => all(n,'w:br').some(isBreak) || textOf(n).trim());
+  const lead = write(settled(longDoc([[newPage+para('')+head+closing,portrait]])));
+  assert.equal(count(lead),0);
+  const double = write(settled(longDoc([[cover+newPage+para('')+newPage+chapter+closing,portrait]])));
+  assert.equal(count(double),1);
+  const beside = write(settled(longDoc([[cover+newPage+para(''),portrait],[newPage+chapter+closing,portrait]])));
+  assert.equal(count(beside),0);
+  assert.equal(beside.sections.length,2);
+  assert.ok(at(double) >= 0);
+});

@@ -7,10 +7,10 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, layoutSettings, lendPages, mergeSection, settleRefs } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
-import { blankTest, closeGaps, closeUp, edged, markTail, separator, trimTail } from './tidy.js';
+import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
 import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -507,7 +507,14 @@ export function compileTemplate(parsed) {
     const doc = docs.get(parsed.rels.get(MAIN)?.get(id)?.path);
     return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
   };
-  const merge = (section, borrow) => mergeSection(all(main,'w:sectPr'),section,numbered,borrow);
+  // 标题是不是就在这一节里。封面另有一节时，正文第一页照常显示页码。
+  const heading = section => {
+    const list = all(main,'w:sectPr'), at = list.indexOf(section);
+    let place = 0, found = at === 0;
+    walk(main,n => { if (n === titles[0]?.node && place === at) found = true; if (n.name === 'w:sectPr') place++; });
+    return found;
+  };
+  const merge = (section, borrow) => mergeSection(all(main,'w:sectPr'),section,numbered,borrow,heading(section));
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
   const lead = all(main,'w:sectPr')[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
@@ -645,6 +652,25 @@ export function compileTemplate(parsed) {
   });
   // 保留下来的另一个附件照样另起一页，版记和落款接着排。
   closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),merge);
+  // 段前分页可以写在段落上，也可以来自样式。
+  const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));
+  const leads = p => {
+    const seen = new Set();
+    for (let n = p; n && !seen.has(n); n = looks.get(child(p === n ? child(n,'w:pPr') : n,p === n ? 'w:pStyle' : 'w:basedOn')?.attrs['w:val'])) {
+      seen.add(n);
+      const own = child(child(n,'w:pPr'),'w:pageBreakBefore');
+      if (own) return !/^(?:0|false|off)$/.test(own.attrs['w:val']);
+    }
+    return false;
+  };
+  dropBlankPages(main,blank,(section,next) => handOver(section,next,numbered),leads);
+  // 夹在正文中间的横排一节去掉以后，前后两节往往就能合上。
+  for (const p of unmerged) {
+    const section = all(main,'w:p').includes(p) && child(child(p,'w:pPr'),'w:sectPr');
+    if (!section || !merge(section)) continue;
+    child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
+    if (blank(p)) walk(main,n => { if (n.children) n.children = n.children.filter(c => c !== p); });
+  }
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
     const sections = all(main,'w:sectPr');
@@ -661,7 +687,7 @@ export function compileTemplate(parsed) {
     const later = [];
     walk(main,n => { if (n.name === 'w:p' && place === body+1) later.push(n); if (n.name === 'w:sectPr') place++; });
     if (later.length && !later.some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim(); })) lendPages(sections[body],sections[body+1],numbered);
-    continuePages(sections,body,opening);
+    continuePages(sections,body,sections[0] === lead ? opening : undefined);
   }
   // 分节后面只有旧附件的，已经随附件收走，不用提醒。
   if (unmerged.some(p => all(main,'w:p').includes(p) && all(p,'w:sectPr').length)) notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
