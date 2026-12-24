@@ -135,6 +135,28 @@ test('a time after the applicant or buyer in the text is not the date of signing
   const form=parse(title('示例申请书'),blank,body(long),body(more),para('申请人：'),para('联系电话：'),para('申请日期：'+blankDay),body(long));
   assert.ok(field(form,'date').some(t=>t.startsWith('申请日期')));
 });
+test('a blank signature keeps its date even when a unit signs below',()=>{
+  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date')).length;
+  for(const lines of [['申请人：','申请日期：'+blankDay,...seal],['申请人：','联系电话：','申请日期：'+blankDay,...seal],['承诺人：','身份证号：','时间：'+blankDay,'担保人：','身份证号：','日期：'+blankDay],
+    ['甲方：示例局','代表：张三','时间：2026年5月1日','乙方：示例公司','代表：李四','日期：2026年5月2日']]) assert.equal(dates(parse(title('示例申请书'),blank,body(long),body(more),lines.map(t=>para(t)))),2,lines.join('/'));
+});
+test('the day a notice was issued may stand under its title',()=>{
+  for(const day of ['发布时间：2026年11月8日','发布日期：2026年11月8日']){
+    const q=parse(title('示例招聘公告'),para(day),['招聘岗位：教师','招聘人数：10人','报名地点：示例楼','联系电话：0000'].map(body),body(long));
+    assert.equal(q.structure.kind,'single',day); assert.equal(at(q,day).disposition,'FIELD',day);
+  }
+});
+test('a time in the text is told from the closing date however that is written',()=>{
+  const day='公示时间：2026年5月1日', top=[title('关于示例项目的公示'),blank,body(long)];
+  const list=parse(top,body(day),para('附件：'),para('1.示例清单'),para('2.示例名单'),closing);
+  assert.deepEqual(field(list,'date'),['2026年11月8日']); assert.deepEqual(field(list,'signer'),['示例市教育局']);
+  const joined=parse(top,body(day),body('联系电话：0000-0000000'),blank,right('示例市教育局　　2026年11月8日'));
+  assert.ok(!field(joined,'date').includes(day)); assert.ok(field(joined,'date').length);
+  const named=parse(top,body('建设单位：示例公司'),body('项目名称：示例项目'),body(day),blank,right('示例市教育局'),right('公告时间：2026年11月8日'));
+  assert.deepEqual(field(named,'date'),['公告时间：2026年11月8日']);
+  const signed=parse(top,body('甲方：示例局'),body('乙方：示例公司'),body('签订日期：2026年4月30日'),body('公告时间：2026年5月1日'),body(more),closing);
+  assert.deepEqual(field(signed,'date'),['2026年11月8日']); assert.equal(flow(signed).at(-1),more);
+});
 test('a remark under the signatures leaves the only date alone',()=>{
   const day='2026年5月1日', text=[body(long),body('一、有关约定'),body(more)];
   for(const [name,n,...lines] of [['示例租赁合同',2,'出租方：张三','时间：'+day,'承租方：李四','时间：2026年5月2日','备注：本合同一式两份，双方各执一份，具有同等法律效力。'],
