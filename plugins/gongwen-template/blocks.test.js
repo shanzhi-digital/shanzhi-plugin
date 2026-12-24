@@ -153,3 +153,12 @@ test('an office name printed over the title is part of it, not a print line',()=
   const lines=['示例市人民政府办公室印发','关于提升示例服务水平若干措施的通知'];
   assert.deepEqual(got(parse(lines.map(t=>title(t)),blank,para('各示例单位：'),body(long),body(more),closing)).title,lines);
 });
+test('forms, manuals and lists are asked about by their name, a notice with a form attached is not',()=>{
+  for(const name of ['示例项目申报书','示例系统操作手册','示例材料办理流程','示例单位基本情况表']) {
+    const q=parse(title(name),blank,body('一、基本信息'),body(long),body('二、有关要求'),body(more));
+    assert.ok(asked(q).some(x=>x.includes('kind')),name);
+  }
+  const q=letter(para('附件1'),title('示例单位基本情况表'),body(long)); assert.equal(q.structure.kind,'single');
+  // 清单和编制说明也有作公文印发的。
+  for(const name of ['示例事项整改措施清单','示例规划编制说明']) assert.deepEqual(asked(parse(title(name),blank,body('一、基本情况'),body(long),body('二、有关要求'),body(more))),[],name);
+});

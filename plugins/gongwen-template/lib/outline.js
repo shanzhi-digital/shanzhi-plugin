@@ -307,6 +307,8 @@ function ending(lines, i) {
 
 // 随文附上、要人填写的表单。前面是通知、办法一类的公文时，它是附件，不是另一份公文。
 const blankForm = /(?:回执|(?:报名|申请|申报|登记|汇总|审批|推荐|统计|信息|情况|反馈|评分|评审)表|(?:责任|承诺|委托|授权|保证)书|清单|名单|一览表)(?:\([^()]*\))?$/;
+// 填报用的表、说明怎么操作的手册和各种名录，不是公文。「清单」「编制说明」也有作公文印发的，不算在内。
+const paperwork = /(?:申报书|项目申请书|手册|(?:使用|填写|填报|填表|指标)说明|流程|常见问题|答疑|目录|名录|样例|选题|提纲|[考试]题|操作指南|课题指南|表)(?:\([^()]*\))?$/;
 const formal = /(?:通知|公告|通告|公示|函|规程|办法|方案|指南|简章|章程|细则|规定|制度|意见)(?:\([^()]*\))?$/;
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
 function classify(lines,size,{pins = {},whole}) {
@@ -381,13 +383,16 @@ function classify(lines,size,{pins = {},whole}) {
   // 大量栏目、连串问答、说明性文种比单独一处大字更能说明材料的用途。
   const guide = !date && title && (/(?<!申报|办事|服务|办理|申请|报名)指南|范文|问答|汇编|合集|[格版]式说明/.test(title.t) || !title.type && /[格版]式/.test(title.t));
   const form = cells/n;
+  // 正文之前字最大的几行合起来是这份材料的名字。
+  const cover = lines.slice(0,15).filter(f => f.center && !f.red && !f.afterBody && !f.appended && f.t.length >= 3), head = Math.max(0,...cover.map(f => f.size));
+  const sheet = !number && paperwork.test(cover.filter(f => f.size === head).map(f => f.t).join(''));
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
     single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
     multiple:split ? 16 : -5,
     // 标题下先有成段文字再有表格的，是附了表格的公文。标题后直接是表格、说明排在最后的仍是表格。
     form:lead || title && prose > 2 && form < .8 ? -4 : form > .55 ? 20 : 14*form-4,
-    other:questions || guide || fields/n > (title?.type ? .7 : .5) && !date && !number || han < (n-cells)/2 ? 18 : 3,
+    other:questions || guide || sheet || fields/n > (title?.type ? .7 : .5) && !date && !number || han < (n-cells)/2 ? 18 : 3,
   };
   const [first,second] = Object.keys(scores).sort((a,b) => scores[b]-scores[a]);
   const margin = scores[first]-scores[second];
