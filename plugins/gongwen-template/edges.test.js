@@ -45,8 +45,23 @@ test('spaces inside the copy label do not hide it from the imprint',()=>{
   for(const t of ['抄  报','抄  送','印发']) { assert.equal(find(q,t).disposition,'FIELD',t); assert.notEqual(find(q,t).old,'appendix',t); }
   assert.ok(find(q,'抄  报').slots[0].start>find(q,'抄  报').text.indexOf('：'));
 });
-test('closing units can be filled with several lines',()=>{
-  assert.equal(find(parse(usual,closing),'示例市教育局').slots[0].kind,'multi');
+test('only a joint closing can be filled with several lines',()=>{
+  const kinds=(...rows)=>parse(usual,rows).blocks.filter(b=>b.role==='signer').flatMap(b=>b.slots.map(s=>s.kind)), day=right('2026年11月8日');
+  assert.deepEqual(kinds(closing),['single']);
+  assert.deepEqual(kinds(blank,right('示例市教育局'),right('示例市民政局'),day),['multi','multi']);
+  assert.deepEqual(kinds(blank,para('示例市教育局　　　　示例市民政局'),day),['multi']);
+});
+test('the place for a seal stays, a note telling where to stamp does not, neither is a field',()=>{
+  const at=t=>find(parse(usual,blank,right('示例市教育局'),right(t),right('2026年11月8日')),t);
+  assert.deepEqual(at('（公章）').disposition,'KEEP'); assert.deepEqual(at('〔此处加盖红色印章〕').disposition,'REMOVE');
+  assert.equal(at('（此件公开发布）').disposition,'FIELD');
+  // 写着具体单位的不能原样留下。
+  assert.notEqual(at('（示例市教育局章）').disposition,'KEEP');
+});
+test('a print line inside a text box is filled in each time',()=>{
+  const box=t=>'<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>'+table(t)+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>';
+  const q=parse(usual,closing,box('示例市教育局办公室　2026年11月8日印发'));
+  assert.deepEqual(find(q,'印发').slots.map(s=>s.key),['print_info']);
 });
 test('a flat picture in the masthead is pointed out as a rule',()=>{
   const drawing=(cx,cy)=>'<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="'+cx+'" cy="'+cy+'"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';

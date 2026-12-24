@@ -405,7 +405,7 @@ function score(lines,size,i) {
   const len = t.length, large = f.size > size*1.08;
   // 单列的印章、印制信息和联系人栏目容易与右排落款相邻。
   // 「（盖章）」后面就是日期、前面又没有单位名称时，它占的就是落款的位置。
-  const seal = /章[〕)]$/.test(t) && (red || bracket) && !(bracket && after?.alone && !before?.right && !(before?.center && !before.punct));
+  const seal = /^[(〔【\[]此处.{0,10}章[)〕】\]]$/.test(t) || /章[〕)]$/.test(t) && (red || bracket) && !(bracket && after?.alone && !before?.right && !(before?.center && !before.punct));
   const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$/.test(t);
   // 正文后面的签字栏，和写明了是哪一家出的文的那一行。括号里写着单位的，要靠右又挨着日期才算。
   // 单位名称还空着的，括号里写的是「行业主管部门或属地政府等」。

@@ -103,6 +103,8 @@ function bindKnown(blocks, styles, formatter) {
     if (t && !b.box && (++position > 12 || t.length > 60 || /^(?:关于|各)/.test(t))) opening = false;
     if (!t || b.readOnly || b.role === 'label') continue;
     describeHeading(b,styles);
+    // 版记画在文本框里的，写明了印发日期的那一行同样每份都要填。
+    if (b.box && b.role === 'banji' && /(?:日|[】\]])\s*印发$/.test(t)) { bind(b,'print_info',false); continue; }
     if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
@@ -254,8 +256,8 @@ function bindSigner(b, line, dated) {
   if (day > from && b.text.slice(from,day).trim()) return splitDay(b,'signer',from,day);
   bindClosing(b,line,'signer');
   if (from) b.slots[0].start = from;
-  // 联合发文、单位和署名人各占一行时，一格里要能换行。
-  if (!b.cell) b.slots[0].kind = 'multi';
+  // 联合发文把几家单位写在一段里的，一格里要能换行。只有一家的仍填一行。
+  if (!b.cell && b.text.trim().split(/\s{2,}|\n/).length > 1) b.slots[0].kind = 'multi';
 }
 const beforeDay = '日期前的内容';
 // 日期和前面的文字写在同一行，各填各的。
@@ -409,9 +411,16 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     else if (role === 'signer') bindSigner(b,line,false);
     else if (role === 'aux') bindColumn(b,'aux');
     else if (role === 'pre') bindMark(b);
+    else if (role === 'note' && /^[(〔【\[](?:此处)?请?(?:加盖|盖)?(?:红色|本?单位|公司|部门|机关|学校|业务)*(?:公章|印章|盖章|签章|章):?[)〕】\]]$/.test(normal(t))) {
+      // 「（公章）」是盖章的位置，每份都一样，写着具体单位的不算。「〔此处加盖红色印章〕」是写给人看的说明，不进成品。
+      Object.assign(b,/此处/.test(t) ? {disposition:'REMOVE',role:'note'} : {disposition:'KEEP',role:'note'});
+    }
     else if (role === 'note') bind(b,'note',false);
     else if (role === 'appendix') b.role = 'appendix';
   }
+  // 落款本来就有好几行的，每一处都允许填几行。
+  const signed = blocks.filter(b => b.part === MAIN && !b.cell && b.disposition === 'FIELD' && b.role === 'signer');
+  if (signed.length > 1) for (const b of signed) for (const s of b.slots) if (s.key === 'signer') s.kind = 'multi';
   // 来样里已经写好 {{}} 标记的，表格里的内容不当作旧正文。
   // 用户指定了正文的首尾时，中间的表格就是旧正文。
   const given = !picks.body_start && !picks.body_end && blocks.some(b => b.disposition === 'FLOW' || b.part === MAIN && b.text.includes('{{'));
