@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
+import {slot} from './lib/blocks.js';
 import {answer,hints,openDoubts} from './lib/review.js';
 const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), right=t=>para(t,'right'), blank='<w:p/>';
@@ -156,4 +157,19 @@ test('large red text drawn in the page header is the masthead',()=>{
   assert.deepEqual([at('示例学院校长办公会会议材料').disposition,at('示例学院校长办公会会议材料').role],['KEEP','red_head']);
   // 写着这一次的年份、届次、事项的，不是每份都有的红头，仍由用户决定。小字和黑字也一样。
   for(const [t,...look] of [['2026全球示例教育国际会议'],['示例学院第三次党委会材料'],['关于示例工作的材料'],['示例学院内部资料',12],['示例学院校长办公会会议材料',48,'000000']]) assert.equal(at(t,...look).disposition,'REVIEW',t);
+});
+test('the list of attachments cleared together with them, or a signature turned into a note above the text, is pointed out',()=>{
+  const redo=(q,change)=>({...q,blocks:q.blocks.map(b=>({...b,...change(b)}))}), items=q=>[...openDoubts(q).flatMap(d=>d.items),...hints(q).map(h=>h.item)];
+  const gone={disposition:'REMOVE',drop:true,old:'appendix',role:'appendix',slots:[]};
+  const q=parse(title('关于开展示例工作的通知'),blank,para('各有关单位：'),body(long),body(more),body('附件：1.示例工作安排表'),body('2.示例工作联系表'),closing), before=items(q);
+  assert.deepEqual(before,[]);
+  assert.ok(items(redo(q,b=>/^附件：|^2\./.test(b.text)?gone:{})).includes('body_end'));
+  // 清单下面直接就是附件本身的，也一样。
+  const r=parse(title('关于开展示例工作的方案'),blank,body(long),body(more),body('附件：1.示例工作安排表'),body('2.示例工作联系表'),para('附件1'),title('示例工作安排表'),body(long));
+  assert.deepEqual(items(r),[]);
+  assert.ok(items(redo(r,b=>/^附件：|^2\./.test(b.text)?gone:{})).includes('body_end'));
+  // 讲话稿的署名写在标题下面，当成附注时要指出来。
+  const t=parse(title('在示例工作会议上的讲话'),title('示例市市长　王小明',16),blank,body('同志们：'),body(long),body(more)), by=t.blocks.find(b=>/王小明/.test(b.text));
+  assert.ok(by); const u=redo(t,b=>b.id===by.id?{disposition:'FIELD',role:'note',slots:[slot('附注',0,b.text.length)]}:{});
+  assert.ok(items(u).includes('signer')); assert.ok(!items(t).includes('signer'));
 });
