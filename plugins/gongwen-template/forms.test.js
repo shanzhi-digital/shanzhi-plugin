@@ -1,7 +1,7 @@
 // 表格里同名的几栏各填各的，字段名要让人分得清是谁的。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture} from './fixtures.js';
+import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
@@ -181,5 +181,48 @@ test('a filled row is not taken for column heads',()=>{
 });
 test('two kinds of information kept under one name are told apart by their own labels',()=>{
   assert.deepEqual(fields(doc(table(['密级','','保密期限','']))),['密级和保密期限（密级）','密级和保密期限（保密期限）']);
+});
+test('fields with names of their own are never left blank to make room',()=>{
+  const q=doc(table(...[['标题',''],['文号',''],['密级','秘密'],['缓急',''],['份号',''],['拟稿人',''],['部门',''],['事由',''],['内容',''],['联系电话',''],['地址',''],['备注',''],['金额',''],['主送',''],['抄送','']]));
+  assert.equal(q.blocks.filter(b=>b.spare).length,0); assert.deepEqual(q.warnings,[]);
+  assert.throws(()=>compileTemplate(settle(q)),{code:'SLOT_COUNT'});
+});
+test('settings made for one place never move to another',()=>{
+  // 另设的同名字段改过名又清掉，原来那一格不受影响。
+  let q=doc(table(['姓名','王小明']),table(['说明事项','李小红'])); const a=cellOf(q,'王小明'), b=cellOf(q,'李小红');
+  q=change(q,[{id:b,disposition:'FIELD',label:'姓名'}]); q=change(q,[{id:b,disposition:'FIELD',label:'副组长姓名',required:false}]); q=change(q,[{id:b,disposition:'REMOVE'}]);
+  assert.deepEqual([slotOf(q,a).label,slotOf(q,a).required],['姓名',true]);
+  // 一起改名的几处，清掉另设的那一处以后名称还在。
+  let s=doc(table(['姓名','王小明']),table(['说明事项','王小明'])); const [x,y]=[0,1].map(n=>cellOf(s,'王小明',n));
+  s=change(s,[{id:y,disposition:'FIELD',label:'姓名'}]); s=change(s,[{id:x,disposition:'FIELD',label:'申请人姓名',required:false}]);
+  assert.equal(slotOf(s,y).label,'申请人姓名'); s=change(s,[{id:y,disposition:'REMOVE'}]); assert.deepEqual([slotOf(s,x).label,slotOf(s,x).required],['申请人姓名',false]);
+  // 界面把几处修改一起提交时也一样。
+  let m=doc(table(['姓名','王小明']),table(['说明事项','王小明'])); const [u,v]=[0,1].map(n=>cellOf(m,'王小明',n));
+  m=change(m,[{id:u,disposition:'FIELD',label:'申请人姓名',required:false},{id:v,disposition:'FIELD',label:'姓名'}]);
+  assert.deepEqual([slotOf(m,u).label,slotOf(m,v).label],['申请人姓名','姓名']);
+});
+test('a page header with the same column does not take over the settings of the table',()=>{
+  const head='<w:hdr '+ns+'>'+table(['编号',''])+p('')+'</w:hdr>', rel='<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';
+  const open=(...rows)=>parseDocx(fixture(heading('示例申请表')+table(...rows),{'word/header1.xml':head},rel)), own=q=>q.blocks.filter(b=>b.part==='word/document.xml'&&b.cell&&b.slots.length);
+  // 正文只有一处时和页眉是同一个编号，一起改。
+  let one=open(['编号','','姓名','']); one=change(one,[{id:own(one)[0].id,disposition:'FIELD',label:'申请编号',required:false}]);
+  assert.deepEqual(one.blocks.flatMap(b=>b.slots).filter(s=>/编号/.test(s.label)).map(s=>[s.label,s.required]),[['申请编号',false],['申请编号',false]]);
+  let two=open(['编号',''],['编号','']); const [first,second]=own(two).map(b=>b.id);
+  two=change(two,[{id:second,disposition:'FIELD',label:'子编号'}]); two=change(two,[{id:first,disposition:'REMOVE'}]);
+  const left=two.blocks.filter(b=>b.disposition==='FIELD').flatMap(b=>b.slots).filter(s=>/编号/.test(s.label));
+  assert.deepEqual(left.map(s=>s.label).sort(),['子编号','编号'].sort()); assert.equal(new Set(left.map(s=>s.key)).size,2);
+});
+test('a spare cell turned back into a field keeps its label and its name',()=>{
+  let q=doc(table(...Array.from({length:7},()=>['姓名：','联系电话：']))); const spare=q.blocks.find(b=>b.spare&&b.text.startsWith('姓名')).id;
+  q=change(q,[{id:q.blocks.find(b=>b.cell&&b.slots.length).id,disposition:'REMOVE'},{id:spare,disposition:'FIELD'}]);
+  assert.equal(slotOf(q,spare).label,'姓名（第 7 行）');
+  assert.match(all(parseXml(readZip(compileTemplate(settle(q)).cleanDocx).get('word/document.xml')),'w:tc').map(textOf)[12],/^姓名：./);
+});
+test('column heads that are not in the word list are still heads when a neighbour gives them away',()=>{
+  for(const heads of [['姓名','身份证号','单位','联系电话'],['单位','参会人员','职务','联系电话'],['部门','参会人','职务','手机'],['姓名','是否党员','单位','职务']]) assert.deepEqual(fields(doc(table(heads,heads.map(()=>'')))),[],heads.join());
+});
+test('a post or title filled in last time never names a field, wherever it is written',()=>{
+  for(const row of [(n,t)=>['姓名',n,'职级',t,'联系电话','0000-000000'+t.length],(n,t)=>['姓名',n,'职务/职称',t,'联系电话','0000-000000'+t.length],(n,t)=>['姓名',n+'/'+t,'联系电话','0000-000000'+t.length]])
+    for(const f of fields(doc(table(row('王小明','班主任'),row('李小红','班长'))))) assert.doesNotMatch(f,/班主任|班长/,f);
 });
 

@@ -14,7 +14,9 @@ export function change(parsed, changes) {
     const disposition = patch.disposition || before.disposition;
     check(['KEEP','REMOVE','FIELD','FLOW'].includes(disposition));
     check(disposition !== 'FLOW' || before.disposition === 'FLOW' || flowEligible(before));
-    const b = disposition === 'FIELD' && !before.slots.length ? fieldBlock(before,patch.label || '字段'+(i+1)) : before;
+    const {spare,...rest} = before;
+    // 超过上限时先留空的格子，改回来还填原来那一处，栏目名不动。
+    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:[{...spare}]} : fieldBlock(before,patch.label || '字段'+(i+1));
     // drop 表示连同所在的段落和表格一起删掉，不留空表。
     blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
     for (const [index,s] of b.slots.entries()) {
@@ -22,14 +24,12 @@ export function change(parsed, changes) {
       check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
       const next = { label:label.trim(), required:(asked.required ?? s.required) === true, kind:!b.cell && ['multi','single'].includes(asked.kind) ? asked.kind : s.kind,
         policy:s.policyLocked || humanOnly(s.key,label.trim()) || (asked.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model' };
-      if (before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked});
+      if (before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked,known:before.disposition === 'FIELD' && before.slots.length > 0});
     }
   }
-  // 先编号，再按编号后的字段记下设置，免得记到别家单位名下。
-  harmonize(blocks,edits);
   // 同名字段有几处时，以改的这一处为准。一次改了几处的，后面几处只取明确写了的那几样。
   const first = new Set();
-  for (const {i,index,next,asked} of edited) if (blocks[i].disposition === 'FIELD') {
+  const record = list => { for (const {i,index,next,asked} of list) if (blocks[i].disposition === 'FIELD') {
     const keys = settingKeys(blocks,blocks[i],blocks[i].slots[index]), key = keys[0], old = edits.get(key);
     const taken = settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
     first.add(key);
@@ -37,7 +37,12 @@ export function change(parsed, changes) {
       edits.delete(k);
       edits.set(k,{...old,...Object.fromEntries(taken.map(k => [k,next[k]]))});
     }
-  }
+  } };
+  // 原来就有的字段先记下设置，免得和同一次新设的同名字段混在一起。
+  record(edited.filter(x => x.known));
+  // 新设的要先编号，再按编号后的字段记，免得记到别家单位名下。
+  harmonize(blocks,edits);
+  record(edited.filter(x => !x.known));
   harmonize(blocks,edits);
   for (const {id} of changes) {
     const {disposition,slots,role,drop} = blocks[at.get(id)];

@@ -333,9 +333,9 @@ function single(blocks, manual) {
 const families = { signer:'落款机关', front:beforeDay };
 /** 用户给字段改的名称和限制记在哪里：一般跟着字段走，联合落款和表格里各填各的栏目跟着段落走。 */
 export const settingKey = (b,s) => s.family ? s.family+'@'+b.id : s.apart ? 'cell@'+b.id : s.key;
-/** 改一处要记到哪几处：几格共用一个字段的，每一格都记，清掉其中一格也不会丢。 */
-export const settingKeys = (blocks,b,s) => !s.apart ? [settingKey(b,s)] :
-  blocks.filter(x => x.disposition === 'FIELD' && x.slots.some(v => v.apart && v.key === s.key)).map(x => 'cell@'+x.id);
+/** 改一处要记到哪几处：几格共用一个字段的，每一格都记，清掉其中一处也不会丢。origin 是自动认出来的栏目才有的。 */
+export const settingKeys = (blocks,b,s) => s.family ? [settingKey(b,s)] :
+  [...s.apart ? [] : [s.key],...blocks.filter(x => x.disposition === 'FIELD' && x.slots.some(v => v.origin && v.key === s.key)).map(x => 'cell@'+x.id)];
 // 用来区分同名栏目的话会成为字段名，只认通用的词，免得把来样里的人名和单位带进去。数字只认一两位的序号。
 const whoShape = new RegExp('^(?:'+columnWords+'|校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|副|正|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限|员|[甲乙丙丁]方|第?[一二三四五六七八九十\\d]{1,2}(?![一二三四五六七八九十\\d])|[-—]+)+$');
 // 十二个字以上的整句会和「来样原句不能留下」的检查相撞，改用行号。
@@ -365,31 +365,35 @@ function separate(blocks, edits) {
     const auto = b.cell ? b.role === 'cell' && !b.text.includes('{{') : !b.given && ['aux','pre'].includes(b.role) && (s.origin?.key || s.key).startsWith('field_');
     if (auto) { s.origin ||= {key:s.key,label:s.label,required:s.required}; Object.assign(s,s.origin); }
     delete s.apart;
-    const key = s.origin?.key || s.key;
-    (groups.get(key) || groups.set(key,[]).get(key)).push({b,s,auto,text:b.text.slice(s.start,s.end).trim()});
+    const key = s.origin?.key || s.key, text = b.text.slice(s.start,s.end).trim();
+    (groups.get(key) || groups.set(key,[]).get(key)).push({b,s,auto,text,blank:unwritten(text)});
   }
   for (const [key,list] of groups) {
     const cells = list.filter(x => x.auto), fixed = list.filter(x => !x.auto);
     if (!cells.length) continue;
     const origin = cells[0].s.origin.label, placed = cells.map(x => x.b.table), whole = (wholeDocument.test(key) || wholeLabel.test(normal(origin))) && new Set(placed).size === placed.length;
+    const single = trait.test(normal(origin));
+    // 用户单独改过名称的那一格，不并到别处的同名字段里。
+    const renamed = x => { const own = edits.get('cell@'+x.b.id); return !!own && JSON.stringify(own) !== JSON.stringify(edits.get(key)); };
     const alike = (x,k) => {
+      if (k === fixed && renamed(x)) return false;
       if (whole) return true;
-      // 用户改过名称的那一格，不并到后来另设的同名字段里。
-      if (k === fixed && edits.has('cell@'+x.b.id)) return false;
       // 并排签字的两栏是同一天签的。
-      if (key === 'date' && x.b.spot && k.some(y => y.b.table === x.b.table && y.b.spot?.row === x.b.spot.row && (y.text === x.text || unwritten(y.text) && unwritten(x.text)))) return true;
+      if (key === 'date' && x.b.spot && k.some(y => y.b.table === x.b.table && y.b.spot?.row === x.b.spot.row && (y.text === x.text || y.blank && x.blank))) return true;
       // 不同的表里写着一样的内容，是同一样东西。空着的、只写着「XXX」的看不出来，同一张表里的又多半是名单，各算各的。
-      return !unwritten(x.text) && !trait.test(normal(origin)) && k.some(y => y.text === x.text) && !(x.b.table && k.some(y => y.b.table === x.b.table));
+      return !x.blank && !single && k.some(y => y.text === x.text) && !(x.b.table && k.some(y => y.b.table === x.b.table));
     };
     // 用户另设的和表格外写明的是同一个字段，不拆。
     const kinds = fixed.length ? [fixed] : [];
     for (const x of cells) {
-      const same = kinds.find(k => alike(x,k));
+      // 空着的只会并进另设的字段或者同一行的日期，几千行的名单不用逐个去比。
+      const same = (x.blank || single) && !whole && key !== 'date' ? undefined : kinds.find(k => alike(x,k));
       if (same) same.push(x); else kinds.push([x]);
     }
-    const alone = kinds.length === 1, shared = k => k === fixed || alone && outside.has(key);
-    for (const k of kinds) if (!shared(k)) for (const x of k) x.s.apart = alone ? 'one' : 'many';
-    if (alone) continue;
+    // 只有一处、页眉里也有同名栏目的，是同一项。
+    const alone = kinds.length === 1, joined = alone && outside.has(key) && !kinds[0].some(x => x.auto && renamed(x));
+    for (const k of kinds) if (k !== fixed && !joined) for (const x of k) x.s.apart = alone ? 'one' : 'many';
+    if (joined || alone && !outside.has(key)) continue;
     // 不在表格里的那一处是这一项本来的位置，名称不动。
     const home = kinds.find(k => k === fixed || k.some(x => !x.b.cell)), rest = kinds.filter(k => k !== home), base = key === 'date' ? '日期' : origin;
     const names = namesFor(rest.map(k => k[0]),tables,normal(base));
@@ -439,12 +443,11 @@ export function harmonize(blocks, edits = new Map()) {
     Object.assign(s,{key:named.key,label:named.label},named.key === 'signer' ? {} : {required:false,policy:'user_only'},s.family === 'signer' ? {policyLocked:true} : {});
   }
   const fields = blocks.filter(b => b.disposition === 'FIELD'), locked = new Set(), latest = new Map();
-  // 几格共用一个字段、各有各的设置时，以最后改的为准。只剩一格时，先前按字段记下的设置仍然有效。
+  // 几格共用一个字段、各有各的设置时，以最后改的为准。
   const cells = new Map(fields.flatMap(b => b.slots.filter(s => s.apart).map(s => [settingKey(b,s),s])));
   for (const [k,v] of edits) if (cells.has(k)) latest.set(cells.get(k).key,v);
-  const setting = s => latest.get(s.key) || (s.apart === 'one' ? edits.get(s.key) : undefined);
   for (const b of fields) for (const s of b.slots) {
-    const {kind,...rest} = (s.apart ? setting(s) : edits.get(settingKey(b,s))) || {};
+    const {kind,...rest} = (s.apart ? latest.get(s.key) : edits.get(settingKey(b,s))) || {};
     Object.assign(s,rest,b.cell ? {kind:'cell'} : kind ? {kind} : {});
     if (s.policyLocked || humanOnly(s.key,s.label)) locked.add(s.key);
   }
@@ -458,7 +461,7 @@ function leaveBlank(blocks, manual) {
   const groups = new Map();
   for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) (groups.get(s.key) || groups.set(s.key,[]).get(s.key)).push({b,s});
   // 「姓名：王小明」栏目名和内容写在一格里的不能整格清掉。
-  const spare = [...groups.values()].filter(list => list.every(({b,s}) => b.part === MAIN && s.apart && !s.required && !manual.has(b.id) && b.slots.length === 1 &&
+  const spare = [...groups.values()].filter(list => list.every(({b,s}) => b.part === MAIN && s.apart === 'many' && !s.required && !manual.has(b.id) && b.slots.length === 1 &&
     (!b.text.slice(s.start,s.end).trim() || !(b.text.slice(0,s.start)+b.text.slice(s.end)).trim()))), over = groups.size-12;
   // 全留空也降不到上限的，一处都不动，由用户决定。
   if (over > 0 && spare.length >= over) for (const {b,s} of spare.slice(-over).flat()) Object.assign(b,{disposition:b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',spare:s,slots:[]});

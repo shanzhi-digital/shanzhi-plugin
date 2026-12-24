@@ -143,6 +143,8 @@ test('a standard or a set of review criteria is not taken for an official docume
   const text=[title('前　言',16),body('本文件按照GB/T 1.1—2020《标准化工作导则　第1部分：标准化文件的结构和起草规则》的规定起草。'),body('本文件由示例学会提出并归口。'),para('1 范围'),body(long),para('2 规范性引用文件'),body(more),para('3 术语和定义'),body(long)];
   const q=parse(cover,text);
   assert.match(kind(q),/标准.*不是公文.*另存/);
+  // 封面几种写法不同的标准一样认得出。
+  for(const top of [[para('ICS 65.020.20　　CCS B 64'),title('示例市地方标准',42),right('DB0000/T 001—2026')],[title('示例公司企业标准',42),right('Q/ABC 001—2026')]]) assert.match(kind(parse(top,title('示例林地转型技术规程'),text)),/不是公文/);
   // 用户说就是公文的，照样按整份识别。
   assert.equal(answer(q,openDoubts(q).find(d=>d.items.includes('kind')).id,0).structure.kind,'single');
   const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', scores='<w:tbl>'+Array.from({length:60},(_,i)=>row('1.'+i,'依据功能任务制定发展规划','查阅资料','符合要求')).join('')+'</w:tbl>';
