@@ -8,22 +8,40 @@ const formats = /\\\*\s*(?:MERGEFORMAT|CHARFORMAT|ArabicDash|Arabic|roman|alphab
 const contents = /^\s*(?:TOC|TOA|INDEX)(?![A-Z])/i;
 const visible = new Set(['w:t','w:tab','w:ptab','w:br','w:cr','w:sym','w:noBreakHyphen','w:softHyphen']);
 
-/** 可以留下的页码指令，去掉夹带的内容。不是页码时返回 undefined。counted 表示指令里套着页码域。 */
+/**
+ * 可以留下的页码指令，去掉夹带的内容。不是页码时返回 undefined。counted 表示指令里套着页码域。
+ * 「= 页码 - 1」「首页不显示页码」这类写法拆开就成了每页一样的数字。只含数字、符号和下面几个字的没有隐私，整个留下。
+ */
 function pageCode(code, counted) {
-  // 「= 页码 - 1」用来从第二页起编号，拆开就成了每页一样的数字。
-  if (counted && /^\s*=[\s\d+\-*/()]*$/.test(code.replace(formats,''))) return code;
+  if (counted && /^\s*(?:=|IF(?![A-Z]))/i.test(code)
+    && /^[\s\d=<>+\-*/(),;."“”—–－·第共页]*$/.test(code.replace(formats,'').replace(/(?<![A-Z])(?:IF|INT|MOD|ROUND|ABS|MIN|MAX|AND|OR|NOT)(?![A-Z])/gi,''))) return code;
   const name = page.exec(code);
   if (!name) return undefined;
   const rest = code.slice(name[0].length);
   return rest.replace(formats,'').trim() ? ' '+[name[1],...(rest.match(formats) || [])].join(' ')+' ' : code;
 }
-/** 没有存显示结果的域里，能从指令看出样子的几种：复选框、带圈数字和拼音。 */
-function display(code) {
-  if (/^\s*FORMCHECKBOX/i.test(code)) return '□';
+/** 表单里的复选框和下拉框没有显示结果，选中了什么写在域的设置里。 */
+export function formValue(n) {
+  const box = all(n,'w:checkBox')[0], list = all(n,'w:ddList')[0], value = x => x?.attrs['w:val'];
+  if (box) {
+    const state = child(box,'w:checked') || child(box,'w:default');
+    return state && !/^(?:0|false|off)$/.test(value(state)) ? '☑' : '□';
+  }
+  return list ? value(list.children.filter(c => c.name === 'w:listEntry')[Number(value(child(list,'w:result')) || 0)]) || '' : '';
+}
+/** 没有存显示结果的域里，能从指令看出样子的几种：复选框、下拉框、提示文字、带圈数字、拼音、分数和加框字。 */
+function display(code, chosen) {
+  if (/^\s*FORM(?:CHECKBOX|DROPDOWN)/i.test(code)) return chosen || (/CHECKBOX/i.test(code) ? '□' : '');
+  const prompt = /^\s*MACROBUTTON\s+\S+\s+(\S.*?)\s*$/i.exec(code);
+  if (prompt) return prompt[1];
   if (!/^\s*EQ(?![A-Z])/i.test(code)) return '';
-  const circled = Number(/\(\s*[○〇◯O]\s*[,;，]\s*(\d{1,2})\s*\)/.exec(code)?.[1]);
+  const circled = Number(/\(\s*[○〇◯O]\s*[,;，]\s*(\d{1,2})\s*\)/.exec(code)?.[1]), last = /[,;，]\s*([^()\\,;，]{1,10})\)+\s*$/.exec(code)?.[1].trim() || '';
   if (circled >= 1 && circled <= 20) return String.fromCharCode(0x245f+circled);
-  return /[,;，]\s*([^()\\,;，]{1,10})\)+\s*$/.exec(code)?.[1].trim() || '';
+  // 带圈的字和注音只留字本身。
+  if (/\\o\s*\\ac|\\s\s*\\up/i.test(code)) return last;
+  const fraction = /\\f\s*\(([^(),]*),([^(),]*)\)/i.exec(code);
+  if (fraction) return fraction[1].trim()+'/'+fraction[2].trim();
+  return code.replace(/^\s*EQ/i,'').replace(/\\\*\s*(?:"[^"]*"|\S+)/g,'').replace(/\\r\s*\([^(),]*,/gi,'√').replace(/\\[a-z]+\d*/gi,'').replace(/[(),，;\s]/g,'').slice(0,40);
 }
 /**
  * 按出现顺序找出一篇里所有的域。文本框自成一篇，里面残缺的域不影响外面。
@@ -46,7 +64,10 @@ function scan(root, found) {
     for (const n of parent.children || []) {
       const f = stack.at(-1);
       // 段落属性里的制表位也叫 w:tab，不是文字。
-      if (n.name === 'w:pPr' || n.name === 'w:rPr') continue;
+      if (n.name === 'w:pPr' || n.name === 'w:rPr') {
+        walk(n,x => { if (x.name === 'w:instrText' || x.name === 'w:fldChar') gone.add(x); });
+        continue;
+      }
       if (n.name === 'w:txbxContent') scan(n,found);
       else if (n.name === 'w:p') {
         rows.push(n);
@@ -89,15 +110,17 @@ function scan(root, found) {
     if (f.coded || f.split || !f.home || !page.test(f.codes.map(textOf).join(''))) return false;
     for (const at of [f.ready,f.end]) if (at !== undefined && homes[at] !== f.home) gone.add(items[at]);
     const end = el('w:fldChar',{'w:fldCharType':'end'});
-    if (homes[f.ready] === f.home) f.home.children.push(el('w:r',{},[end]));
-    else f.run.children.push(end);
-    return true;
+    if (homes[f.ready] !== f.home) return !!f.run.children.push(end);
+    // 接在页码数字后面。找不到数字时放在段末。
+    const list = f.home.children, number = items.find((n,i) => i > f.ready && homes[i] === f.home && n.name === 'w:t' && textOf(n).trim());
+    const at = number && /^[\s\d—–－-]*$/.test(textOf(number)) ? list.findIndex(n => all(n,'w:t').includes(number)) : -1;
+    return !!list.splice(at < 0 ? list.length : at+1,0,el('w:r',{},[end]));
   }
   // 指令部分从哪一项到哪一项，用首尾加减一来记，套了多少层都只算一遍。
   const cover = new Int32Array(items.length+1);
   for (const f of fields) {
     const complete = f.end !== undefined, simple = f.node.name === 'w:fldSimple', code = simple ? f.node.attrs['w:instr'] || '' : f.codes.map(textOf).join('');
-    const kept = complete && f.home === f.last || mend(f) ? pageCode(code,f.counted) : undefined;
+    const kept = complete && f.home === f.last || mend(f) ? pageCode(code,f.counted && !f.mixed) : undefined;
     if (kept !== undefined) {
       if (f.coded) f.parent.counted = true;
       if (simple) f.node.attrs['w:instr'] = kept;
@@ -107,7 +130,10 @@ function scan(root, found) {
       }
       continue;
     }
-    const shown = complete && f.after === f.before ? display(code) : '';
+    if (f.coded) f.parent.mixed = true;
+    // 页码的算法里夹着别的内容，只能留下现在的数字。
+    if (f.counted) found.fixed = true;
+    const shown = complete && f.after === f.before ? display(code,f.node.shown) : '';
     for (const n of f.codes) gone.add(n);
     if (simple) {
       lifted.add(f.node);
@@ -138,23 +164,28 @@ function leaves(p) {
   });
   return list;
 }
-const textIn = list => list.filter(n => n.name === 'w:t').map(textOf).join('').trim();
+const textIn = list => list.map(n => n.name === 'w:t' ? textOf(n) : /tab$/.test(n.name) ? '\t' : '').join('').trim();
 const isBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 const drawn = p => containers.some(name => all(p,name).length);
 const section = p => child(child(p,'w:pPr'),'w:sectPr');
-// 目录条目以页码结尾。写成完整句子或很长的，是误放在目录域里的正文。
-const prose = text => !/\d$|未找到|No table of/i.test(text) && (/[。；！？]$/.test(text) || text.length > 200);
-const heading = /^(?:目[录次]|(?:table\s*of\s*)?contents)$/i;
+// 目录条目以页码结尾，公文常把页码写成「- 1 -」，前言用罗马数字。
+const roman = '[ivxlcⅰ-ⅻⅠ-Ⅻ]+', dash = '\\s*[-—–－]?\\s*$';
+const numbered = new RegExp('\\d'+dash+'|[\\s.…·—–－-]'+roman+dash,'i');
+// 转成普通文字的条目，页码前面隔着制表位、空格或点线。「联系电话：88886666」「9:00-17:00」不是。
+const paged = new RegExp('(?:[\\t.…·]|\\s)[-—–－]?\\s*(?:\\d{1,4}|'+roman+')'+dash,'i');
+const missing = /未找到|No table of/i;
+// 写成完整句子或很长的，是误放在目录域里的正文。
+const prose = text => !numbered.test(text) && !missing.test(text) && (/[。；！？]$/.test(text) || text.length > 200);
+const heading = /^(?:(?:[图表]|图表|表格|插图|附图|附表)?目[录次](?:contents)?|(?:table\s*of\s*)?contents|listof(?:figures|tables))[:：]?$/i;
 
 /** 旧目录的文字全部去掉，段落标上 toc。标题「目录」和中间的空行一并算上。 */
 function clearContents(doc, tables, styles) {
   const names = new Map(all(styles,'w:style').map(n => [n.attrs['w:styleId'],child(n,'w:name')?.attrs['w:val'] || '']));
-  const listed = p => /^(?:toc|目录)\s*\d$/i.test(names.get(child(child(p,'w:pPr'),'w:pStyle')?.attrs['w:val']) || '');
-  const remove = (p,list) => {
-    for (const n of list) n.stale = true;
-    walk(p,n => { if (n.children) n.children = n.children.filter(c => !c.stale); });
-    // 前后还有别的文字或分页时，只去掉目录那一截。
-    if (!leaves(p).some(n => n.name !== 'w:t' || textOf(n).trim())) p.toc = true;
+  const listed = p => /^(?:toc|contents|目录)\s*\d$/i.test(names.get(child(child(p,'w:pPr'),'w:pStyle')?.attrs['w:val']) || '');
+  // 先记下每段要去掉哪些，最后一起去。broken 表示这一段原来带着分页。
+  const doomed = new Map(), remove = (p,list) => {
+    if (!doomed.has(p)) doomed.set(p,new Set());
+    for (const n of list) doomed.get(p).add(n);
   };
   const last = new Map(), seen = new Set();
   // 目录域套着目录域时，外层已经包括里层。
@@ -162,79 +193,134 @@ function clearContents(doc, tables, styles) {
     last.set(rows,end);
     const shown = Map.groupBy(items.slice(ready+1,end).map((n,i) => [n,homes[ready+1+i]]).filter(([n]) => visible.has(n.name)),([,p]) => p);
     for (let i = row; i < stop; i++) {
-      const p = rows[i], list = (shown.get(p) || []).map(([n]) => n);
-      if (!prose(textIn(list))) remove(p,list);
+      const p = rows[i], list = (shown.get(p) || []).map(([n]) => n), text = textIn(list);
+      // 结束标记被挤到后面时，正文也会落在范围里。看着不像条目的留给用户核对。
+      if (!text || !prose(text) && (listed(p) || numbered.test(text) || missing.test(text) || text.includes('\t'))) remove(p,list);
     }
   }
   // 没有结束标记时说不准到哪里为止，遇到第一段不像条目的就停下。
   for (const {rows,row,complete} of tables) if (!complete) for (let i = row; i < rows.length && !seen.has(rows[i]); i++) {
     const p = rows[i], list = leaves(p), text = textIn(list);
     seen.add(p);
-    if (/\d$/.test(text) && (listed(p) || list.some(n => n.name === 'w:tab'))) remove(p,list);
+    if (numbered.test(text) && listed(p) || paged.test(text) && text.includes('\t')) remove(p,list);
     else if (text) break;
   }
-  for (const p of all(doc,'w:p')) if (!p.toc) {
-    const list = leaves(p), text = textIn(list);
-    if (/\d$/.test(text) && (p.contents || listed(p))) remove(p,list);
+  for (const p of all(doc,'w:p')) if (!doomed.has(p) && (p.contents || listed(p))) {
+    const list = leaves(p);
+    if (paged.test(textIn(list))) remove(p,list);
   }
+  const wipe = p => {
+    const list = doomed.get(p);
+    p.broken = [...list].some(isBreak);
+    if (list.size) walk(p,n => { if (n.children) n.children = n.children.filter(c => !list.has(c)); });
+    // 前后还有别的文字或分页时，只去掉目录那一截。
+    if (leaves(p).every(n => n.name === 'w:t' && !textOf(n).trim())) p.toc = true;
+  };
+  for (const p of doomed.keys()) wipe(p);
   walk(doc,parent => {
     if (!parent.children?.some(n => n.toc)) return;
-    const list = parent.children.filter(n => n.attrs), blank = n => n?.name === 'w:p' && !leaves(n).length && !section(n) && !drawn(n);
+    // 书签可以写在段落外面，不算内容。
+    const list = parent.children.filter(n => n.attrs && !/^w:(?:bookmark|perm)(?:Start|End)$/.test(n.name));
     for (let i = list.length-1; i >= 0; i--) if (list[i].toc && !list[i-1]?.toc) {
       let at = i-1;
-      while (blank(list[at])) at--;
-      const title = list[at], near = title?.toc || title?.name === 'w:p' && heading.test(textIn(leaves(title)).replace(/\s/g,''));
-      if (!near) continue;
-      if (!title.toc) remove(title,leaves(title));
+      while (blank(list[at]) && !section(list[at]) && !leaves(list[at]).some(isBreak)) at--;
+      const title = list[at], own = title?.name === 'w:p' ? leaves(title) : [];
+      if (!title?.toc && !heading.test(textIn(own).replace(/\s/g,''))) continue;
+      if (!title.toc) {
+        remove(title,own);
+        wipe(title);
+      }
       for (const n of list.slice(at+1,i)) n.toc = true;
     }
-    if (parent.name === 'w:body') closeGap(doc,list);
+    if (parent.name === 'w:body') closeGaps(doc,list,styles);
     // 单元格里只留最后一段，不剩一串空行。
-    if (parent.name === 'w:tc') parent.children = parent.children.filter(n => !n.toc || n === list.at(-1) || drawn(n));
+    const kept = list.findLast(n => n.name === 'w:p');
+    if (parent.name === 'w:tc') parent.children = parent.children.filter(n => !n.toc || n === kept || drawn(n));
   });
 }
-/** 目录常单独占一页或一节。去掉以后前后两处分页只留一处，不多出空白页。 */
-function closeGap(doc, list) {
-  const sections = all(doc,'w:sectPr');
-  const empty = n => n?.name === 'w:p' && !drawn(n) && leaves(n).every(isBreak), paged = n => leaves(n).some(isBreak);
-  for (let from = 0; from < list.length; from++) {
-    if (!list[from].toc) continue;
-    let to = from, front = from-1;
-    while (list[to+1]?.toc) to++;
-    let back = section(list[to]) ? to : to+1;
-    while (back !== to && empty(list[back]) && !section(list[back]) && !paged(list[back])) back++;
-    while (empty(list[front]) && !section(list[front]) && !paged(list[front])) front--;
-    const before = list[front], after = list[back], open = front < 0 || before.name === 'w:p' && section(before);
-    const cut = n => { walk(n,x => { if (x.children) x.children = x.children.filter(c => !isBreak(c)); }); if (!section(n) && !leaves(n).length) n.toc = true; };
-    from = to;
-    if (!after || !(back === to || empty(after))) continue;
-    const ending = section(after), broken = !open && before.name === 'w:p' && leaves(before).length && isBreak(leaves(before).at(-1));
-    if (!open && !broken) continue;
-    // 封面和目录同在一节时，分节要留着，去掉前面那处分页。
-    if (ending && broken) cut(before);
-    else if (ending ? mergeNext(sections,after,ending) : paged(after)) cut(after);
-    else continue;
-    for (const n of list.slice(front+1,back)) n.toc = true;
+// 只有空格、制表位和分页的段落，看着是空的。
+const blank = n => n?.name === 'w:p' && !drawn(n) && leaves(n).every(x => x.name === 'w:t' ? !textOf(x).trim() : x.name !== 'w:sym');
+/** 目录常单独占一页或一节。去掉以后，前面的内容和后面的内容之间只留一处分页，不多出空白页，也不挤到一页上。 */
+function closeGaps(doc, list, styles) {
+  const sections = all(doc,'w:sectPr'), byId = new Map(all(styles,'w:style').map(n => [n.attrs['w:styleId'],n]));
+  const on = props => { const n = child(props,'w:pageBreakBefore'); return n && !/^(?:0|false|off)$/.test(n.attrs['w:val']); };
+  // 段前分页可以写在段落上，也可以来自样式。
+  const leads = p => {
+    if (p?.name !== 'w:p') return false;
+    const props = child(p,'w:pPr'), seen = new Set(), [first] = leaves(p);
+    if (first && isBreak(first)) return true;
+    if (child(props,'w:pageBreakBefore')) return on(props);
+    for (let n = byId.get(child(props,'w:pStyle')?.attrs['w:val']); n && !seen.has(n); n = byId.get(child(n,'w:basedOn')?.attrs['w:val'])) {
+      seen.add(n);
+      if (child(child(n,'w:pPr'),'w:pageBreakBefore')) return on(child(n,'w:pPr'));
+    }
+    return false;
+  };
+  const cut = (p, only) => walk(p,n => { if (n.children) n.children = n.children.filter(c => only ? c !== only : !isBreak(c)); });
+  const turns = p => p.broken || leaves(p).some(isBreak) || on(child(p,'w:pPr'));
+  for (let from = 0, to; from < list.length; from = to+1) {
+    to = from;
+    if (!blank(list[from])) continue;
+    while (blank(list[to+1])) to++;
+    const gap = list.slice(from,to+1), front = list[from-1], back = list[to+1]?.name === 'w:sectPr' ? undefined : list[to+1];
+    if (!gap.some(n => n.toc)) continue;
+    const edges = gap.map((n,i) => n.toc || section(n) || turns(n) ? i : -1).filter(i => i >= 0), before = front?.name === 'w:p' ? front : undefined;
+    const tail = before && leaves(before).at(-1), ends = !!tail && isBreak(tail), split = before && section(before), owned = gap.filter(section);
+    let kept;
+    if (split || owned.length) {
+      // 前面的内容自己那一节要留着，只属于目录的几节并到后面去。
+      kept = front && !split ? owned[0] : undefined;
+      // 分节本来就会换页，前面那段末尾的分页多余了。
+      if (kept && ends) cut(before,tail);
+      const first = split || kept && section(kept), at = first ? sections.indexOf(first)+1 : sections.indexOf(section(owned[0]));
+      const starts = first ? sections.slice(at,at+owned.filter(n => n !== kept).length+1).map(n => child(n,'w:type')?.attrs['w:val'] || 'nextPage') : [];
+      for (const n of owned) if (n !== kept) mergeNext(sections,n);
+      const next = sections[at];
+      // 只要有一处要换页，正文就另起一页。
+      if (first && next) startWith(next,starts.find(type => type !== 'continuous') || (ends || gap.some(turns) ? 'nextPage' : 'continuous'));
+    } else if (back && leads(back)) {
+      if (ends) cut(before,tail);
+    } else if (front && back && !ends) {
+      kept = gap.findLast(n => !n.toc && turns(n)) || gap.find(n => n.toc && turns(n));
+      if (kept?.toc) {
+        kept.toc = false;
+        kept.children = [el('w:r',{},[el('w:br',{'w:type':'page'})])];
+      }
+    }
+    if (!edges.length) continue;
+    for (const n of gap.slice(edges[0],edges.at(-1)+1)) if (n !== kept) {
+      cut(n);
+      n.toc = true;
+    } else if (section(n)) {
+      cut(n);
+      n.toc = false;
+    }
   }
 }
-/** 去掉空出来的一节。下一节没写的页眉页脚本来沿用这一节，补给它；从哪里起页也照这一节。 */
-function mergeNext(sections, p, ending) {
-  const at = sections.indexOf(ending), next = sections[at+1];
-  if (!next) return false;
-  sections.splice(at,1);
-  const key = n => n.name+(n.attrs['w:type'] || 'default'), isRef = n => /^w:(?:header|footer)Reference$/.test(n.name), own = new Set(next.children.filter(isRef).map(key));
-  next.children = [...ending.children.filter(n => isRef(n) && !own.has(key(n))),...next.children.filter(n => n.name !== 'w:type')];
-  const type = child(ending,'w:type'), props = child(p,'w:pPr');
-  if (type) next.children.splice(next.children.findLastIndex(n => isRef(n) || /^w:(?:foot|end)notePr$/.test(n.name))+1,0,type);
-  props.children = props.children.filter(n => n !== ending);
-  return true;
+/** 这一节从哪里开始：接着排、另起一页或从单数页起。 */
+function startWith(section, type) {
+  if ((child(section,'w:type')?.attrs['w:val'] || 'nextPage') === type) return;
+  const at = section.children.findLastIndex(n => isRef(n) || /^w:(?:foot|end)notePr$/.test(n.name) || n.name === 'w:type');
+  const rest = section.children.filter((n,i) => n.name !== 'w:type' || i > at);
+  rest.splice(section.children.slice(0,at+1).filter(n => n.name !== 'w:type').length,0,el('w:type',{'w:val':type}));
+  section.children = rest;
 }
-/** 展开一个部件里的域。styles 是样式表，用来认目录样式。返回有没有去掉旧目录。 */
+const isRef = n => /^w:(?:header|footer)Reference$/.test(n.name);
+/** 去掉空出来的一节。下一节没写的页眉页脚本来沿用这一节，补给它。 */
+function mergeNext(sections, p) {
+  const props = child(p,'w:pPr'), ending = section(p), at = sections.indexOf(ending), next = sections[at+1];
+  if (!next) return;
+  const key = n => n.name+(n.attrs['w:type'] || 'default'), own = new Set(next.children.filter(isRef).map(key));
+  sections.splice(at,1);
+  next.children = [...ending.children.filter(n => isRef(n) && !own.has(key(n))),...next.children];
+  props.children = props.children.filter(n => n !== ending);
+}
+/** 展开一个部件里的域。styles 是样式表，用来认目录样式。返回有没有去掉旧目录，有没有页码变成了固定数字。 */
 export function expandFields(doc, styles) {
   const found = { gone:new Set(), lifted:new Set(), tables:[] };
   scan(doc,found);
   const open = n => found.gone.has(n) ? [] : found.lifted.has(n) ? lift(n).flatMap(open) : [n];
   if (found.gone.size || found.lifted.size) walk(doc,n => { if (n.children) n.children = n.children.flatMap(open); });
   clearContents(doc,found.tables,styles);
-  return all(doc,'w:p').some(p => p.toc);
+  return { contents:all(doc,'w:p').some(p => p.toc), fixed:found.fixed === true };
 }

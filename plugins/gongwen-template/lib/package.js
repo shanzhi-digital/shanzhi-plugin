@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { MAIN } from './blocks.js';
-import { all, child, el, parseXml, serializeXml, walk } from './xml.js';
+import { all, child, el, parseXml, serializeXml, usual, walk } from './xml.js';
 import { readZip } from './zip.js';
 
 // 各家软件给部件起的名字和放的位置不同，按关系表找到它们，统一改成 Word 的常用名称，后面只认这一种。
@@ -46,9 +46,9 @@ export function openPackage(bytes) {
     const same = [...files.keys()].find(key => key.toLowerCase() === name.toLowerCase());
     if (same) { files.set(name,files.get(same)); files.delete(same); }
   }
-  const main = mainPart(files), names = new Map(), taken = new Set(files.keys());
+  const main = mainPart(files), names = new Map(), taken = new Set([...files.keys()].map(name => name.toLowerCase()));
   if (!files.has(main)) return files;
-  const move = (path,to) => { names.set(path,to); taken.add(to); };
+  const move = (path,to) => { names.set(path,to); taken.add(to.toLowerCase()); };
   if (main !== MAIN) move(main,MAIN);
   const free = (kind,path) => {
     if (kind === 'theme') return 'word/theme/theme1.xml';
@@ -70,10 +70,10 @@ export function openPackage(bytes) {
   const target = path => names.get(path) ?? path, out = new Map(), moved = new Set(names.values());
   // 同名的旧部件没有被正文引用，让位给正在用的那一个。
   for (const [path,data] of files) if (names.has(path) || !moved.has(path)) out.set(target(path),data);
-  for (const part of files.keys()) {
-    const links = linksOf(files,part);
-    if (!links.size || moved.has(part) && !names.has(part)) continue;
-    out.delete(relPath(part));
+  const used = [...files.keys()].filter(part => names.has(part) || !moved.has(part)).map(part => [part,linksOf(files,part)]).filter(([,links]) => links.size);
+  // 改名后的位置可能正好是别人原来的位置，旧的关系表要先全部拿掉。
+  for (const [part] of used) out.delete(relPath(part));
+  for (const [part,links] of used) {
     out.set(relPath(target(part)),Buffer.from(serializeXml(el('Relationships',{ xmlns:'http://schemas.openxmlformats.org/package/2006/relationships' },
       [...links].map(([Id,{path,type}]) => el('Relationship',{ Id, Type:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'+type, Target:'/'+target(path) }))))));
   }
@@ -85,6 +85,7 @@ const unit = { pt:20, pc:240, pi:240, in:1440, cm:1440/2.54, mm:144/2.54 };
 const halves = /^w:(?:sz|szCs|kern|position)$/, sided = /^w:(?:tblBorders|tcBorders|tblCellMar|tcMar)$/, plainSide = { start:'left', end:'right' };
 export function loosen(doc) {
   walk(doc,n => {
+    if (n.attrs?.uri) n.attrs.uri = usual(n.attrs.uri);
     if (!n.attrs || !n.name.startsWith('w:')) return;
     for (const [key,value] of Object.entries(n.attrs)) {
       const [,size,name] = /^(-?\d+(?:\.\d+)?)(pt|pc|pi|in|cm|mm)$/.exec(value) || [];

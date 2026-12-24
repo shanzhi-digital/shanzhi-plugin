@@ -53,7 +53,7 @@ const prefixes = new Map(Object.entries({
 }).map(([prefix,uri]) => [uri,prefix]));
 // 关系表和类型表按规定不带前缀。
 for (const name of ['relationships','content-types']) prefixes.set(OFFICE+'package/2006/'+name,'');
-const usual = uri => uri.replace(/^http:\/\/purl\.oclc\.org\/ooxml\/(\w+)\//,(_,area) => OFFICE+area+'/2006/');
+export const usual = uri => uri.replace(/^http:\/\/purl\.oclc\.org\/ooxml\/(\w+)\//,(_,area) => OFFICE+area+'/2006/');
 const listed = /^(?:mc:(?:Ignorable|MustUnderstand|ProcessContent)|Requires)$/;
 function readText(bytes) {
   const [a,b] = bytes, wide = a === 0xff && b === 0xfe || a === 0x3c && !b ? 'utf-16le' : a === 0xfe && b === 0xff || !a && b === 0x3c ? 'utf-16be' : '';
@@ -68,7 +68,8 @@ function readText(bytes) {
 export const textOf = node => all(node, '#text').map(n => n.value).join('');
 /** 按命名空间把元素和属性改成统一的前缀。认不出的命名空间保持原样。 */
 function rename(node, ns, renamed) {
-  const prefixOf = prefix => prefixes.get(ns[prefix]) ?? prefix;
+  // 改名后要用的前缀在这里另指别处时，给它换个名字。
+  const spare = prefix => renamed.has(prefix) ? 'x'+prefix : prefix, prefixOf = prefix => prefixes.get(ns[prefix]) ?? (prefix && spare(prefix));
   const own = name => {
     const at = name.indexOf(':'), prefix = prefixOf(at < 0 ? '' : name.slice(0,at));
     return prefix ? prefix+':'+name.slice(at+1) : name.slice(at+1);
@@ -76,9 +77,8 @@ function rename(node, ns, renamed) {
   const attrs = Object.create(null);
   for (const [key,value] of Object.entries(node.attrs)) {
     if (key === 'xmlns' || key.startsWith('xmlns:')) {
-      const known = prefixes.get(value), prefix = known ?? key.slice(6);
-      // 改名后要用的前缀在这里另指别处时，以改名后的为准。
-      if (known !== undefined || !renamed.has(prefix)) attrs[prefix ? 'xmlns:'+prefix : 'xmlns'] = value;
+      const own = key.slice(6), prefix = prefixes.get(value) ?? (own && spare(own));
+      attrs[prefix ? 'xmlns:'+prefix : 'xmlns'] = value;
       continue;
     }
     // 不带前缀的属性不属于任何命名空间。
@@ -163,6 +163,9 @@ export function parseXml(input) {
         const prefix = key.split(':')[0];
         if (key.includes(':') && prefix !== 'xmlns') valid(typeof ns[prefix] === 'string' && ns[prefix]);
       }
+      // 「可忽略」名单里有没声明的前缀时，Word 会说文件损坏。有的脚本改写文件后就是这样。
+      const ignorable = Object.keys(node.attrs).find(key => key.endsWith(':Ignorable'));
+      if (ignorable) node.attrs[ignorable] = node.attrs[ignorable].split(/\s+/).filter(prefix => prefix && ns[prefix]).join(' ');
       names.push(node.name);
       if (renamed.size) rename(node, ns, renamed);
       parent.children.push(node);

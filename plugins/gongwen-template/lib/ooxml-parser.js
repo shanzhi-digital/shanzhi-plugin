@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { check, humanOnly } from './common.js';
-import { expandFields } from './fields.js';
+import { expandFields, formValue } from './fields.js';
 import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
@@ -35,7 +35,8 @@ export const logical = p => runs(p).map(textOf).join('');
 // 先剥离不可复用容器，再确定文本偏移。
 const drop = /^(?:w:(?:del|delText|delInstrText|moveFrom|move(?:From|To)Range\w+|comment\w+|annotationRef|footnoteReference|endnoteReference|object|control|altChunk|customXml\w*Range\w+|proofErr|rsids?|docVars|sdtPr|sdtEndPr|subDoc|attachedTemplate|people|embed\w*|.*PrChange|numberingChange|cellIns|cellDel|cellMerge|tblGridChange)|o:(?:OLEObject|ink|signatureline)|v:signatureline|w14:(?:conflictDel|contentPart))$/;
 export const unsafeMarkup = name => drop.test(name) || ['w:ins','w:moveTo','w:vanish','w:webHidden','w:dataBinding','w:sdt'].includes(name);
-const hidden = n => ['w:vanish','w:webHidden','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
+// webHidden 只在网页视图里不显示，打印时照样有，自动目录的页码就是这样写的。
+const hidden = n => ['w:vanish','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
 function hiddenRun(n, hiddenStyles) {
   const props = n.name === 'w:r' && child(n,'w:rPr');
   return !!props && (props.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle'))));
@@ -97,8 +98,11 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         return [n];
       }
       if (['v:textpath','w:background','a:extLst','w:docPartObj','w:smartTagPr','w:customXmlPr'].includes(n.name)) return [];
-      // 表单域的名称和选项写在里面。
-      if (n.name === 'w:fldChar') n.children = [];
+      // 表单域的名称和选项写在里面，只记下选中的那一项。
+      if (n.name === 'w:fldChar') {
+        n.shown = formValue(n);
+        n.children = [];
+      }
       // 同一段内容写了新旧两种写法时只取一种，两种都留会重复。只有图形的仍按原样保留。
       if (n.name === 'mc:AlternateContent' && n.children.some(written)) {
         const kept = n.children.find(c => written(c) || containers.some(name => all(c,name).length));
@@ -350,7 +354,7 @@ export function parseDocx(bytes) {
       while (current && !seen.has(current)) {
         seen.add(current);
         const props = child(current,'w:rPr');
-        if (props?.children.some(c => ['w:vanish','w:webHidden','w:specVanish'].includes(c.name) && !['0','false','off'].includes(val(c)))) {
+        if (props?.children.some(hidden)) {
           hiddenStyles.add(style.attrs['w:styleId']);
           break;
         }
@@ -369,7 +373,9 @@ export function parseDocx(bytes) {
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
     chunked ||= all(doc,'w:altChunk').length > 0;
     sanitize(doc, warnings, story.test(part), hiddenStyles);
-    if (story.test(part) && expandFields(doc,styleDoc)) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
+    const expanded = story.test(part) ? expandFields(doc,styleDoc) : {};
+    if (expanded.contents) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
+    if (expanded.fixed) warnings.add('来样里有用公式算出来的页码，没法照搬，可能变成固定的数字。请核对成品里的页码，不对就重新插入。');
     if (before.length) {
       lost.push(...lostGraphics(before,graphics(doc)));
       misplaced ||= before.some(missingPosition);
@@ -434,7 +440,7 @@ export function parseDocx(bytes) {
   }
   // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
   check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
-  check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
+  check(all(docs.get(MAIN),'w:body').length === 1 && child(child(docs.get(MAIN),'w:document'),'w:body') && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
   check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
   // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一百万字。
   check(originalTexts.reduce((sum,text) => sum+text.length,0) <= 1e6, 'INVALID_DOCX', '文档超过一百万字，太长了。请只留下一份公文，另存后再导入。');
