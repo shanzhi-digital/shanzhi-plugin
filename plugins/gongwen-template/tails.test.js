@@ -108,8 +108,36 @@ test('only what really conflicts gives way, and the person is told',()=>{
 });
 test('how the document is published is a note, who explains it is a field',()=>{
   for(const t of ['（主动公开）','（信息公开形式：主动公开）']) assert.ok(field(parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(t),closing),'note').includes(t),t);
+  const say='（示例结果将在示例网站向社会公开）'; assert.equal(flow(parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(say),closing)).at(-1),say);
   const q=parse(title('《示例条例》废止解读'),blank,body('一、废止背景'),body(long),body('二、工作衔接'),body(more),body('解读单位：示例市民政局'),body('解读人：王小明'),body('联系电话：0000-0000000'));
   assert.ok(q.blocks.filter(b=>/^(?:解读|联系)/.test(b.text)).every(b=>b.disposition==='FIELD'));
   assert.equal(at(parse(para('示例市教育局','left',16,0,'<w:color w:val="FF0000"/>'),para('示教〔2026〕5号'),title('关于开展示例工作的通知'),blank,body(long),body(more),closing),'示例市教育局').role,'red_head');
+});
+test('a text box between tables and the last lines does not stop the text there',()=>{
+  const table='<w:tbl><w:tr><w:tc>'+para('序号')+'</w:tc><w:tc>'+para('内容')+'</w:tc></w:tr><w:tr><w:tc>'+para('1')+'</w:tc><w:tc>'+para('示例事项')+'</w:tc></w:tr></w:tbl>';
+  const box='<w:p><w:r><w:pict><v:shape style="position:absolute;width:100pt;height:40pt"><v:textbox><w:txbxContent>'+para('示例提示文字')+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>';
+  const q=parse(title('关于开展示例工作的通知'),blank,body(long),table,body(more),box,body(long),body('（格式自拟）')), last=q.blocks.find(b=>b.text==='（格式自拟）');
+  const r=pick(q,'body_end',[last.id]); assert.ok(r&&!r.failed); assert.ok(r.blocks.find(b=>b.id===last.id).old==='body');
+});
+test('a time after the applicant or buyer in the text is not the date of signing',()=>{
+  const day='2026年5月1日';
+  for(const [name,...lines] of [['关于示例项目的公示',long,'申请人：示例公司','项目名称：示例项目','公示时间：'+day,more],['关于示例项目的公示',long,'申请人：示例公司','公示时间：'+day,more],['关于示例项目的公示',long,'建设单位：示例公司','项目地址：示例路1号','公示时间：'+day],
+    ['示例项目采购公告','采购单位：示例市教育局','项目名称：示例项目','报名时间：'+day,'公告时间：'+day,long,more],['示例会议纪要',long,'委托方：示例公司','时间：'+day,more]]){
+    const q=parse(title(name),blank,lines.map(body),closing);
+    assert.deepEqual(field(q,'date'),['2026年11月8日'],lines.join('/')); assert.equal(flow(q).at(-1),lines.at(-1),lines.join('/'));
+  }
+  const top=parse(title('关于申报示例项目的请示'),blank,['申请单位（盖章）：','申请人：','联系电话：','申请日期：'+blankDay].map(t=>para(t)),body(long),body(more),closing);
+  assert.deepEqual(field(top,'date'),['2026年11月8日']);
+  // 先签字，后面还有审批意见的，写的仍是签字的日期。
+  const form=parse(title('示例申请书'),blank,body(long),body(more),para('申请人：'),para('联系电话：'),para('申请日期：'+blankDay),body(long));
+  assert.ok(field(form,'date').some(t=>t.startsWith('申请日期')));
+});
+test('a long line of underscores is read in time',()=>{
+  const t=performance.now(); parse(title('关于开展示例工作的通知'),blank,body(long),para('_'.repeat(20000)+'甲'),closing); assert.ok(performance.now()-t<1000);
+});
+test('a purchasing notice is recognised by its name wherever it stands',()=>{
+  const kind=q=>openDoubts(q).filter(d=>d.items.includes('kind')).map(d=>d.reason).join(), seal=[right('供应商（盖章）：'),right('日期：　年　月　日')];
+  const rest=[body('一、采购需求'),Array.from({length:30},()=>body(long)),body('二、评审办法'),Array.from({length:30},()=>body(more)),closing,para('附件1'),title('响应文件格式'),title('报价表'),body(long),seal,title('法定代表人授权委托书'),body(long),seal];
+  for(const top of [[title('示例市教育局',26),title('示例项目比选公告')],[title('示例项目比选公告（第二次）（服务类）')],[title('示例项目比选邀请书')]]) assert.doesNotMatch(kind(parse(top,blank,rest)),/一整套/);
 });
 

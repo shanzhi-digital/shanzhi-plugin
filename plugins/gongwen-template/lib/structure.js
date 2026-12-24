@@ -580,6 +580,8 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   let end = flow;
   for (let i = flow+1; flow >= 0 && !given && i < main.length; i++) {
     const b = main[i];
+    // 文本框里的字不属于正文，也不隔断正文。
+    if (b.box) continue;
     if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || seated.has(b.id) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }

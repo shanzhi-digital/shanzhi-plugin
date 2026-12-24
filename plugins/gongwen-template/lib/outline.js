@@ -152,7 +152,7 @@ function describe(line) {
   // 份号、密级、紧急程度和规范性文件登记号。
   const stamp = !!optionalHeadKey(line.text.trim()) || /^[A-Z]{2,6}-?\d{4}-?\d{5,}$/.test(t);
   // 文末等人签字盖章的一行。只写着「（公章）」的是盖章提示，括号里写明是哪一家的才算落款。
-  const sign = !line.cell && !heading && !punct && t.replace(/_+/g,'').length <= 40 && !sealHint.test(t) &&
+  const sign = !line.cell && !heading && !punct && t.length <= 300 && t.replace(/_+/g,'').length <= 40 && !sealHint.test(t) &&
     (signature.test(t.replace(/(?:日期:)?[年月日_]*$/,'')) || signedBeside.test(t) || bracket && t.length <= 24 && bracketUnit.test(t));
   return { ...line,t,stamp,party:!heading && (t.length <= 60 && party.test(t) || signing(t)),joint,doc,issuer,alone,joined,date,bracket,marker,glossary,punct,colon,heading,type,sign,
     center:line.align === 'center',right:line.align === 'right' };
@@ -349,9 +349,10 @@ const tenderParts = [/^(?:投标人|供应商|响应人|参选人|申请人|报�
 const tenderName = /(?:招标|采购|比选|询价|磋商|谈判|竞价|遴选|征询)文件(?:\([^()]*\))?$/;
 // 响应文件的格式里，每一份都留着供应商签字盖章的位置。
 const bidder = /^(?:供应商|投标人|参选|响应|报价|比选|申请人|投标单位|法定代表人|被?授权).{0,20}(?:盖章|签字|签章|公章)/;
-const isTender = (lines,name) => {
+const isTender = (lines,name,cover,head) => {
   // 公告、办法说的是同一批事，也会逐项提到，名称写明了是一份公文。
-  if (lines.length < 60 || /(?:公告|公示|通知|通告|办法|规定|规则|细则|制度|函)(?:\([^()]*\))?$/.test(name)) return false;
+  const single = /(?:公告|公示|通知|通告|办法|规定|规则|细则|制度|函|邀请书)(?:\([^()]*\))*$/;
+  if (lines.length < 60 || single.test(name) || !head.some(f => /(?:文件|方案)(?:\([^()]*\))*$/.test(f.t)) && cover.some(f => !f.heading && single.test(f.t))) return false;
   const short = lines.filter(f => f.t.length <= 50), names = short.map(f => f.t.replace(numbering,'')), found = tenderParts.filter(r => names.some(t => r.test(t))).length;
   return found >= (tenderName.test(name) ? 3 : 5) && short.filter(f => bidder.test(f.t)).length >= 2;
 };
@@ -434,7 +435,7 @@ function classify(lines,size,{pins = {},whole,marked}) {
   const cover = lines.slice(0,15).filter(f => f.center && !f.red && !f.afterBody && !f.appended && f.t.length >= 3), head = Math.max(0,...cover.map(f => f.size));
   const name = cover.filter(f => f.size === head).map(f => f.t).join(''), sheet = !number && paperwork.test(name);
   // 来样里自己写了标记的，做模板的意思很明确，不再判断。
-  const nature = marked || whole ? undefined : isStandard(lines) ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : isTender(lines,name) ? 'tender' : undefined;
+  const nature = marked || whole ? undefined : isStandard(lines) ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : isTender(lines,name,cover,cover.filter(f => f.size === head)) ? 'tender' : undefined;
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
     single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
@@ -521,7 +522,7 @@ function score(lines,size,i) {
     -(!signed && (punct || heading || len > 32 || alone || seal || aux || doc || bracket || red || f.listed || ending || remark || caption || labelled || colon && (!after?.alone || /(?:号码?|电话|类型|地址|邮箱|时间):$/.test(t))) ? 62 : 0);
   // 日期后的小字和括号行多为附注，印章提示不占落款一行。
   // 附注写在落款下面。紧跟在正文后面、和正文一样大的括号行，下面又是落款的，是正文的最后一句。
-  const inside = bracket && f.afterBody && !f.closed && !right && !center && !red && !seal && !sealHint.test(t) && f.size === before?.size && !before.bracket && !/^(?:特此|专此|此致)/.test(before.t) && !/^\((?:联系|注|备注|此|以下|本页)|公开|结束|到此/.test(t) &&
+  const inside = bracket && f.afterBody && !f.closed && !right && !center && !red && !seal && !sealHint.test(t) && f.size === before?.size && !before.bracket && !/^(?:特此|专此|此致)/.test(before.t) && !/^\((?:联系|注|备注|此|以下|本页)|(?:主动|申请|不予|免予)公开|公开(?:方式|形式|属性|选项|类别)|正文.{0,3}(?:结束|到此)/.test(t) &&
     after && !after.cell && (after.right || after.sign) && (lines[i+2]?.alone || after.alone || after.joined);
   const note = f.remark && !f.appended ? 40 : inside ? -9 : f.more && !bracket ? -30 : seal || bracket || remark && f.closed ? 22 : heading || len > 50 ? -9 : f.closed && (f.size < size || red) ? 20 : f.closed ? 3 : -9;
   // 独立附件标记开启新内容，内含的标题、日期不应再算到主文。
@@ -651,18 +652,32 @@ function framed(all) {
 // 正文里的「公示时间：」「申请日期：」写的是事情本身。上面没有落款，下面还有正文或者真正的成文日期的，都不是落款的日期。
 const noticeDay = /^(?!承诺|填报|填表|签|成文|制表|编制|落款)(?:[^:。;,]{2,8}(?:日期|时间|期限)|时间):/;
 function timetable(lines) {
-  // 「甲方（盖章）：」到下一段正文之前，写的都是这一方的落款。
-  let below = false, signing = false;
-  const signed = lines.map(f => {
-    if (f.sign || f.party || f.joint) signing = true;
-    else if (!f.cell && (f.heading || f.punct && f.t.length >= 20)) signing = false;
-    return signing;
+  // 「甲方（盖章）：」到下一段正文之前，写的都是这一方的落款。「申请人：」「采购单位：」在正文里也常见，
+  // 要正文之后写着签字盖章、日期和它是一对（申请人、申请日期），或者后面没有正文也没有另外的成文日期了，才当成落款。
+  const prose = f => !f.cell && !f.bracket && f.punct && f.t.length >= 20;
+  let below = false, signing = false, loose = false, seen = false, who = '', later = false, dated = false;
+  const ends = lines.map(() => false), last = lines.map(() => false);
+  for (let i = lines.length-1; i >= 0; i--) {
+    const f = lines[i];
+    ends[i] = !later; last[i] = !dated;
+    if (f.marker) later = dated = false;
+    else if (prose(f)) later = true;
+    else if (f.alone && !f.cell && !noticeDay.test(f.t)) dated = true;
+  }
+  const signed = lines.map((f,i) => {
+    if (f.sign || f.party || f.joint) {
+      signing = signing || (ends[i] || seen) && (f.joint || /^[甲乙丙丁]方|盖章|公章|签字|签名|签章/.test(f.t));
+      loose = ends[i];
+      who = seen ? f.t.slice(0,2) : '';
+    } else if (!f.cell && (f.heading || prose(f))) { signing = loose = false; who = ''; }
+    seen ||= prose(f);
+    return signing || loose && (last[i] || f.t.startsWith('时间')) || who && f.t.startsWith(who);
   });
   for (let i = lines.length-1; i >= 0; i--) {
     const f = lines[i], above = lines[i-1];
     if (f.cell) continue;
     if (f.marker) below = false;
-    if (f.alone && noticeDay.test(f.t) && below && !f.right && !f.center && !signed[i] && !(above && (above.sign || above.party || above.right || above.joint || above.alone || names.test(above.t) || issuing.test(above.t)))) f.alone = false;
+    if (f.alone && noticeDay.test(f.t) && below && !f.right && !f.center && !signed[i] && !(above && (above.right || above.alone || names.test(above.t) || issuing.test(above.t)))) f.alone = false;
     if (f.alone || !f.bracket && f.punct && f.t.length >= 25 || f.heading) below = true;
   }
 }
