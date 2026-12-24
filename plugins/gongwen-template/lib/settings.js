@@ -58,8 +58,9 @@ const handled = ['w:type','w:pgNumType','w:titlePg','w:formProt','w:printerSetti
 const measured = { 'w:pgSz':['w:w','w:h'], 'w:pgMar':['w:top','w:right','w:bottom','w:left','w:gutter'] };
 const single = n => n.name === 'w:cols' && !(Number(n.attrs['w:num']) > 1) && n.children.filter(c => c.attrs).length < 2;
 const plainNode = n => [n.name,Object.entries(n.attrs).filter(([key]) => !/rsid|^xmlns/.test(key)).sort(([a],[b]) => a < b ? -1 : 1),n.children.filter(c => c.attrs).map(plainNode)];
-const shape = section => JSON.stringify(section.children.filter(n => n.attrs && !isRef(n) && !handled.includes(n.name) && !measured[n.name] && !single(n)).map(plainNode));
-const alike = (a, b) => shape(a) === shape(b) && Object.entries(measured).every(([name,keys]) => {
+const shape = (section, skip = []) => JSON.stringify(section.children.filter(n => n.attrs && !isRef(n) && !handled.includes(n.name) && !measured[n.name] && !single(n) && !skip.includes(n.name) && !(/^w:(?:rtlGutter|bidi|noEndnote)$/.test(n.name) && !on(n))).map(plainNode));
+const alike = (a, b, skip = []) => shape(a,skip) === shape(b,skip) && Object.entries(measured).every(([name,keys]) => {
+  if (skip.includes(name)) return true;
   const [x,y] = [a,b].map(s => child(s,name)?.attrs || {});
   return keys.every(key => Math.abs((Number(x[key]) || 0)-(Number(y[key]) || 0)) <= 57);
 });
@@ -88,6 +89,18 @@ export function takeOver(sections, section, numbered) {
   lendPages(next,own,numbered);
   return true;
 }
+/**
+ * 后一节只剩落款、日期这些收尾内容的，照正文那一节排，否则页边距差得多、并不成一节时，落款会单独占一页。
+ * 只有页边距、行网格、页眉页脚这些不同才这样做。纸张、分栏、行号不同，或后一节另有首页页眉页脚的不动，返回 false。
+ */
+export function takeClosing(sections, section, numbered) {
+  const next = sections[sections.indexOf(section)+1], firsts = s => s.children.filter(n => isRef(n) && n.attrs['w:type'] === 'first').map(n => refKey(n)+n.attrs['r:id']).sort().join();
+  // 正文那一节没写页边距的，没法照着排。
+  if (!child(section,'w:pgMar') || !alike(section,next,['w:pgMar','w:docGrid','w:paperSrc','w:vAlign','w:footnotePr','w:endnotePr','w:noEndnote']) || on(child(next,'w:titlePg')) && firsts(next) !== firsts(section)) return false;
+  return takeOver(sections,section,numbered);
+}
+/** 从正文到落款之间的分节会不会换页。接着排的分节，纸张一样时不换页。 */
+export const turnsPage = (section, next) => typeOf(next) !== 'continuous' || ['w:w','w:h'].some(key => child(section,'w:pgSz')?.attrs[key] !== child(next,'w:pgSz')?.attrs[key]);
 /** 前面的旧封面、旧目录清掉以后，单数页、双数页对不上，正文改成另起一页，免得中间空出一页。 */
 export function turnPage(section) {
   if (/^(?:odd|even)Page$/.test(typeOf(section))) put(section,el('w:type',{'w:val':'nextPage'}));

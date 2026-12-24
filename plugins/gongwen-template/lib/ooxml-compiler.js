@@ -7,7 +7,7 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, takeOver, turnPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
 import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -707,6 +707,31 @@ export function compileTemplate(parsed) {
     child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
     if (blank(p)) walk(main,n => { if (n.children) n.children = n.children.filter(c => c !== p); });
   }
+  // 正文后面的一节，清理以后只剩落款、日期这些收尾内容的，接着正文排。
+  const held = n => own(n).map(p => byNode.get(p)).filter(b => b && b.text.trim() && b.disposition !== 'REMOVE'), closes = b => /^(?:signer|date)$/.test(b.role) || b.slots.some(s => /^(?:signer|date)$/.test(s.key));
+  const ending = nodes => nodes.flatMap(held).some(closes) && nodes.every(n => {
+    if (containers.some(name => all(n,name).some(c => !isPlainLine(c)))) return false;
+    const inside = held(n), imprint = inside.length > 0 && inside.every(b => /^(?:cc|print_info)$/.test(b.role) || b.slots.length > 0 && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)));
+    return imprint || n.name !== 'w:tbl' && inside.every(b => closes(b) || /^(?:note|cc|print_info|page)$/.test(b.role));
+  });
+  // 从正文往后找到落款为止，返回会换页的那处分节。
+  const turning = () => {
+    const sections = all(main,'w:sectPr'), list = area.children;
+    for (let i = host ? list.findIndex(n => all(n,'w:p').includes(host)) : list.length; i < list.length; i++) {
+      const section = child(child(list[i],'w:pPr'),'w:sectPr');
+      if (held(list[i]).some(closes)) return null;
+      if (section && turnsPage(section,sections[sections.indexOf(section)+1])) return { at:i, section };
+    }
+    return null;
+  };
+  for (let found; found = turning();) {
+    const list = area.children, { at, section } = found, end = list.findIndex((n,i) => i > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), p = list[at];
+    // 版面一样的，后面另有保留的内容也能合，只要紧挨着正文的是落款。
+    const nodes = list.slice(at+1,end+1), ready = ending(nodes), next = nodes.flatMap(held)[0];
+    if (!ready && !(next && closes(next)) || !merge(section) && !(ready && takeClosing(all(main,'w:sectPr'),section,numbered))) break;
+    child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
+    if (blank(p)) list.splice(at,1);
+  }
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
     const sections = all(main,'w:sectPr'), last = sections[sections.indexOf(section)+1];
@@ -731,8 +756,8 @@ export function compileTemplate(parsed) {
     if (blocks.slice(0,upto).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))) for (const s of sections.slice(0,body+1)) turnPage(s);
     continuePages(sections,body,sections[0] === lead ? opening : undefined);
   }
-  // 分节后面只有旧附件的，已经随附件收走，不用提醒。
-  if (unmerged.some(p => all(main,'w:p').includes(p) && all(p,'w:sectPr').length)) notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
+  const apart = turning();
+  if (apart && area.children.slice(apart.at+1).flatMap(held).some(closes)) notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
   check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
