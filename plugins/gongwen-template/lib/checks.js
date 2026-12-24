@@ -1,5 +1,6 @@
 import { continued, dateShape, normal } from './blocks.js';
 import { leadIn, receiver } from './outline.js';
+import { startsWithSurname } from './person.js';
 
 /**
  * 识别之后的独立检查。只看每段最后会怎么处理、在纸面上是什么样子，不看识别时的打分，
@@ -97,7 +98,7 @@ export function checkStructure(blocks, lines) {
       add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
         !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
-    else if (!has('addressee').length && /^[^。;:]{2,120}:.{15}/.test(start.t) && start.t.split(':')[0].split(/[,、]/).every(x => /^.{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心|机构)$/.test(x)) && !/^[^各有:]{0,6}(?:单位|部门):/.test(start.t)) {
+    else if (!has('addressee').length && /^[^。;:]{2,120}:.{15}/.test(start.t) && start.t.split(':')[0].split(/[,、]/).every(x => /^.{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心|机构)$/.test(x) && !/^[^各有]{0,6}(?:单位|部门)$/.test(x))) {
       remind('addressee',[start],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
     }
     const tail = flow.slice(-5).filter(x => x !== start);
@@ -165,7 +166,7 @@ export function checkStructure(blocks, lines) {
     const table = items.filter(x => x.cell && x.index < start.index && x.index > (title.at(-1)?.index ?? Infinity) && x.disposition === 'REVIEW');
     if (table.length) remind('body_start',[],'标题和正文之间有一张表格，没有算进正文，请在下面逐格决定去留');
     const to = has('addressee');
-    if (!to.length && /^(?:尊敬|亲爱)的|^致[:：]/.test(start.t)) remind('addressee',[start],name(start)+'像是主送，现在当成了正文');
+    if (!to.length && /^(?:尊敬|亲爱)的|^致[:：]/.test(start.t)) remind('addressee',[start],start.t.length > 40 ? '开头这段好像把称呼和正文写在了一起，建议在 Word 里分成两段再导入' : name(start)+'像是主送，现在当成了正文');
     else if (!to.length && /(?:通知|请示|批复|关于.*函)$/.test(whole)) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
     else if (to.length && !/^各.*[:：]$|^(?:尊敬|亲爱|全体|致)/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t.length > 4 && !receiver.test(to.at(-1).t)) remind('addressee',to,name(to.at(-1))+'不太像主送机关');
     if (start.align !== 'center' && start.t.length <= 24 && !/^(?:当事人|被处罚|申请人)|[。；;！!？?，,]|(?:决定|承诺|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文',2);
@@ -173,9 +174,9 @@ export function checkStructure(blocks, lines) {
     const date = has('date').filter(x => x.index > end.index), closing = signer.length+columns.length;
     // 「特此通知」「请批示」以后除了附件说明，一般不再有正文。
     const done = flow.findIndex(x => x.t.length <= 24 && /^(?:特此|专此).{2,6}[。!！]?$|请(?:予)?(?:批示|批复|审批|审阅|审议|批准)[。!！]?$/.test(x.t));
-    const trailing = done < 0 ? flow.slice(1).slice(-4).find(x => /^(?:说明|备注|附注|注)\d*[:：.、]/.test(x.t)) || /^(?:报送|分送|抄送|抄报|编发|印发)[:：]/.test(end.t) && end : flow.slice(done+1).find((x,i,rest) => !/^附/.test(x.t) && !rest.slice(0,i).some(y => /^附/.test(y.t)));
+    const trailing = done < 0 ? flow.slice(1).slice(-4).find((x,i,rest) => /^(?:备注|附注|注)\d*[:：.、]/.test(x.t) && !rest.slice(i+1).some(y => headingShape.test(y.t))) || /^(?:说明\d*[:：]|(?:报送|分送|抄送|抄报|编发|印发)[:：].*[^。；;]$)/.test(end.t) && end : flow.slice(done+1).find((x,i,rest) => !/^附/.test(x.t) && !rest.slice(0,i).some(y => /^附/.test(y.t)));
     if (!/[。；;！!？?）)…]$/.test(end.t) && !headingShape.test(end.t) && !/^(?:特此|专此|此致|附件|附[:：]|附表)|^[^:：]{1,16}[:：]./.test(end.t) && (!blankText.test(end.t) || partyEnd.test(end.t) || end.align !== 'left') && !items[end.index-1]?.t.startsWith('附件')) remind('body_end',[end],'正文最后一行'+name(end)+'不像写完的一句话',2);
-    else if (trailing) remind('body_end',[trailing],name(trailing)+'写在最后面，看看是不是正文');
+    else if (trailing) remind('body_end',[trailing],name(trailing)+'写在正文后面，看看从这里开始还是不是正文');
     else if (next && next.role === 'note' && sentenceLike(next)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾');
     else if (flow.some((x,i) => i && /^附(?:件|表|录)[:：]?[\d一二三四五六七八九十]*(?:[-—–.]\d+)?[:：]?$/.test(x.t) && !/^\d/.test(flow[i+1]?.t || ''))) remind('body_end',[end],'正文里有单独一行「附件」，看看附件是不是混进了正文');
     else if (next && next.role === 'aux' && !closing && !date.length && !/^(?:出席|列席|请假|缺席|记录|主持)/.test(next.t)) remind('body_end',[next],name(next)+'没有算进正文，看看对不对',2);
@@ -190,6 +191,7 @@ export function checkStructure(blocks, lines) {
       const above = !beside && next?.keys.includes('date') && !end.cell && end.t.length <= 30 && !/[。；;！!：:]$|^附/.test(end.t) && !headingShape.test(end.t) && (partyEnd.test(end.t) || end.align !== 'left') && end;
       if (beside || above) remind('signer',[beside || above],'有日期，没有找到落款。看看'+name(beside || above)+'是不是');
     }
+    if (!closing && !date.length && !end.cell && flow.length > 1 && end.t.length <= 30 && partyEnd.test(end.t) && !/[。；;！!：:]$|^附/.test(end.t) && !headingShape.test(end.t)) remind('signer',[end],'没有找到落款。看看'+name(end)+'是不是');
     if (signer.length && columns.length) remind('signer',[...signer,...columns],'签字栏和单位名称都算进了落款',1);
     // 「市长 张三」是签署人，「（某某单位公章）」写明了单位。
     const known = t => partyEnd.test(t.replace(/^[（(](.*)[)）]$/,'$1').replace(/[（(][^（()）]*[)）]$|公章$/,'')) || /(?:长|主任|书记|经理|代表)[\u4e00-\u9fa5]{2,3}$/.test(t);
@@ -207,10 +209,11 @@ export function checkStructure(blocks, lines) {
     // 没定下来的段落本来就要用户逐段决定，这里只作旁证。
     if (waiting) remind('body_start',[waiting],name(waiting)+'在正文前面，还没定下来是什么',3);
     if (title.length && free.indexOf(title[0]) > 2) remind('title',title,'标题前面还有好几行，看看标题对不对',2);
-    if (/^\((?![一二三四五六七八九十\d]+\))/.test(first) && !/:$/.test(first)) remind('body_start',[start],'正文第一行'+name(start)+'写在括号里，看看是不是标题下的说明');
+    if (/^\((?![一二三四五六七八九十\d]+\))[^()]*(?:\([^()]*\)[^()]*)*(?:\)|$)$/.test(first) && !/:$/.test(first)) remind('body_start',[start],'正文第一行'+name(start)+'写在括号里，看看是不是标题下的说明');
     if (!plainKind.test(title.map(text).join(''))) remind('title',title,'标题里没有写明是通知、报告还是别的文种',1);
     if (title.length > 2) remind('title',[],'',-2);
-    if (!title[0]?.cell && new Set(title.map(x => x.size)).size > 1) remind('title',title,'标题这几行的字号不一样，看看是不是都算标题');
+    // 机关名称和事由分两号字是常见排法。
+    if (!title[0]?.cell && new Set(title.filter((x,i) => i || !partyEnd.test(x.t) || /[县市区镇乡村]$/.test(x.t)).map(x => x.size)).size > 1) remind('title',title,'标题这几行的字号不一样，看看是不是都算标题');
     // 有的来样用很大的缩进把一行推到右边。
     if (start.align === 'right' || start.align === 'left' && start.indent > start.size*200) remind('body_start',[start],'正文第一行'+name(start)+'靠右排，看看是不是正文');
     // 首尾两行和正文里多数的长段落比一比，版式不一样的多半是认错了位置。
@@ -219,29 +222,32 @@ export function checkStructure(blocks, lines) {
     const size = usual(x => x.size), opening = first.length <= 30 && !/[。;]$/.test(first) && !headingShape.test(start.t);
     if (!start.indent && start.align === 'left') remind('body_start',[start],'正文第一行'+name(start)+'没有空两格，看看是不是正文',usual(inset) ? 3 : 2);
     const unit = has('addressee').at(-1);
-    if (unit && inset(unit) && unit.align === 'left') remind('addressee',[unit],name(unit)+'前面空了两格，看看是主送机关还是正文里的小标题');
+    if (unit && inset(unit) && unit.align === 'left' && (!receiver.test(unit.t) || leadIn.test(unit.t)) && !/^(?:各|尊敬|亲爱|全体)/.test(unit.t) && !(unit.t.length <= 4 && startsWithSurname(unit.t))) remind('addressee',[unit],name(unit)+'前面空了两格，看看是主送机关还是正文里的小标题');
     if (opening && !inset(start) && start.align !== 'center') remind('body_start',[start],'正文第一行'+name(start)+'很短，也没有空两格，看看是不是正文',3);
     if (size && start.size !== size) remind('body_start',[start],'正文第一行'+name(start)+'和后面的字号不一样，看看是不是正文',3);
     const next = free[to+1];
     if (next && !next.old && !next.gap && next.align === end.align && next.size === end.size && inset(next) === inset(end) && ['aux','note'].includes(next.role) && !/^[（(]/.test(next.t)) remind('body_end',[next],name(next)+'和正文排得一样，看看是不是正文',4);
-    else if (next?.role === 'note') remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾',4);
+    else if (next?.role === 'note' && !/^[（(].*[)）]$/.test(next.t)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾',4);
     if (end !== start && size && end.size !== size) remind('body_end',[end],'正文最后一行'+name(end)+'和前面的字号不一样，看看是不是正文',4);
     if (itemised.test(first)) remind('body_start',[],'',-4);
 
     const signer = free.filter(x => x.role === 'signer' && ['FIELD','KEEP'].includes(x.disposition) || x.keys.some(k => k.startsWith('signer')));
     const closing = [...signer,...free.filter(x => x.keys.some(k => k.startsWith('date')))].map(x => free.indexOf(x)), until = closing.length ? Math.min(...closing) : to+4;
     // 落款前的联系人、负责人是常见写法，不算。
-    const between = free.slice(to+1,until).find(x => x.disposition !== 'REMOVE' && x.role !== 'aux'), left = signer.find(x => x.align === 'left');
+    const issued = x => ['cc','print_info'].includes(x.role) || /^[（(]?(?:抄送|抄报|报送|分送|印发)[:：]|印发$/.test(x.t);
+    const between = free.slice(to+1,until).find(x => x.disposition !== 'REMOVE' && x.role !== 'aux' && !issued(x)), left = signer.find(x => x.align === 'left');
     if (between) remind('body_end',[between],name(between)+'夹在正文和落款之间，看看是不是正文',4);
     if (left) remind('signer',[left],'落款'+name(left)+'靠左排，看看对不对',has('date').some(x => x.align === 'left') ? 2 : 4);
-    if (/^[^:,。;]{2,14}:/.test(last) && last.length < 60) remind('body_end',[end],'正文最后一行'+name(end)+'像一个栏目，看看是不是正文',4);
+    // 正文不会停在一个空着的栏目上，多半是签名栏或联系人。
+    if (end !== start && /^[^,。;]{2,20}:$/.test(last)) remind('body_end',[end],'正文最后一行'+name(end)+'是空着的栏目，看看是不是正文');
+    else if (/^[^:,。;]{2,14}:/.test(last) && last.length < 60) remind('body_end',[end],'正文最后一行'+name(end)+'像一个栏目，看看是不是正文',4);
     const stub = flow.slice(-4,-1).find(x => x.t.length < 16 && !/[。;:]$/.test(text(x)) && !/^[一二三四五六七八九十(\d第]/.test(text(x)));
-    const place = flow.slice(1).slice(-4).find(x => x.t.length <= 60 && !/[。;]$/.test(text(x)) && /签字|签名|签章|盖章|公章|_{4,}$/.test(text(x)));
+    const place = flow.slice(1).slice(-4).find(x => x.t.length <= 60 && !/[。;]$|^附/.test(text(x)) && !headingShape.test(x.t) && /签字|签名|签章|盖章|公章|_{4,}$/.test(text(x)));
     if (place) remind('body_end',[place],name(place)+'像签字的位置，看看是不是正文');
     if (stub) remind('body_end',[stub],'正文末尾的'+name(stub)+'很短，看看是不是正文',1);
     if (items.some(x => x.cell)) remind('body_end',[],'',1);
     if (!signer.length && !has('date').length) {
-      const sign = free.slice(to+1).find(x => !x.old && x.t.length <= 40 && /签字|签名|签章|盖章|公章|年.{0,4}月.{0,4}日/.test(x.t));
+      const sign = free.slice(to+1).find(x => !x.old && !issued(x) && x.t.length <= 40 && /签字|签名|签章|盖章|公章|年.{0,4}月.{0,4}日/.test(x.t));
       if (sign) remind('signer',[sign],'没有找到落款和日期。看看'+name(sign)+'是不是');
       else remind('signer',[],'',-3);
     }

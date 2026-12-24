@@ -75,6 +75,8 @@ test('layout alone is enough to point at a wrong first or last line',()=>{
   assert.match(reason(parse(title('示例安全承诺书'),blank,body(long),body(more),body('监护人签字：'),body(more)),'body_end'),/签字的位置/);
   assert.doesNotMatch(reason(parse(title('示例安全承诺书'),blank,body(long),body(more),body(more),body('请家长阅读后在回执上签字，由学生本人交给班主任老师。')),'body_end'),/签字的位置/);
   assert.match(reason(parse(title('示例会议室使用规定'),blank,body(long),body(more),body('本规定自公布之日起实施。'),body('备注：'),body('会议室最多可容纳示例人数，请提前预约。'),body(more)),'body_end'),/备注/);
+  // 正文不会停在一个空着的栏目上。
+  for(const last of ['身份证号：','家长姓名：']) assert.match(reason(parse(title('示例诚信承诺书'),blank,body(long),body(more),body(more),body(last)),'body_end'),/空着的栏目/,last);
   // 没认出落款和日期，后面却有要签字、填日期的位置。
   const plain=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),body(more),closing);
   assert.deepEqual(told(plain),[]);
@@ -82,4 +84,55 @@ test('layout alone is enough to point at a wrong first or last line',()=>{
   const mixed=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),blank,para('示例市教育局','center'),para('2026年11月8日','center')), signer=mixed.blocks.find(b=>b.slots.some(s=>s.key==='signer'));
   Object.assign(signer,{disposition:'FLOW',role:'body',slots:[]});
   assert.match(reason(mixed,'signer'),/有日期，没有找到落款/);
+});
+// 下面几组是新规则容易误伤的常见写法。
+const page='<w:p><w:r><w:br w:type="page"/></w:r></w:p>', opened=[title('关于开展示例工作的通知'),blank,para('各科室：'),body(long),body(more)], why=(q,k)=>hints(q).filter(h=>!k||h.item===k).map(h=>h.reason).join();
+test('an indented addressee is still the addressee when it names a unit or a person',()=>{
+  for(const to of ['示例市政协：','市人大：','市妇联：','市残联：','市工商联：','市科协：','市文联：','示例法庭：','示例监狱：','示例基地：','市气象台：','王小明：','张主任：','王总：','市长：','市委、市人大、市政府、市政协：']){
+    const q=parse(title('关于示例工作情况的报告'),blank,body(to),body(long),body(more),closing);
+    assert.deepEqual([field(q,'addressee'),flow(q)[0]],[[to],long],to);
+    assert.doesNotMatch(why(parse(title('关于示例工作情况的报告'),blank,para(to),body(long),body(more),closing),'addressee'),/不太像/,to);
+  }
+  // 认不准的要提醒，不管标题写的是什么文种。
+  assert.match(why(parse(title('关于示例工作情况的报告'),blank,body('示例兴趣圈：'),body(long),body(more),closing)),/示例兴趣圈/);
+  // 正文第一句问候写成一整句的，不是称呼。
+  assert.equal(flow(parse(title('致客户的一封信'),blank,body('尊敬的客户，感谢您一直以来的支持，祝您好！'),body(long),body(more),closing))[0],'尊敬的客户，感谢您一直以来的支持，祝您好！');
+});
+test('a sentence about reporting stays in the body, only a line of recipients is the imprint',()=>{
+  const rows=[long,'报送：每月5日前报送示例市教育局办公室。','本办法自公布之日起施行。'];
+  assert.deepEqual(flow(parse(title('关于示例事项的公告'),blank,rows.map(t=>body(t)))),rows);
+});
+test('an attachment note under the signature leaves the signature alone',()=>{
+  const deal=parse(title('示例合作协议'),blank,body(long),body(more),blank,body('甲方（盖章）：'),body('乙方（盖章）：'),body('2026年11月8日'),body('附：示例名单'));
+  assert.equal(flow(deal).at(-1),more);
+  const seal=parse(opened,blank,para('示例有限公司（盖章）'),para('附：示例名单'));
+  assert.deepEqual([flow(seal).at(-1),field(seal,'signer')],[more,['示例有限公司（盖章）']]);
+  const both=parse(opened,body('联系人：王小明'),body('联系电话：0000000'),blank,para('示例市教育局'),para('2026年11月8日'),para('附：示例名单'));
+  assert.deepEqual([flow(both).at(-1),field(both,'signer'),field(both,'date')],[more,['示例市教育局'],['2026年11月8日']]);
+  // 落款后面写一行「附：」，再另起一页放附件，不必问。
+  // 标题下「（征求意见稿）（2026年1月）」不是成文日期。
+  assert.deepEqual(field(parse(title('示例县发展规划'),title('（征求意见稿）（2026年1月）'),blank,body(long),body(more)),'date'),[]);
+  assert.deepEqual(openDoubts(parse(opened,closing,para('附：示例名单'),page,para('附件1'),title('示例名单'),body(more))),[]);
+});
+test('units left at the end of the body are pointed out',()=>{
+  for(const units of [['示例市教育局'],['示例市教育局','示例市民政局']]) assert.match(why(parse(opened,blank,units.map(t=>para(t)))),/示例市(?:教育|民政)局/,units.join());
+});
+test('common endings and headings are not reported',()=>{
+  const minutes=[title('示例办公会议纪要'),blank,body(long),body(more)];
+  assert.equal(why(parse(minutes,para('示例市人民政府办公室　　2026年11月9日印发'))),'');
+  assert.equal(why(parse(minutes,para('抄送：示例市教育局。'),para('示例市人民政府办公室　　2026年11月9日印发'))),'');
+  for(const t of ['（此件公开发布）','（以下无正文）']) assert.equal(why(parse(minutes,body(t))),'',t);
+  for(const t of ['3.加盖公章的营业执照复印件','（三）现场签字确认','三、签字盖章要求']) assert.doesNotMatch(why(parse(opened,body(t),closing)),/签字的位置/,t);
+  assert.doesNotMatch(why(parse(opened,body('说明：本表由办公室负责解释。'),body('一、总体要求'),body(more),body(more),closing)),/说明/);
+  assert.doesNotMatch(why(parse(title('示例工作简报'),blank,body('（示例市11月8日讯）'+long),body(more),closing)),/写在括号里/);
+  assert.doesNotMatch(why(parse(title('示例市教育局',26),title('关于开展示例工作的通知'),blank,para('各科室：'),body(long),body(more),closing)),/字号不一样/);
+  assert.doesNotMatch(why(parse(title('示例工作情况说明'),blank,body('承办单位、协办单位：示例市教育局、示例市民政局联合承办本次活动。'),body(long),body(more),closing)),/写在了一起/);
+  assert.match(why(parse(title('关于规范物业管理的公开信'),blank,para('尊敬的各位业主：'+long),body(more),closing),'addressee'),/分成两段/);
+});
+test('text after an automatic table of contents is only dropped when it belongs to the table',()=>{
+  const mark=t=>'<w:r><w:fldChar w:fldCharType="'+t+'"/></w:r>', toc='<w:p>'+mark('begin')+'<w:r><w:instrText> TOC \\o </w:instrText></w:r>'+mark('separate')+'<w:r><w:t>一、总则</w:t><w:tab/><w:t>1</w:t></w:r></w:p><w:p>'+mark('end')+'</w:p>';
+  for(const [t,rest] of [['附件材料由各单位自行准备。',[]],['附录A 术语',[]],['附件1',[title('示例名单')]]]){
+    const q=parse(title('示例管理办法'),title('目　录'),toc,page,para(t),rest,body('一、总则'),body(long),body(more)), row=q.blocks.find(b=>b.text===t);
+    assert.ok(q.blocks.some(b=>b.toc)&&row.old!=='contents',t+row.disposition);
+  }
 });

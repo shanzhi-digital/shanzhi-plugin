@@ -86,7 +86,7 @@ test('reminders say what looks unusual and never block saving',()=>{
   const cases=[
     ['date',/没有找到成文日期/,parse(...usual,blank,right('示例市教育局'))],
     ['addressee',/主送机关.*没有找到/,parse(title('关于开展示例工作的通知'),blank,body(long),body(more),...closing)],
-    ['body_end',/写在最后面/,parse(...usual,body('特此通知。'),body('本文书一式两份，一份留存备查，一份交申请人。'))],
+    ['body_end',/写在正文后面/,parse(...usual,body('特此通知。'),body('本文书一式两份，一份留存备查，一份交申请人。'))],
     ['title',/不太像公文标题/,parse(title('示例市教育局'),blank,body(long),body(more),...closing)],
   ];
   for(const [item,text,q] of cases){

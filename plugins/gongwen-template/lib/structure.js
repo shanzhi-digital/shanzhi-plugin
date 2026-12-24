@@ -423,7 +423,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
       // 一句话断成几行的，跟着第一行一起换掉。
       if (result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
-      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
+      // 「（征求意见稿）（2026年1月）」写着两样，整行按副标题填。
+      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) && !/[)）][(（]/.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
     } else if (role === 'contents') b.role = 'contents';
