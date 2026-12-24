@@ -898,3 +898,16 @@ test('艺术字换成的文本框写明是哪种图形，不写的话小智办�
     parseXml(xml);
   }
 });
+test('单位名称很长、只好往左让的落款，留一点余量，最后一个字不会掉到下一行',()=>{
+  const name = '云溪区住房和城乡建设局综合行政执法大队', width = 11906-2880;
+  for (const [was,ind,left] of [['示例市教育局示例处','w:firstLineChars="1700" w:firstLine="5440"',1],['示例市教育局示例处','w:firstLine="5440"',0],['示例市教育局'+' '.repeat(12)+'示例市公安局','w:firstLineChars="0" w:firstLine="0"',0]]) {
+    const {body} = write(parseDocx(sample(head+para(was,{ind})+para('2026年10月7日',{ind:'w:firstLineChars="2000" w:firstLine="6400"'}))),{signer:name}), at = indent(paragraphOf(body,name));
+    for (const start of [Number(at['w:firstLine']),(Number(at['w:firstLineChars']) || 0)*3.2]) assert.ok(start+name.length*320 <= width-20,was+JSON.stringify(at));
+    if (left) assert.ok(Number(at['w:firstLine']) > 2500,JSON.stringify(at));
+  }
+});
+test('落款和日期字号不同时，挪位只写多宽，不照日期写几个字',()=>{
+  const at = indent(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{fmt:'<w:sz w:val="18"/>'})+para('2026年10月7日',{ind:'w:firstLineChars="1800" w:firstLine="5760"'})))).body,fields.signer));
+  assert.ok(Number(at['w:firstLine']) > 4000,JSON.stringify(at));
+  assert.equal(at['w:firstLineChars'],undefined);
+});

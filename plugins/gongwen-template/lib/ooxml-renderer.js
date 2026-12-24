@@ -5,7 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
-import { areaWidths, byChars, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
+import { areaWidths, charSize, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 
@@ -351,7 +351,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (story.test(part)) fill(doc,values,body,annotated);
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
-      const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = !!date && byChars(date);
+      const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0,chars); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
       // 并排写几家单位的落款分成几行时，后面几行也对着日期。
       if (aim && date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0])) follow(p,date,formatter,width(p));
