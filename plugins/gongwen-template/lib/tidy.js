@@ -75,7 +75,9 @@ export function dropBlankPages(doc, blank, hand, leads, written) {
   body.children = body.children.filter(n => !gone.has(n));
   // fresh 表示这里已经是一页的开头，waiting 是这一页上到目前为止的空行，turned 是最近一处分页。
   const cut = (p, only) => walk(p,n => { if (n.children) n.children = n.children.filter(c => !only.has(c)); }), extra = new Set(), left = all(doc,'w:sectPr');
-  let fresh = true, waiting = [], turned = null, place = 0;
+  let fresh = true, waiting = [], turned = null, place = 0, spare = [];
+  // 换页前面的空行看不见，封面的旧文字清掉、标题变长以后却会溢出，多撑出一页空白。整页垂直居中的，空行也占位置，不动。
+  const drain = () => { if (['top',undefined].includes(val(child(left[place],'w:vAlign')))) for (const x of spare) extra.add(x); spare = []; };
   for (const n of body.children) {
     if (mark(n)) continue;
     const breaks = n.name === 'w:p' ? all(n,'w:br').filter(pageBreak) : [], section = n.name === 'w:p' && sectionOf(n), hollow = empty(n);
@@ -85,13 +87,16 @@ export function dropBlankPages(doc, blank, hand, leads, written) {
         if (section) cut(n,new Set(breaks)); else extra.add(n);
       } else {
         cut(n,new Set(breaks.slice(1)));
+        drain();
         turned = n;
         fresh = true;
       }
       waiting = [];
     } else if (hollow && !section) {
-      if (fresh) waiting.push(n);
+      (fresh ? waiting : spare).push(n);
     } else if (!hollow) {
+      if (!fresh && leads(n)) drain();
+      spare = [];
       // 段落自己就另起一页的，前面空着的几行、紧挨着的分页都会多占一页。
       if (fresh && leads(n)) {
         for (const x of waiting) extra.add(x);
@@ -101,7 +106,9 @@ export function dropBlankPages(doc, blank, hand, leads, written) {
       waiting = [];
       turned = fresh ? n : null;
     }
-    place += all(n,'w:sectPr').length;
+    const count = all(n,'w:sectPr').length;
+    if (section && left[place+count] && typeOf(left[place+count]) !== 'continuous') drain();
+    place += count;
     if (!section || !left[place] || typeOf(left[place]) === 'continuous') continue;
     // 分节本来就换页，紧挨着它前面的分页多余了。
     if (fresh && turned) {

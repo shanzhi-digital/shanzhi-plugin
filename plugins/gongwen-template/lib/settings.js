@@ -125,10 +125,11 @@ export function settleRefs(sections, numbered) {
 }
 /**
  * 版记单独成一节、只有那一节带页码的，正文写长以后第二页就没有页码。把那一节的页脚也用到正文这一节，首页照来样不显示。
+ * whole 表示后一节整节清空、马上就要去掉，正文这一节已经写了「首页不同」的也借。
  */
-export function lendPages(section, next, numbered) {
+export function lendPages(section, next, numbered, whole) {
   const own = kind => section.children.find(n => refKey(n) === kind), foot = next?.children.find(n => refKey(n) === 'w:footerReference default');
-  if (!foot || !numbered(foot.attrs['r:id']) || on(child(section,'w:titlePg')) || ['w:headerReference default','w:footerReference default'].some(kind => numbered(own(kind)?.attrs['r:id']))) return;
+  if (!foot || !numbered(foot.attrs['r:id']) || on(child(section,'w:titlePg')) && !whole || ['w:headerReference default','w:footerReference default'].some(kind => numbered(own(kind)?.attrs['r:id']))) return;
   // 奇偶页不同时，第二页用的是偶数页的页脚。
   const lent = next.children.filter(n => /^w:footerReference (?:default|even)$/.test(refKey(n)) && numbered(n.attrs['r:id']));
   const refs = section.children.filter(n => isRef(n) && !lent.some(x => refKey(x) === refKey(n))), rest = section.children.filter(n => !isRef(n) && n.name !== 'w:titlePg');

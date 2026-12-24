@@ -911,3 +911,26 @@ test('落款和日期字号不同时，挪位只写多宽，不照日期写几�
   assert.ok(Number(at['w:firstLine']) > 4000,JSON.stringify(at));
   assert.equal(at['w:firstLineChars'],undefined);
 });
+test('封面上的旧文字清掉以后，换页前面剩下的一长串空行不会多撑出一页',()=>{
+  const gap = para('').repeat(12), title = '<w:p><w:pPr><w:pageBreakBefore/><w:jc w:val="center"/></w:pPr>'+run('关于做好示例工作的通知','<w:rPr><w:sz w:val="44"/></w:rPr>')+'</w:p>';
+  const body = para('各示例单位：')+para('为做好示例工作，现将有关事项通知如下，请遵照执行。',first)+closing, turn = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  const between = (text,more='') => { const {body:list} = write(settled(parseDocx(sample(text,more)),b => b.text === '征询文件' ? keep : /^旧项目/.test(b.text) ? remove : undefined)), at = list.findIndex(n => textOf(n) === '征询文件'); return list.slice(at+1,list.findIndex(n => textOf(n).includes(fields.title))).filter(n => !textOf(n).trim() && !all(n,'w:br').length && !all(n,'w:sectPr').length).length; };
+  const front = gap+para('征询文件',{jc:'center'})+gap+para('旧项目甲乙丙',{jc:'center'})+gap;
+  assert.equal(between(front+title+body),0);
+  assert.equal(between(front+turn+title.replace('<w:pageBreakBefore/>','')+body),0);
+  assert.equal(between(front+sectionEnd(portrait)+title.replace('<w:pageBreakBefore/>','')+body),0);
+  // 不换页、接着往下排的，空行是间距，要留。
+  assert.ok(between(front+title.replace('<w:pageBreakBefore/>','')+body) > 0);
+  // 整页垂直居中的，空行也占位置，去掉会挪动上面的字。
+  assert.ok(between(front+sectionEnd(portrait+'<w:vAlign w:val="center"/>')+title.replace('<w:pageBreakBefore/>','')+body) > 0);
+});
+test('后面几节清空以后并不进来的，页码借给正文，第一页照来样不显示',()=>{
+  const made = (last,first=true) => write(settled(longDoc([[head+closing,footLink('blank')+portrait+(first ? '<w:titlePg/>' : '')],[para('附件')+para('一、逐项列出旧任务和旧责任人。',{ind:'w:firstLine="640"'}),footLink('arab')+last]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined)).sections;
+  for (const first of [true,false]) {
+    const sections = made(portrait.replace('w:top="1440"','w:top="1168"'),first);
+    assert.equal(sections.length,1);
+    assert.deepEqual([shapeOf(sections[0]).foot.includes('default:arab'),shapeOf(sections[0]).first],[true,true]);
+  }
+  // 横排那一节的页码是按横排的宽度摆的，不借。
+  assert.ok(!shapeOf(made(landscape)[0]).foot.includes('default:arab'));
+});

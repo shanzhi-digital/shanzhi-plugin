@@ -709,8 +709,12 @@ export function compileTemplate(parsed) {
   }
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
-    const sections = all(main,'w:sectPr');
-    return numbered(footOf(sections[sections.indexOf(section)+1])) && !numbered(footOf(section)) && merge(section,true);
+    const sections = all(main,'w:sectPr'), last = sections[sections.indexOf(section)+1];
+    if (!numbered(footOf(last)) || numbered(footOf(section))) return false;
+    if (merge(section,true)) return true;
+    // 页边距不同并不进来的，只借页码。横排的页码是按横排的宽度摆的，不借。
+    if (child(last,'w:pgSz')?.attrs['w:w'] === child(section,'w:pgSz')?.attrs['w:w']) lendPages(section,last,numbered,true);
+    return false;
   });
   settleRefs(all(main,'w:sectPr'),numbered);
   if (flow) {
