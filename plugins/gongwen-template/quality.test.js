@@ -414,3 +414,10 @@ test('正文后面的空表格里画着版记线时，线不丢',()=>{
   const {body} = write(settled(parseDocx(sample(head+closing+grid([['旧单位名单','',line]],[9000])+para('抄送：市委办公室。'))),b => b.text === '旧单位名单' ? remove : undefined),{cc:'区委办公室'});
   assert.equal(body.flatMap(n => all(n,'v:line')).length,1);
 });
+test('空格用西文字体、前面是汉字时，按预览里更宽的排法缩短，不让签发人折行',()=>{
+  const line = para('示教〔2026〕3号'+' '.repeat(28)+'签发人：张明',{fmt:'<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="32"/>'});
+  const spaces = values => / {2,}/.exec(write(parseDocx(sample(redHead+line+head+closing)),values).texts.find(t => t.includes('签发人')))[0].length;
+  const long = spaces({doc_no:'云应急发〔2027〕108号',issuer_person:'欧阳明远'});
+  assert.ok(long >= 15 && long <= 19,String(long));
+  assert.equal(spaces({doc_no:'示教〔2027〕8号',issuer_person:'李明'}),28);
+});
