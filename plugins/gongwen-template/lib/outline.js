@@ -105,9 +105,11 @@ const issuing = new RegExp('^[^:。;,]{0,8}(?:单位|机关|机构):[^:。;,]{2,
 const bracketUnit = new RegExp('^\\([^()]{2,}'+unitEnd+'\\)$');
 const names = new RegExp('^[^:。;《》\\d]{2,30}'+unitEnd+'(?:\\([^()]*\\))?$');
 // 主送的末尾是单位或者称呼。「现郑重承诺：」「遗失补办：」末尾是一件事，不是收件的人。
-const receiver = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学们人军户者]|中心|机关|单位|机构|集团|支部|小组|专班|代表|企业|同志|先生|女士|领导|委员|老师|家长|朋友|同学|公司|团体|海关|商会|协会)(?:\([^()]*\))?:?$/;
+export const receiver = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学们人军户者]|中心|机关|单位|机构|集团|支部|小组|专班|代表|企业|同志|先生|女士|领导|委员|老师|家长|朋友|同学|公司|团体|海关|商会|协会|[党会学队社]员|职工|员工|师生|[学考]生|群众|[居村市]民|业主|分子|[来嘉]宾|政协|人大|妇联|残联|侨联|工商联|科协|文联|主任|[市县区镇乡村局院校处科部厅省州会行队站所厂社]长|人民|法庭|监狱|基地|(?:气象|电视|广播|天文)台)(?:\([^()]*\))?:?$/;
+// 「尊敬的　　，您好！」是称呼，不写冒号也是主送。
+const greeting = /^(?:尊敬|亲爱)的[^,。;!:]{0,30}[,:!]?[您你]好[!:。,]?$/;
 // 引出下文的话，或者是一件事的名称。
-export const leadIn = /(?:承诺|声明|同意|决定|通知|公告|通告|公布|公示|报告|说明|规定|要求|证明|确认|约定|表示|意见|建议|答复|批复|如下|事项|内容|办法|方式|流程|标准|条件|材料|时间|地点|补办|更改|变更|办理|申请|注意|提示)(?:\([^()]*\))?:$/;
+export const leadIn = /(?:承诺|声明|同意|决定|通知|公告|通告|公布|公示|报告|说明|规定|要求|证明|确认|约定|表示|意见|建议|答复|批复|如下|事项|内容|办法|方式|流程|标准|条件|材料|时间|地点|补办|更改|变更|办理|申请|注意|提示|目标|任务|原则|情况|背景|意义|依据|范围|对象|措施|安排|步骤|目的|地址)(?:\([^()]*\))?:$/;
 // 正文写完以后另列的联系方式和备注。
 const contact = /^\(?(?:(?:项目|业务|技术)?联系人|(?:联系|咨询|监督|举报|办公|值班|服务)?电话|手机|传真|(?:电子)?邮箱|电子(?:邮件|信箱)|E-?mail|邮编|邮政编码|(?:联系|通讯|通信|邮寄|办公|单位|报送)?地址|联系方式|网址|(?:联系|受理|咨询)(?:单位|科室|部门|部室|处室|机构)|[经承]办人?)[^:]{0,8}:[^_;,。]/i;
 const entry = /^[^:,。;]{2,12}:[^_]/, owner = /^[^:]{0,10}(?:人|员|机关|单位|机构|部门|组长)(?:\([^()]*\))?:/, remarks = /^(?:注|备注|附注|附记|(?:来源)?注释)\d*[:.、]/;
@@ -126,15 +128,16 @@ function describe(line) {
   const coded = number.replace(/(.)【[^】]{1,16}】$/,'$1').replace(/【[^】]{1,16}】/g,'X').replace(/([〔\[(])(?:年份|年度|年)([〕\])])/g,'$1$2').replace(/顺序号$/,'号');
   const doc = number.length <= 45 && !number.startsWith('关于') && (serial.test(number) || serial.test(coded) || /^(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
   // 首尾须是同一对括号，「（二）……（责任单位：某局）」不算。
-  const bracket = /^\((?:[^()]|\([^()]*\))*\)$/.test(t);
+  // 「（2026—2028年）（征求意见稿）」连着写两个的也算，并排两处「（请手签）」不算。
+  const single = /^\((?:[^()]|\([^()]*\))*\)$/.test(t), bracket = single || /^(?:\([^()]*\)){2,}$/.test(t) && !/签|章|印/.test(t);
   // 「日期：　年　月　日」也是单独一行的日期。
   const dated = dayLabel.exec(t)?.[0].length || 0;
-  const date = calendar.exec(bracket ? t.slice(1,-1) : t);
+  const date = calendar.exec(single ? t.slice(1,-1) : t);
   // 「紧急联系人电话：　　2026年　月　日」是并排的两栏，日期自成一栏。
   const beside = date?.index > 0 && !dated && /^[^:。;,]{2,16}:_*$/.test(t.slice(0,date.index)) && /[:：][\s_]{2,}[^:：]*$/.test(line.text);
   const alone = beside || date?.index === dated || dated === t.length && dated > 0 && !/^时间/.test(t);
   const joined = date?.index > 0 && !bracket && !line.cell && t.length <= 40 && !/[月,。:;、]/.test(t.slice(0,date.index));
-  const marker = /^附(?:(?:件|表|录)(?:[一二三四五六七八九十\d]*:?|:\d{1,2})|[一二三四五六七八九十\d]{1,2}:?)$/.test(t);
+  const marker = /^附(?:(?:件|表|录)(?:[一二三四五六七八九十\d]*(?:[-—–.]\d{1,2})?:?|:\d{1,2}(?:[-—–.]\d{1,2})?)|[一二三四五六七八九十\d]{1,2}:?)$/.test(t);
   // 正文写完以后另列的「名词解释」，和附件一样不属于正文。
   const glossary = /^(?:(?:有关|相关|专业)?(?:名词|术语)(?:解释|注释|说明)|《.{2,30}》(?:有关|相关).{0,6}(?:名词|术语)(?:解释|注释))$/.test(t);
   // 联合发文时，几个单位常写在同一行，中间用空格隔开。
@@ -194,7 +197,13 @@ function bodySize(lines) {
 
 // 「目录」下面的条目到了后面会原样再出现一次，再次出现的地方才是正文。
 function contents(lines) {
-  const entry = f => f && f.t.length < 60 ? f.t.replace(/[.·…-]*\d*$/,'') : '', at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
+  // 页码也有写成「- 1 -」的。
+  const entry = f => f && f.t.length < 60 ? f.t.replace(/[.·…—–-]*\d*[—–-]?$/,'') : '', at = lines.findIndex((f,i) => i < 20 && !f.cell && /^目录:?$/.test(f.t)), start = at < 0 ? -1 : lines.findIndex((f,i) => i > at+1 && entry(f) && entry(f) === entry(lines[at+1]));
+  // 自动目录在打开时已经去掉，紧跟在后面的「附图：」清单也是目录里的：连着两行以上，或者后面还会原样出现一次。
+  const from = lines.findIndex(f => f.behind), item = f => f && !f.cell && !f.punct && f.t.length < 60 && /^附[图表件录]/.test(f.t);
+  let to = from;
+  while (to >= 0 && item(lines[to])) to++;
+  if (to > from+1 || to > from && !lines[from].newPage && lines.some((f,i) => i > from && entry(f) === entry(lines[from]))) for (const f of lines.slice(from,to)) f.toc = true;
   if (start > 0 && start-at < 90 && lines.slice(at,start).every(f => !f.cell && f.t.length < 60)) {
     // 目录也有排在标题前面的，遇到比条目大的居中文字就到头了。
     const title = lines.findIndex((f,i) => i > at+1 && i < start && f.center && f.size > lines[at+1].size*1.08);
@@ -263,13 +272,16 @@ function foresee(lines) {
       if (!end || end.right || end.marker || end.alone || end.joined || end.party || end.center && lines[below+1]?.alone) for (const x of lines.slice(i,k)) x.remark = true;
     }
   }
-  let more = false;
+  let more = false, signed = false;
   for (const f of lines.toReversed()) {
     f.more = more;
     if (f.cell) continue;
+    // 附件说明后面还有落款的，不管怎么排都在正文里。落款后面补写一行「附：」的不算。
+    if (f.appended || f.marker) signed = false;
+    else if (f.alone || f.joined || f.party || f.joint) signed = true;
     if (f.appended || f.marker || /^\(?(?:抄送|抄报|印发):|印发$/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
     else if (f.remark || f.party || f.joint || f.reach === 'aux') continue;
-    else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
+    else if (f.listed && signed || !f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed && !/^附:/.test(f.t) || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
   for (const [i,f] of lines.entries()) if (f.right && !f.afterBody && /^[\u4e00-\u9fa5]{2,4}$/.test(f.t) && (lines[i-1]?.issuer === 0 || lines[i-1]?.cosign)) f.cosign = true;
   // 正文写完以后连着两行以上都是签字的位置，每一行都是落款。
@@ -343,7 +355,7 @@ function classify(lines,size,{pins = {},whole}) {
     if ((body || date) && f.marker && !listing || body && f.glossary && !f.heading && !appendix && ending(lines,i)) { appendix = true; f.attached ||= f.glossary && !f.marker; }
     f.appended = appendix;
     // 正文末尾的附件说明，第二条起往往只剩编号。
-    f.listed = !appendix && (listing || /^附件[^:]{0,3}:./.test(f.t) || !!lines[i-1]?.listed && f.heading);
+    f.listed = !appendix && (listing || /^附件[^:]{0,3}:./.test(f.t) || !date && !closed && !lines[i-1]?.party && /^附:./.test(f.t) || !!lines[i-1]?.listed && f.heading);
     const emphasized = f.size > size*1.2 && !f.right || f.center && (f.size > size || !title && !f.t.includes(':'));
     const heading = (f.type || emphasized || f.red && !body) && !f.doc && !f.heading &&
       !f.punct && !f.colon && !f.bracket && !f.marker && !f.stamp && f.t.length < 75;
@@ -413,7 +425,7 @@ function score(lines,size,i) {
   // 单列的印章、印制信息和联系人栏目容易与右排落款相邻。
   // 「（盖章）」后面就是日期、前面又没有单位名称时，它占的就是落款的位置。
   const seal = /^[(〔【\[]此处.{0,10}章[)〕】\]]$/.test(t) || /章[〕)]$/.test(t) && (red || bracket) && !(bracket && after?.alone && !before?.right && !(before?.center && !before.punct));
-  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$/.test(t);
+  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$|^(?:报送|分送):.*(?:编发|印发|分送|抄送):/.test(t);
   // 正文后面的签字栏，和写明了是哪一家出的文的那一行。括号里写着单位的，要靠右又挨着日期才算。
   // 单位名称还空着的，括号里写的是「行业主管部门或属地政府等」。
   const vacant = bracket && right && after?.alone && after.right && !before?.right && !sealHint.test(t) && len <= 30;
@@ -451,15 +463,16 @@ function score(lines,size,i) {
   // 只剩冒号的一行，是还没填的主送机关。
   // 主送机关后面漏写了冒号：标题下顶格写着一串单位名称，再下面才是缩进的正文。
   // 「致：某某公司」后面常不写冒号。
-  const toward = /^致:?[^:。;]{3,40}:?$/.test(t) && !f.afterBody;
+  const toward = (/^致:?[^:。;]{3,40}:?$/.test(t) || greeting.test(t)) && !f.afterBody;
   // 占位符和两三个字的姓名也算收件人。说的是一件事的不是主送，自动编号的和靠右的也不是。
-  const doubt = receiver.test(t) ? 0 : leadIn.test(t) && len > 5 ? 60 : len <= 5 || /[X×*_]{2}|[【\[(]/.test(t) || /^(?:各|尊敬|全体|致)/.test(t) ? 0 : 12;
+  // 主送机关顶格写，「活动原则：」再短，缩进两格也是正文里的小标题。
+  const doubt = receiver.test(t) ? 0 : leadIn.test(t) && (len > 5 || f.indent > f.size*20) ? 60 : len <= 5 || /[X×*_]{2}|[【\[(]/.test(t) || /^(?:各|尊敬|全体|致)/.test(t) ? 0 : 12;
   // 「会签人：」下面靠右只写着姓名的几行，也是会签的人。
   const cosign = right && !f.afterBody && len >= 2 && len <= 4 && f.cosign;
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。「各省、自治区、直辖市教育厅」里前几个不像单位名称，多数像就行。
   const each = colon ? t.slice(0,-1).split(/[、,]/) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x)).length >= each.length*.6;
-  const to = f.front || f.auto || f.twin ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
+  const to = f.front || f.auto || f.twin ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附[件图表]|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
     -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0)-doubt-(right ? 30 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
   const ending = /^(?:特此|专此|此复|此致)/.test(t), remark = /^注\d*:/.test(t);
@@ -528,8 +541,10 @@ function review(lines,plan,pins,settled) {
       if (pos !== undefined) flips.push(pos);
     }
     flips.sort((a,b) => scores[b]-scores[a] || a-b);
-    if (flips.length) margins[item] = plan.score-scores[flips[0]];
-    if (!flips.length || margins[item] >= threshold) continue;
+    // 摇摆在落款和附注、附件之间的，两种都会换掉，不算没把握。
+    const swing = flips.find(p => { const pair = [path[Math.floor(p/states.length)],states[p%states.length]]; return !(item === 'signer' && pair.includes('signer') && pair.some(r => ['note','appendix'].includes(r))); });
+    if (swing !== undefined) margins[item] = plan.score-scores[swing];
+    if (!flips.length || plan.score-scores[flips[0]] >= threshold) continue;
     // 最后一段算正文还是算附注、附件，都是要换掉的旧内容，不影响模板有哪些字段，提醒一声就够了。
     const [line,state] = [Math.floor(flips[0]/states.length),flips[0]%states.length], pair = [path[line],states[state]], minor = last && pair.every(r => ['body','aux','note','appendix','imprint','unknown'].includes(r)) ||
       // 是落款还是附注，两种都是要填的一栏。是落款还是附件里的文字，附件本来就默认清除，第一屏也看得到落款是哪一行。
