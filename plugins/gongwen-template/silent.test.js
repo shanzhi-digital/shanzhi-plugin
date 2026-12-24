@@ -61,3 +61,25 @@ test('a line that tells who receives copies is the imprint',()=>{
   const q=parse(title('示例市教育局工作简报'),blank,body(long),body(more),para('报送：示例市人民政府办公室　　编发：示例市教育局办公室'));
   assert.equal(flow(q).at(-1),more);
 });
+test('an addressee written into the first paragraph of the body is explained, one unit or many',()=>{
+  const why=q=>hints(q).find(h=>h.item==='addressee')?.reason||'';
+  for(const to of ['示例市教育局：','各县市区示例工作主管部门，各县市区金融机构：','市教育局、市民政局、各示例单位：']) assert.match(why(parse(title('关于开展示例工作的通知'),blank,para(to+long),body(more),closing)),/主送机关和正文写在了一起.*Word.*分成两段/,to);
+  // 栏目名、普通的冒号句子不算。
+  for(const t of ['建设单位：'+long,'会议强调，各单位要做到以下几点：'+long]) assert.doesNotMatch(why(parse(title('示例工作情况说明'),blank,body(t),body(more),closing)),/写在了一起/,t);
+});
+test('layout alone is enough to point at a wrong first or last line',()=>{
+  const reason=(q,k)=>hints(q).filter(h=>h.item===k).map(h=>h.reason).join();
+  // 标题几行字号不一样。
+  assert.match(reason(parse(title('示例市某某单位文件（便签文头纸）',18),title('示例市教育局关于某某同志'),title('出访情况的报告'),blank,para('示例市人民政府：'),body(long),body(more),closing),'title'),/字号不一样/);
+  // 正文最后几行里有签字的位置、备注。
+  assert.match(reason(parse(title('示例安全承诺书'),blank,body(long),body(more),body('监护人签字：'),body(more)),'body_end'),/签字的位置/);
+  assert.doesNotMatch(reason(parse(title('示例安全承诺书'),blank,body(long),body(more),body(more),body('请家长阅读后在回执上签字，由学生本人交给班主任老师。')),'body_end'),/签字的位置/);
+  assert.match(reason(parse(title('示例会议室使用规定'),blank,body(long),body(more),body('本规定自公布之日起实施。'),body('备注：'),body('会议室最多可容纳示例人数，请提前预约。'),body(more)),'body_end'),/备注/);
+  // 没认出落款和日期，后面却有要签字、填日期的位置。
+  const plain=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),body(more),closing);
+  assert.deepEqual(told(plain),[]);
+  // 落款混进了正文：日期上面一行居中写着单位名称。
+  const mixed=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),blank,para('示例市教育局','center'),para('2026年11月8日','center')), signer=mixed.blocks.find(b=>b.slots.some(s=>s.key==='signer'));
+  Object.assign(signer,{disposition:'FLOW',role:'body',slots:[]});
+  assert.match(reason(mixed,'signer'),/有日期，没有找到落款/);
+});
