@@ -287,6 +287,9 @@ function fill(doc, values, body, annotated) {
       if (!annotated && !inCell && c.name === 'w:p' && c.line === undefined && logical(c).includes('⟦GWT:') && !(body && logical(c) === token('BODY_FLOW'))) return splitLines(c,values);
       if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) {
         const fixed = c.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
+        // 来样正文另起一页的，新正文的第一段也另起一页。
+        const turn = child(child(c,'w:pPr'),'w:pageBreakBefore');
+        if (turn && !/^(?:0|false|off)$/.test(turn.attrs['w:val'])) setProp(body[0],el('w:pageBreakBefore'));
         if (fixed.length) body[0].children.splice(body[0].children.findIndex(x => x.name === 'w:pPr')+1,0,...fixed);
         return body;
       }

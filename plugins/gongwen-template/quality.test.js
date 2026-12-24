@@ -766,6 +766,38 @@ test('整页封面清掉以后，标题排在第一页，页码从 1 数起',()=
   // 红头图片那一节和标题在同一页上时，空着的位置留给人补红头。
   assert.equal(write(settled(longDoc([[para('')+para(''),portrait],[head+closing,'<w:type w:val="continuous"/>'+portrait]]))).sections.length,2);
 });
+test('封面和目录都清掉、正文原来接着目录排时，不留下空的一节',()=>{
+  const {sections} = write(settled(longDoc([[para('资料页封面',{jc:'center'}),portrait],[contents,footLink('roman')+portrait+begin(1,'upperRoman')],[head+closing,footLink('arab')+'<w:type w:val="continuous"/>'+portrait+begin(1,'decimal')]]),sweep));
+  assert.deepEqual(sections.map(shapeOf),[{foot:['default:arab'],start:'1',fmt:'decimal',first:false,type:'nextPage'}]);
+});
+test('正文原来靠第一章的段前分页另起一页时，新正文也另起一页，后面各段不跟着分页',()=>{
+  const turn = p => child(propsOf(p),'w:pageBreakBefore'), chapterOne = props => '<w:p><w:pPr>'+props+'</w:pPr>'+run('一、历史基本情况','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
+  const styles = '<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:pPr><w:pageBreakBefore/></w:pPr></w:style></w:styles>';
+  for (const props of ['<w:pStyle w:val="H1"/>','<w:pageBreakBefore/>']) {
+    const zip = readZip(sample(cover+chapterOne(props)+chapter+para('二、历史总体要求')+chapter+para('三、历史保障措施')+chapter+closing));
+    zip.set('word/styles.xml',styles);
+    const {body} = write(settled(parseDocx(writeZip(zip)),b => b.text === '一、历史基本情况' ? {disposition:'FLOW',role:'h1',slots:[]} : undefined),{},'新正文第一段。\n# 总体要求\n新正文第二段。\n# 保障措施\n新正文第三段。');
+    assert.ok(turn(paragraphOf(body,'新正文第一段')),props);
+    for (const text of ['新正文第二段','新正文第三段']) assert.equal(turn(paragraphOf(body,text)),undefined,text);
+    // 只有第一章写着分页的，后面几章不跟着各起一页。
+    assert.equal(turn(paragraphOf(body,'保障措施')),undefined);
+  }
+});
+test('页眉页脚写在第一节、中间几节都清掉时，正文照样沿用；目录和正文连着排的也整节去掉',()=>{
+  const {sections} = write(settled(longDoc([[para('资料页封面',{jc:'center'}),footLink('arab')+footLink('roman','even')+portrait+begin(1)],[contents,portrait+begin(1)],[para('资料页二'),portrait+begin(1)],[head+closing,portrait+begin(1)]]),sweep));
+  assert.deepEqual(sections.map(shapeOf),[{foot:['default:arab','even:roman'],start:'1',fmt:undefined,first:false,type:undefined}]);
+  assert.equal(write(settled(longDoc([[contents,portrait],[head+closing,'<w:type w:val="continuous"/>'+portrait]]),sweep)).sections.length,1);
+});
+test('标题那一节没有页码、后一节另有首页页脚时，照样合成一节，落款不另起一页',()=>{
+  const {sections} = write(settled(longDoc([[head,portrait],[chapter+closing,footLink('roman','first')+footLink('arab')+portrait+begin(1)+'<w:titlePg/>']])));
+  assert.deepEqual(sections.map(shapeOf),[{foot:['default:arab'],start:undefined,fmt:undefined,first:true,type:undefined}]);
+});
+test('前面的旧封面、旧目录清掉以后，从单数页起的正文改成另起一页，不再空出一页',()=>{
+  const odd = '<w:type w:val="oddPage"/>', made = front => write(settled(longDoc([...front,[chapter+closing,odd+footLink('arab')+portrait]]),sweep)).sections.at(-1);
+  assert.equal(shapeOf(made([[cover,portrait],[contents,portrait]])).type,'nextPage');
+  // 前面什么都没清掉的，是来样排版的意思，不改。
+  assert.equal(shapeOf(made([[cover,portrait]])).type,'oddPage');
+});
 test('正文接着目录排在同一页的，目录去掉以后正文另起一页',()=>{
   const {sections} = write(settled(longDoc([[cover,portrait],[contents,footLink('arab')+portrait+begin(1)],[chapter+closing,'<w:type w:val="continuous"/>'+portrait]]),sweep));
   assert.deepEqual(sections.map(shapeOf)[1],{foot:['default:arab'],start:'1',fmt:undefined,first:false,type:'nextPage'});

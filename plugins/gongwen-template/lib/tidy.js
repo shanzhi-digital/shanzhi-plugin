@@ -53,21 +53,22 @@ export function trimTail(doc, blank, merge) {
 }
 /**
  * 旧封面、旧目录、旧附件拿掉以后，一节里没有任何要留下或要填写的内容，留着就是一张空白页：整节去掉，版面设置由 hand 交给后一节。
+ * written 判断一节原来有没有字。
  * 连着的几处分页也只留一处。leads 判断一段是不是自己就另起一页。
  */
-export function dropBlankPages(doc, blank, hand, leads) {
+export function dropBlankPages(doc, blank, hand, leads, written) {
   const body = bodyOf(doc), sections = all(doc,'w:sectPr'), empty = n => n.name === 'w:p' && idle(sectionOf(n) ? {...n,children:n.children.filter(c => c.name !== 'w:pPr')} : withoutBreaks(n),blank);
   const gone = new Set();
-  let at = 0, from = 0, opened = false;
+  let at = 0, from = 0;
   body.children.forEach((n,i) => {
     const count = all(n,'w:sectPr').length + (n.name === 'w:sectPr' ? 1 : 0);
     if (!count) return;
     const held = body.children.slice(from,i+1), next = sections[at+count];
-    // 开头一节和后面接着排在同一页上的，空着的位置是留给红头的。
-    if (n.name === 'w:p' && sectionOf(n) && next && held.every(x => mark(x) || empty(x)) && (opened || typeOf(next) !== 'continuous')) {
-      hand(sections[at],next);
+    // 来样的第一节原来就没有字、又和后面接着排在同一页上的，空着的位置是留给红头的。
+    if (n.name === 'w:p' && sectionOf(n) && next && held.every(x => mark(x) || empty(x)) && (at > 0 || typeOf(next) !== 'continuous' || written(sections[at]))) {
+      hand(sections[at]);
       for (const x of held) if (!mark(x)) gone.add(x);
-    } else opened = true;
+    }
     at += count;
     from = i+1;
   });
@@ -91,8 +92,11 @@ export function dropBlankPages(doc, blank, hand, leads) {
     } else if (hollow && !section) {
       if (fresh) waiting.push(n);
     } else if (!hollow) {
-      // 段落自己就另起一页的，前面空着的几行会单独占一页。
-      if (fresh && leads(n)) for (const x of waiting) extra.add(x);
+      // 段落自己就另起一页的，前面空着的几行、紧挨着的分页都会多占一页。
+      if (fresh && leads(n)) {
+        for (const x of waiting) extra.add(x);
+        if (turned && empty(turned)) extra.add(turned);
+      }
       fresh = breaks.length > 0 && closes(n);
       waiting = [];
       turned = fresh ? n : null;

@@ -78,9 +78,15 @@ const paged = (section, numbered) => section.children.some(n => /Reference defau
 const startOf = section => child(section,'w:pgNumType')?.attrs['w:start'];
 /** 从哪里开始：另起一页、接着排、从单数页起。 */
 export const typeOf = section => child(section,'w:type')?.attrs['w:val'] || 'nextPage';
+/** 前面的旧封面、旧目录清掉以后，单数页、双数页对不上，正文改成另起一页，免得中间空出一页。 */
+export function turnPage(section) {
+  if (/^(?:odd|even)Page$/.test(typeOf(section))) put(section,el('w:type',{'w:val':'nextPage'}));
+}
 /** 空出来的一节去掉以前，把版面设置交给后一节：沿用它的页眉页脚，从它写的那一页数起。后一节原来接着排的，改成和它一样另起一页。 */
-export function handOver(section, next, numbered) {
-  for (const n of next.children) if (n.from === section.at) delete n.from;
+export function handOver(sections, section, numbered) {
+  const next = sections[sections.indexOf(section)+1];
+  // 后面几节沿用的也是这一节的，改记到后一节名下。
+  for (const s of sections) for (const n of s.children) if (n.from === section.at) if (s === next) delete n.from; else n.from = next.at;
   if (typeOf(next) === 'continuous') put(next,el('w:type',{'w:val':typeOf(section)}));
   // 从 0 数起的那一页是不显示页码的封面，封面去掉以后从 1 数。
   const start = startOf(section);
@@ -164,7 +170,8 @@ export function mergeSection(sections, first, numbered = () => false, borrow = f
   // 这时页码只看真正显示的那一节：前一节没有的，连起始页码和首页设置一起照后一节。
   const fresh = plain && !shown(inherited) && shown(later), differs = plain ? fresh && on(child(next,'w:titlePg')) : own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
   const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first' || plain && differs), firstOf = kind => kind+(own ? ' first' : ' default');
-  if (!plain && on(child(next,'w:titlePg')) && kinds.some(kind => id(later,kind+' first') !== id(inherited,firstOf(kind)))) return false;
+  // 前一节没有页码的，第一页照来样不显示，后一节的首页页脚用不上。
+  if (!plain && on(child(next,'w:titlePg')) && !(!own && !shown(inherited) && shown(later)) && kinds.some(kind => id(later,kind+' first') !== id(inherited,firstOf(kind)))) return false;
   if (differs && !plain) for (const kind of kinds) {
     const source = inherited.get(firstOf(kind));
     if (source) refs.push(el(kind,{...source.attrs,'w:type':'first'}));

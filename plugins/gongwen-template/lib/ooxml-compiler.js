@@ -7,7 +7,7 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, turnPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -67,8 +67,9 @@ function firstTextFormat(p) {
  * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
  * lead 是来样段首打的空格，换算成首行缩进。
  */
-function prototype(p, numbering, run, { level, lead = 0, format } = {}) {
+function prototype(p, numbering, run, { level, lead = 0, format, turned } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
+  if (props && !turned) props.children = props.children.filter(n => n.name !== 'w:pageBreakBefore' || /^(?:0|false|off)$/.test(n.attrs['w:val']));
   const fmt = run ? child(run,'w:rPr') : firstTextFormat(p);
   const clean = el('w:p', {}, [...(props ? [props] : []), el('w:r',{},fmt ? [structuredClone(fmt)] : [])]);
   if (level) {
@@ -482,7 +483,9 @@ export function compileTemplate(parsed) {
     // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
     const follows = level && role !== 'body' && (!level.lvl || !above || above.level?.numId === level.numId && above.level.level < level.level);
     if (follows) restart(level);
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format });
+    // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
+    const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned });
     const mark = !level && markOf(role,block.text);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
@@ -502,6 +505,14 @@ export function compileTemplate(parsed) {
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
   const approved = approvedImages(parsed);
   carryRefs(all(main,'w:sectPr'));
+  // 哪几节原来有字。旧目录的字在读取时就去掉了。
+  const worded = new Set();
+  let words = false;
+  walk(main,n => {
+    const b = byNode.get(n);
+    if (b && !b.box && (b.toc || b.text.trim())) words = true;
+    if (n.name === 'w:sectPr') { if (words) worded.add(n); words = false; }
+  });
   // 页脚里有会变的页码，或者像页码的数字。
   const numbered = id => {
     const doc = docs.get(parsed.rels.get(MAIN)?.get(id)?.path);
@@ -663,7 +674,10 @@ export function compileTemplate(parsed) {
     }
     return false;
   };
-  dropBlankPages(main,blank,(section,next) => handOver(section,next,numbered),leads);
+  dropBlankPages(main,blank,section => handOver(all(main,'w:sectPr'),section,numbered),leads,section => worded.has(section));
+  // 正文原来靠第一章自带的段前分页另起一页的，记在正文的位置上：新正文不一定从标题写起。
+  const host = flow && all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
+  if (host && leads(host)) setProp(host,el('w:pageBreakBefore'));
   // 夹在正文中间的横排一节去掉以后，前后两节往往就能合上。
   for (const p of unmerged) {
     const section = all(main,'w:p').includes(p) && child(child(p,'w:pPr'),'w:sectPr');
@@ -678,7 +692,7 @@ export function compileTemplate(parsed) {
   });
   settleRefs(all(main,'w:sectPr'),numbered);
   if (flow) {
-    const sections = all(main,'w:sectPr'), host = all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
+    const sections = all(main,'w:sectPr');
     let at = 0;
     walk(main,n => { if (n === host) at = -at-1; if (n.name === 'w:sectPr' && at >= 0) at++; });
     const body = at < 0 ? -at-1 : 0;
@@ -687,6 +701,8 @@ export function compileTemplate(parsed) {
     const later = [];
     walk(main,n => { if (n.name === 'w:p' && place === body+1) later.push(n); if (n.name === 'w:sectPr') place++; });
     if (later.length && !later.some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim(); })) lendPages(sections[body],sections[body+1],numbered);
+    const upto = blocks.findIndex(b => b.disposition === 'FLOW');
+    if (blocks.slice(0,upto).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))) for (const s of sections.slice(0,body+1)) turnPage(s);
     continuePages(sections,body,sections[0] === lead ? opening : undefined);
   }
   // 分节后面只有旧附件的，已经随附件收走，不用提醒。
