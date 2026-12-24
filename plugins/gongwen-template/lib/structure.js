@@ -421,7 +421,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
 function markOld(blocks, lines, roles, given, itemised, chosen) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
   // 用表格摆放的落款不是旧正文。
-  const framed = new Set(lines.filter((_,i) => roles[i].frame).map(x => x.id));
+  const seated = new Set(lines.filter((_,i) => roles[i].frame).map(x => x.id));
   const flow = main.findLastIndex(b => b.disposition === 'FLOW');
   // 只有签批栏目、没有其他旧文字的表格是固定格式，不算旧正文。
   const unsettled = new Set(main.filter(b => b.disposition === 'REVIEW' && b.text.trim()).map(b => b.table));
@@ -430,7 +430,7 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   let end = flow;
   for (let i = flow+1; flow >= 0 && !given && i < main.length; i++) {
     const b = main[i];
-    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || framed.has(b.id) : role.get(b.id) !== 'body')) break;
+    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || seated.has(b.id) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
   // 来样在附件里也写了标记的，附件就是模板的一部分，不能默认清掉。
@@ -539,6 +539,12 @@ function historicalOf(blocks) {
  * itemised 列出用户选择逐段处理的旧内容，不再整批清除。
  * manual 是用户亲手定过的段落，edits 是用户改过的字段名称和限制，都在识别之后放回去，再统一编号。
  */
+// 整张表只有一个格子、里面是好几段长文字的，是网页转存留下的框，不是数据表。正文写不进表格，要提醒用户先在 Word 里拆掉。
+const boxedIn = (base, docs) => all(docs.get(MAIN),'w:tbl').some(table => {
+  if (all(table,'w:tc').length !== 1) return false;
+  const own = new Set(all(table,'w:p'));
+  return base.filter(b => own.has(b.node) && b.text.trim().length >= 60).length >= 3;
+});
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
   // given 是来样里写明的字段标记和表格栏目，字段旁边的文字由来样自己负责。
   const blocks = base.map(b => ({...b,slots:b.slots.map(s => ({...s})),...(b.slots.length ? {given:true} : {})}));
@@ -593,7 +599,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   if (['multiple','other','unsure'].includes(result.kind) && !tagged && !doubts.some(d => d.item === 'kind')) {
     doubts.push({item:'kind',lines:[],alternatives:[],reason:'不确定这份文件是不是一份完整的公文'});
   }
-  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, tagged, outside, doubts:byBlock(doubts,lines) } };
+  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, ...(result.kind === 'form' && boxedIn(base,docs) ? {boxedIn:true} : {}), tagged, outside, margins:result.margins, doubts:byBlock(doubts,lines) } };
 }
 const fieldItems = ['title','doc_no','addressee','signer','date'];
 // 同一段被指定成几项时，后写的为准。落款和日期可以同在一行，按落款处理时再分开。

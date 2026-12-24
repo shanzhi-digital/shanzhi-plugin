@@ -441,8 +441,8 @@ function score(lines,size,i) {
   // 占位符和两三个字的姓名也算收件人。说的是一件事的不是主送，自动编号的和靠右的也不是。
   const doubt = receiver.test(t) ? 0 : leadIn.test(t) && len > 5 ? 60 : len <= 5 || /[X×*_]{2}|[【\[(]/.test(t) || /^(?:各|尊敬|全体|致)/.test(t) ? 0 : 12;
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
-  // 逐个点名的单位再多，也还是主送机关。
-  const listing = colon && t.slice(0,-1).split(/[、,]/).every(x => names.test(x));
+  // 逐个点名的单位再多，也还是主送机关。「各省、自治区、直辖市教育厅」里前几个不像单位名称，多数像就行。
+  const each = colon ? t.slice(0,-1).split(/[、,]/) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x)).length >= each.length*.6;
   const to = f.front || f.auto || f.twin ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附件|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
     -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0)-doubt-(right ? 30 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
@@ -487,7 +487,7 @@ const firm = {title:8,body_start:8,body_end:5,doc_no:12,signer:8,date:12,address
 const thresholds = {title:21,body_start:20,body_end:15,doc_no:25,signer:20,date:25,addressee:20,appendix:25};
 
 function review(lines,plan,pins,settled) {
-  const {path,states,scores,trace} = plan, doubts = [];
+  const {path,states,scores,trace} = plan, doubts = [], margins = {};
   for (const [item,threshold] of Object.entries(thresholds)) {
     if (settled.has(item)) continue;
     const role = item.startsWith('body_') ? 'body' : item;
@@ -511,7 +511,8 @@ function review(lines,plan,pins,settled) {
       if (pos !== undefined) flips.push(pos);
     }
     flips.sort((a,b) => scores[b]-scores[a] || a-b);
-    if (!flips.length || plan.score-scores[flips[0]] >= threshold) continue;
+    if (flips.length) margins[item] = plan.score-scores[flips[0]];
+    if (!flips.length || margins[item] >= threshold) continue;
     // 最后一段算正文还是算附注、附件，都是要换掉的旧内容，不影响模板有哪些字段，提醒一声就够了。
     const [line,state] = [Math.floor(flips[0]/states.length),flips[0]%states.length], pair = [path[line],states[state]], minor = last && pair.every(r => ['body','aux','note','appendix','imprint','unknown'].includes(r)) ||
       // 是落款还是附注，两种都是要填的一栏。是落款还是附件里的文字，附件本来就默认清除，第一屏也看得到落款是哪一行。
@@ -534,7 +535,7 @@ function review(lines,plan,pins,settled) {
     }
     doubts.push({item,lines:selected,alternatives,reason,...(plan.score-scores[flips[0]] >= firm[item] || minor ? {soft:true} : {})});
   }
-  return doubts;
+  return {doubts,margins};
 }
 
 // 各项之间要对得上：落款到日期为止，标题中间不缺行。对不上的那几行调整分数，再排一遍。
@@ -556,7 +557,7 @@ function mend(main, path, rows) {
 /**
  * @param {Line[]} lines 主文档里有文字的段落，按出现顺序
  * @param {{pins?:Record<number,Role>, only?:Record<Role,{has(i:number):boolean}>, settled?:Set<string>, whole?:boolean, titled?:boolean}} options pins 是已经确定的段落身份，必须遵守。only 限定某种身份只能落在哪些行，settled 是用户已经定下、不必再问的项。whole 表示用户已确认整份就是一份公文，titled 表示标题的位置已经写明
- * @returns {{ kind:Kind, lines:Result[], doubts:Doubt[] }}
+ * @returns {{ kind:Kind, lines:Result[], doubts:Doubt[], margins:Record<string,number> }} margins 是每一项再差多少分就会认成别的样子，越小越没把握
  */
 export function outline(lines, options = {}) {
   if (!lines.length) return {kind:'other',lines:[],doubts:[]};
@@ -565,9 +566,9 @@ export function outline(lines, options = {}) {
   const at = {}, pins = {}, only = {};
   groups.forEach((g,k) => { for (const i of g) at[i] = k; if (options.pins?.[g[0]]) pins[k] = options.pins[g[0]]; });
   for (const [role,rows] of Object.entries(options.only || {})) only[role] = {has:k => rows.has(first[k])};
-  const {kind,lines:made,doubts} = read(groups.map(g => ({...lines[g[0]],text:g.map((i,k) => k ? lines[i].text.trim() : lines[i].text).join('')})),{...options,pins,only});
+  const {kind,lines:made,doubts,margins} = read(groups.map(g => ({...lines[g[0]],text:g.map((i,k) => k ? lines[i].text.trim() : lines[i].text).join('')})),{...options,pins,only});
   const spread = list => list.flatMap(k => groups[k]);
-  return { kind, lines:lines.map((_,i) => ({...made[at[i]],...(first[at[i]] === i ? {} : {tail:true})})), doubts:doubts.map(d => ({ ...d, lines:spread(d.lines),
+  return { kind, margins, lines:lines.map((_,i) => ({...made[at[i]],...(first[at[i]] === i ? {} : {tail:true})})), doubts:doubts.map(d => ({ ...d, lines:spread(d.lines),
     reason:d.reason.replace(/第 (\d+) 行/g,(_,n) => '第 '+(first[n-1]+1)+' 行'),
     alternatives:d.alternatives.map(a => ({ ...a, pins:Object.fromEntries(Object.entries(a.pins).flatMap(([k,role]) => groups[k].map(i => [i,role]))), ...(a.at ? {at:spread(a.at)} : {}) })) })) };
 }
@@ -588,7 +589,7 @@ function read(lines, options) {
   const doubts = [];
   if (!options.whole && guess.margin < 3) doubts.push({item:'kind',lines:[],alternatives:[],reason:'这份材料的版式不够明确，请确认它是否是一份独立公文。'});
   const main = kind === 'multiple' ? all.slice(0,split) : all;
-  let path = [];
+  let path = [], margins = {};
   if (kind !== 'form' && kind !== 'other') {
     // 表格里填好的日期、单位不决定全文的先后，只当作间隔。
     const pin = i => main[i].cell && pins[i] && !cellRoles.has(pins[i]) ? 'unknown' : pins[i];
@@ -609,7 +610,9 @@ function read(lines, options) {
       if (kind === 'single' && !options.whole) doubts.push({item:'kind',lines:[],alternatives:[],reason:'有几处内容的先后顺序不像一份普通公文，请确认它是否是一份独立公文。'});
     }
     path = plan.path;
-    doubts.push(...review(main,plan,pins,options.settled || new Set()));
+    const found = review(main,plan,pins,options.settled || new Set());
+    doubts.push(...found.doubts);
+    margins = found.margins;
   }
-  return {kind,lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {})})),doubts};
+  return {kind,lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {})})),doubts,margins};
 }

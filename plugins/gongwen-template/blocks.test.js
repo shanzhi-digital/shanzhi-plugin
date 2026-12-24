@@ -109,3 +109,24 @@ test('questions are only asked when leaving them out would go wrong',()=>{
   const order=parse(title('第28号',16),body(long),body(more),closing); assert.deepEqual([asked(order),told(order).includes('title')],[[],true]);
   assert.deepEqual(asked(parse(body(long),body(more),closing)),['title']);
 });
+test('a file whose text sits in one big table cell says what to do about it',()=>{
+  const q=parse(cells([[title('关于开展示例工作的通知'),para('各示例单位：'),body(long.repeat(2)),body(more.repeat(2)),body(long.repeat(2))].join('')]));
+  assert.deepEqual(told(q),['body_start']); assert.match(hints(q)[0].reason,/转换为文本/);
+  // 装着数据的表格不说这句话。
+  assert.deepEqual(told(parse(cells([para('姓名'),para('')],[para('单位'),para('')]))),[]);
+});
+test('a long roster of provinces and departments is still the addressee',()=>{
+  const to='各省、自治区、直辖市教育厅（教委）、发展改革委、财政厅（局），示例兵团教育局、发展改革委、财务局，有关部门（单位）教育司（局），示例学位评定委员会，示例学位委员会，教育部直属各高等学校：';
+  assert.deepEqual(got(parse(title('关于深化示例改革的意见'),blank,para(to),body(long),body(more),closing)).to,[to]);
+});
+test('one weak clue is not worth a reminder, several together are',()=>{
+  const left=[blank,para('示例市教育局'),para('2026年11月8日')];
+  // 标题没写文种、正文里有表格，单看哪一条都很常见，不提醒。
+  assert.deepEqual(told(parse(title('示例工作安排'),blank,para('各示例单位：'),body(long),cells([para('单位'),para('名额')]),closing)),[]);
+  const both=hints(letter(body('示例要求：按期报送'),left)); assert.ok(both.length>=1); assert.match(both.map(h=>h.reason).join(),/像一个栏目|靠左排/);
+  // 联系人写在落款前面是正常写法。
+  assert.deepEqual(told(letter(body('联系人：王小明，电话：0000-1234567'),closing)),[]);
+  // 用户指过的一项不再计分。
+  const q=letter(body('示例要求：按期报送'),left), end=q.blocks.find(b=>b.text.startsWith('示例要求')).id;
+  assert.ok(!hints({...q,...pick(q,'body_end',[end])}).some(h=>h.item==='body_end'));
+});
