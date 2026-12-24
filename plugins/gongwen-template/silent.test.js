@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
-import {hints,openDoubts} from './lib/review.js';
+import {answer,hints,openDoubts} from './lib/review.js';
 const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', more='坚持问题导向，明确责任分工，按月报送进展情况，确保各项任务按期完成并取得实际成效。';
@@ -135,4 +135,18 @@ test('text after an automatic table of contents is only dropped when it belongs 
     const q=parse(title('示例管理办法'),title('目　录'),toc,page,para(t),rest,body('一、总则'),body(long),body(more)), row=q.blocks.find(b=>b.text===t);
     assert.ok(q.blocks.some(b=>b.toc)&&row.old!=='contents',t+row.disposition);
   }
+});
+test('a standard or a set of review criteria is not taken for an official document without asking',()=>{
+  const kind=q=>openDoubts(q).filter(d=>d.items.includes('kind')).map(d=>d.reason).join();
+  const cover=[para('ICS 65.020.20'),para('CCS B 64'),title('团体标准',42),right('T/ABC 001—2026'),title('示例林地转型技术规程'),para('2026-10-21发布　　2026-10-31实施'),title('示例学会　发布',14)];
+  const text=[title('前　言',16),body('本文件按照GB/T 1.1—2020《标准化工作导则　第1部分：标准化文件的结构和起草规则》的规定起草。'),body('本文件由示例学会提出并归口。'),para('1 范围'),body(long),para('2 规范性引用文件'),body(more),para('3 术语和定义'),body(long)];
+  const q=parse(cover,text);
+  assert.match(kind(q),/标准.*不是公文.*另存/);
+  // 用户说就是公文的，照样按整份识别。
+  assert.equal(answer(q,openDoubts(q).find(d=>d.items.includes('kind')).id,0).structure.kind,'single');
+  const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', scores='<w:tbl>'+Array.from({length:60},(_,i)=>row('1.'+i,'依据功能任务制定发展规划','查阅资料','符合要求')).join('')+'</w:tbl>';
+  assert.match(kind(parse(title('示例医院评审标准实施细则（2026年版）'),blank,body(long),body(more),scores)),/评审标准.*不是.*公文/);
+  // 正常的办法、细则、方案，还有提到标准的通知和编制说明，都不问。
+  for(const [t,rest] of [['示例奖学金评审实施细则',[]],['示例学校考核办法',[scores]],['示例工程验收方案',[]],['关于印发示例地方标准的通知',[]]]) assert.equal(kind(parse(title(t),blank,body('第一条　'+long),body('第二条　'+more),rest,closing)),'',t);
+  assert.equal(kind(parse(title('《示例处置技术要求》团体标准编制说明'),blank,body('一、任务来源'),body(long),body('本文件按照GB/T 1.1—2020的规定起草。'),body(more))),'');
 });

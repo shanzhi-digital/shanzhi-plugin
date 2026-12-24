@@ -329,8 +329,13 @@ const blankForm = /(?:回执|(?:报名|申请|申报|登记|汇总|审批|推荐
 // 填报用的表、说明怎么操作的手册和各种名录，不是公文。「清单」「编制说明」也有作公文印发的，不算在内。
 const paperwork = /(?:申报书|项目申请书|手册|(?:使用|填写|填报|填表|指标)说明|流程|常见问题|答疑|目录|名录|样例|选题|提纲|[考试]题|操作指南|课题指南|表)(?:\([^()]*\))?$/;
 const formal = /(?:通知|公告|通告|公示|函|规程|办法|方案|指南|简章|章程|细则|规定|制度|意见)(?:\([^()]*\))?$/;
+// 标准有自己的封面和固定的几节。普通公文也会提到其中一两样，凑够四样才算。
+const standardSigns = [/^ICS[\d.]*$/i, /^CCS[A-Z]?\d*$/i, /^(?:团体|行业|地方|国家|企业)标准$/, /^(?:T\/[A-Z]|GB|DB\d|[A-Z]{2,4}\/T)[^\u4e00-\u9fa5]{2,}$/,
+  /按照GB\/T1\.1/, /^\d*规范性引用文件$/, /^\d*术语和定义$/, /^本(?:文件|标准)由.{2,40}(?:归口|提出)/];
+// 「某某评审标准实施细则」内容大半是逐条打分的表格时，是一套标准。没有表格的评审细则、考核办法是正常公文。
+const criteria = /(?:评审|评定|评价|评估|考核|考评|评分|验收|检查)(?:标准|指标)(?:体系)?(?:实施)?(?:细则)?(?:\([^()]*\))?$/;
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
-function classify(lines,size,{pins = {},whole}) {
+function classify(lines,size,{pins = {},whole,marked}) {
   const mentioned = new Set();
   let title, split, plain = false, lead = false, closed = false, prose = 0, fields = 0, questions = 0, date = false, cells = 0;
   let top = 0, body = false, appendix = false, han = 0, number = false, issues = false, sections = 0;
@@ -404,18 +409,20 @@ function classify(lines,size,{pins = {},whole}) {
   const form = cells/n;
   // 正文之前字最大的几行合起来是这份材料的名字。
   const cover = lines.slice(0,15).filter(f => f.center && !f.red && !f.afterBody && !f.appended && f.t.length >= 3), head = Math.max(0,...cover.map(f => f.size));
-  const sheet = !number && paperwork.test(cover.filter(f => f.size === head).map(f => f.t).join(''));
+  const name = cover.filter(f => f.size === head).map(f => f.t).join(''), sheet = !number && paperwork.test(name);
+  // 来样里自己写了标记的，做模板的意思很明确，不再判断。
+  const nature = marked || whole ? undefined : standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4 ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : undefined;
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
     single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
     multiple:split ? 16 : -5,
     // 标题下先有成段文字再有表格的，是附了表格的公文。标题后直接是表格、说明排在最后的仍是表格。
     form:lead || title && prose > 2 && form < .8 ? -4 : form > .55 ? 20 : 14*form-4,
-    other:questions || guide || sheet || fields/n > (title?.type ? .7 : .5) && !date && !number || han < (n-cells)/2 ? 18 : 3,
+    other:nature ? 40 : questions || guide || sheet || fields/n > (title?.type ? .7 : .5) && !date && !number || han < (n-cells)/2 ? 18 : 3,
   };
   const [first,second] = Object.keys(scores).sort((a,b) => scores[b]-scores[a]);
   const margin = scores[first]-scores[second];
-  return {kind:margin < 2 ? 'unsure' : first,margin,split};
+  return {kind:margin < 2 ? 'unsure' : first,margin,split,nature};
 }
 
 function score(lines,size,i) {
@@ -648,5 +655,5 @@ function read(lines, options) {
     doubts.push(...found.doubts);
     margins = found.margins;
   }
-  return {kind,lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {})})),doubts,margins};
+  return {kind,...(guess.nature ? {nature:guess.nature} : {}),lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {})})),doubts,margins};
 }

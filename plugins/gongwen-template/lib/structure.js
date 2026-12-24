@@ -693,7 +693,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
     const role = picked.get(line.id) || settledRole(byId.get(line.id)) || marked.has(line.id) && only.body.has(i) && 'body';
     if (role) fixed[i] = role;
   }
-  const result = outline(lines,{pins:fixed,only,settled:new Set(Object.keys(picks)),whole,titled:blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title'))});
+  const result = outline(lines,{pins:fixed,only,settled:new Set(Object.keys(picks)),whole,marked:base.some(b => b.text.includes('{{')),titled:blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title'))});
   // 只写着 {{正文}} 的段落，正文不在这里时就没有用了。
   for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) byId.get(line.id).disposition = 'REMOVE';
   apply(blocks,lines,result,itemised,picked,picking,manual);
@@ -713,10 +713,10 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const doubts = result.doubts.filter(d => !(outside && d.item === 'title') && !(tagged && !d.lines.length))
     // 用户看不到行号，改成引用原文。
     .map(d => ({...d,reason:d.reason.replace(/第 (\d+) 行/g,(_,n) => quote(lines[n-1].text))}));
-  if (['multiple','other','unsure'].includes(result.kind) && !tagged && !doubts.some(d => d.item === 'kind')) {
+  if ((['multiple','other','unsure'].includes(result.kind) && !tagged || result.nature) && !doubts.some(d => d.item === 'kind')) {
     doubts.push({item:'kind',lines:[],alternatives:[],reason:'不确定这份文件是不是一份完整的公文'});
   }
-  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, ...(result.kind === 'form' && boxedIn(base,docs) ? {boxedIn:true} : {}), tagged, outside, margins:result.margins, doubts:byBlock(doubts,lines) } };
+  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, ...(result.nature ? {nature:result.nature} : {}), ...(result.kind === 'form' && boxedIn(base,docs) ? {boxedIn:true} : {}), tagged, outside, margins:result.margins, doubts:byBlock(doubts,lines) } };
 }
 const fieldItems = ['title','doc_no','addressee','signer','date'];
 // 同一段被指定成几项时，后写的为准。落款和日期可以同在一行，按落款处理时再分开。
