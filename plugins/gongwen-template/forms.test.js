@@ -225,4 +225,19 @@ test('a post or title filled in last time never names a field, wherever it is wr
   for(const row of [(n,t)=>['姓名',n,'职级',t,'联系电话','0000-000000'+t.length],(n,t)=>['姓名',n,'职务/职称',t,'联系电话','0000-000000'+t.length],(n,t)=>['姓名',n+'/'+t,'联系电话','0000-000000'+t.length]])
     for(const f of fields(doc(table(row('王小明','班主任'),row('李小红','班长'))))) assert.doesNotMatch(f,/班主任|班长/,f);
 });
+test('only rows that nothing but a number tells apart are left blank',()=>{
+  const secret=doc(table(['密级','秘密','保密期限','10年'],...['标题','文号','拟稿人','部门','事由','内容','联系电话','地址','备注','金额','主送','抄送'].map(t=>[t,''])));
+  assert.equal(secret.blocks.filter(b=>b.spare).length,0); assert.throws(()=>compileTemplate(settle(secret)),{code:'SLOT_COUNT'});
+});
+test('the default name the card sends for a spare cell does not replace its own name',()=>{
+  let q=doc(table(...Array.from({length:14},()=>['姓名','']))); const at=q.blocks.findIndex(b=>b.spare), id=q.blocks[at].id;
+  q=change(q,[{id,disposition:'FIELD',label:'字段'+(at+1),slots:[{key:'x',label:'字段'+(at+1),required:true}],required:true}]);
+  assert.deepEqual([slotOf(q,id).label,slotOf(q,id).required],['姓名（第 13 行）',false]);
+  q=change(q,[{id,disposition:'FIELD',label:'候补姓名'}]); assert.equal(slotOf(q,id).label,'候补姓名');
+});
+test('posts of any wording are values, and class rosters are heads',()=>{
+  for(const [label,a,b] of [['现任职务','副主任','主任'],['行政职务','副主任','主任'],['岗位','负责人','联系人']])
+    for(const f of fields(doc(table(['姓名','王小明',label,a,'联系电话','0000-0000001'],['姓名','李小红',label,b,'联系电话','0000-0000002'])))) assert.doesNotMatch(f,/主任|负责人|联系人/,f);
+  for(const heads of [['姓名','任教学科','单位','联系电话'],['姓名','任教年级','单位','联系电话'],['单位','余额','时间','备注'],['姓名','近3年业绩','单位','职务']]) assert.deepEqual(fields(doc(table(heads,heads.map(()=>'')))),[],heads.join());
+});
 

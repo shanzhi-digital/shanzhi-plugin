@@ -330,11 +330,11 @@ const blankForm = /(?:回执|(?:报名|申请|申报|登记|汇总|审批|推荐
 const paperwork = /(?:申报书|项目申请书|手册|(?:使用|填写|填报|填表|指标)说明|流程|常见问题|答疑|目录|名录|样例|选题|提纲|[考试]题|操作指南|课题指南|表)(?:\([^()]*\))?$/;
 const formal = /(?:通知|公告|通告|公示|函|规程|办法|方案|指南|简章|章程|细则|规定|制度|意见)(?:\([^()]*\))?$/;
 // 标准有自己的封面和固定的几节，前四样写在封面上。普通公文也会提到其中一两样，发布标准的公告还会附上全文，所以要从头就是封面，并且凑够四样才算。
-const standardSigns = [/^ICS[\d.]*(?:CCS[A-Z]?\d*)?$/i, /^(?:ICS[\d.]*)?CCS[A-Z]?\d*$/i, /^[^《》,。]{0,12}(?:团体|行业|地方|国家|企业)标准$/, /^(?:[TQ]\/[A-Z]|GB|DB\d|[A-Z]{2,4}\/T)[^\u4e00-\u9fa5]{2,}$/,
+const standardSigns = [/^ICS[\d.]*(?:CCS[A-Z]?\d*)?$/i, /^(?:ICS[\d.]*)?CCS[A-Z]?\d*$/i, /^(?!.*(?:关于|发布|批准|印发))[^《》,。]{0,12}(?:团体|行业|地方|国家|企业)标准$/, /^(?:[TQ]\/[A-Z]|GB|DB\d|[A-Z]{2,4}\/T)[^\u4e00-\u9fa5]{2,}$/,
   /按照GB\/T1\.1/, /^\d*规范性引用文件$/, /^\d*术语和定义$/, /^本(?:文件|标准)由.{2,40}(?:归口|提出)/];
 const isStandard = lines => {
   const top = lines.slice(0,15), cover = standardSigns.slice(0,4).filter(r => top.some(f => r.test(f.t))), first = lines.findIndex(f => cover.some(r => r.test(f.t)));
-  return cover.length >= 2 && first <= 3 && !top.some(f => /编制说明$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
+  return cover.length >= 2 && first <= 3 && !top.some(f => /编制说明(?:\([^()]*\))?$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
 };
 // 「某某评审标准实施细则」内容大半是逐条打分的表格时，是一套标准。没有表格的评审细则、考核办法是正常公文。
 const criteria = /(?:评审|评定|评价|评估|考核|考评|评分|验收|检查)(?:标准|指标)(?:体系)?(?:实施)?(?:细则)?(?:\([^()]*\))?$/;

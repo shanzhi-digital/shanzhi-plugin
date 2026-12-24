@@ -8,8 +8,10 @@ const settable = ['label','required','policy','kind'];
 export function change(parsed, changes) {
   const blocks = parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
-  for (const patch of changes) {
-    const i = at.get(patch.id), before = blocks[i];
+  for (const given of changes) {
+    const i = at.get(given.id), before = blocks[i];
+    // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称和限制。
+    const patch = before?.spare && !before.slots.length && /^字段\d+$/.test(given.label ?? given.slots?.[0]?.label ?? '') ? {id:given.id,disposition:given.disposition} : given;
     check(before && !before.readOnly,'READ_ONLY','审核签字栏不可修改。');
     const disposition = patch.disposition || before.disposition;
     check(['KEEP','REMOVE','FIELD','FLOW'].includes(disposition));

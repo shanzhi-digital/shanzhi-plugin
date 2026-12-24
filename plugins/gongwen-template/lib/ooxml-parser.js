@@ -281,7 +281,7 @@ function columnHeads(groups) {
   const like = t => formFields.has(t) || plainHeads.test(t) || headWord.test(t);
   if (texts[0] === '序号' && texts.every(t => t && t.length <= 24) && texts.filter(like).length >= texts.length/2) return true;
   // 「姓名」右边写着「年龄」，填的不会是这两个字。同一行别的栏目右边写着人名、号码或一长串话时，是填好的一行。「职务｜负责人」也是填好的。
-  const written = t => !like(t) && (/[\dX×_]/.test(t) || t.length > 12 || t.length <= 4 && startsWithSurname(t));
+  const written = t => !like(t) && (/\d{3}|[X×_]/.test(t) || t.length > 12 || t.length <= 4 && startsWithSurname(t) && !/^(?:任教|任课|余额)/.test(t));
   const pairs = texts.flatMap((t,i) => i+1 < texts.length && formFields.has(t) && texts[i+1] ? [[t,texts[i+1],i]] : []), duty = ([a,b]) => /^(?:职务|职称)$/.test(a) && /人$/.test(b);
   return pairs.some(p => plainHeads.test(p[1]) && !duty(p)) && !pairs.some(p => p[2]%2 === 0 && written(p[1]));
 }
@@ -305,7 +305,7 @@ function placeCells(doc, byNode) {
         else text ||= merged.get(column) || '';
         for (const b of own) if (b.role === 'cell' && b.slots.length) b.spot = {row,left:left.slice(),above};
         // 「职级」右边的「副主任」是填的内容，不是栏目名。
-        const value = plainHeads.test(normal(before).replace(/:$/,'')) && !plainHeads.test(normal(text));
+        const beside = normal(before).replace(/:$/,''), value = /(?:职务|职称|职级|岗位)$/.test(beside) || plainHeads.test(beside) && !plainHeads.test(normal(text));
         if (text && !value) left.unshift(text);
         before = text;
         column += Number(child(props,'w:gridSpan')?.attrs['w:val']) || 1;
@@ -502,6 +502,7 @@ export function parseDocx(bytes) {
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
   const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
   const found = recognize(base,docs);
+  if (found.blocks.some(b => b.headed && b.disposition === 'KEEP')) warnings.add('页眉里的大红字当作红头留在了模板里，请在预览中核对单位名称，不需要的请改为清除。');
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');
   let settings = '';
   // 设置不规范时只是少了排版开关，不影响导入。

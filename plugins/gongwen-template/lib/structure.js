@@ -106,7 +106,7 @@ function bindKnown(blocks, styles, formatter) {
       if (optional) bind(b,optional,false);
       else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
       // 红头也有画在页眉里的大红字，和写在正文上面的按同样的条件认。
-      else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && headerMast.test(normal(t)) && bindMasthead(b,formatter.paragraph(b.node),true,false)) continue;
+      else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && headerMast.test(normal(t)) && bindMasthead(b,formatter.paragraph(b.node),true,false)) b.headed = true;
       else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && !eventName.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
@@ -392,7 +392,7 @@ function separate(blocks, edits) {
     }
     // 只有一处、页眉里也有同名栏目的，是同一项。
     const alone = kinds.length === 1, joined = alone && outside.has(key) && !kinds[0].some(x => x.auto && renamed(x));
-    for (const k of kinds) if (k !== fixed && !joined) for (const x of k) x.s.apart = alone ? 'one' : 'many';
+    for (const k of kinds) if (k !== fixed && !joined) for (const x of k) x.s.apart = 'cell';
     if (joined || alone && !outside.has(key)) continue;
     // 不在表格里的那一处是这一项本来的位置，名称不动。
     const home = kinds.find(k => k === fixed || k.some(x => !x.b.cell)), rest = kinds.filter(k => k !== home), base = key === 'date' ? '日期' : origin;
@@ -401,7 +401,7 @@ function separate(blocks, edits) {
       const {name,vague} = names[i], label = k[0].b.cell ? base+'（'+name+(k.length > 1 ? '等 '+k.length+' 处' : '')+'）' : base+(i+2);
       const next = i === 0 && !home && !outside.has(key) && !key.startsWith('field_') ? {key,label} : {...slot(label,0,0),label};
       // 只能按行号区分的，多半是一张名单，人数不够时后面几行可以空着。
-      for (const x of k) Object.assign(x.s,{key:next.key,label,required:x.s.origin.required && (i === 0 || !vague) && !/选填/.test(x.b.spot?.above || '')},humanOnly(key,x.s.origin.label) ? {policy:'user_only',policyLocked:true} : {});
+      for (const x of k) Object.assign(x.s,{key:next.key,label,...(vague ? {apart:'row'} : {}),required:x.s.origin.required && (i === 0 || !vague) && !/选填/.test(x.b.spot?.above || '')},humanOnly(key,x.s.origin.label) ? {policy:'user_only',policyLocked:true} : {});
     }
   }
 }
@@ -456,12 +456,12 @@ export function harmonize(blocks, edits = new Map()) {
 }
 // 留空给人手写的格子，用户后来又设成别的就不算了。
 const left = b => b.spare && !b.slots.length && b.disposition !== 'REVIEW';
-/** 可填的位置超过上限时，名单后面可以不填的几项留空给人手写，里面原有的旧内容清掉。用户亲手定过的不动。 */
+/** 可填的位置超过上限时，名单后面只能按行号区分、可以不填的几项留空给人手写，里面原有的旧内容清掉。说得清是谁的、用户亲手定过的不动。 */
 function leaveBlank(blocks, manual) {
   const groups = new Map();
   for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) (groups.get(s.key) || groups.set(s.key,[]).get(s.key)).push({b,s});
   // 「姓名：王小明」栏目名和内容写在一格里的不能整格清掉。
-  const spare = [...groups.values()].filter(list => list.every(({b,s}) => b.part === MAIN && s.apart === 'many' && !s.required && !manual.has(b.id) && b.slots.length === 1 &&
+  const spare = [...groups.values()].filter(list => list.every(({b,s}) => b.part === MAIN && s.apart === 'row' && !s.required && !manual.has(b.id) && b.slots.length === 1 &&
     (!b.text.slice(s.start,s.end).trim() || !(b.text.slice(0,s.start)+b.text.slice(s.end)).trim()))), over = groups.size-12;
   // 全留空也降不到上限的，一处都不动，由用户决定。
   if (over > 0 && spare.length >= over) for (const {b,s} of spare.slice(-over).flat()) Object.assign(b,{disposition:b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',spare:s,slots:[]});

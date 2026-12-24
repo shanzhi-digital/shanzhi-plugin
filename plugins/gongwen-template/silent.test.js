@@ -145,6 +145,9 @@ test('a standard or a set of review criteria is not taken for an official docume
   assert.match(kind(q),/标准.*不是公文.*另存/);
   // 封面几种写法不同的标准一样认得出。
   for(const top of [[para('ICS 65.020.20　　CCS B 64'),title('示例市地方标准',42),right('DB0000/T 001—2026')],[title('示例公司企业标准',42),right('Q/ABC 001—2026')]]) assert.match(kind(parse(top,title('示例林地转型技术规程'),text)),/不是公文/);
+  // 标题分两行的发布公告、带括号的编制说明不是标准本身。
+  assert.doesNotMatch(kind(parse(title('关于批准发布示例市地方标准'),title('的公告'),blank,body(long),body(more),closing,para('附件'),cover,text)),/不是公文/);
+  assert.doesNotMatch(kind(parse(title('示例市地方标准'),right('DB11/T 001—2023'),title('《示例规范》'),title('编制说明（征求意见稿）'),blank,text)),/不是公文/);
   // 用户说就是公文的，照样按整份识别。
   assert.equal(answer(q,openDoubts(q).find(d=>d.items.includes('kind')).id,0).structure.kind,'single');
   const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', scores='<w:tbl>'+Array.from({length:60},(_,i)=>row('1.'+i,'依据功能任务制定发展规划','查阅资料','符合要求')).join('')+'</w:tbl>';
@@ -160,7 +163,9 @@ test('a standard or a set of review criteria is not taken for an official docume
 });
 test('large red text drawn in the page header is the masthead',()=>{
   const drawn=(t,size,color)=>'<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:pPr><w:jc w:val="distribute"/></w:pPr><w:r><w:rPr><w:color w:val="'+color+'"/><w:sz w:val="'+size*2+'"/></w:rPr><w:t>'+t+'</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>';
-  const at=(t,size=48,color='FF0000')=>parseDocx(fixture([title('关于提请审议示例事项的请示'),blank,para('校长办公会：'),body(long),body(more),closing].flat().join(''),{'word/header1.xml':'<w:hdr '+ns+'>'+drawn(t,size,color)+'</w:hdr>'},'<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>')).blocks.find(b=>b.text===t);
+  const open=(t,size=48,color='FF0000')=>parseDocx(fixture([title('关于提请审议示例事项的请示'),blank,para('校长办公会：'),body(long),body(more),closing].flat().join(''),{'word/header1.xml':'<w:hdr '+ns+'>'+drawn(t,size,color)+'</w:hdr>'},'<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>')), at=(t,...look)=>open(t,...look).blocks.find(b=>b.text===t);
+  // 旧单位名称留在模板里，要告诉用户一声。
+  assert.match(open('示例学院校长办公会会议材料').warnings.join(),/页眉.*红头.*核对/); assert.doesNotMatch(open('2026全球示例教育国际会议').warnings.join(),/红头/);
   assert.deepEqual([at('示例学院校长办公会会议材料').disposition,at('示例学院校长办公会会议材料').role],['KEEP','red_head']);
   // 写着这一次的年份、届次、事项的，不是每份都有的红头，仍由用户决定。小字和黑字也一样。
   for(const [t,...look] of [['2026全球示例教育国际会议'],['示例学院第三次党委会材料'],['关于示例工作的材料'],['王小明先进事迹报告会'],['示例市首届运动会'],['示例学院内部资料',12],['示例学院校长办公会会议材料',48,'000000']]) assert.equal(at(t,...look).disposition,'REVIEW',t);
