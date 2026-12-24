@@ -296,7 +296,16 @@ function outcome(parsed) {
   return { picks, whole, blocks, docType, historical, structure, manual, warnings, accepted:settle(parsed) };
 }
 function place(parsed, wanted) {
-  const next = attempt(parsed,wanted);
+  let next = attempt(parsed,wanted);
+  // 和先前指定、确认过的位置冲突时，以这一次为准。先放开附件的位置，再放开正文的首尾，还不行就全放开，由疑问重新问。
+  const others = Object.keys(parsed.picks || {}).filter(item => !Object.hasOwn(wanted,item));
+  let dropped = 0;
+  for (const loose of [['appendix'],['appendix','body_start','body_end'],others]) {
+    const items = others.filter(item => loose.includes(item));
+    if (next || items.length === dropped) continue;
+    dropped = items.length;
+    next = attempt({...parsed,picks:Object.fromEntries(Object.entries(parsed.picks).filter(([item]) => !items.includes(item))),accepted:forget(parsed.accepted,items)},wanted);
+  }
   return next ? outcome(reconcile(next)) : { failed:true };
 }
 /** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。

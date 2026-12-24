@@ -778,6 +778,8 @@ function allowed(lines, picks) {
   // body_start 是空列表时，来样里没有正文。
   const from = picks.body_start ? Math.min(...rows('body_start')) : 0, to = picks.body_end ? Math.max(...rows('body_end')) : Infinity;
   if (picks.body_start || picks.body_end) only.body = { has:i => i >= from && i <= to };
+  // 附件在正文后面，不会排到指定的正文开头之前。
+  if (picks.body_start?.length && !picks.appendix) only.appendix = { has:i => i > from };
   return only;
 }
 const quote = text => { const t = text.replace(/\s+/g,' ').trim(); return '「'+(t.length > 18 ? t.slice(0,18)+'…' : t)+'」'; };
