@@ -66,10 +66,21 @@ function readText(bytes) {
   }
 }
 export const textOf = node => all(node, '#text').map(n => n.value).join('');
+/** 先看全文有没有标记要改用常用前缀。绝大多数文件没有，返回空，不必逐个改名。 */
+function renaming(s) {
+  const wanted = new Set();
+  for (const [,prefix = '',a,b] of s.matchAll(/\sxmlns(?::([^\s=]+))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    const name = prefixes.get(usual(a ?? b));
+    if (name !== undefined && name !== prefix) wanted.add(name);
+  }
+  if (!wanted.size) return undefined;
+  // 要用的前缀被别的标记占着时，前面加 x 让开。本来就叫这个名字的再加一个 x。
+  const names = [...wanted].filter(Boolean), taken = names.length && new RegExp('^x*(?:'+names.join('|')+')$');
+  return (uri, prefix) => prefixes.get(uri) ?? (taken && taken.test(prefix) ? 'x'+prefix : prefix);
+}
 /** 按命名空间把元素和属性改成统一的前缀。认不出的命名空间保持原样。 */
-function rename(node, ns, renamed) {
-  // 改名后要用的前缀在这里另指别处时，给它换个名字。
-  const spare = prefix => renamed.has(prefix) ? 'x'+prefix : prefix, prefixOf = prefix => prefixes.get(ns[prefix]) ?? (prefix && spare(prefix));
+function rename(node, ns, target) {
+  const prefixOf = prefix => target(ns[prefix],prefix);
   const own = name => {
     const at = name.indexOf(':'), prefix = prefixOf(at < 0 ? '' : name.slice(0,at));
     return prefix ? prefix+':'+name.slice(at+1) : name.slice(at+1);
@@ -77,7 +88,7 @@ function rename(node, ns, renamed) {
   const attrs = Object.create(null);
   for (const [key,value] of Object.entries(node.attrs)) {
     if (key === 'xmlns' || key.startsWith('xmlns:')) {
-      const own = key.slice(6), prefix = prefixes.get(value) ?? (own && spare(own));
+      const prefix = target(value,key.slice(6));
       attrs[prefix ? 'xmlns:'+prefix : 'xmlns'] = value;
       continue;
     }
@@ -92,8 +103,7 @@ export function parseXml(input) {
   const s = strip(typeof input === 'string' ? input : readText(input)).replace(/^\ufeff/, '');
   const doc = el('#document');
   const stack = [doc], names = [''], namespaces = [{ xml: 'http://www.w3.org/XML/1998/namespace' }];
-  // 需要改名的前缀。绝大多数文件没有，不必逐个改名。
-  const renamed = new Set();
+  const target = renaming(s);
   let i = 0, count = 0, roots = 0;
   function take(re) {
     re.lastIndex = i;
@@ -156,7 +166,6 @@ export function parseXml(input) {
         if (key !== 'xmlns' && !key.startsWith('xmlns:')) continue;
         const uri = node.attrs[key] = usual(node.attrs[key]), prefix = key.slice(6);
         if (uri !== raw && raw.startsWith('http://purl.')) doc.strict = true;
-        if (prefixes.has(uri) && prefixes.get(uri) !== prefix) renamed.add(prefixes.get(uri));
         Object.defineProperty(ns, prefix, { value: uri });
       }
       for (const key of [node.name, ...Object.keys(node.attrs)]) {
@@ -167,7 +176,7 @@ export function parseXml(input) {
       const ignorable = Object.keys(node.attrs).find(key => key.endsWith(':Ignorable'));
       if (ignorable) node.attrs[ignorable] = node.attrs[ignorable].split(/\s+/).filter(prefix => prefix && ns[prefix]).join(' ');
       names.push(node.name);
-      if (renamed.size) rename(node, ns, renamed);
+      if (target) rename(node, ns, target);
       parent.children.push(node);
       if (s[i] === '/') {
         i++;
