@@ -223,7 +223,7 @@ function bindOptional(b, label, role) {
 // 标题前单独一行的「附件3」和规范性文件登记号。
 function bindMark(b) {
   const t = b.text.trim();
-  if (/^附件\s*[\d一二三四五六七八九十]*[:：]?$/.test(t)) bindOptional(b,'附件序号','pre');
+  if (/^附件\s*[\d一二三四五六七八九十]*[:：.、]?$/.test(t)) bindOptional(b,'附件序号','pre');
   else if (/^[A-Z]{2,6}-?\d{4}-?\d{5,}$/.test(t)) bindOptional(b,'文件登记号','pre');
   else bindColumn(b,'pre');
 }
@@ -255,7 +255,8 @@ export function onlyLabels(text) {
 }
 /** 整段只有栏目名和空白，等人手写。 */
 const blankColumns = text => {
-  const names = text.split(/[:：]/);
+  // 「日期：＿＿年＿＿月＿＿日」也是空着的。
+  const names = text.replace(/([:：])[\s_]*年[\s_]*月[\s_]*日[\s_]*$/,'$1').split(/[:：]/);
   return signLine.test(normal(text)) || names.length > 1 && !normal(names.at(-1)).replace(/_/g,'') && names.slice(0,-1).every(x => isLabel(x.replace(/^[\s_]+/,'')));
 };
 // 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
@@ -507,7 +508,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     const optional = i < head && optionalHeadKey(t);
     // 「承诺单位（盖章）____」「承诺人：」只有栏目名和空白，是签名栏，原样留着。
-    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && emptySpot(b.text))) {
+    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && (emptySpot(b.text) || blankColumns(b.text)))) {
       Object.assign(b,{disposition:'KEEP',role:'signer'});
       continue;
     }

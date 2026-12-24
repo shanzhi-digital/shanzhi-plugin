@@ -15,6 +15,7 @@ const order = ['kind','title','doc_no','addressee','body_start','body_end','appe
 // 用户能直接指定位置的各项，最多选几段。
 const limits = { title:4, doc_no:2, addressee:4, body_start:1, body_end:1, appendix:1, signer:8, date:4 };
 const natures = { standard:'这份文件是团体标准、行业标准一类的技术文件，不是公文。它的封面和章条编号有自己的格式，按公文做模板会错位。只想用其中一部分的话，请在 Word 里把那部分另存成一份再导入',
+  tender:'这份文件是一整套比选、采购文件，由公告、须知、评审办法和响应文件格式等好几部分合成，不是一份公文。只想用其中一部分（如比选公告）的话，请在 Word 里把那部分另存成一份再导入',
   criteria:'这份文件是一套评审标准，内容大半是逐条打分的表格，不是一份能填写的公文。只想用前面的通知或说明的话，请在 Word 里把那部分另存成一份再导入' };
 const kinds = { multiple:'这份文件里好像有不止一份公文，目前只识别了第一份。如果确实是几份，请拆开后再导入', other:'这份文件看起来不像一份公文，暂时没有识别', unsure:'不确定这份文件是不是一份完整的公文' };
 const clip = (text,size = 24) => { const t = text.replace(/\s+/g,' ').trim(); return t.length > size ? t.slice(0,size)+'…' : t; };
