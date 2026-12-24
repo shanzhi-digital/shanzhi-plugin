@@ -78,7 +78,7 @@ test('unknown blocks require explicit action and historical fingerprint audit bl
   assert.throws(()=>compileTemplate(parsed),{code:'RESIDUE'});
 });
 test('unsupported structures rejected, embedded objects and data binding warned and stripped',()=>{
-  for(const bytes of [fixture(p('{{标题}}'),{'_xmlsignatures/sig1.xml':'x'}),fixture('<w:tbl><w:tbl>'+p('x')+'</w:tbl></w:tbl>')]) assert.throws(()=>parseDocx(bytes));
+  for(const part of ['_xmlsignatures/sig1.xml','word/vbaProject.bin','EncryptedPackage']) assert.throws(()=>parseDocx(fixture(p('{{标题}}'),{[part]:'x'})),{code:'UNSUPPORTED'});
   const parsed = parseDocx(fixture('<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>'+p('{{标题}}')+'</w:sdtContent></w:sdt>',{'word/embeddings/ole.bin':'secret'}));
   assert.ok(parsed.warnings.length>=2);
   assert.doesNotMatch(data(compileTemplate(parsed).cleanDocx),/secret|dataBinding/);
@@ -112,18 +112,14 @@ test('multiple tags retain intervening text and footer page fields',()=>{
   assert.match(xml(docx,'word/footer1.xml'),/w:fldSimple w:instr=" PAGE "/);
 });
 
-test('unsupported Word fields identify only the instruction category and never show operands',()=>{
-  const fallback='仅支持页码域，请在 Word 中将其他域转成普通文字。';
-  for(const [instr,category] of [
-    ['  TOC \\o 1-3','目录域（TOC/PAGEREF）'],['pageref 书签','目录域（TOC/PAGEREF）'],
-    ...['date','Time','CREATEDATE','SAVEDATE'].map(k=>[k+' \\@ yyyy','自动日期域（DATE）']),
-    ['INCLUDETEXT C:\\private\\个人资料.docx','不受支持的域（INCLUDETEXT）'],
-    ['AcmeCorp\\Contracts\\employee.docx'],['InternalOnly hidden'],['PAGE \\@ 私有格式'],
-    ['https://private.invalid/正文'],['/Users/private/路径'],['正文内容'],['']
-  ]){
-    const message=category?'检测到'+category+'，目前仅支持页码域，请在 Word 中将其他域转成普通文字后重试。':fallback;
+test('fields without a stored result vanish together with their operands',()=>{
+  for(const instr of ['  TOC \\o 1-3','pageref 书签','date \\@ yyyy','SAVEDATE','INCLUDETEXT C:\\private\\个人资料.docx','AcmeCorp\\Contracts\\employee.docx',
+    'InternalOnly hidden','PAGE \\@ 私有格式','https://private.invalid/正文','/Users/private/路径','旧内容','']){
     for(const field of ['<w:fldSimple w:instr="'+instr+'"/>','<w:r><w:instrText>'+instr+'</w:instrText></w:r>']){
-      assert.throws(()=>parseDocx(fixture('<w:p>'+field+'</w:p>')),{code:'UNSUPPORTED_FIELD',message});
+      const parsed=parseDocx(fixture(p('{{标题}}')+'<w:p>'+run('见')+field+run('附件')+'</w:p>'));
+      assert.equal(parsed.blocks[1].text,'见附件',instr);
+      parsed.blocks[1].disposition='KEEP';
+      assert.doesNotMatch(data(compileTemplate(parsed).cleanDocx),/TOC|书签|yyyy|DATE|private|Acme|Internal|私有|路径|旧内容/,instr);
     }
   }
 });
@@ -143,7 +139,7 @@ test('hyperlink fields keep only the visible words and drop addresses in every b
     assert.doesNotMatch(out,/internal|王五|HYPERLINK|fldChar|instrText|fldSimple|gfxdata|href/);
   }
   for(const nested of [complex(' HYPERLINK "x" ').replace(run('办事指南'),mark('begin')+instr(' TOC ')+mark('separate')+run('1')+mark('end')),
-    '<w:p>'+instr(' HYPERLINK "x" ')+'</w:p>',complex(' HYPERLINKED "x" ')]) assert.throws(()=>parseDocx(fixture(nested)),{code:'UNSUPPORTED_FIELD'});
+    '<w:p>'+run('{{标题}}')+instr(' HYPERLINK "x" ')+'</w:p>',complex(' HYPERLINKED "x" ')]) assert.doesNotMatch(data(compileTemplate(parseDocx(fixture(nested))).cleanDocx),/HYPERLINK|TOC|fldChar|instrText/);
 });
 test('machine-written control labels never become fields, while readable names keep their policy',()=>{
   const control=(tag,alias,text)=>'<w:sdt><w:sdtPr>'+(alias?'<w:alias w:val="'+alias+'"/>':'')+(tag?'<w:tag w:val="'+tag+'"/>':'')+'</w:sdtPr><w:sdtContent>'+p(text)+'</w:sdtContent></w:sdt>';
@@ -294,24 +290,23 @@ test('content that cannot be kept outside ordinary text is announced',()=>{
   assert.ok(parseDocx(fixture(p('{{标题}}')+math)).warnings.some(w=>w.includes('公式')));
   assert.deepEqual(parseDocx(fixture(p('{{标题}}'))).warnings,[]);
   const odd='<w:p><w:r><w:drawing><d:anchor xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/></w:drawing></w:r></w:p>';
-  for(const text of [odd,odd.replace(/xmlns:d="([^"]*)"/,"xmlns:d = '$1'")]) assert.throws(()=>parseDocx(fixture(p('{{标题}}')+text)),{code:'UNSUPPORTED',message:/另存为/});
+  for(const text of [odd,odd.replace(/xmlns:d="([^"]*)"/,"xmlns:d = '$1'")]) assert.equal(all(parseDocx(fixture(p('{{标题}}')+text)).docs.get(MAIN),'wp:anchor').length,1);
 });
 test('complex fields validate complete instructions and never disclose arbitrary fragments',()=>{
   const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
   const field=(parts,separate=true)=>mark('begin')+parts.map(t=>'<w:r><w:instrText>'+t+'</w:instrText></w:r>').join('')+
     (separate?mark('separate')+run('1'):'')+mark('end');
   const parse=content=>parseDocx(fixture(p('{{标题}}'),{'word/footer1.xml':'<w:ftr '+ns+'><w:p>'+content+'</w:p></w:ftr>'}));
-  const generic='仅支持页码域，请在 Word 中将其他域转成普通文字。';
   for(const separate of [true,false]){
-    assert.throws(()=>parse(field(['TO','C \\o 1-3'],separate)),{code:'UNSUPPORTED_FIELD',message:/目录域（TOC\/PAGEREF）/});
-    for(const parts of [['PAGE ','InternalOnly'],['AcmeCorp','\\Contracts\\employee.docx'],['PAGE ','PAGE']]){
-      assert.throws(()=>parse(field(parts,separate)),{code:'UNSUPPORTED_FIELD',message:generic});
+    for(const [parts,kept] of [[['TO','C \\o 1-3'],''],[['AcmeCorp','\\Contracts\\employee.docx'],''],[['PAGE ','InternalOnly'],'PAGE'],[['PAGE ','PAGE'],'PAGE']]){
+      const parsed=parse(field(parts,separate));
+      assert.equal(all(parsed.docs.get('word/footer1.xml'),'w:instrText').map(textOf).join('').trim(),kept);
+      assert.equal(all(parsed.docs.get('word/footer1.xml'),'w:fldChar').length,kept ? 2+separate : 0);
     }
     const c=compileTemplate(parse(field([' PA','GE \\* MERGE','FORMAT '],separate)+field(['NUM','PAGES'])));
     assert.match(xml(c.cleanDocx,'word/footer1.xml'),/w:instrText/);
   }
-  assert.throws(()=>parse(mark('begin')+'<w:r><w:instrText>InternalOnly</w:instrText></w:r>'),
-    {code:'UNSUPPORTED_FIELD',message:generic});
+  assert.equal(textOf(parse(mark('begin')+'<w:r><w:instrText>InternalOnly</w:instrText></w:r>').docs.get('word/footer1.xml')),'');
 });
 
 test('table and drawing metadata and nested runs of a hidden paragraph never reach the master',()=>{
@@ -348,10 +343,11 @@ test('manual and automatic headings retain amounts, dates and a second apparent 
       : '一、1.5亿元资金安排（一）2026.12.18行动计划（二）2. 方案（三）1．5亿元'));
   }
 });
-test('inline mutually exclusive runs are rejected before offsets or coverage can merge branches',()=>{
+test('inline mutually exclusive runs keep one branch so offsets and coverage stay whole',()=>{
   for(const value of ['旧通知','{{标题}}']){
-    const doc=fixture('<w:p><mc:AlternateContent><mc:Choice Requires="wps">'+run(value)+'</mc:Choice><mc:Fallback>'+run(value)+'</mc:Fallback></mc:AlternateContent></w:p>');
-    assert.throws(()=>parseDocx(doc),{code:'UNSUPPORTED',message:/兼容分支/});
+    const [b]=parseDocx(fixture('<w:p><mc:AlternateContent><mc:Choice Requires="wps">'+run(value)+'</mc:Choice><mc:Fallback>'+run(value)+'</mc:Fallback></mc:AlternateContent></w:p>')).blocks;
+    assert.equal(b.text,value);
+    assert.deepEqual(b.slots.map(s=>[s.start,s.end]),value[0]==='{' ? [[0,6]] : b.slots.map(s=>[0,3]));
   }
 });
 

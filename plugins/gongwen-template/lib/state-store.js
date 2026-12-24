@@ -16,7 +16,7 @@ import { answer, awaiting, clearable, openDoubts, overview, pick, pickList } fro
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
-import { blankClosing, contentNotes } from './content.js';
+import { blankClosing, bodyNotes, contentNotes } from './content.js';
 import { schema, missingFields, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
@@ -357,7 +357,7 @@ export function createStore(ctx, options = {}) {
     // 默认清除的旧内容不用用户处理，只说一声有这回事。
     const swept = cleared.map(x => ({contents_text:'旧目录',body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
     return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,hintCount,pendingCount,imageCount,
-      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
+      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+(parsed.blocks.some(b => b.toc) ? '旧目录已去掉，需要时请在成品里重新插入。' : '')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
   async function prepare({templateId,templateName},exec) {
     const env = await online(exec.signal);
@@ -387,7 +387,7 @@ export function createStore(ctx, options = {}) {
   // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
   async function checkMaster(d,compiled,signal) {
     const rest = {damaged:isDamaged(compiled.cleanDocx),notes:[...compiled.notes,...checkSample(compiled,d.parsed)],numbered:d.numbered,
-      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && b.text.trim() && !b.readOnly)};
+      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && (b.text.trim() || b.toc) && !b.readOnly)};
     try {
       const docx = refill(compiled,d.parsed.blocks);
       return await timed(signal,live => layout.compare(() => until(live,d.sampleLayout),sure => layout.measure(docx,live,{cache:true,sure}),rest));
@@ -465,8 +465,11 @@ export function createStore(ctx, options = {}) {
       }
       if (missing.length) {
         commit();
-        return {...pin,kind:'gongwen-draft-supplement',status:'WAITING_USER',draftPreserved:true,missing,
-          hint:'草稿已保留，请等待用户在核对卡补充，停止重复调用。'};
+        // 正文的问题现在就告诉助手，免得用户补完字段、生成出来才发现要重写。这一次没交正文的不再催。
+        const found = human || args.bodyMarkdown === undefined ? [] : bodyNotes({manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
+        return {...pin,kind:'gongwen-draft-supplement',status:'WAITING_USER',draftPreserved:true,missing,...(found.length ? {contentNotes:found} : {}),
+          hint:found.length ? '草稿已保留。请先按 contentNotes 改好正文，把 expectedRevision 填 '+pin.jobRevision+' 再调用一次，只改一次；核对后确实没有问题就不用改。然后等待用户在核对卡补充，停止重复调用。' :
+            '草稿已保留，请等待用户在核对卡补充，停止重复调用。'};
       }
       let sound = true, outputPath, audit;
       try {

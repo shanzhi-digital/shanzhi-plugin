@@ -429,7 +429,8 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
-  mark(main.filter(b => b.role === 'contents'),'contents');
+  // 自动目录在打开时已经去掉文字，这里只归到同一类。画着图形的那段留下图形。
+  mark(main.filter(b => b.role === 'contents' || b.toc && b.drop),'contents');
   mark(main.slice(flow+1,end+1),'body');
   if (start >= 0) mark(main.slice(start,stop),'appendix');
 }

@@ -249,6 +249,13 @@ test('position changes after clearing paragraphs come with the likely reason',as
     assert.equal(layout.issues.filter(x=>/红线偏上|段落设为清除/.test(x)).length,expected);
   }
 });
+test('去掉旧目录后版面有变化时，说明是内容上移引起的',async t=>{
+  const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
+  const contents='<w:p>'+mark('begin')+'<w:r><w:instrText> TOC </w:instrText></w:r>'+mark('separate')+run('旧标题 3')+mark('end')+'</w:p>';
+  const h=await imported(t,roles(who=>({line:who?80:93})),fixture(contents+p('{{标题}}')+p('{{正文}}')));
+  const {layout}=await h.rpc.previewImportDraft(h.draftId,h.revision,'clean');
+  assert.equal(layout.issues.filter(x=>/红线偏上|段落设为清除/.test(x)).length,2);
+});
 test('a failed master measurement is retried on the next preview',async t=>{
   const kit=roles((who,time)=>{if(who && time===1) throw Error('busy');return {line:93,number:'右侧'};});
   const h=await imported(t,kit);

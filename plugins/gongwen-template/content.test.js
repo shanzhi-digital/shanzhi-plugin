@@ -91,3 +91,22 @@ test('activity extends the lifetime, idle tasks still expire',async t=>{
   await wait(320);
   await assert.rejects(rpc.getWritingJob(jobId),{code:'NOT_FOUND'});
 });
+test('等用户补字段时把正文的问题一并告诉助手，先改好再等，改过或没动正文时不再重复',async t=>{
+  const {call,server}=await harness(t), {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+  const fields={title:'关于开展示例工作的通知',addressee:'各示例单位'};
+  const bad='关于开展示例工作的通知\n请认真落实。\n示例办公室\n2026年3月1日';
+  const first=await call('gwt_render',{jobId,fields,bodyMarkdown:bad});
+  assert.equal(first.status,'WAITING_USER');
+  assert.deepEqual(first.contentNotes,['正文开头重复了标题，请核对','正文末尾疑似由助手写了落款和日期，请核对']);
+  assert.match(first.hint,/先.*改好正文.*expectedRevision 填 2.*只改一次.*等待用户/);
+  // 提醒只用通用说法，不带正文和字段的原话。
+  assert.doesNotMatch(JSON.stringify([first.contentNotes,first.hint]),/示例|2026/);
+  const fixed=await call('gwt_render',{jobId,expectedRevision:2,bodyMarkdown:'请认真落实。'});
+  assert.equal(fixed.status,'WAITING_USER');
+  assert.equal(fixed.contentNotes,undefined);
+  assert.match(fixed.hint,/停止重复调用/);
+  // 这一次没交正文的，不为以前的正文再催。
+  const again=await call('gwt_render',{jobId,expectedRevision:3,bodyMarkdown:bad});
+  assert.equal(again.contentNotes.length,2);
+  assert.equal((await call('gwt_render',{jobId,expectedRevision:4,fields:{addressee:'各单位'}})).contentNotes,undefined);
+});

@@ -33,7 +33,7 @@ test('every RPC method and ordered key matches the host signature',()=>{
 });
 function load(react={createElement:(type,props)=>({type,props})}){
   let client;
-  vm.runInNewContext(source,{window:{__ModuleLoader__:{load(mod){client=mod.factory(()=>react);}}}});
+  vm.runInNewContext(source,{setTimeout:(...args)=>setTimeout(...args),clearTimeout:id=>clearTimeout(id),window:{__ModuleLoader__:{load(mod){client=mod.factory(()=>react);}}}});
   return client;
 }
 test('Cordis slots, hook-free detail guards and page isolation',()=>{
@@ -164,6 +164,34 @@ const control=(card,label)=>card.nodes.find(n=>n.type==='label' && n.children.in
 const mode=(card,id)=>card.nodes.find(n=>n.type==='select' && n.props['aria-label']?.includes('#'+id));
 const options=select=>select.children.filter(c=>c?.type==='option' && !c.props.disabled).map(c=>c.children[0]);
 const preview=args=>({mode:args.mode,draftRevision:args.expectedRevision,previewPath:'/'+args.mode+'.docx',cleanHash:'master'});
+test('请求超过 5 秒没回来时说明网络较慢，回来或出错后收起；生成预览时说的是检查版式',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let hold=false, release;
+  const card=await mountCard(review,{respond(method,args){
+    const value=method==='getImportDraft' ? draft : method==='previewImportDraft' ? preview(args) : undefined;
+    return hold ? new Promise((resolve,reject)=>{release={done:()=>resolve(value),fail:()=>reject(Error('断开'))};}) : value;
+  }});
+  const slow='网络较慢，正在重试，请稍等…', waiting=async label=>{hold=true;const act=card.button(label).props.onClick();await card.settle();return {act};};
+  for(const end of ['done','fail']){
+    const {act}=await waiting('刷新');
+    t.mock.timers.tick(4900);await card.settle();
+    assert.ok(card.text().includes('处理中…')&&!card.text().includes(slow),end);
+    t.mock.timers.tick(200);await card.settle();
+    assert.ok(card.text().includes(slow)&&!card.text().includes('处理中…'),end);
+    release[end]();await act;await card.settle();
+    assert.ok(!card.text().includes(slow)&&!card.text().includes('处理中…'),end);
+    hold=false;
+    await card.click('刷新');
+    // 上一次的计时不能带到下一次。
+    t.mock.timers.tick(9000);await card.settle();
+    assert.ok(!card.text().includes(slow),end);
+  }
+  // 预览要生成文件并量版式，慢不一定是网络的原因。
+  const {act}=await waiting('预览模板效果');
+  t.mock.timers.tick(5100);await card.settle();
+  assert.ok(card.text().includes('正在生成并检查版式，请稍等…')&&!card.text().includes(slow));
+  release.done();await act;
+});
 test('Review auto-saves edits, previews the new revision, switches views and confirms only the current master',async()=>{
   const files=[];
   let data=draft;
