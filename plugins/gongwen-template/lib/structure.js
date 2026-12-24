@@ -88,6 +88,7 @@ const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[�
 function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
   let afterCc = false, opening = true, position = 0;
+  const below = b => blocks.slice(blocks.indexOf(b)+1).find(x => x.text.trim())?.text.trim() || '';
   for (const b of blocks) {
     const t = b.text.trim();
     if (b.part !== MAIN) {
@@ -120,7 +121,8 @@ function bindKnown(blocks, styles, formatter) {
     } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
       b.disposition = 'REMOVE';
       continue;
-    } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60) {
+    // 标题分几行写时，头一行「某某办公室印发」居中排，下面还有「关于……的通知」，不是版记。
+    } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60 && !(!b.cell && formatter.paragraph(b.node).align === 'center' && /^关于/.test(below(b)))) {
       // 旧范文表格里仅有机关名的印记仍按原规则清除。
       // 日期还没填的写成「【待补：印发日期】印发」「X月X日印发」。
       if (!b.cell || afterCc || hasPlaceholders || /(?:日|[】\]])\s*印发$/.test(t)) bind(b,'print_info',false);
@@ -365,7 +367,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     if (line.cell && role !== 'title' && !item && !(roles[i].frame && ['signer','date'].includes(role))) continue;
     // 只圈住要换的文字，排版空白和「签发人：」留在原处。
     const pair = parts.length === 2 && parts.map(p => {
-      const own = b.text.slice(p.start,p.end), skip = p.role === 'issuer_person' ? /^\s*签\s*发\s*人\s*[:：]\s*/ : /^\s*/;
+      const own = b.text.slice(p.start,p.end), skip = p.role === 'issuer_person' ? /^\s*(?:会\s*签\s*人|签\s*发\s*人?)\s*[:：]\s*|^\s*/ : /^\s*/;
       const from = skip.exec(own)?.[0].length || 0;
       // 「签发人：」后面空着时，从冒号后开始填。
       return own.length === from ? [p.start+own.trimEnd().length,p.start+from] : [p.start+from,p.start+own.trimEnd().length];

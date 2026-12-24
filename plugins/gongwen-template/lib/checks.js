@@ -21,7 +21,7 @@ const blankText = /[X×_*○]{2,}|【|\[|某|\{\{/;
  */
 export const sides = {
   head:{ items:['title','doc_no','addressee','body_start'], enough:5, margins:{ body_start:{most:2,within:40}, addressee:{most:2,within:40}, doc_no:{most:2,within:45} } },
-  tail:{ items:['body_end','signer','date','appendix'], enough:4.2, margins:{ body_end:{most:4,within:30}, signer:{most:4,within:45} } },
+  tail:{ items:['body_end','signer','date','appendix'], enough:4.5, margins:{ body_end:{most:4,within:30}, signer:{most:4,within:45} } },
 };
 const plainKind = /(?:通知|报告|请示|批复|通报|决定|意见|公告|通告|函|纪要|办法|方案|总结|讲话|规定|细则|制度|规划|计划|要点|简报|证明|说明|公示|预案|章程|解读|书|信|表|标准|指南)(?:\(.*\))?$/;
 const itemised = /^(?:[一二三四五六七八九十]+、|\d+[.、]|第.{1,3}[章条])/;

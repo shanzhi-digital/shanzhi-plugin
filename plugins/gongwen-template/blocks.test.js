@@ -130,3 +130,26 @@ test('one weak clue is not worth a reminder, several together are',()=>{
   const q=letter(body('示例要求：按期报送'),left), end=q.blocks.find(b=>b.text.startsWith('示例要求')).id;
   assert.ok(!hints({...q,...pick(q,'body_end',[end])}).some(h=>h.item==='body_end'));
 });
+test('a service guide with numbered sections is a document, a format sample is not',()=>{
+  const guide=t=>parse(title(t),blank,body('一、适用对象'),body(long),body('二、申报条件'),body(more),body('三、申报时限'),body('受理时间：全年'));
+  assert.deepEqual(got(guide('示例区申报示例津贴办事指南')).title,['示例区申报示例津贴办事指南']);
+  assert.equal(guide('示例稿件格式参考').structure.kind,'other');
+});
+test('a number followed by the person who signs is still the number',()=>{
+  for(const tail of ['签发：王小明','王小明']) {
+    const q=parse(para('示政字〔2026〕12号　　　　　　　　'+tail),title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),closing);
+    const row=q.blocks.find(b=>b.text.includes('〔2026〕12号'));
+    assert.deepEqual(row.slots.map(s=>[s.key,row.text.slice(s.start,s.end)]),[['doc_no','示政字〔2026〕12号'],['issuer_person','王小明']],tail);
+  }
+});
+test('several units on one left-aligned line close the document, names of signers do not open the body',()=>{
+  const units=['示例县人民政府财政局　　　示例县农业农村局（乡村振兴局）','示例县发展和改革委员会　　　示例县委统战部'];
+  const q=letter(units.map(t=>para(t)),title('2026年11月8日',16));
+  assert.deepEqual([got(q).last,got(q).signer],[more,units]);
+  const joint=parse(right('签发人：王小明'),right('会签人：李小红'),right('赵小军'),para('示政字〔2026〕12号'),title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),closing);
+  assert.deepEqual([got(joint).to,joint.blocks.find(b=>b.text.startsWith('示政字')).slots[0].key],[['各示例单位：'],'doc_no']);
+});
+test('an office name printed over the title is part of it, not a print line',()=>{
+  const lines=['示例市人民政府办公室印发','关于提升示例服务水平若干措施的通知'];
+  assert.deepEqual(got(parse(lines.map(t=>title(t)),blank,para('各示例单位：'),body(long),body(more),closing)).title,lines);
+});
