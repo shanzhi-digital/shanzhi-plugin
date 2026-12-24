@@ -116,6 +116,13 @@ function cleanPart(doc, approved, links, output, files, part, settings) {
     return true;
   }
   prune(doc);
+  // 图片做的项目符号，图去掉以后定义只剩空壳，不合规范。改用这一级自己写的符号。
+  const bullets = child(doc,'w:numbering');
+  if (bullets) {
+    const hollow = bullets.children.filter(n => n.name === 'w:numPicBullet' && !child(n,'w:pict') && !child(n,'w:drawing')), ids = new Set(hollow.map(n => n.attrs['w:numPicBulletId']));
+    bullets.children = bullets.children.filter(n => !hollow.includes(n));
+    for (const level of all(bullets,'w:lvl')) level.children = level.children.filter(n => n.name !== 'w:lvlPicBulletId' || !ids.has(n.attrs['w:val']));
+  }
   for (const [id, link] of links) {
     if (supported.test(link.path) && typeOf(link.path) === link.type) used.set(id,link);
   }

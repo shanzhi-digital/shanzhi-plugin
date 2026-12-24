@@ -724,3 +724,11 @@ test('带编号的段落顶格、正文开头几段空两字时，正文照开�
   const {body} = write(parseDocx(sample(head+Array.from({length:18},(_,i) => item(i+1)).join('')+closing)));
   assert.equal(child(propsOf(paragraphOf(body,'新正文第一段。')),'w:ind')?.attrs['w:firstLine'],'640');
 });
+test('图片做的项目符号去掉图以后，编号定义里不留空壳',()=>{
+  const zip = readZip(sample(head+closing,portrait,{'word/numbering.xml':'<w:numbering '+ns+'><w:numPicBullet w:numPicBulletId="0"><w:pict><v:shape id="dot"><v:imagedata r:id="pic"/></v:shape></w:pict></w:numPicBullet><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="·"/><w:lvlPicBulletId w:val="0"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'},
+    '<Relationship Id="num" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>'));
+  zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'));
+  const made = readZip(write(parseDocx(writeZip(zip))).docx).get('word/numbering.xml').toString();
+  assert.doesNotMatch(made,/numPicBullet|lvlPicBulletId/);
+  assert.match(made,/<w:lvlText w:val="·"\/>/);
+});
