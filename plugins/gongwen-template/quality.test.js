@@ -512,7 +512,8 @@ test('落款排成表格时，也不会单独占一页',()=>{
   const names = ['示例市教育局','示例市公安局'], parsed = settled(parseDocx(sample(head+grid(names.map(x => [x]))+para(''))),b => names.includes(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:['signer','field_2'][names.indexOf(b.text)],label:['落款机关','落款机关2'][names.indexOf(b.text)],start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : undefined);
   assert.ok(child(propsOf(paragraphOf(write(parsed,{field_2:'云溪区消防救援大队'}).body,'新正文第二段')),'w:keepNext'));
   // 单位和日期写在同一段里时，这一段也不从中间断开。
-  assert.ok(child(propsOf(paragraphOf(write(parseDocx(sample(head+closing))).body,fields.date)),'w:keepLines'));
+  const joined = '<w:p><w:pPr><w:jc w:val="right"/></w:pPr>'+run('示例市教育局')+'<w:r><w:br/></w:r>'+run('2026年10月7日')+'</w:p>', both = {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:6,end:15,kind:'single',required:false,policy:'user_only'}]};
+  assert.ok(child(propsOf(paragraphOf(write(settled(parseDocx(sample(head+joined)),b => /^示例市教育局/.test(b.text) ? both : undefined)).body,fields.date)),'w:keepLines'));
 });
 test('标题里夹着数字时，整个标题用汉字的字体',()=>{
   const fonts = name => '<w:rPr><w:rFonts w:eastAsia="'+name+'"/><w:sz w:val="44"/></w:rPr>', mixed = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run('某市',fonts('方正小标宋简体'))+run('2026',fonts('仿宋_GB2312'))+run('年度重点工作报告',fonts('方正小标宋简体'))+'</w:p>';
@@ -566,7 +567,7 @@ test('一格里清掉整篇旧正文以后，不留下几页空白',()=>{
 test('改动段落属性时，来样里次序不对的属性一并按规范排好',()=>{
   const messy = '<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:line="560"/><w:ind w:right="640"/></w:pPr>'+run('示例市教育局')+'</w:p>'+para('2026年10月7日',right);
   const names = propsOf(paragraphOf(write(parseDocx(sample(head+messy))).body,fields.signer)).children.map(n => n.name);
-  assert.deepEqual(names,['w:keepNext','w:keepLines','w:spacing','w:ind','w:jc']);
+  assert.deepEqual(names,['w:keepNext','w:spacing','w:ind','w:jc']);
   // 没有改动过的段落、照来样写的正文同样排好。
   const loose = text => '<w:p><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="640"/></w:pPr>'+run(text)+'</w:p>';
   const {body} = write(parseDocx(sample(title+loose('为做好相关工作，现将有关事项通知如下，请结合实际抓好落实。')+loose('各单位要对照任务清单逐项推进，确保按期完成。')+closing)));

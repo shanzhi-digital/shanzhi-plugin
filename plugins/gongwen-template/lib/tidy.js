@@ -171,5 +171,6 @@ export function keepClosing(doc, blank, flow, join) {
   // 正文和落款之间可能夹着联系人等栏目，一直连到正文。连不到时至少连上前面有字的一段。
   const near = reach(n => flow.has(n)), from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
   if (last-from < 20) for (const p of list.slice(from,last)) join(p);
-  for (const n of list.slice(0,last+1)) if (n.filled === 'closing') join(n,'w:keepLines');
+  // 单位和日期写在同一段里、用换行隔开的，这一段也不从中间断开。
+  for (const n of list.slice(0,last+1)) if (n.filled === 'closing' && all(n,'w:br').length) join(n,'w:keepLines');
 }
