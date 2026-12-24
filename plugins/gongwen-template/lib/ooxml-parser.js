@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { check, humanOnly } from './common.js';
 import { expandFields, formValue } from './fields.js';
+import { convertWordArt } from './wordart.js';
 import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
@@ -368,6 +369,10 @@ export function parseDocx(bytes) {
     if (!supported.test(part)) continue;
     const doc = parseXml(data);
     if (doc.strict) loosen(doc);
+    const art = story.test(part) ? convertWordArt(doc) : {};
+    if (art.converted) warnings.add('来样里的艺术字已改成普通文字，请在预览中核对字体、大小和位置。');
+    if (art.dropped) warnings.add('来样里有艺术字，已去掉，需要时请在成品里补上。');
+    if (art.watermark) warnings.add('来样里有水印，已去掉，需要时请在成品里补上。');
     // 清理前后各列一次图形清单，差额就是清理时误删的线条或位置，编译时据此拒绝保存。
     const before = story.test(part) ? graphics(doc, n => hiddenRun(n,hiddenStyles) ||
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];

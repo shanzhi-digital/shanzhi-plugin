@@ -445,3 +445,68 @@ test('名称过长的控件、很深的嵌套和很多图片都不拦',()=>{
   const encoded=parseDocx(fixture(letter()+pictures.slice(0,pictures.indexOf('</w:p>')+6),{'word/media/图 1.png':'x'},link('im','image','media/%E5%9B%BE%201.png')));
   assert.equal(encoded.images.length,1);
 });
+// 旧版艺术字的文字只写在图形的属性里。inner 是图形里的其他内容。
+const art=(text,{style='position:absolute;margin-left:14pt;margin-top:161pt;width:440pt;height:70pt;z-index:2',more='fillcolor="#FC0000" strokecolor="red"',font="font-family:'方正小标宋_GBK';font-size:60pt",type='136',attr='on="t"',inner=''}={})=>
+  '<v:shape id="张三的艺术字" alt="过去的说明" title="过去的标题" type="#_x0000_t'+type+'" style="'+style+'" '+more+'>'+inner+'<v:textpath '+attr+' fitshape="t" style="'+font+'" string="'+text+'"/></v:shape>';
+const kind='<v:shapetype id="_x0000_t136" path="m@7,l@8,m@5,21600l@6,21600e"><v:textpath on="t" fitshape="t"/></v:shapetype>', pict=x=>para('<w:r><w:pict>'+x+'</w:pict></w:r>');
+test('艺术字做的红头认成文字留在模板里，大小、位置和颜色不变，属性里不留旧内容',()=>{
+  const made=whole(fixture(pict(kind+art('示例市人民政府文件'))+letter())), {parsed}=made, at=parsed.blocks.find(b=>b.text==='示例市人民政府文件');
+  assert.deepEqual([at.disposition,at.role,at.box],['KEEP','red_head',true]);
+  assert.ok(parsed.warnings.some(w=>/艺术字已改成普通文字.*核对/.test(w)));
+  for(const xml of [made.master,made.made]){
+    assert.match(xml,/<w:t[^>]*>示例市人民政府文件</);
+    assert.doesNotMatch(xml,/textpath|string=|张三|过去|_x0000_t136/);
+    assert.match(xml,/margin-left:14pt;margin-top:161pt;width:440pt;height:70pt/);
+  }
+  const box=all(parseXml(readZip(made.docx).get(MAIN)),'v:textbox')[0], [props]=all(box,'w:rPr'), val=name=>Number(child(props,name).attrs['w:val']);
+  assert.equal(child(props,'w:color').attrs['w:val'],'FC0000');
+  assert.equal(child(props,'w:rFonts').attrs['w:eastAsia'],'方正小标宋_GBK');
+  // 九个字排在一行里，宽和高都接近原来，不折行。
+  const size=val('w:sz')/2, wide=9*size*val('w:w')/100;
+  assert.ok(size>58&&size<=70,'字号'+size);
+  assert.ok(wide>400&&wide<=440,'宽'+wide);
+  // 带占位符的红头是要填写的。和红线组合在一起、按组合里的单位量尺寸的也一样。
+  const group=pict('<v:group style="position:absolute;width:440pt;height:80pt" coordsize="8800,1600">'+art('XX市人民政府文件',{style:'position:absolute;width:8800;height:1200'})+'<v:line from="0,1500" to="8800,1500" strokecolor="red"/></v:group>');
+  const parts=whole(fixture(group+letter()));
+  assert.equal(parts.parsed.blocks.find(b=>b.box).slots[0].key,'red_head');
+  assert.match(parts.made,/<v:line /);
+  const small=Number(child(all(parseXml(readZip(parts.docx).get(MAIN)),'v:textbox').map(b=>all(b,'w:rPr')[0])[0],'w:sz').attrs['w:val'])/2;
+  assert.ok(small>50&&small<=60,'组合里的字号'+small);
+});
+test('艺术字的几种写法：嵌在行里、分两行、只有描边颜色；正文里的按普通文字由用户决定去留',()=>{
+  const read=(...args)=>parseDocx(fixture(pict(art(...args))+letter())).blocks.filter(b=>b.box);
+  assert.deepEqual(read('示例市教育局文件',{style:'width:5.5in;height:2cm',more:'fillcolor="red [3]"'}).map(b=>b.role),['red_head']);
+  assert.deepEqual(read('示例市教育局&#10;示例市财政局文件').map(b=>b.text),['示例市教育局','示例市财政局文件']);
+  assert.deepEqual(read('示例市教育局文件',{more:'filled="f" strokecolor="#f00"'}).map(b=>b.disposition),['KEEP']);
+  const late=parseDocx(fixture(letter()+pict(art('热烈庆祝成立十周年'))));
+  const own=late.blocks.find(b=>b.box);
+  assert.deepEqual([own.text,own.disposition],['热烈庆祝成立十周年','REVIEW']);
+  pick(late,own.id,'remove');
+  assert.doesNotMatch(data(compileTemplate(settle(late)).cleanDocx),/热烈庆祝/);
+});
+test('认不成文字的艺术字和水印整个去掉，说明一句，不留两条红线',()=>{
+  const cases={
+    弯成弧形的:[art('示例市某某单位',{type:'144'}),/有艺术字，已去掉，需要时请在成品里补上/],
+    量不出大小的:[art('示例市人民政府文件',{style:''}),/有艺术字，已去掉/],
+    水印:[art('内部资料',{style:'position:absolute;width:400pt;height:100pt;rotation:315'}).replace('张三的艺术字','PowerPlusWaterMarkObject3'),/有水印，已去掉，需要时请在成品里补上/],
+    斜放的:[art('内部资料',{style:'position:absolute;width:400pt;height:100pt;rotation:-45'}),/有水印，已去掉/]
+  };
+  for(const [name,[shape,warning]] of Object.entries(cases)) for(const header of [false,true]){
+    const body=pict(kind+shape), made=whole(header?paper(letter(),body):fixture(body+letter()));
+    assert.ok(made.parsed.warnings.some(w=>warning.test(w)),name);
+    assert.doesNotMatch(made.made,/示例市|内部资料|<v:shape |textpath/,name);
+    assert.ok(!made.parsed.warnings.some(w=>/示例市|内部资料/.test(w)));
+  }
+  // 没有写字的不必提。
+  assert.deepEqual(parseDocx(fixture(pict(kind+art(' '))+letter())).warnings,[]);
+});
+test('新版艺术字本来就是文本框里的文字，变形效果照旧，备用画法里的不重复',()=>{
+  const color='<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>', A='xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const warped=para('<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:wsp><wps:txbx><w:txbxContent>'+para('<w:r>'+color+'<w:t>示例市人民政府文件</w:t></w:r>','<w:jc w:val="center"/>')+
+    '</w:txbxContent></wps:txbx><wps:bodyPr><a:prstTxWarp '+A+' prst="textPlain"/></wps:bodyPr></wps:wsp></w:drawing></mc:Choice><mc:Fallback><w:pict>'+kind+art('示例市人民政府文件')+'</w:pict></mc:Fallback></mc:AlternateContent></w:r>');
+  const made=whole(fixture(warped+letter()));
+  assert.deepEqual(made.parsed.blocks.filter(b=>b.box).map(b=>[b.text,b.disposition,b.role]),[['示例市人民政府文件','KEEP','red_head']]);
+  assert.match(made.made,/prst="textPlain"/);
+  assert.doesNotMatch(made.made,/textpath|string=|<v:shape /);
+  assert.ok(!made.parsed.warnings.some(w=>/艺术字/.test(w)));
+});
