@@ -1,4 +1,5 @@
 import { continued, dateShape, normal } from './blocks.js';
+import { leadIn } from './outline.js';
 
 /**
  * 识别之后的独立检查。只看每段最后会怎么处理、在纸面上是什么样子，不看识别时的打分，
@@ -48,7 +49,9 @@ export function checkStructure(blocks, lines) {
       // 纪要、简报的红色刊头也可能就是标题。
       const heads = opening.filter(x => x.role === 'red_head' && !/文件$/.test(x.t));
       const best = [...heads,...centred.filter(x => !dateShape.test(x.t) && !numberShape.test(x.t)).sort((a,b) => b.size-a.size || a.index-b.index)].slice(0,2);
-      add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
+      // 第一行就是文号、下面直接是主送或正文的，来样本来就没有标题，提醒一声就够了。
+      if (!best.length && free[0].keys.includes('doc_no')) remind('title',[],'文号下面直接就是正文，来样里没有标题');
+      else add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
     }
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
@@ -80,7 +83,7 @@ export function checkStructure(blocks, lines) {
     if (start.align === 'center' && start.t.length <= 40 && !sentence.test(start.t) && !headingShape.test(start.t) && flow.length > 1) {
       add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
-        !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
+        !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
     else if (!has('addressee').length && /^[^。;,，、:]{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心):.{15}/.test(start.t) && !/^[^各有:]{0,6}(?:单位|部门):/.test(start.t)) {
       remind('addressee',[start],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
     }
@@ -90,12 +93,12 @@ export function checkStructure(blocks, lines) {
       const before = tail[tail.indexOf(day)-1], signer = before && before.t.length <= 40 && !sentence.test(before.t) && !headingShape.test(before.t) && !/^附件/.test(before.t);
       add('date',[],[{...(signer ? pin([before],'signer') : {}),...pin([day],'date')}],name(day)+'像是成文日期，现在当成了正文');
     } else {
-      const right = tail.findLast(x => x.align === 'right' && x.t.length <= 40 && !sentence.test(x.t));
+      const right = tail.findLast(x => x.align === 'right' && x.t.length <= 40 && !sentence.test(x.t) && !headingShape.test(x.t));
       if (right) add('signer',has('signer'),[pin([right],'signer')],name(right)+'像是落款，现在当成了正文','signer');
     }
     const banner = flow.slice(1).find(x => x.align === 'center' && x.size >= usual*1.25 && x.t.length <= 60 && (x.newPage || /^附件/.test(x.t)));
     if (banner) add('appendix',[banner],[pin([banner],'appendix')],'从'+name(banner)+'开始可能是附件或另一份文件');
-    const outside = free.filter(x => x.t.length >= 40 && !['KEEP','FIELD','FLOW'].includes(x.disposition) && !x.old);
+    const outside = free.filter(x => x.t.length >= 40 && !['KEEP','FIELD','FLOW'].includes(x.disposition) && !x.old && !['subtitle','aux'].includes(x.role));
     const before = outside.find(x => x.index < start.index && (!title.length || x.index > title.at(-1).index));
     if (before) add('body_start',[start],[pin([before],'body')],name(before)+'是一大段文字，现在没有算进正文');
     const closing = Math.min(...['signer','date'].flatMap(key => has(key).map(x => x.index)).filter(i => i > end.index),Infinity);
@@ -109,7 +112,9 @@ export function checkStructure(blocks, lines) {
   if (!has('date').length && flow.length) {
     const day = free.findLast(x => x.index > flow.at(-1).index && !x.keys.some(k => k !== 'note') && x.t.length <= 24 && dateShape.test(x.t) && !/印发$/.test(x.t));
     // 落款和日期都没有，清除的内容里却有日期，多半是把落款也划进了附件，要问清楚。已经有落款、日期又隔得远的，是附件自己的日期，只提醒。
-    if (day?.old && has('signer').length && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
+    // 只写着「　年　月　日」的，是附表里等人填的日期。
+    if (day?.old && !/\d/.test(day.t)) remind('date',[day],'正文后面没有落款和日期，清除的附件里倒有一处要填的日期');
+    else if (day?.old && has('signer').length && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
     else if (day?.old) {
       // 紧挨着日期上面的单位名称是落款，跟着日期一起认回来。
       const above = free[free.indexOf(day)-1], by = !has('signer').length && above?.old === day.old && !above.cell && above.t.length <= 40 && partyEnd.test(above.t) ? [above] : [];

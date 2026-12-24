@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
-import {openDoubts,pick} from './lib/review.js';
+import {hints,openDoubts,pick} from './lib/review.js';
 const para=(t,align='left',size=16,{indent=0,bold=false,extra=''}={})=>'<w:p><w:pPr>'+extra+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+(bold?'<w:b/>':'')+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,{indent:640}), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
@@ -89,4 +89,23 @@ test('a list of attachments on a new page still belongs to the text',()=>{
   assert.equal(got(q).last,'2.示例告知书');
   const alone=letter(closing,turned('附件：1'),title('示例登记表'),body(long));
   assert.equal(got(alone).last,more);
+});
+const asked=q=>openDoubts(q).map(d=>d.items.join('+')), told=q=>hints(q).map(h=>h.item);
+test('a form to fill in after a notice is its attachment, two letters of the same kind are two documents',()=>{
+  const form=[blank.repeat(4),title('示例论坛'),title('参会回执'),body(long)];
+  const q=letter(closing,form);
+  assert.equal(q.structure.kind,'single'); assert.deepEqual(asked(q),[]); assert.deepEqual(got(q).last,more);
+  const numbered=letter(closing,para('附2'),title('示例申请表'),body(long)); assert.equal(numbered.structure.kind,'single');
+  const pledge=t=>[title(t),blank,body(long),body(more),closing];
+  assert.equal(parse(pledge('示例诚信承诺书'),blank.repeat(3),pledge('示例材料保证书')).structure.kind,'multiple');
+});
+test('questions are only asked when leaving them out would go wrong',()=>{
+  // 附表里空着的日期不是成文日期；断成两行的标题说明、联系电话不是漏掉的正文。
+  const table=parse(title('关于开展示例工作的方案'),blank,body(long),body(more),para('附件1'),title('示例登记表'),body(long),body('示例单位意见'),right('年　月　日'));
+  assert.deepEqual(asked(table),[]); assert.ok(told(table).includes('date'));
+  const note=parse(title('示例学生代表大会工作规定'),para('（2017年7月21日示例委员会第二次会议通过　2017年8月1日发布','left',12,{indent:480}),para('2021年3月23日示例委员会第二十七次会议主席团会议修订　2021年4月1日重新发布）','left',12,{indent:480}),title('第一章　总则',16),body('第一条　'+long),body('第二条　'+more));
+  assert.deepEqual(asked(note),[]);
+  // 第一行就是文号的，来样本来就没有标题，只提醒。别的情形缺标题照样要问。
+  const order=parse(title('第28号',16),body(long),body(more),closing); assert.deepEqual([asked(order),told(order).includes('title')],[[],true]);
+  assert.deepEqual(asked(parse(body(long),body(more),closing)),['title']);
 });

@@ -105,13 +105,13 @@ const names = new RegExp('^[^:。;《》\\d]{2,30}'+unitEnd+'(?:\\([^()]*\\))?$'
 // 主送的末尾是单位或者称呼。「现郑重承诺：」「遗失补办：」末尾是一件事，不是收件的人。
 const receiver = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学们人军户者]|中心|机关|单位|机构|集团|支部|小组|专班|代表|企业|同志|先生|女士|领导|委员|老师|家长|朋友|同学|公司|团体|海关|商会|协会)(?:\([^()]*\))?:?$/;
 // 引出下文的话，或者是一件事的名称。
-const leadIn = /(?:承诺|声明|同意|决定|通知|公告|通告|公布|公示|报告|说明|规定|要求|证明|确认|约定|表示|意见|建议|答复|批复|如下|事项|内容|办法|方式|流程|标准|条件|材料|时间|地点|补办|更改|变更|办理|申请|注意|提示)(?:\([^()]*\))?:$/;
+export const leadIn = /(?:承诺|声明|同意|决定|通知|公告|通告|公布|公示|报告|说明|规定|要求|证明|确认|约定|表示|意见|建议|答复|批复|如下|事项|内容|办法|方式|流程|标准|条件|材料|时间|地点|补办|更改|变更|办理|申请|注意|提示)(?:\([^()]*\))?:$/;
 // 正文写完以后另列的联系方式和备注。
 const contact = /^\(?(?:(?:项目|业务|技术)?联系人|(?:联系|咨询|监督|举报|办公|值班|服务)?电话|手机|传真|(?:电子)?邮箱|电子(?:邮件|信箱)|E-?mail|邮编|邮政编码|(?:联系|通讯|通信|邮寄|办公|单位|报送)?地址|联系方式|网址|联系(?:单位|科室|部门)|[经承]办人?)[^:]{0,8}:[^_;,。]/i;
 const entry = /^[^:,。;]{2,12}:[^_]/, owner = /^[^:]{0,10}(?:人|员|机关|单位|机构|部门|组长)(?:\([^()]*\))?:/, remarks = /^(?:注|备注|附注|附记)\d*[:.、]/;
 // 双方或几方签字的位置：「出让人：某某局」「代表：」「某某（签章）　某某（签章）」和整行的下划线。
 const party = /^(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收|承诺|申请)(?:人|方|单位))(?:\([^()]*\))?:|^(?:法定|授权|委托)?代表(?:人)?(?:\([^()]*\))?:/;
-const signing = t => t.length <= 60 && !/[。;!?]/.test(t) && (/\((?:签字|签名|签章|盖章|公章|手印)[^()]*\)/.test(t) || /^_+$/.test(t));
+const signing = t => /^_+$/.test(t) || t.length <= 60 && !/[。;!?]/.test(t) && /\((?:签字|签名|签章|盖章|公章|手印)[^()]*\)/.test(t);
 const section = /^(?:[一二三四五六七八九十]+、|\([一二三四五六七八九十\d]+\)|\d{1,2}[.、]|第[一二三四五六七八九十百\d]+(?:[章条节编篇]|部分)|[总附]则$)/;
 
 // 只在识别用的副本中折叠空白，分段位置始终以原文为准。
@@ -130,7 +130,7 @@ function describe(line) {
   const beside = date?.index > 0 && !dated && /^[^:。;,]{2,16}:_*$/.test(t.slice(0,date.index)) && /[:：][\s_]{2,}[^:：]*$/.test(line.text);
   const alone = beside || date?.index === dated || dated === t.length && dated > 0 && !/^时间/.test(t);
   const joined = date?.index > 0 && !bracket && !line.cell && t.length <= 40 && !/[月,。:;、]/.test(t.slice(0,date.index));
-  const marker = /^附(?:件|表|录)(?:[一二三四五六七八九十\d]*:?|:\d{1,2})$/.test(t);
+  const marker = /^附(?:(?:件|表|录)(?:[一二三四五六七八九十\d]*:?|:\d{1,2})|[一二三四五六七八九十\d]{1,2}:?)$/.test(t);
   // 正文写完以后另列的「名词解释」，和附件一样不属于正文。
   const glossary = /^(?:(?:有关|相关|专业)?(?:名词|术语)(?:解释|注释|说明)|《.{2,30}》(?:有关|相关).{0,6}(?:名词|术语)(?:解释|注释))$/.test(t);
   // 联合发文时，几个单位常写在同一行，中间用空格隔开。
@@ -143,7 +143,7 @@ function describe(line) {
   // 文末等人签字盖章的一行。只写着「（公章）」的是盖章提示，括号里写明是哪一家的才算落款。
   const sign = !line.cell && !heading && !punct && t.length <= 40 && !sealHint.test(t) &&
     (signature.test(t.replace(/(?:日期:)?[年月日_]*$/,'')) || bracket && t.length <= 24 && bracketUnit.test(t));
-  return { ...line,t,stamp,party:!heading && t.length <= 60 && (party.test(t) || signing(t)),joint,doc,issuer,alone,joined,date,bracket,marker,glossary,punct,colon,heading,type,sign,
+  return { ...line,t,stamp,party:!heading && (t.length <= 60 && party.test(t) || signing(t)),joint,doc,issuer,alone,joined,date,bracket,marker,glossary,punct,colon,heading,type,sign,
     center:line.align === 'center',right:line.align === 'right' };
 }
 
@@ -303,6 +303,9 @@ function ending(lines, i) {
   return !rest.some(f => f.right || f.alone || f.joined) && /^一/.test(rest.find(f => /^[一二三四五六七八九十]+、/.test(f.t))?.t || '一');
 }
 
+// 随文附上、要人填写的表单。前面是通知、办法一类的公文时，它是附件，不是另一份公文。
+const blankForm = /(?:回执|(?:报名|申请|申报|登记|汇总|审批|推荐|统计|信息|情况|反馈|评分|评审)表|(?:责任|承诺|委托|授权|保证)书|清单|名单|一览表)(?:\([^()]*\))?$/;
+const formal = /(?:通知|公告|通告|公示|函|规程|办法|方案|指南|简章|章程|细则|规定|制度|意见)(?:\([^()]*\))?$/;
 // 正文的长段和独立落款也能为缺少规范标题的公文提供依据。
 function classify(lines,size,{pins = {},whole}) {
   const mentioned = new Set();
@@ -340,8 +343,12 @@ function classify(lines,size,{pins = {},whole}) {
       // 新标题要有前一份的正文和后一份的内容作证，排除连续的多行标题。
       if (body && title && i+1 < lines.length && (closed || issued || f.center && title.center && f.size === title.size && f.size > size && f.size >= top)
           && (f.type || f.size > size || quoted) && !split) {
+        // 几行居中的字合起来才是完整的标题。
+        const full = [];
+        for (let k = i; lines[k]?.center && k < i+5 && !lines[k].punct; k++) full.push(lines[k].t);
+        const filled = formal.test(title.t) && full.some((_,k) => blankForm.test(full.slice(0,k+1).join('')));
         // 印发类通知后面接着的是被印发的文件，用户确认过是一份的也按附件算。
-        if (issues || whole || quoted) appendix = f.appended = f.attached = true;
+        if (issues || whole || quoted || filled) appendix = f.appended = f.attached = true;
         else {
           split = i;
           // 第二份的文号和签发人也属于第二份。
@@ -506,7 +513,9 @@ function review(lines,plan,pins,settled) {
     flips.sort((a,b) => scores[b]-scores[a] || a-b);
     if (!flips.length || plan.score-scores[flips[0]] >= threshold) continue;
     // 最后一段算正文还是算附注、附件，都是要换掉的旧内容，不影响模板有哪些字段，提醒一声就够了。
-    const [line,state] = [Math.floor(flips[0]/states.length),flips[0]%states.length], minor = last && [path[line],states[state]].every(r => ['body','aux','note','appendix','imprint','unknown'].includes(r));
+    const [line,state] = [Math.floor(flips[0]/states.length),flips[0]%states.length], pair = [path[line],states[state]], minor = last && pair.every(r => ['body','aux','note','appendix','imprint','unknown'].includes(r)) ||
+      // 是落款还是附注，两种都是要填的一栏。是落款还是附件里的文字，附件本来就默认清除，第一屏也看得到落款是哪一行。
+      ['signer','date'].includes(item) && pair.every(r => [item,'signer','date','note','aux','appendix'].includes(r)) && pair.some(r => ['note','appendix'].includes(r));
     // 回溯完整备选，按这一项最后落在哪几行去重，把最可能的几种都交给用户挑。
     const alternatives = [], seen = new Set([selected.join()]);
     let reason;
