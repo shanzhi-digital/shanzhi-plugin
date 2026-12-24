@@ -713,8 +713,11 @@ test('标题有一行靠缩进摆在中间、其余几行居中，或者悬挂�
 });
 test('首行缩进的磅值溢出、只有字数是真的时，落款不折行',()=>{
   const odd = chars => ({ind:'w:firstLineChars="'+chars+'" w:firstLine="31680"',jc:'left'});
-  const {body} = write(parseDocx(sample(head+para('示例市教育局',odd(1450))+para('2026年10月7日',odd(1400))))), ind = child(propsOf(paragraphOf(body,fields.signer)),'w:ind').attrs;
-  assert.ok(Number(ind['w:firstLineChars']) <= 1450,JSON.stringify(ind));
+  // 名称长短差得多的走挪动缩进，只差一个字的走缩短空格，两条路都要算对。
+  for (const name of ['示例市教育局','示例市人民政府']) {
+    const {body} = write(parseDocx(sample(head+para(name,odd(1450))+para('2026年10月7日',odd(1400))))), ind = child(propsOf(paragraphOf(body,fields.signer)),'w:ind').attrs;
+    assert.ok(Number(ind['w:firstLineChars']) <= 1450,name+JSON.stringify(ind));
+  }
 });
 test('带编号的段落顶格、正文开头几段空两字时，正文照开头几段',()=>{
   const item = n => para(n+'. 开展专项检查。'+'各单位要对照任务清单逐项推进，认真抓好落实，确保按期完成各项任务。'.repeat(4));

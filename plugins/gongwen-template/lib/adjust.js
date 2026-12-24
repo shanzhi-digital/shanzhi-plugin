@@ -219,7 +219,7 @@ export function setHanging(p, start, left, size) {
  * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行同样处理。
  */
 export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, slack = 0) {
-  const f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
+  const f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格跟着后面第一个字的字体走。
