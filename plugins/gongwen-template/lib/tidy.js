@@ -1,12 +1,12 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { containers, isPlainLine } from './graphics.js';
-import { mergeSection } from './settings.js';
 import { setProp } from './adjust.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
 const visible = new Set([...containers,'w:tbl','w:object','w:fldChar','w:fldSimple','w:instrText','w:sym','m:oMath','m:oMathPara']);
 const val = n => n?.attrs?.['w:val'];
-export const edged = props => (child(props,'w:pBdr')?.children || []).some(n => n.attrs && !['none','nil',undefined].includes(val(n)));
+// 网页转来的来样常带白色边框，看不见，不算。
+export const edged = props => (child(props,'w:pBdr')?.children || []).some(n => n.attrs && !['none','nil',undefined].includes(val(n)) && !/^ffffff$/i.test(n.attrs['w:color'] || ''));
 const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
 const without = (p, section) => { const props = child(p,'w:pPr'); props.children = props.children.filter(n => n !== section); };
 const pageBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
@@ -51,8 +51,8 @@ export function markTail(doc, blank, isFlow, old) {
   const list = bodyOf(doc).children.filter(solid), start = list.findLastIndex(isFlow);
   return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node), old:old(node) }));
 }
-/** 旧附件拿掉以后，它前后的分节、分页和空段落一起收走，后面的版记接在落款之后。apart 判断后面的内容是不是要另起一页，如保留下来的另一个附件。 */
-export function closeGaps(doc, tail, blank, apart) {
+/** 旧附件拿掉以后，它前后的分节、分页和空段落一起收走，后面的版记接在落款之后。apart 判断后面的内容是不是要另起一页，如保留下来的另一个附件。merge 把一节并进后一节。 */
+export function closeGaps(doc, tail, blank, apart, merge) {
   const body = bodyOf(doc), present = new Set(body.children), stays = x => x.written && present.has(x.node) && !blank(x.node), removed = new Set();
   for (let i = 1; i < tail.length; i++) {
     if (stays(tail[i])) continue;
@@ -81,7 +81,7 @@ export function closeGaps(doc, tail, blank, apart) {
     }
     // 前后版面相同就并成一节，版记不必另起一页。版面不同时保留，由后面的内容自己起一节。
     const section = own && next && !split && sectionOf(own);
-    if (!section || !mergeSection(all(doc,'w:sectPr'),section)) continue;
+    if (!section || !merge(section)) continue;
     without(own,section);
     if (own !== before) body.children = body.children.filter(n => n !== own);
   }
@@ -94,28 +94,68 @@ function trailingBreak(p) {
   if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
 }
 const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+/** 没有字，至多画着排版用的直线。 */
+const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
 /**
  * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。版头里的抄送不算，它下面常是红线。
  * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段，flow 是新写的正文段落。
  */
 export function dropImprint(doc, imprint, flow) {
   const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
-  const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
   if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
   const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && edged(child(n,'w:pPr')) && bare(n) && !sectionOf(n);
   // 紧挨着的空边框段是版记的分隔线。
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
   body.children = list.filter(n => !gone.has(n));
 }
+const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
+/** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
+export function closeUp(list, gone, blank) {
+  const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || blank(n));
+  for (let i = 0; i < list.length; i++) {
+    if (!loose(list[i])) continue;
+    let end = i;
+    while (loose(list[end])) end++;
+    const groups = [[]];
+    for (const n of list.slice(i,end)) if (gone.has(n)) groups.push([]); else groups.at(-1).push(n);
+    const most = groups.reduce((a,b) => b.length > a.length ? b : a);
+    if (groups.length > 1) for (const group of groups) if (group !== most) for (const n of group) extra.add(n);
+    i = end;
+  }
+  return list.filter(n => !extra.has(n));
+}
+/**
+ * 标题和正文之间的选填项（副标题等）留空时，单独成段的整段去掉，不留一行空白。没写的附注同样去掉。
+ * manual 判断是不是要本人手填的字段，手填的留着空行。
+ */
+export function dropUnfilled(doc, blank, flow, manual) {
+  const body = bodyOf(doc), list = body.children, start = list.findLastIndex(n => n.keys?.includes('title')), end = list.findIndex(n => flow.has(n));
+  const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => key === 'note');
+  const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !n.keys.some(manual) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n)))));
+  if (gone.size) body.children = closeUp(list,gone,blank);
+}
+/** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文以后连着的空行太多时只留几行。 */
+export function trimRuns(doc, blank, flow) {
+  const body = bodyOf(doc), list = body.children, gone = new Set(), idle = n => n && blank(n) && !turns(n);
+  for (let i = list.findLastIndex(n => flow.has(n))+1; i > 0 && i < list.length; i++) {
+    let end = i;
+    while (idle(list[end])) end++;
+    if (end-i > 6) for (const n of list.slice(i+3,end)) gone.add(n);
+    i = Math.max(i,end);
+  }
+  body.children = list.filter(n => !gone.has(n));
+}
 /** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
-export function keepClosing(doc, blank, join) {
+export function keepClosing(doc, blank, flow, join) {
   const list = bodyOf(doc).children, last = list.findLastIndex(n => n.filled === 'closing');
   if (last < 0) return;
   const open = n => n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
-  let from = last;
-  while (from > 0 && last-from < 20 && open(list[from-1])) {
-    from--;
-    if (!blank(list[from]) && list[from].filled !== 'closing') break;
-  }
+  const reach = stop => {
+    let from = last;
+    while (from > 0 && last-from < 20 && open(list[from-1])) if (stop(list[--from])) break;
+    return from;
+  };
+  // 正文和落款之间可能夹着联系人等栏目，一直连到正文。连不到时至少连上前面有字的一段。
+  const near = reach(n => flow.has(n)), from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
   if (last-from < 20) for (const p of list.slice(from,last)) join(p);
 }

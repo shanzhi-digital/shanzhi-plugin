@@ -6,14 +6,14 @@ import { sectionWidth, textWidth } from './format.js';
 // 来样里靠空格、换行、手调缩进摆出来的样子，换了内容就会散掉。编译时改成同样效果、又不怕内容长短的写法。
 const val = n => n?.attrs?.['w:val'];
 const order = ('pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap ' +
-  'overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc').split(' ').map(name => 'w:'+name);
-/** 写入一项段落属性，按规范要求的先后放置。 */
+  'overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc ' +
+  'textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange').split(' ').map(name => 'w:'+name);
+/** 写入一项段落属性，按规范要求的先后放置。来样自己的次序不对时一并排好，否则严格的软件会说文件损坏。 */
 export function setProp(p, node) {
   let props = child(p,'w:pPr');
   if (!props) p.children.unshift(props = el('w:pPr'));
-  const at = order.indexOf(node.name), rest = props.children.filter(n => n.name !== node.name), i = rest.findIndex(n => n.attrs && !(order.indexOf(n.name) >= 0 && order.indexOf(n.name) < at));
-  rest.splice(i < 0 ? rest.length : i,0,node);
-  props.children = rest;
+  const place = n => { const i = order.indexOf(n.name); return i < 0 ? order.length : i; };
+  props.children = [...props.children.filter(n => n.attrs && n.name !== node.name),node].sort((a,b) => place(a)-place(b));
 }
 /** 开头的空格相当于几个字宽。 */
 export const leadOf = text => [...(/^\s*/.exec(text)[0])].reduce((n,ch) => n+(ch === '\u3000' ? 1 : 0.5),0);
@@ -223,6 +223,15 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
     const kept = textOf(t).split('').filter(() => !cut.has(at++)).join('');
     if (t.children[0]) t.children[0].value = kept;
   }
+}
+/**
+ * 靠空格或缩进摆在右边的落款，本来是对着日期居中的。换成长短不同的单位名称后从同一处写起就会偏到一边，
+ * 所以按差出来的一半挪动缩进，中点留在原处。grown 是比来样多出几个字。
+ */
+export function keepCenter(p, { paragraph }, grown) {
+  const f = paragraph(p), u = f.size*20, shift = -grown*u/2;
+  if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || (f.left+f.first)/u+leadOf(f.text) < 2) return;
+  if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size);
 }
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {

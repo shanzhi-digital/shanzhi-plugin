@@ -54,27 +54,57 @@ export function layoutSettings(doc) {
 
 // 两节的其余属性必须完全一致才能合并。属性先后和修订编号不算差异，页眉页脚、页码起点和首页设置另行处理。
 const handled = ['w:type','w:pgNumType','w:titlePg','w:formProt','w:printerSettings','w:sectPrChange'];
+// 纸张和页边距差不到 1 毫米看不出来。页眉页脚到纸边的距离、只有一栏时的栏距，都不影响正文，也不算两种版面。
+const measured = { 'w:pgSz':['w:w','w:h'], 'w:pgMar':['w:top','w:right','w:bottom','w:left','w:gutter'] };
+const single = n => n.name === 'w:cols' && !(Number(n.attrs['w:num']) > 1) && n.children.filter(c => c.attrs).length < 2;
 const plainNode = n => [n.name,Object.entries(n.attrs).filter(([key]) => !/rsid|^xmlns/.test(key)).sort(([a],[b]) => a < b ? -1 : 1),n.children.filter(c => c.attrs).map(plainNode)];
-const shape = section => JSON.stringify(section.children.filter(n => n.attrs && !isRef(n) && !handled.includes(n.name)).map(plainNode));
+const shape = section => JSON.stringify(section.children.filter(n => n.attrs && !isRef(n) && !handled.includes(n.name) && !measured[n.name] && !single(n)).map(plainNode));
+const alike = (a, b) => shape(a) === shape(b) && Object.entries(measured).every(([name,keys]) => {
+  const [x,y] = [a,b].map(s => child(s,name)?.attrs || {});
+  return keys.every(key => Math.abs((Number(x[key]) || 0)-(Number(y[key]) || 0)) <= 57);
+});
 const isRef = n => /^w:(?:header|footer)Reference$/.test(n.name);
 const refKey = n => n.name+' '+(n.attrs['w:type'] || 'default');
 const on = n => !!n && !['0','false','off'].includes(n.attrs['w:val']);
 const tail = ['w:textDirection','w:bidi','w:rtlGutter','w:docGrid','w:printerSettings','w:sectPrChange'];
+/** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，免得页码跟着一起丢。 */
+export function carryRefs(sections) {
+  const seen = new Map();
+  for (const s of sections) {
+    const own = s.children.filter(isRef), missing = [...seen].filter(([key]) => !own.some(n => refKey(n) === key)).map(([,n]) => structuredClone(n));
+    for (const n of own) seen.set(refKey(n),n);
+    s.children = [...missing,...s.children];
+  }
+}
+/**
+ * 页码从头连续数。来样后面几节常写着从第几页起，前面的内容换掉以后就对不上了。
+ * at 是正文所在的那一节，first 是来样第一节写的起始页码。
+ */
+export function continuePages(sections, at, first) {
+  sections.forEach((s,i) => {
+    const n = child(s,'w:pgNumType');
+    if (!n || i <= at && !(Number(n.attrs['w:start']) > 1)) return;
+    const {'w:start':_,...kept} = n.attrs;
+    n.attrs = i === 0 && first !== undefined ? {...kept,'w:start':first} : kept;
+  });
+}
 /**
  * 来样常在正文中间插入分节符，让第一页不显示页码。模板的正文长短不定，分节符留着会把落款强行推到新的一页。
  * 前后两节版面相同时合并成一节，第一页的不同之处改用「首页不同」表示。版面不同，或后一节另有自己的首页页眉页脚时不动，返回 false。
+ * numbered 判断一个页脚里有没有页码。
  */
-export function mergeSection(sections, first) {
+export function mergeSection(sections, first, numbered) {
   const at = sections.indexOf(first), next = sections[at+1];
-  if (at < 0 || !next || shape(first) !== shape(next)) return false;
+  if (at < 0 || !next || !alike(first,next)) return false;
   // 某一节没有写的页眉页脚沿用上一节。
   const inherited = sections.slice(0,at+1).reduce((map,s) => {
     for (const n of s.children.filter(isRef)) map.set(refKey(n),n);
     return map;
   },new Map());
-  const later = new Map(inherited);
-  for (const n of next.children.filter(isRef)) later.set(refKey(n),n);
-  const id = (map, key) => map.get(key)?.attrs['r:id'];
+  const later = new Map(inherited), id = (map, key) => map.get(key)?.attrs['r:id'], foot = 'w:footerReference default';
+  const theirs = new Map([...inherited,...next.children.filter(isRef).map(n => [refKey(n),n])]);
+  // 前一节有页码、后一节没有的，后一节多半只放版记，页眉页脚都照前一节。
+  if (!(numbered?.(id(inherited,foot)) && !numbered(id(theirs,foot)) && !on(child(first,'w:titlePg')))) for (const [key,n] of theirs) later.set(key,n);
   const kinds = ['w:headerReference','w:footerReference'], own = on(child(first,'w:titlePg'));
   const differs = own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
   const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first'), firstOf = kind => kind+(own ? ' first' : ' default');
@@ -83,7 +113,11 @@ export function mergeSection(sections, first) {
     const source = inherited.get(firstOf(kind));
     if (source) refs.push(el(kind,{...source.attrs,'w:type':'first'}));
   }
-  const rest = next.children.filter(n => !isRef(n) && !['w:type','w:pgNumType','w:titlePg'].includes(n.name));
+  // 正文在前一节，页边距以前一节为准。
+  const rest = next.children.filter(n => !isRef(n) && !['w:type','w:pgNumType','w:titlePg'].includes(n.name)).map(n => {
+    const from = child(first,n.name)?.attrs, keys = (from && measured[n.name] || []).filter(key => from[key] !== undefined);
+    return keys.length ? {...n,attrs:{...n.attrs,...Object.fromEntries(keys.map(key => [key,from[key]]))}} : n;
+  });
   const insert = (n, before) => {
     const i = rest.findIndex(c => before.includes(c.name));
     rest.splice(i < 0 ? rest.length : i,0,structuredClone(n));
