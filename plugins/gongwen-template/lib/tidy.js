@@ -97,6 +97,8 @@ function trailingBreak(p) {
   if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
 }
 const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+/** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
+const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
 const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
 /**
@@ -106,8 +108,8 @@ const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t
 export function dropImprint(doc, imprint, flow) {
   const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
   if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
-  const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
-  // 紧挨着的空边框段、一串带下划线的空格是版记的分隔线。
+  const gone = new Set(hosts), line = n => !gone.has(n) && separator(n);
+  // 紧挨着的是版记的分隔线。
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
   body.children = list.filter(n => !gone.has(n));
 }
@@ -139,6 +141,8 @@ export function dropUnfilled(doc, blank, flow) {
   // 两张表格之间、表格和文末之间按规定要有一个段落。
   const needed = i => list[i-1]?.name === 'w:tbl' && list[i+1]?.name !== 'w:p';
   const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !needed(i) && !n.keys.some(key => /^(?:doc_no|date)$/.test(key)) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n) && !hasRedLine(n)))));
+  // 文末的附注去掉以后，它上面的分隔线也没有了用处。
+  for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && separator(list[i]); i--) gone.add(list[i]);
   if (gone.size) body.children = closeUp(list,gone,blank);
 }
 /** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文到版记之间连着的空行太多时只留几行。分页以后、最后一处填写内容以后的不动。 */

@@ -518,6 +518,15 @@ test('落款排成表格时，也不会单独占一页',()=>{
   const joined = '<w:p><w:pPr><w:jc w:val="right"/></w:pPr>'+run('示例市教育局')+'<w:r><w:br/></w:r>'+run('2026年10月7日')+'</w:p>', both = b => ({disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:b.text.indexOf('2026'),end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
   assert.ok(child(propsOf(paragraphOf(write(settled(parseDocx(sample(head+joined)),b => /^示例市教育局/.test(b.text) ? both(b) : undefined)).body,fields.date)),'w:keepLines'));
 });
+test('红线画在页眉里时，标题上面的旧文字清掉后留着空行，标题不会压到红线上',()=>{
+  const lead = para('内部资料　注意保存')+para('第三次会议材料'), choose = b => /^(?:内部资料|第三次)/.test(b.text) ? remove : b.part !== MAIN ? {...keep} : undefined;
+  const above = header => {
+    const zip = readZip(sample(lead+head+closing,'<w:headerReference w:type="default" r:id="top"/>'+portrait,{'word/header1.xml':'<w:hdr '+ns+'><w:p>'+header+'</w:p></w:hdr>'},'<Relationship Id="top" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'));
+    const {body} = write(settled(parseDocx(writeZip(zip)),choose));
+    return body.findIndex(n => textOf(n) === fields.title);
+  };
+  assert.deepEqual([above(redLine(1280795)),above('')],[2,0]);
+});
 test('标题里夹着数字时，整个标题用汉字的字体',()=>{
   const fonts = name => '<w:rPr><w:rFonts w:eastAsia="'+name+'"/><w:sz w:val="44"/></w:rPr>', mixed = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run('某市',fonts('方正小标宋简体'))+run('2026',fonts('仿宋_GB2312'))+run('年度重点工作报告',fonts('方正小标宋简体'))+'</w:p>';
   const made = write(parseDocx(sample(mixed+rest+closing))).body[0], used = all(made,'w:r').find(r => textOf(r).trim());
@@ -609,6 +618,9 @@ test('旧附件里的红线跟着附件去掉，保留下来的附件里的红�
 test('附注留空时，挂在它上面的页底红线留下；表格后面必须有的那一段也留下',()=>{
   const note = para('（此件公开发布）',{...first,inner:redLine(1322070)});
   assert.equal(lineAt(write(parseDocx(sample(head+closing+note)),{note:''}).body).length,1);
+  // 上面一串带下划线的空格是它的上边线，跟着一起去掉。
+  const rule = '<w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">                    </w:t></w:r></w:p>';
+  assert.equal(textOf(write(parseDocx(sample(head+closing+para('').repeat(3)+rule+para('（此件公开发布）',first))),{note:''}).body.at(-2)),fields.date);
   const tail = write(settled(parseDocx(sample(head+closing+grid([['抄送：市委办公室。']],[9000])+para('（此件公开发布）',first))),b => /公开/.test(b.text) ? {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined),{note:'',cc:'区委办公室'}).body;
   assert.deepEqual(tail.slice(-2).map(n => n.name),['w:p','w:sectPr']);
 });

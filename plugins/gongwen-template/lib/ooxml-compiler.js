@@ -480,6 +480,9 @@ export function compileTemplate(parsed) {
   const byNode = new Map(blocks.map(b => [b.node,b]));
   let flow = false, inside = 0;
   const beside = [], unmerged = [];
+  // 红线画在页眉里时位置是固定的，标题上面的旧文字清掉后要留着空行，否则标题上移会压到线上。
+  const pinned = [...docs].some(([part,doc]) => part !== MAIN && story.test(part) && /header/.test(part) && hasRedLine(doc));
+  const upper = new Set(pinned ? blocks.slice(0,Math.max(0,blocks.findIndex(b => b.slots.some(s => s.key === 'title')))) : []);
   const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
   const approved = approvedImages(parsed);
@@ -597,6 +600,8 @@ export function compileTemplate(parsed) {
     if (b.cell || hasContainer || b.box) {
       for (const t of runs(p)) setText(t,'');
       if (b.readOnly) p.children = p.children.filter(n => n.name === 'w:pPr');
+    } else if (upper.has(b) && b.part === MAIN && !b.drop) {
+      for (const t of runs(p)) setText(t,'');
     } else deleted.add(p);
   }
   if (!flow && parsed.structure?.kind !== 'form' && blocks.filter(b => b.part === MAIN && !b.cell && b.text.trim().length >= 25).length > 1) {
