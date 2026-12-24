@@ -4,8 +4,8 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
-import { blankTest, dropImprint, keepClosing, trimTail } from './tidy.js';
-import { areaWidths, fitLine, setHanging, setProp } from './adjust.js';
+import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
+import { areaWidths, fitLine, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 
@@ -220,6 +220,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   const nodes = runs(p), text = nodes.map(textOf).join('');
   if (!text.includes('⟦GWT:')) return;
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
+  // 前后没有「日期：」一类的栏目名。
+  p.alone = !text.replace(/⟦GWT:\w+⟧/g,'').trim();
   let offset = 0;
   for (const node of nodes) {
     const raw = textOf(node), parts = [];
@@ -237,7 +239,10 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
         return;
       }
       parts.push({value:slot.badge+value,fill:slot.fill});
-      p.grown = (p.grown || 0)+textWidth(value,1)/20-(slot.was ?? Infinity);
+      // 分成几行的按最长的一行算，各行挪动一样多，才对得齐。
+      const widths = (p.line === undefined ? [value] : whole.trim().split(/\r?\n/)).map(t => textWidth(t,1)/20);
+      p.grown = (p.grown || 0)+Math.max(...widths)-(slot.was ?? Infinity);
+      p.slack = Math.max(...widths)-textWidth(line.trim(),1)/20;
     }
     if (parts.length) {
       p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^落款/.test(values.get(key)?.label)) ? 'closing' : 'line';
@@ -319,7 +324,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   check(slots.every(s => keys.has(s.key)) && keys.has('BODY_FLOW') === !!manifest.flow, 'BAD_BINDINGS','槽位清单不完整。');
   const annotated = preview && mode !== 'clean';
   // 来样里各字段原来有几个字宽。以前保存的模板没有记，就不调整空格。
-  const was = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body?.was || {};
+  const { was = {}, aim = 0 } = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body || {};
   const values = new Map(slots.map((s,i) => [s.key,{
     key:s.key, label:s.label, kind:s.kind, was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
@@ -342,11 +347,16 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     }
     if (story.test(part)) fill(doc,values,body,annotated);
     if (part === 'word/document.xml') {
-      const width = areaWidths(doc);
-      walk(doc,(n,parents) => { if (n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent')) fitLine(n,formatter,width(n),n.filled === 'closing',n.grown); });
-      const blank = blankTest(stylesDoc);
-      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },new Set(body));
-      keepClosing(doc,blank,p => setProp(p,el('w:keepNext')));
+      const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
+      walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
+      const blank = blankTest(stylesDoc), flow = new Set(body);
+      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },flow);
+      if (!annotated && body) dropUnfilled(doc,blank,flow);
+      if (body) {
+        trimCover(doc,blank,flow);
+        trimRuns(doc,blank,flow);
+      }
+      keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));
       // 可选字段留空后，文末可能只剩空段落。
       trimTail(doc,blank);
     }

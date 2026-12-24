@@ -1,4 +1,5 @@
-import { child, textOf, walk } from './xml.js';
+import { all, child, textOf, walk } from './xml.js';
+import { isRed } from './format.js';
 
 // 浮动图形的位置写在元素文字里，如 <wp:posOffset>375920</wp:posOffset>，属于版式数据，不是正文。
 // 只放行整数和枚举值，其他内容一律视为无效。
@@ -39,6 +40,8 @@ export function hasShape(root) {
   const choice = root.name === 'mc:AlternateContent' && child(root,'mc:Choice');
   return some(choice || root,n => drawn.test(n.name) && !hasImage(n));
 }
+/** 单纯的图片。网页里粘来的图片常丢了图源，只剩一个空的图片框，也算。 */
+export const isPicture = root => !hasShape(root) && (hasImage(root) || some(root,n => n.name === 'pic:pic' || n.name === 'v:imagedata'));
 /**
  * 列出线条、文本框等浮动图形及其位置，供来样、母版和成品逐项比对。
  * 纯图片由用户在核对卡单独取舍，不列入。skip 用于跳过隐藏文字等本就要清除的节点。
@@ -48,7 +51,7 @@ export function graphicItems(root, skip = () => false) {
   const found = [], add = (parts,parents) => found.push({item:parts.join('|'),owners:parents.filter(p => p.name === 'w:p')});
   walk(root,(n,parents) => {
     if (discarded.test(n.name) || skip(n) || isSignature(n)) return false;
-    const picture = () => hasImage(n) && !hasShape(n);
+    const picture = () => isPicture(n);
     if (n.name === 'wp:anchor') {
       if (!picture()) {
         const {cx,cy} = child(n,'wp:extent')?.attrs || {};
@@ -88,6 +91,9 @@ export function isPlainLine(root) {
   });
   return lines > 0 && !other;
 }
+const lineShape = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/, colour = text => (text || '').replace(/^#/,'').replace(/\s.*$/s,'').replace(/^([\da-f])([\da-f])([\da-f])$/i,'$1$1$2$2$3$3');
+/** 图形里有没有红色的直线，多半是红头下面或函的页底的红线。 */
+export const hasRedLine = root => some(root,n => lineShape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))));
 // 手写墨迹和签名栏一律不进模板。整个图形只有它们时连同外框一起去掉，避免留下空壳。
 const signing = /^(?:o:(?:ink|signatureline)|v:signatureline|w14:contentPart)$/;
 // 与其他图形组合在一起时，只去掉直接带有墨迹或签名标记的那个形状。
