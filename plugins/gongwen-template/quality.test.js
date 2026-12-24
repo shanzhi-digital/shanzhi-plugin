@@ -423,14 +423,18 @@ test('空格用西文字体、前面是汉字时，按预览里更宽的排法�
 });
 const subtitle = (text = '（征求意见稿）') => para(text,{jc:'center',ind:'w:left="0"'}), title = para('关于历史事项的通知',{jc:'center',fmt:'<w:sz w:val="44"/>'}), rest = head.slice(title.length);
 /** 指定某一段作为选填的单独一栏。 */
-const optional = (parsed,text,key,label,policy = 'model') => settled(parsed,b => b.text === text ? {disposition:'FIELD',role:'subtitle',slots:[{key,label,start:0,end:text.length,kind:'single',required:false,policy}]} : undefined);
+const optional = (parsed,text,key,label) => settled(parsed,b => b.text === text ? {disposition:'FIELD',role:'subtitle',slots:[{key,label,start:0,end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined);
 const blanks = (texts,from,to) => texts.slice(texts.findIndex(t => t.includes(from))+1,texts.findIndex(t => t.includes(to))).filter(t => !t.trim()).length;
 test('副标题留空时整段去掉，前后的空行只留一处；填了就照来样',()=>{
   const made = value => write(optional(parseDocx(sample(title+para('')+subtitle()+para('')+para('')+rest+closing)),'（征求意见稿）','field_sub','副标题'),{field_sub:value}).texts;
   assert.equal(blanks(made(''),fields.title,fields.addressee),2);
   assert.deepEqual([made('（试行）').includes('（试行）'),blanks(made('（试行）'),fields.title,fields.addressee)],[true,3]);
-  // 要本人填写的留着空行，等人手填。
-  assert.equal(blanks(write(optional(parseDocx(sample(title+subtitle()+para('')+rest+closing)),'（征求意见稿）','field_sub','副标题','user_only'),{}).texts,fields.title,fields.addressee),2);
+  // 文号常在印发时才编，留着空行等人补。
+  assert.equal(blanks(write(optional(parseDocx(sample(title+subtitle('示教〔2026〕3号')+para('')+rest+closing)),'示教〔2026〕3号','doc_no','发文字号'),{}).texts,fields.title,fields.addressee),2);
+  // 标题分成两段、中间空着的，换上新标题后不留那几行。
+  const split = para('示例市教育局',{jc:'center',fmt:'<w:sz w:val="44"/>'})+para('')+para('')+title+para('')+rest+closing, joint = parseDocx(sample(split)), at = joint.blocks.findIndex(b => b.text === '示例市教育局');
+  const lines = {...joint,blocks:joint.blocks.map((b,i) => i === at ? {...b,disposition:'FIELD',role:'title',slots:[{key:'title',label:'公文标题',start:0,end:b.text.length,kind:'single',required:true,policy:'model'}]} : b.text === '关于历史事项的通知' ? {...b,...remove,role:'title_continuation'} : b)};
+  assert.equal(blanks(write(settled(lines)).texts,fields.title,fields.addressee),1);
 });
 test('标题下面的旧单位、旧日期清掉以后，前后的空行不叠在一起',()=>{
   const {texts} = write(settled(parseDocx(sample(title+para('')+para('')+para('示例市教育局办公室编印',{jc:'center'})+para('')+rest+closing)),b => /编印/.test(b.text) ? remove : undefined));
@@ -454,6 +458,9 @@ test('函的页底红线固定在第一页页底，不跟着正文往后跑',()=
   const old = write(settled(parseDocx(letter(vmlLine(104))))).body.flatMap(n => all(n,'v:line'))[0];
   assert.match(old.attrs.style,/mso-position-vertical-relative:page/);
   assert.equal(old.attrs.from,'0,785.2pt');
+  // WPS 存的老式画法，位置写在 style 里。
+  const wps = '<w:r><w:pict><v:line style="position:absolute;left:0pt;margin-left:-8.4pt;margin-top:104.1pt;height:0pt;width:446.6pt" strokecolor="#FF0000"/></w:pict></w:r>';
+  assert.match(write(settled(parseDocx(letter(wps)))).body.flatMap(n => all(n,'v:line'))[0].attrs.style,/margin-top:785\.2pt.*mso-position-vertical-relative:page/);
   // 紧挨着文字的红线不是页底那条，不动。
   assert.equal(write(settled(parseDocx(letter(redLine(127000))))).body.filter(n => all(n,'wp:anchor').length).length,2);
 });
@@ -488,6 +495,14 @@ test('前一节有页码、只放版记的后一节没有时，合并后每页�
   const {sections} = write(drop(parseDocx(writeZip(footers(head+closing+sectionEnd(footRef('foot')+portrait)+oldAppendix+stamped,{foot:pageField,none:'<w:p/>'}))),'附件'));
   assert.deepEqual([sections.length,refsOf(sections[0]),!!child(sections[0],'w:titlePg')],[1,[['default','foot']],false]);
 });
+test('只有附件那一节有页码时，拿掉附件后页码留给正文，从头数',()=>{
+  const start = '<w:pgNumType w:start="2"/>', {sections} = write(drop(parseDocx(writeZip(footers(head+closing+sectionEnd(portrait+start)+oldAppendix,{foot:pageField}))),'附件'));
+  assert.deepEqual([sections.length,refsOf(sections[0]),!!child(sections[0],'w:titlePg'),child(sections[0],'w:pgNumType')?.attrs['w:start']],[1,[['default','foot']],true,undefined]);
+});
+test('落款排成表格时，也不会单独占一页',()=>{
+  const names = ['示例市教育局','示例市公安局'], parsed = settled(parseDocx(sample(head+grid(names.map(x => [x]))+para(''))),b => names.includes(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:['signer','field_2'][names.indexOf(b.text)],label:['落款机关','落款机关2'][names.indexOf(b.text)],start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : undefined);
+  assert.ok(child(propsOf(paragraphOf(write(parsed,{field_2:'云溪区消防救援大队'}).body,'新正文第二段')),'w:keepNext'));
+});
 test('标题里夹着数字时，整个标题用汉字的字体',()=>{
   const fonts = name => '<w:rPr><w:rFonts w:eastAsia="'+name+'"/><w:sz w:val="44"/></w:rPr>', mixed = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run('某市',fonts('方正小标宋简体'))+run('2026',fonts('仿宋_GB2312'))+run('年度重点工作报告',fonts('方正小标宋简体'))+'</w:p>';
   const made = write(parseDocx(sample(mixed+rest+closing))).body[0], used = all(made,'w:r').find(r => textOf(r).trim());
@@ -497,6 +512,9 @@ test('来样正文多数段落没有首行缩进、只是让人填写的续行�
   const filled = title+para('兹证明本单位以下同志的身份和工作情况属实。',first)+para('　　　　　　　　，于某年某月至今在我单位从事相关岗位工作，现系我单位在编在岗正式人员。')+para('岗位工作期间遵守各项规章制度，同意其报考，并承诺配合办理后续人事档案等手续。')+closing;
   const {body} = write(settled(parseDocx(sample(filled)),b => /^(?:兹证明|　|岗位)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined));
   assert.equal(indent(paragraphOf(body,'新正文第一段'))['w:firstLine'],'640');
+  // 正文第一段就顶格的，照多数段落顶格。
+  const flush = title+para('第一条为了加强管理工作，保障各方面合法权益，根据有关规定，结合实际，制定本办法。')+para('第二条本行政区域内的管理活动，适用本办法。')+para('各单位可以结合实际制定实施细则。',first)+closing;
+  assert.equal(indent(paragraphOf(write(settled(parseDocx(sample(flush)),b => /^(?:第.条|各单位可)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)).body,'新正文第一段'))['w:firstLine'],undefined);
 });
 test('版记前一长串空行不把版记推到下一页',()=>{
   const {texts} = write(parseDocx(sample(head+closing+para('').repeat(14)+stamped)));

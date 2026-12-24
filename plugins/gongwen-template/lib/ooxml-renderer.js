@@ -348,7 +348,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing') keepCenter(n,formatter,n.grown); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown); } });
       const blank = blankTest(stylesDoc), flow = new Set(body);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },flow);
-      if (!annotated && body) dropUnfilled(doc,blank,flow,key => slots.some(s => s.key === key && s.policy === 'user_only'));
+      if (!annotated && body) dropUnfilled(doc,blank,flow);
       if (body) trimRuns(doc,blank,flow);
       keepClosing(doc,blank,flow,p => setProp(p,el('w:keepNext')));
       // 可选字段留空后，文末可能只剩空段落。

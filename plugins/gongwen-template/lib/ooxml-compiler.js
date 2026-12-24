@@ -290,16 +290,18 @@ function anchorFooterLine(main, blocks) {
   const spot = height*twip-20*mm, points = String(Math.round(spot/1270)/10);
   // 离所在段落 1 厘米以内的，是跟着那段文字的线。
   const low = v => v*12700 >= 10*mm && v*12700 < height*twip;
+  // 老式画法的位置写在 from、to 里，WPS 存的写在 style 里。
+  const styleOf = n => Object.fromEntries((n.attrs.style || '').split(';').filter(x => x.includes(':')).map(x => [x.slice(0,x.indexOf(':')).trim(),x.slice(x.indexOf(':')+1).trim()]));
   for (const b of own.slice(titled+1)) for (const run of lines(b)) {
-    let place;
+    let place = false;
     walk(run,n => {
       if (n.name === 'wp:anchor') {
         const at = child(n,'wp:positionV'), offset = child(at,'wp:posOffset');
-        if (['paragraph','line'].includes(at?.attrs.relativeFrom) && low(Number(textOf(offset))/12700) && Number(child(n,'wp:extent')?.attrs.cx) > width*0.8) place ??= [];
+        if (['paragraph','line'].includes(at?.attrs.relativeFrom) && low(Number(textOf(offset))/12700) && Number(child(n,'wp:extent')?.attrs.cx) > width*0.8) place = true;
       }
       if (n.name === 'v:line') {
-        const [x1,y1] = (n.attrs.from || '').split(','), [x2] = (n.attrs.to || '').split(',');
-        if (!/vertical-relative:(?!text)/.test(n.attrs.style || '') && low(point(y1)) && (point(x2)-point(x1))*12700 > width*0.8) place ??= [];
+        const style = styleOf(n), [x1,y1] = (n.attrs.from || '').split(','), [x2] = (n.attrs.to || '').split(','), top = n.attrs.from ? y1 : style['margin-top'] ?? style.top, wide = n.attrs.from ? point(x2)-point(x1) : point(style.width);
+        if (/^(?:text|line)?$/.test(style['mso-position-vertical-relative'] || '') && low(point(top)) && wide*12700 > width*0.8) place = true;
       }
     });
     if (!place) continue;
@@ -309,8 +311,10 @@ function anchorFooterLine(main, blocks) {
         n.children = [el('wp:posOffset',{},[txt(String(spot))])];
       }
       if (n.name === 'v:line') {
-        for (const key of ['from','to']) n.attrs[key] = n.attrs[key].replace(/,.*/,','+points+'pt');
-        n.attrs.style = [...(n.attrs.style || '').split(';').filter(x => x && !/vertical-relative/.test(x)),'mso-position-vertical-relative:page'].join(';');
+        const style = {...styleOf(n),'mso-position-vertical-relative':'page'};
+        if (n.attrs.from) for (const key of ['from','to']) n.attrs[key] = n.attrs[key].replace(/,.*/,','+points+'pt');
+        else style['margin-top'] = points+'pt';
+        n.attrs.style = Object.entries(style).map(x => x.join(':')).join(';');
       }
     });
     b.node.children = b.node.children.filter(n => n !== run);
@@ -385,11 +389,11 @@ export function flowSamples(blocks, stylesDoc) {
   // 正文多数带编号时，剩下的普通段落往往是居中的章名或提示语，不能当样板。
   const body = top('body'), spare = top('spare');
   const samples = { body:!body || spare?.total > body.total*2 ? spare : body };
-  // 让人填写的来样里，多数段落常是没有缩进的续行。只要有一部分同样字号的段落空两个字，就照它的样子。
-  const inset = x => x.format.first > 0 || x.lead > 0, picked = samples.body;
-  if (picked && !inset(picked) && picked.format.align === 'left' && picked.format.left <= 0 && picked.block.numbering !== 'auto') {
-    const own = [...groups.body.values()].filter(x => inset(x) && x.plain === picked.plain && x.block.numbering !== 'auto').sort((a,b) => b.weight-a.weight)[0];
-    if (own && own.weight >= picked.weight*0.15) samples.body = {...own,total:picked.total};
+  // 让人填写的来样里，一段话常被拆成几行，后面的续行没有缩进、字数却更多。正文第一段空了两个字的，照第一段。
+  const inset = x => x.format.first > 0 || x.lead > 0, picked = samples.body, opening = flow.find(b => !/^h[1-3]$/.test(b.role) && paragraph(b.node).align === 'left');
+  if (picked && opening && !inset(picked) && picked.format.left <= 0 && [picked.block,opening].every(b => b.numbering !== 'auto')) {
+    const format = paragraph(opening.node), own = groups.body?.get(looks(format,leading(opening,format))+'|'+opening.numbering);
+    if (own && inset(own) && own.plain === picked.plain) samples.body = {...own,total:picked.total};
   }
   // 正文只有几个短条目时，借附件说明或条目的样子，总好过没有字号和缩进。
   if (!samples.body) {
@@ -465,7 +469,7 @@ export function compileTemplate(parsed) {
   const beside = [], unmerged = [];
   const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
-  const opening = child(all(main,'w:sectPr')[0],'w:pgNumType')?.attrs['w:start'], approved = approvedImages(parsed);
+  const approved = approvedImages(parsed);
   carryRefs(all(main,'w:sectPr'));
   // 页脚里有会变的页码，或者像页码的数字。
   const numbered = id => {
@@ -473,6 +477,9 @@ export function compileTemplate(parsed) {
     return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
   };
   const merge = section => mergeSection(all(main,'w:sectPr'),section,numbered);
+  const foot = section => section?.children.find(n => n.name === 'w:footerReference' && (n.attrs['w:type'] || 'default') === 'default')?.attrs['r:id'];
+  // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
+  const lead = all(main,'w:sectPr')[0], opening = numbered(foot(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
@@ -582,7 +589,11 @@ export function compileTemplate(parsed) {
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名或单位：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
-  const area = child(child(main,'w:document'),'w:body'), title = area.children.findIndex(n => titles[0]?.node === n), start = area.children.findIndex(n => byNode.get(n)?.disposition === 'FLOW');
+  const area = child(child(main,'w:document'),'w:body');
+  // 标题分成几段的，中间的空行跟着旧标题一起去掉。
+  const heads = titles.map(b => area.children.indexOf(b.node));
+  if (heads.length > 1 && heads.every(i => i >= 0)) area.children = area.children.filter((n,i) => i <= heads[0] || i >= heads.at(-1) || !blank(n) || all(n,'w:sectPr').length || all(n,'w:br').length);
+  const title = area.children.findIndex(n => titles[0]?.node === n), start = area.children.findIndex(n => byNode.get(n)?.disposition === 'FLOW');
   // 标题下面的旧单位、旧日期清掉以后，前后的空行只留一处。
   if (title >= 0 && start > title) area.children.splice(title+1,start-title-1,...closeUp(area.children.slice(title+1,start),new Set([...deleted].filter(p => byNode.get(p)?.text.trim())),blank));
   for (const doc of docs.values()) walk(doc,n => {
@@ -595,7 +606,11 @@ export function compileTemplate(parsed) {
   });
   // 保留下来的另一个附件照样另起一页，版记和落款接着排。
   closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),merge);
-  trimTail(main,blank);
+  // 只有附件那一节写了页码时，页码留给正文用。
+  trimTail(main,blank,section => {
+    const sections = all(main,'w:sectPr');
+    return numbered(foot(sections[sections.indexOf(section)+1])) && !numbered(foot(section)) && merge(section);
+  });
   if (flow) {
     const sections = all(main,'w:sectPr'), host = all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
     let at = 0;

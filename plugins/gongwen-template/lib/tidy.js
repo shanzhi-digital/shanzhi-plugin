@@ -28,8 +28,8 @@ export function blankTest(stylesDoc) {
 }
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
-/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。 */
-export function trimTail(doc, blank) {
+/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。 */
+export function trimTail(doc, blank, merge) {
   const list = bodyOf(doc)?.children;
   if (list?.at(-1)?.name !== 'w:sectPr') return;
   for (;;) {
@@ -37,8 +37,9 @@ export function trimTail(doc, blank) {
     if (!p) return;
     if (section) {
       // 最后一节是空的，改由前一节收尾。
+      const merged = merge?.(section);
       without(p,section);
-      list[list.length-1] = section;
+      if (!merged) list[list.length-1] = section;
       continue;
     }
     const previous = list.slice(0,at).findLast(solid);
@@ -126,12 +127,12 @@ export function closeUp(list, gone, blank) {
 }
 /**
  * 标题和正文之间的选填项（副标题等）留空时，单独成段的整段去掉，不留一行空白。没写的附注同样去掉。
- * manual 判断是不是要本人手填的字段，手填的留着空行。
+ * 文号常在印发时才编，留着空行等人补。
  */
-export function dropUnfilled(doc, blank, flow, manual) {
+export function dropUnfilled(doc, blank, flow) {
   const body = bodyOf(doc), list = body.children, start = list.findLastIndex(n => n.keys?.includes('title')), end = list.findIndex(n => flow.has(n));
   const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => key === 'note');
-  const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !n.keys.some(manual) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n)))));
+  const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !n.keys.includes('doc_no') && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n)))));
   if (gone.size) body.children = closeUp(list,gone,blank);
 }
 /** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文以后连着的空行太多时只留几行。 */
@@ -147,8 +148,10 @@ export function trimRuns(doc, blank, flow) {
 }
 /** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
 export function keepClosing(doc, blank, flow, join) {
-  const list = bodyOf(doc).children, last = list.findLastIndex(n => n.filled === 'closing');
+  const list = bodyOf(doc).children, signed = n => own(n).some(p => p.filled === 'closing'), last = list.findLastIndex(n => solid(n) && signed(n));
   if (last < 0) return;
+  // 落款排成表格的，各行也不分开。
+  if (list[last].name === 'w:tbl') for (const row of all(list[last],'w:tr').slice(0,-1)) for (const p of all(row,'w:p')) join(p);
   const open = n => n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
   const reach = stop => {
     let from = last;
