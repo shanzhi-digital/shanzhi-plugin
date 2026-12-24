@@ -61,15 +61,18 @@ function inferType(title, lines, redHead) {
   }
   return type(redHead) || (redHead ? '红头文件' : '公文');
 }
+// 中文数字写的日期、期次，还有「关于」「诉」，写的都是这一份的内容，不能当作每份都有的固定文字。
+const ownWords = /[\d〇○零一二三四五六七八九十]+(?:年|月|日|期|次|届|号)|关于|诉/;
 // 红头会作为固定文字留在母版里，只有版式和文字都像机关名称时才自动保留，其余交给用户。
 // opening 表示还在版头位置，short 表示字号不大的机关名称也算。
 function bindMasthead(b, {align,red,size}, opening, short = opening) {
   const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
-  // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。
+  // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。打印稿里红头常是黑字，写着「某某文件」的照样算。
   const name = t.replace(/\s/g,''), person = name.length <= 3 && startsWithSurname(name) && !/[报要刊讯告函令电件]$/.test(name);
-  if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
+  if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || ownWords.test(name) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
   const masthead = opening && t.length <= 40 && red && size >= 28 && (align === 'center' || align === 'distribute');
-  const titleLine = align === 'center' && size >= 20 && !red;
+  // 「某某工程招标文件」是标题，不是机关文件的红头。
+  const titleLine = align === 'center' && size >= 20 && !red && !/(?<!招标|投标|采购|磋商|谈判|询价|比选|竞价|申报|征集|征询|征求|合同)文件$/.test(t);
   const small = short && t.length <= (b.box ? 30 : 40) && !titleLine &&
     (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
   if (!masthead && !small) return false;
@@ -77,6 +80,12 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
   else Object.assign(b,{disposition:'KEEP',role:'red_head'});
   return true;
 }
+// 页眉页脚里的机关名称、「某某人民政府规章」「某某发布」和文书名称，每一份都一样。带日期、期号和「关于」的是这一份的内容。
+const edgeText = /^(?!关于|各|请)[^\d,。;:]{2,30}(?:[局厅部委办会院校处科室所站]|中心|公司|政府|机关|大学|集团|支部)(?:规章|(?:行政)?规范性文件|文件|公报|发布)?$|^[\u4e00-\u9fa5]{2,10}(?:通知书|决定书|告知书|意见书|委托书|建议书|文书|稿纸)$/;
+// 原文隔着空白写了几样东西的也不能整行留下。
+const sameEachTime = text => { const parts = text.trim().split(/\s+/); return !ownWords.test(normal(text)) && (parts.length === 1 || parts.every(x => x.length === 1)); };
+// 简报、纪要的刊头，下面跟着期号。
+const mastTitle = /^[^\d,。;:]{2,30}(?:纪要|简报|快报|专报|通讯|动态|信息|参考)$/;
 const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
 const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
@@ -84,6 +93,7 @@ const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[�
 function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
   let afterCc = false, opening = true, position = 0;
+  const below = b => blocks.slice(blocks.indexOf(b)+1).find(x => x.text.trim())?.text.trim() || '';
   for (const b of blocks) {
     const t = b.text.trim();
     if (b.part !== MAIN) {
@@ -91,20 +101,23 @@ function bindKnown(blocks, styles, formatter) {
       const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
       if (optional) bind(b,optional,false);
       else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
+      else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
     // 版头在最前面，遇到长段文字、普通标题或过了开头几行就不再认红头。
     if (t && !b.box && (++position > 12 || t.length > 60 || /^(?:关于|各)/.test(t))) opening = false;
     if (!t || b.readOnly || b.role === 'label') continue;
     describeHeading(b,styles);
+    // 版记画在文本框里的，写明了印发日期的那一行同样每份都要填。
+    if (b.box && b.role === 'banji' && /(?:日|[】\]])\s*印发$/.test(t)) { bind(b,'print_info',false); continue; }
     if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
     else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) b.disposition = 'REMOVE';
-    else if (/^(?:抄送|抄报|送)[:：]/.test(t) || /^[（(](?:抄送|抄报)[:：].*[）)]$/.test(t)) {
+    else if (/^(?:抄\s*送|抄\s*报|送)\s*[:：]/.test(t) || /^[（(](?:抄\s*送|抄\s*报)\s*[:：].*[）)]$/.test(t)) {
       // 「抄报」和写在括号里的，只替换冒号之后的机关名称。抄报和抄送分开填写。
-      const upward = /^[（(]?抄报/.test(t), inside = /^[（(]/.test(t);
+      const upward = /^[（(]?抄\s*报/.test(t), inside = /^[（(]/.test(t);
       if (upward || inside) {
         const start = b.text.search(/[:：]/)+1, value = b.text.slice(start).replace(inside ? /\s*[）)]\s*$/ : /[。.\s]*$/,'');
         bind(b,upward ? '抄报' : 'cc',false,[start+value.length-value.trimStart().length,start+value.length]);
@@ -115,9 +128,11 @@ function bindKnown(blocks, styles, formatter) {
     } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
       b.disposition = 'REMOVE';
       continue;
-    } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60) {
+    // 标题分几行写时，头一行「某某办公室印发」居中排，下面还有「关于……的通知」，不是版记。
+    } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60 && !(!b.cell && formatter.paragraph(b.node).align === 'center' && /^关于/.test(below(b)))) {
       // 旧范文表格里仅有机关名的印记仍按原规则清除。
-      if (!b.cell || afterCc || hasPlaceholders || /日\s*印发$/.test(t)) bind(b,'print_info',false);
+      // 日期还没填的写成「【待补：印发日期】印发」「X月X日印发」。
+      if (!b.cell || afterCc || hasPlaceholders || /(?:日|[】\]])\s*印发$/.test(t)) bind(b,'print_info',false);
     } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
     else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
     else if (open && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
@@ -162,7 +177,7 @@ function bindClosing(b, line, role) {
 // 栏目名会留在母版里，只认通用的词。「王五联系电话：」带着姓名，交给用户决定。
 const columnWords = [
   '单位','部门','科室','处室','院系','机构','办公室','项目','办公','值班','业务','技术','服务','咨询','监督','举报','会议',
-  '承办','经办','主办','协办','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
+  '承办','经办','主办','协办','会签','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
   '法定','代表','紧急','直系亲属','主要','主管','分管','本人','人员','人','姓名','名称','全称','职务','职称','身份','证件',
   '电话','手机','固话','传真','邮箱','电子邮件','电子邮箱','电子信箱','邮件','邮编','邮政编码','编码','地址','地点','时间','日期','方式','号码','号','证','账号','账户','户名','开户','银行',
   '类别','类型','密级','份号','编号','序号','文号','期号','出席','列席','请假','缺席','参会','参加','主持','记录','发送','主送','抄送','备注','页数','份数','性别','岗位','专业','学号',
@@ -237,6 +252,9 @@ const blankColumns = text => {
   const names = text.split(/[:：]/);
   return signLine.test(normal(text)) || names.length > 1 && !normal(names.at(-1)).replace(/_/g,'') && names.slice(0,-1).every(x => isLabel(x.replace(/^[\s_]+/,'')));
 };
+// 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
+const sides = '(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收)(?:人|方|单位)|(?:法定|授权|委托)?代表人?)';
+const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(normal(text));
 /** 用户指明是落款的段落。留下「公告单位：」这样的栏目名，只换后面的单位。 */
 function bindSigner(b, line, dated) {
   if (blankColumns(b.text)) return void Object.assign(b,{disposition:'KEEP',role:'signer'});
@@ -246,6 +264,8 @@ function bindSigner(b, line, dated) {
   if (day > from && b.text.slice(from,day).trim()) return splitDay(b,'signer',from,day);
   bindClosing(b,line,'signer');
   if (from) b.slots[0].start = from;
+  // 联合发文把几家单位写在一段里的，一格里要能换行。只有一家的仍填一行。
+  if (!b.cell && b.text.trim().split(/\s{2,}|\n/).length > 1) b.slots[0].kind = 'multi';
 }
 const beforeDay = '日期前的内容';
 // 日期和前面的文字写在同一行，各填各的。
@@ -348,16 +368,16 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   const {picks,host} = picking, numbered = picks.doc_no?.find(id => roles[lines.findIndex(x => x.id === id)]?.parts.length);
   // 文号写成几行时，写进带签发人的那一行。
   if (numbered && !byId.get(host.doc_no).slots.length) host.doc_no = numbered;
-  let title = titled, opening = 0;
+  let title = titled, opening = 0, cosigners = 0, issued = blocks.some(b => b.slots.some(s => s.key === 'issuer_person'));
   for (const [i,line] of lines.entries()) {
     if (!open(i)) continue;
     const b = at(i), {parts} = roles[i], t = b.text.trim(), item = picked.get(b.id);
     // 「某某公司（盖章）」是落款，不是经办栏。
     const role = roles[i].role === 'aux' && new RegExp(signMark+'$').test(normal(t)) && !/[:：]/.test(t) ? 'signer' : roles[i].role;
-    if (line.cell && role !== 'title' && !item) continue;
+    if (line.cell && role !== 'title' && !item && !(roles[i].frame && ['signer','date'].includes(role))) continue;
     // 只圈住要换的文字，排版空白和「签发人：」留在原处。
     const pair = parts.length === 2 && parts.map(p => {
-      const own = b.text.slice(p.start,p.end), skip = p.role === 'issuer_person' ? /^\s*签\s*发\s*人\s*[:：]\s*/ : /^\s*/;
+      const own = b.text.slice(p.start,p.end), skip = p.role === 'issuer_person' ? /^\s*(?:会\s*签\s*人|签\s*发\s*人?)\s*[:：]\s*|^\s*/ : /^\s*/;
       const from = skip.exec(own)?.[0].length || 0;
       // 「签发人：」后面空着时，从冒号后开始填。
       return own.length === from ? [p.start+own.trimEnd().length,p.start+from] : [p.start+from,p.start+own.trimEnd().length];
@@ -370,24 +390,40 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     const optional = i < head && optionalHeadKey(t);
     // 「承诺单位（盖章）____」「承诺人：」只有栏目名和空白，是签名栏，原样留着。
-    if ((role === 'aux' || role === 'signer') && signLine.test(normal(b.text))) {
+    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && emptySpot(b.text))) {
       Object.assign(b,{disposition:'KEEP',role:'signer'});
       continue;
     }
     if (optional) bind(b,optional,false);
     else if (i < head && role !== 'doc_no' && issuedLine(b.text)) bindIssued(b,issuedLine(b.text),closed);
-    else if (role === 'red_head') bindMasthead(b,line,++opening <= 3);
-    else if (pair) bindPair(b,parts[0].role,parts[1].role,pair,role === 'doc_no');
+    else if (role === 'red_head' || role === 'pre' && !b.cell && mastTitle.test(normal(b.text)) && result.lines[i+1]?.role === 'doc_no') {
+      if (!bindMasthead(b,line,++opening <= 3) && result.lines[i+1]?.role === 'doc_no' && mastTitle.test(normal(b.text)) && !ownWords.test(normal(b.text)) && !placeholder.test(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
+    }
+    else if (pair) { bindPair(b,parts[0].role,issued && parts[1].role === 'issuer_person' ? cosigners++ ? '会签人'+cosigners : '会签人' : parts[1].role,pair,role === 'doc_no'); issued ||= parts[1].role === 'issuer_person'; }
     else if (role === 'doc_no' || role === 'addressee') bind(b,role);
-    else if (role === 'issuer_person') bind(b,role);
+    else if (role === 'issuer_person') {
+      // 会签的人和签发人各填各的，栏目名留下。下面接着只写姓名的几行并到上一栏，那一栏可以填几行。
+      const own = /^\s*(?:会\s*签\s*人|签\s*发\s*人?)\s*[:：]\s*/.exec(b.text)?.[0] || '', from = own.length || lead(b), end = b.text.trimEnd().length;
+      if (/^\s*签/.test(own) && !issued) { bind(b,role,true,end > from ? [from,end] : [own.trimEnd().length,b.text.length]); issued = true; }
+      else if (own) {
+        bindOptional(b,cosigners++ ? '会签人'+cosigners : '会签人','issuer_person');
+        Object.assign(b.slots[0],end > from ? {start:from,end} : {start:own.trimEnd().length,end:b.text.length});
+      } else {
+        Object.assign(b,{disposition:'REMOVE',role:'issuer_person',slots:[]});
+        const above = blocks.slice(0,blocks.indexOf(b)).findLast(x => x.role === 'issuer_person' && x.slots.length);
+        if (above && !above.cell) above.slots.at(-1).kind = 'multi';
+      }
+    }
     else if (role === 'title' && !titled) {
       if (title) Object.assign(b,{disposition:'REMOVE',role:'title_continuation'});
       else bind(b,'title');
       title = true;
     } else if (role === 'subtitle') {
       if (/[:：][\s_]*$/.test(b.text)) { bindColumn(b,'aux'); continue; }
+      // 一句话断成几行的，跟着第一行一起换掉。
+      if (result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
-      const key = dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
+      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
     } else if (role === 'contents') b.role = 'contents';
@@ -395,9 +431,16 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     else if (role === 'signer') bindSigner(b,line,false);
     else if (role === 'aux') bindColumn(b,'aux');
     else if (role === 'pre') bindMark(b);
+    else if (role === 'note' && /^[(〔【\[](?:此处)?请?(?:加盖|盖)?(?:红色|本?单位|公司|部门|机关|学校|业务)*(?:公章|印章|盖章|签章|章):?[)〕】\]]$/.test(normal(t))) {
+      // 「（公章）」是盖章的位置，每份都一样，写着具体单位的不算。「〔此处加盖红色印章〕」是写给人看的说明，不进成品。
+      Object.assign(b,/此处/.test(t) ? {disposition:'REMOVE',role:'note'} : {disposition:'KEEP',role:'note'});
+    }
     else if (role === 'note') bind(b,'note',false);
     else if (role === 'appendix') b.role = 'appendix';
   }
+  // 落款本来就有好几行的，每一处都允许填几行。
+  const signed = blocks.filter(b => b.part === MAIN && !b.cell && b.disposition === 'FIELD' && b.role === 'signer');
+  if (signed.length > 1) for (const b of signed) for (const s of b.slots) if (s.key === 'signer') s.kind = 'multi';
   // 来样里已经写好 {{}} 标记的，表格里的内容不当作旧正文。
   // 用户指定了正文的首尾时，中间的表格就是旧正文。
   const given = !picks.body_start && !picks.body_end && blocks.some(b => b.disposition === 'FLOW' || b.part === MAIN && b.text.includes('{{'));
@@ -408,6 +451,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
 // 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号 old 默认清除。用户选了逐段处理的只记 apart，留给他逐段定。
 function markOld(blocks, lines, roles, given, itemised, chosen) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
+  // 用表格摆放的落款不是旧正文。
+  const seated = new Set(lines.filter((_,i) => roles[i].frame).map(x => x.id));
   const flow = main.findLastIndex(b => b.disposition === 'FLOW');
   // 只有签批栏目、没有其他旧文字的表格是固定格式，不算旧正文。
   const unsettled = new Set(main.filter(b => b.disposition === 'REVIEW' && b.text.trim()).map(b => b.table));
@@ -416,7 +461,7 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   let end = flow;
   for (let i = flow+1; flow >= 0 && !given && i < main.length; i++) {
     const b = main[i];
-    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) : role.get(b.id) !== 'body')) break;
+    if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || seated.has(b.id) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
   // 来样在附件里也写了标记的，附件就是模板的一部分，不能默认清掉。
@@ -526,6 +571,12 @@ function historicalOf(blocks) {
  * itemised 列出用户选择逐段处理的旧内容，不再整批清除。
  * manual 是用户亲手定过的段落，edits 是用户改过的字段名称和限制，都在识别之后放回去，再统一编号。
  */
+// 整张表只有一个格子、里面是好几段长文字的，是网页转存留下的框，不是数据表。正文写不进表格，要提醒用户先在 Word 里拆掉。
+const boxedIn = (base, docs) => all(docs.get(MAIN),'w:tbl').some(table => {
+  if (all(table,'w:tc').length !== 1) return false;
+  const own = new Set(all(table,'w:p'));
+  return base.filter(b => own.has(b.node) && b.text.trim().length >= 60).length >= 3;
+});
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
   // given 是来样里写明的字段标记和表格栏目，字段旁边的文字由来样自己负责。
   const blocks = base.map(b => ({...b,slots:b.slots.map(s => ({...s})),...(b.slots.length ? {given:true} : {})}));
@@ -550,7 +601,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const place = !picks.title && !blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title')) &&
     blocks.find(b => b.part === MAIN && !b.box && b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
   if (place) bind(place,'title');
-  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs);
+  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
   const only = allowed(lines,picks);
   // 单位和日期同在一行，用户只指了日期时，前面的单位仍是落款。
   if (!picks.signer) for (const id of picks.date || []) if (unitFront(byId.get(id).text)) picked.set(id,'signer');
@@ -580,7 +631,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   if (['multiple','other','unsure'].includes(result.kind) && !tagged && !doubts.some(d => d.item === 'kind')) {
     doubts.push({item:'kind',lines:[],alternatives:[],reason:'不确定这份文件是不是一份完整的公文'});
   }
-  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, tagged, outside, doubts:byBlock(doubts,lines) } };
+  return { blocks, docType, historical:historicalOf(blocks), structure:{ kind:result.kind, ...(result.kind === 'form' && boxedIn(base,docs) ? {boxedIn:true} : {}), tagged, outside, margins:result.margins, doubts:byBlock(doubts,lines) } };
 }
 const fieldItems = ['title','doc_no','addressee','signer','date'];
 // 同一段被指定成几项时，后写的为准。落款和日期可以同在一行，按落款处理时再分开。
@@ -608,5 +659,5 @@ const byBlock = (doubts,lines) => doubts.map(d => ({ ...d, lines:d.lines.map(i =
 export function recheck({ blocks, docs, structure }) {
   if (structure.kind === 'form') return [];
   const lines = describeLines(blocks,docs);
-  return byBlock(checkStructure(blocks,lines),lines).filter(d => !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length));
+  return byBlock(checkStructure(blocks,lines),lines).filter(d => !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length && !(d.points < 0)));
 }

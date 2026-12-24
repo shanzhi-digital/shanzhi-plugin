@@ -12,7 +12,7 @@ import { INPUT_LIMIT } from './zip.js';
 import { parseDocx, fingerprints, MAIN, LEGACY_MESSAGE } from './ooxml-parser.js';
 import { flowEligible } from './blocks.js';
 import { compileTemplate } from './ooxml-compiler.js';
-import { answer, awaiting, clearable, openDoubts, overview, pick, pickList } from './review.js';
+import { answer, awaiting, clearable, imageNotes, openDoubts, overview, pick, pickList } from './review.js';
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
@@ -645,7 +645,7 @@ export function createStore(ctx, options = {}) {
     getImportDraft(draftId,page,pageSize) {
       return draftAction(draftId,null,(d,env) => {
         if (d.saved) return d.saved;
-        const {blocks,images,warnings} = d.parsed, asked = awaiting(d.parsed);
+        const {blocks,warnings} = d.parsed, asked = awaiting(d.parsed), notes = imageNotes(d.parsed), images = d.parsed.images.map(img => notes[img.id] ? {...img,note:notes[img.id]} : img);
         check(Number.isSafeInteger(page) && page>0 && Number.isSafeInteger(pageSize) && pageSize>0 && pageSize<=100);
         return {draftId,draftRevision:d.draftRevision,...d.meta,templates:env.items.map(summary),total:blocks.length,images,warnings,
           ...draftSummary(blocks),askedCount:asked.size,outline:overview(d.parsed),

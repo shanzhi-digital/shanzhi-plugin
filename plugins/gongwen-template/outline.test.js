@@ -5,7 +5,7 @@ import { outline } from './lib/outline.js';
 
 // 只在测试副本里导出求解器，生产模块保持单一入口。
 const source = readFileSync(new URL('./lib/outline.js',import.meta.url),'utf8')
-  .replace("'./blocks.js'",JSON.stringify(new URL('./lib/blocks.js',import.meta.url).href));
+  .replace(/'\.\/([\w-]+\.js)'/g,(_,name) => JSON.stringify(new URL('./lib/'+name,import.meta.url).href));
 const { decode } = await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport { decode };').toString('base64'));
 
 test('global optimum and every constrained score match exhaustive search', () => {

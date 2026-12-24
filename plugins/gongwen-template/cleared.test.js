@@ -83,11 +83,11 @@ test('content handled one by one is not asked about again as a whole',()=>{
 });
 test('the note on cleared text says where it starts and what it is',()=>{
   const q=parse(usual,table(['序号','名称']),closing,para('附件'),title('示例工作任务清单'),para(long)), [first,second]=overview(q).cleared.map(x=>x.text);
-  assert.equal(first,'已清除旧正文里的表格');
+  assert.equal(first,'已清除旧正文里的表格。模板只留文字，要用表格请改为逐段处理');
   assert.match(second,/从「附件」开始/);
 });
-test('the reminder about a table goes away once the table is kept',()=>{
-  const q=parse(usual,table(['序号','名称']),closing), hint=x=>item(x,'body').hint||'';
-  assert.match(hint(q),/表格已经清除/);
-  assert.doesNotMatch(hint(change(q,q.blocks.filter(b=>b.cell).map(b=>({id:b.id,disposition:'KEEP'})))),/表格已经清除/);
+test('the note about a table goes away once the table is kept, and is said only once',()=>{
+  const q=parse(usual,table(['序号','名称']),closing), note=x=>overview(x).cleared.map(c=>c.text).join();
+  assert.match(note(q),/要用表格请改为逐段处理/); assert.equal(item(q,'body').hint,undefined);
+  assert.doesNotMatch(note(change(q,q.blocks.filter(b=>b.cell).map(b=>({id:b.id,disposition:'KEEP'})))),/表格/);
 });

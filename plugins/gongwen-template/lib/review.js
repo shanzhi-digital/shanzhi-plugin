@@ -1,7 +1,9 @@
+import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
 import { onlyLabels, recognize, recheck } from './structure.js';
 import { dateIndex } from './outline.js';
+import { sides } from './checks.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
@@ -129,7 +131,7 @@ function swept({ blocks, accepted = new Set() }) {
     if (accepted.has(id)) return blocks.some(b => b.apart === old && b.text.trim()) ? [{ id, itemised:true, text:name+'改为逐段处理，请在下面逐段决定' }] : [];
     const list = blocks.filter(b => b.old === old && b.drop && b.disposition === 'REMOVE'), size = bulk(list), first = list.find(b => b.text.trim());
     if (!size) return [];
-    if (id === 'body_text') return [{ id, itemised:false, text:'已清除'+name+(size === '表格' ? '' : '和后面的内容（'+size+'）') }];
+    if (id === 'body_text') return [{ id, itemised:false, text:'已清除'+name+(size === '表格' ? '' : '和后面的内容（'+size+'）')+'。模板只留文字，要用表格请改为逐段处理' }];
     return [{ id, itemised:false, text:'已清除'+name+'（'+size+'）'+(id === 'appendix_text' ? '，从「'+clip(first.text)+'」开始' : '') }];
   });
 }
@@ -186,17 +188,30 @@ function findDoubts(parsed) {
   return [...asked.values()];
 }
 /**
- * 不拦保存的提醒：识别把握不算高，或者认出来的样子和常见公文不同，请用户看一眼。每一项最多一条。
- * 正在提问的、用户指过或者改过的项不再提醒。
+ * 不拦保存的提醒：几条线索合起来够分了，请用户看一眼。每一项最多一条，只说最要紧的。
+ * 正在提问的、用户指过或者改过的项不再提醒，也不计分。
  */
 export function hints(parsed, doubts = openDoubts(parsed)) {
   const { structure, picks = {}, manual = new Map() } = parsed, found = new Map();
+  if (structure.boxedIn) return [{ item:'body_start', reason:'整篇文字装在一个表格框里，正文写不进去。请在 Word 里选中表格，用「布局」里的「转换为文本」拆掉框，再重新导入' }];
   if (['form','other'].includes(structure.kind)) return [];
-  const asked = new Set(doubts.flatMap(d => d.items));
-  for (const d of [...recheck(parsed),...structure.doubts]) {
-    const item = d.item === 'appendix' ? 'body_end' : d.item;
-    if (!d.soft || found.has(item) || asked.has(item) || picks[item] || [...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => manual.has(id))) continue;
-    found.set(item,d.reason);
+  const asked = new Set(doubts.flatMap(d => d.items)), over = item => asked.has(item) || picks[item];
+  const open = d => d.soft && !over(d.item) && ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => manual.has(id));
+  // 来样自己写好标记的段落由来样负责，不提醒。
+  const given = new Set(structure.tagged ? parsed.blocks.filter(b => b.given || b.text.includes('{{')).map(b => b.id) : []);
+  const signs = recheck(parsed).filter(d => open(d) && !(d.lines.length && d.lines.every(id => given.has(id))));
+  for (const {items,enough,margins} of Object.values(sides)) {
+    // 识别核心说得出「像落款，也像正文」的，和检查得来的线索放在一起比。
+    const near = Object.entries(margins).filter(([item]) => !over(item) && structure.margins?.[item] < margins[item].within)
+      .map(([item,{most,within}]) => ({ item, points:most*(within-structure.margins[item])/within, reason:structure.doubts.find(d => d.item === item && open(d))?.reason || '这里认得不太有把握，请看一眼' }));
+    const all = [...signs.filter(d => items.includes(d.item)),...near];
+    // 有一条就足够说明问题的，不让「这样写很正常」的负分冲掉。
+    if (!all.some(d => d.points >= 5) && all.reduce((sum,d) => sum+d.points,0) < enough) continue;
+    const told = all.filter(d => d.reason).sort((a,b) => b.points-a.points);
+    for (const d of told) if (d === told[0] || d.points >= 2) {
+      const item = d.item === 'appendix' ? 'body_end' : d.item;
+      if (!found.has(item)) found.set(item,d.reason);
+    }
   }
   return order.filter(item => found.has(item)).map(item => ({ item, reason:found.get(item) }));
 }
@@ -227,6 +242,17 @@ export function overview(parsed) {
     return { item, label, text, count, ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
   return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
+}
+/** 版头里又宽又扁的图片多半是红头下面的横线。图片默认不保留，要告诉用户勾选。 */
+export function imageNotes({ blocks, images }) {
+  const notes = {}, start = blocks.findIndex(b => b.part === MAIN && (b.disposition === 'FLOW' || b.slots.some(s => s.key === 'title')));
+  for (const [i,b] of blocks.entries()) if (images.some(img => img.blockId === b.id) && (b.part.startsWith('word/header') || b.part === MAIN && i < start)) {
+    for (const drawn of all(b.node,'w:drawing')) {
+      const extent = all(drawn,'wp:extent')[0]?.attrs, wide = Number(extent?.cx), high = Number(extent?.cy);
+      if (wide > 1.8e6 && high < 2.6e5 && wide > high*15) for (const img of images) if (all(drawn,'a:blip').some(n => n.imageId === img.id)) notes[img.id] = '像是版头的横线，需要的话请勾选';
+    }
+  }
+  return notes;
 }
 /** 按现有的指定、手动修改和已答过的疑问，从头识别一遍。 */
 function rebuild(parsed) {
