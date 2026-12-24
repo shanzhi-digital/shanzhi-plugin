@@ -140,6 +140,21 @@ test('a blank signature keeps its date even when a unit signs below',()=>{
   for(const lines of [['申请人：','申请日期：'+blankDay,...seal],['申请人：','联系电话：','申请日期：'+blankDay,...seal],['承诺人：','身份证号：','时间：'+blankDay,'担保人：','身份证号：','日期：'+blankDay],
     ['甲方：示例局','代表：张三','时间：2026年5月1日','乙方：示例公司','代表：李四','日期：2026年5月2日']]) assert.equal(dates(parse(title('示例申请书'),blank,body(long),body(more),lines.map(t=>para(t)))),2,lines.join('/'));
 });
+test('dates written under signatures stay dates whatever the parties are called',()=>{
+  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date')).length, d1='2026年5月1日', d2='2026年5月2日';
+  const review='审核意见：情况属实，同意推荐，请上级部门按照规定审核办理。';
+  for(const [n,...lines] of [[2,'申请单位：','申请日期：'+blankDay,...seal],[2,'申请单位：','联系电话：','申请日期：'+blankDay,...seal],[2,'申请人（单位）：','申请日期：'+blankDay,...seal],[2,'申请人：','申报日期：'+blankDay,...seal],
+    [2,'申请人：　　　联系电话：','申请日期：'+blankDay,...seal],[3,'委托人：','委托日期：'+blankDay,'受托人：','委托日期：'+blankDay,...seal],[3,'甲方：示例局','时间：'+d1,'乙方：示例公司','时间：'+d2,'见证单位（盖章）：','日期：'+d2],
+    [2,'承诺人：','签署日期：'+blankDay,review,...seal],[3,'甲方：示例局','签订日期：'+d1,'乙方：示例公司','签订日期：'+d2,review,'鉴证机关（盖章）：','日期：'+d2]])
+    assert.equal(dates(parse(title('示例申请书'),blank,body(long),body(more),lines.map(t=>para(t)))),n,lines.join('/'));
+  assert.ok(field(parse(title('示例申请书'),blank,body(long),body(more),para('申请人：王小明'),para('时间：'+d1),para('有效期至2027年5月1日')),'date').includes('时间：'+d1));
+  const q=parse(title('关于示例事项的公示'),blank,body(long),body(more),para('示例市第一中学'),para('公告时间：2026年11月8日'),para('附件：'),para('1.示例清单'),para('2.示例名单'));
+  assert.deepEqual(field(q,'date'),['公告时间：2026年11月8日']);
+});
+test('a time counted as text does not make the whole file unreadable',()=>{
+  for(const [name,day] of [['示例招聘公告','公告时间：2026年5月1日'],['示例活动安排','时间：2026年5月1日'],['示例项目征集公告','申报时间：2026年5月1日']])
+    assert.equal(parse(title(name),para(day),['招聘岗位：教师','招聘人数：10人','报名地点：示例楼','联系电话：0000'].map(body),body(long)).structure.kind,'single',name);
+});
 test('the day a notice was issued may stand under its title',()=>{
   for(const day of ['发布时间：2026年11月8日','发布日期：2026年11月8日']){
     const q=parse(title('示例招聘公告'),para(day),['招聘岗位：教师','招聘人数：10人','报名地点：示例楼','联系电话：0000'].map(body),body(long));

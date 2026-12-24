@@ -429,6 +429,8 @@ function classify(lines,size,{pins = {},whole,marked}) {
   // 「某某会议纪要」「某某人民政府令」用红色大字写在最前面，下面又没有别的标题，它自己就是标题。
   if (!plain) for (const f of lines) if (f.red && !f.afterBody && (f.type || /(?:府|部|局|会|院|署)令$/.test(f.t)) && f.size > size*1.2) f.sole = true;
   // 大量栏目、连串问答、说明性文种比单独一处大字更能说明材料的用途。
+  // 按正文算的时间不是落款的日期，但仍说明这是一份公文。
+  date ||= lines.some(f => f.event);
   const guide = !date && title && (/(?<!申报|办事|服务|办理|申请|报名|征集|征稿)指南|范文|问答|汇编|合集|[格版]式说明/.test(title.t) || !title.type && /[格版]式/.test(title.t));
   const form = cells/n;
   // 正文之前字最大的几行合起来是这份材料的名字。
@@ -661,34 +663,36 @@ function timetable(lines) {
     const f = lines[i];
     under[i] = {text,dated,other,below};
     if (f.cell) continue;
-    if (f.marker && !(f.colon && listed(lines,i,f.newPage))) text = dated = other = below = false;
+    if (f.marker && !(f.colon && dated && listed(lines,i,f.newPage))) text = dated = other = below = false;
     if (prose(f)) text = true;
-    if (f.joined || f.alone && (f.right || f.center || !noticeDay.test(f.t))) { dated = true; other = false; }
+    if (f.joined && !/^(?:有效|截[至止]|自|至)/.test(f.t) || f.alone && (f.right || f.center || !noticeDay.test(f.t))) { dated = true; other = false; }
     else if (f.party && party.test(f.t)) other = true;
     if (f.alone || f.joined || f.heading || prose(f) && f.t.length >= 25) below = true;
   }
   // 写在签字栏下面的：正文之后写着签字盖章的，时间就是签字的时间。「申请人：」「甲方：」在正文里也常见，
-  // 下面另有成文日期的不算，除非那几个字后面空着等人签，或者往下还有另一方；
+  // 下面另有成文日期的不算，除非时间空着等人签，或者往下还有另一方；同一个时间几方各写一遍的，几方一样处理。
   // 没有别的日期的，要么后面不再有正文，要么日期和它是一对（申请人、申请日期）。
-  let seen = false, sealed = false, open = false, empty = false, who = '';
+  let seen = false, sealed = false, open = false, who = '', kept = '';
   for (const [i,f] of lines.entries()) {
     const {text,dated,other,below} = under[i], above = lines[i-1];
     if (f.sign || f.party || f.joint) {
       sealed ||= (seen || !text) && (f.joint || /盖章|公章|签字|签名|签章/.test(f.t));
-      open = true; empty = /^[^:]*[人方]:_*$/.test(f.t); who = f.t.slice(0,2);
-    } else if (!f.cell && (f.heading || prose(f))) sealed = open = false;
+      open = true; who = f.t.slice(0,2);
+    } else if (!f.cell && (f.heading || prose(f))) { sealed = open = false; kept = ''; }
     seen ||= prose(f);
-    // 公告里说到合同哪天签订的，下面接着写正文、另有落款日期。
-    const told = seen && text && dated && /^签(?:订|约|署)(?:日期|时间):/.test(f.t);
-    if (f.cell || !f.alone || !noticeDay.test(f.t) && !told || !below || f.right || f.center || sealed) continue;
+    const name = f.t.slice(0,f.t.indexOf(':')+1), blank = !/[\d〇零一二三四五六七八九十]/.test(f.t);
     // 同一个时间写了两遍的，是各方各自签的。
-    const name = f.t.slice(0,f.t.indexOf(':')+1), own = name === '时间:' || name.startsWith(who);
-    if (!text && !dated && lines.some((x,j) => j !== i && x.alone && !x.cell && x.t.startsWith(name))) continue;
-    if (open && (!text && !dated || seen && own && (!dated || empty || other))) continue;
+    const twice = lines.some((x,j) => j !== i && x.alone && !x.cell && x.t.startsWith(name));
+    // 公告里说到合同哪天签订的，下面接着写正文、另有落款日期。
+    const told = seen && text && dated && !blank && !twice && /^签(?:订|约|署)(?:日期|时间):/.test(f.t);
+    if (f.cell || !f.alone || !noticeDay.test(f.t) && !told || !below || f.right || f.center || sealed) continue;
+    const own = name === '时间:' || name.startsWith(who);
+    if (!text && !dated && twice) continue;
+    if (open && (!text && !dated || seen && (kept === name || own && (!dated || other) || blank && !/^(?:公[示告]|报名|会议|活动|开标|截止|听证|考试|面试|培训)/.test(name)))) { kept = name; continue; }
     // 紧挨在标题下面的「发布时间：」是公文自己的日期。
     if (!seen && above?.center && /\d/.test(f.t) && /^(?:发布|公布|印发)/.test(name)) continue;
     if (above && (above.right || above.alone && !dated || !above.party && (names.test(above.t) || issuing.test(above.t)))) continue;
-    f.alone = false;
+    f.alone = false; f.event = true;
   }
 }
 function read(lines, options) {
