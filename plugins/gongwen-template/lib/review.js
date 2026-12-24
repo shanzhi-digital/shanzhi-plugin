@@ -197,7 +197,9 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
   if (['form','other'].includes(structure.kind)) return [];
   const asked = new Set(doubts.flatMap(d => d.items)), over = item => asked.has(item) || picks[item];
   const open = d => d.soft && !over(d.item) && ![...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))].some(id => manual.has(id));
-  const signs = recheck(parsed).filter(open);
+  // 来样自己写好标记的段落由来样负责，不提醒。
+  const given = new Set(structure.tagged ? parsed.blocks.filter(b => b.given || b.text.includes('{{')).map(b => b.id) : []);
+  const signs = recheck(parsed).filter(d => open(d) && !(d.lines.length && d.lines.every(id => given.has(id))));
   for (const {items,enough,margins} of Object.values(sides)) {
     // 识别核心说得出「像落款，也像正文」的，和检查得来的线索放在一起比。
     const near = Object.entries(margins).filter(([item]) => !over(item) && structure.margins?.[item] < margins[item].within)

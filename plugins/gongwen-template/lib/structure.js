@@ -61,15 +61,18 @@ function inferType(title, lines, redHead) {
   }
   return type(redHead) || (redHead ? '红头文件' : '公文');
 }
+// 中文数字写的日期、期次，还有「关于」「诉」，写的都是这一份的内容，不能当作每份都有的固定文字。
+const ownWords = /[\d〇○零一二三四五六七八九十]+(?:年|月|日|期|次|届|号)|关于|诉/;
 // 红头会作为固定文字留在母版里，只有版式和文字都像机关名称时才自动保留，其余交给用户。
 // opening 表示还在版头位置，short 表示字号不大的机关名称也算。
 function bindMasthead(b, {align,red,size}, opening, short = opening) {
   const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
   // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。打印稿里红头常是黑字，写着「某某文件」的照样算。
   const name = t.replace(/\s/g,''), person = name.length <= 3 && startsWithSurname(name) && !/[报要刊讯告函令电件]$/.test(name);
-  if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
+  if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || ownWords.test(name) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
   const masthead = opening && t.length <= 40 && red && size >= 28 && (align === 'center' || align === 'distribute');
-  const titleLine = align === 'center' && size >= 20 && !red && !/文件$/.test(t);
+  // 「某某工程招标文件」是标题，不是机关文件的红头。
+  const titleLine = align === 'center' && size >= 20 && !red && !/(?<!招标|投标|采购|磋商|谈判|询价|比选|竞价|申报|征集|征询|征求|合同)文件$/.test(t);
   const small = short && t.length <= (b.box ? 30 : 40) && !titleLine &&
     (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
   if (!masthead && !small) return false;
@@ -79,6 +82,8 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
 }
 // 页眉页脚里的机关名称、「某某人民政府规章」「某某发布」和文书名称，每一份都一样。带日期、期号和「关于」的是这一份的内容。
 const edgeText = /^(?!关于|各|请)[^\d,。;:]{2,30}(?:[局厅部委办会院校处科室所站]|中心|公司|政府|机关|大学|集团|支部)(?:规章|(?:行政)?规范性文件|文件|公报|发布)?$|^[\u4e00-\u9fa5]{2,10}(?:通知书|决定书|告知书|意见书|委托书|建议书|文书|稿纸)$/;
+// 原文隔着空白写了几样东西的也不能整行留下。
+const sameEachTime = text => { const parts = text.trim().split(/\s+/); return !ownWords.test(normal(text)) && (parts.length === 1 || parts.every(x => x.length === 1)); };
 // 简报、纪要的刊头，下面跟着期号。
 const mastTitle = /^[^\d,。;:]{2,30}(?:纪要|简报|快报|专报|通讯|动态|信息|参考)$/;
 const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
@@ -96,7 +101,7 @@ function bindKnown(blocks, styles, formatter) {
       const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
       if (optional) bind(b,optional,false);
       else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
-      else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && normal(b.text).length > 3) Object.assign(b,{disposition:'KEEP',role:'red_head'});
+      else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
     // 版头在最前面，遇到长段文字、普通标题或过了开头几行就不再认红头。
@@ -172,7 +177,7 @@ function bindClosing(b, line, role) {
 // 栏目名会留在母版里，只认通用的词。「王五联系电话：」带着姓名，交给用户决定。
 const columnWords = [
   '单位','部门','科室','处室','院系','机构','办公室','项目','办公','值班','业务','技术','服务','咨询','监督','举报','会议',
-  '承办','经办','主办','协办','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
+  '承办','经办','主办','协办','会签','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
   '法定','代表','紧急','直系亲属','主要','主管','分管','本人','人员','人','姓名','名称','全称','职务','职称','身份','证件',
   '电话','手机','固话','传真','邮箱','电子邮件','电子邮箱','电子信箱','邮件','邮编','邮政编码','编码','地址','地点','时间','日期','方式','号码','号','证','账号','账户','户名','开户','银行',
   '类别','类型','密级','份号','编号','序号','文号','期号','出席','列席','请假','缺席','参会','参加','主持','记录','发送','主送','抄送','备注','页数','份数','性别','岗位','专业','学号',
@@ -247,6 +252,9 @@ const blankColumns = text => {
   const names = text.split(/[:：]/);
   return signLine.test(normal(text)) || names.length > 1 && !normal(names.at(-1)).replace(/_/g,'') && names.slice(0,-1).every(x => isLabel(x.replace(/^[\s_]+/,'')));
 };
+// 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
+const sides = '(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收)(?:人|方|单位)|(?:法定|授权|委托)?代表人?)';
+const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(normal(text));
 /** 用户指明是落款的段落。留下「公告单位：」这样的栏目名，只换后面的单位。 */
 function bindSigner(b, line, dated) {
   if (blankColumns(b.text)) return void Object.assign(b,{disposition:'KEEP',role:'signer'});
@@ -360,7 +368,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   const {picks,host} = picking, numbered = picks.doc_no?.find(id => roles[lines.findIndex(x => x.id === id)]?.parts.length);
   // 文号写成几行时，写进带签发人的那一行。
   if (numbered && !byId.get(host.doc_no).slots.length) host.doc_no = numbered;
-  let title = titled, opening = 0;
+  let title = titled, opening = 0, cosigners = 0, issued = blocks.some(b => b.slots.some(s => s.key === 'issuer_person'));
   for (const [i,line] of lines.entries()) {
     if (!open(i)) continue;
     const b = at(i), {parts} = roles[i], t = b.text.trim(), item = picked.get(b.id);
@@ -382,29 +390,41 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     const optional = i < head && optionalHeadKey(t);
     // 「承诺单位（盖章）____」「承诺人：」只有栏目名和空白，是签名栏，原样留着。
-    if ((role === 'aux' || role === 'signer') && signLine.test(normal(b.text))) {
+    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && emptySpot(b.text))) {
       Object.assign(b,{disposition:'KEEP',role:'signer'});
       continue;
     }
     if (optional) bind(b,optional,false);
     else if (i < head && role !== 'doc_no' && issuedLine(b.text)) bindIssued(b,issuedLine(b.text),closed);
     else if (role === 'red_head' || role === 'pre' && !b.cell && mastTitle.test(normal(b.text)) && result.lines[i+1]?.role === 'doc_no') {
-      if (!bindMasthead(b,line,++opening <= 3) && result.lines[i+1]?.role === 'doc_no' && mastTitle.test(normal(b.text)) && !placeholder.test(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
+      if (!bindMasthead(b,line,++opening <= 3) && result.lines[i+1]?.role === 'doc_no' && mastTitle.test(normal(b.text)) && !ownWords.test(normal(b.text)) && !placeholder.test(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
     }
-    else if (pair) bindPair(b,parts[0].role,parts[1].role,pair,role === 'doc_no');
+    else if (pair) { bindPair(b,parts[0].role,issued && parts[1].role === 'issuer_person' ? cosigners++ ? '会签人'+cosigners : '会签人' : parts[1].role,pair,role === 'doc_no'); issued ||= parts[1].role === 'issuer_person'; }
     else if (role === 'doc_no' || role === 'addressee') bind(b,role);
-    else if (role === 'issuer_person') bind(b,role);
+    else if (role === 'issuer_person') {
+      // 会签的人和签发人各填各的，栏目名留下。下面接着只写姓名的几行并到上一栏，那一栏可以填几行。
+      const own = /^\s*(?:会\s*签\s*人|签\s*发\s*人?)\s*[:：]\s*/.exec(b.text)?.[0] || '', from = own.length || lead(b), end = b.text.trimEnd().length;
+      if (/^\s*签/.test(own) && !issued) { bind(b,role,true,end > from ? [from,end] : [own.trimEnd().length,b.text.length]); issued = true; }
+      else if (own) {
+        bindOptional(b,cosigners++ ? '会签人'+cosigners : '会签人','issuer_person');
+        Object.assign(b.slots[0],end > from ? {start:from,end} : {start:own.trimEnd().length,end:b.text.length});
+      } else {
+        Object.assign(b,{disposition:'REMOVE',role:'issuer_person',slots:[]});
+        const above = blocks.slice(0,blocks.indexOf(b)).findLast(x => x.role === 'issuer_person' && x.slots.length);
+        if (above && !above.cell) above.slots.at(-1).kind = 'multi';
+      }
+    }
     else if (role === 'title' && !titled) {
       if (title) Object.assign(b,{disposition:'REMOVE',role:'title_continuation'});
       else bind(b,'title');
       title = true;
     } else if (role === 'subtitle') {
       if (/[:：][\s_]*$/.test(b.text)) { bindColumn(b,'aux'); continue; }
-      // 标题下的日期和单位每份都会变，文末没有时才当作落款。
-      const key = dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
-      if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       // 一句话断成几行的，跟着第一行一起换掉。
-      else if (result.lines[i].tail) Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'});
+      if (result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
+      // 标题下的日期和单位每份都会变，文末没有时才当作落款。
+      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
+      if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
     } else if (role === 'contents') b.role = 'contents';
     else if (role === 'date') bindDay(b,line,true);
@@ -638,5 +658,5 @@ const byBlock = (doubts,lines) => doubts.map(d => ({ ...d, lines:d.lines.map(i =
 export function recheck({ blocks, docs, structure }) {
   if (structure.kind === 'form') return [];
   const lines = describeLines(blocks,docs);
-  return byBlock(checkStructure(blocks,lines),lines).filter(d => !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length));
+  return byBlock(checkStructure(blocks,lines),lines).filter(d => !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length && !(d.points < 0)));
 }

@@ -1,7 +1,9 @@
 import { optionalHeadKey } from './blocks.js';
+import { startsWithSurname } from './person.js';
 
 const roles = ['pre','red_head','doc_no','issuer_person','title','subtitle','contents','addressee','body',
   'aux','signer','date','note','appendix','imprint','unknown'];
+const frameRoles = new Set(['signer','date','unknown']);
 const cellRoles = new Set(['pre','red_head','doc_no','issuer_person','title','imprint','unknown']);
 const labels = {
   pre:'版头标注',red_head:'红头',doc_no:'发文字号或期号',issuer_person:'签发人',title:'标题',
@@ -119,7 +121,7 @@ function describe(line) {
   const t = line.text.normalize('NFKC').replace(/\s/g,'');
   // 签发人也有写成「签发：」的，还有只写姓名、和文号隔着一段空格的。
   const signedNo = /^\s*\S{1,20}[〔\[【(（]\s*\d{4}\s*[〕\]】)）]\s*\d+\s*号\s{2,}(?=[\u4e00-\u9fa5](?:\s{0,3}[\u4e00-\u9fa5]){1,3}\s*$)/.exec(line.text.normalize('NFKC'))?.[0];
-  const issuer = signedNo ? signedNo.replace(/\s/g,'').length : t.search(/签发人|会签人|签发:/), number = issuer < 0 ? t : t.slice(0,issuer);
+  const issuer = signedNo && !/(?:急|密|公开|存档|附件|印发|归档)$/.test(t) && startsWithSurname(t.slice(signedNo.replace(/\s/g,'').length)) ? signedNo.replace(/\s/g,'').length : t.search(/签发人|会签人|签发:/), number = issuer < 0 ? t : t.slice(0,issuer);
   // 还没填的编号常写成「【待补：期号】」「[年份]」，按空着的编号看。
   const coded = number.replace(/(.)【[^】]{1,16}】$/,'$1').replace(/【[^】]{1,16}】/g,'X').replace(/([〔\[(])(?:年份|年度|年)([〕\])])/g,'$1$2').replace(/顺序号$/,'号');
   const doc = number.length <= 45 && !number.startsWith('关于') && (serial.test(number) || serial.test(coded) || /^(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
@@ -223,7 +225,11 @@ function gather(lines, options) {
       if (left === 0 && k < f.length && k <= i+3 && plain(f[k])) { tie(i,k); continue; }
     }
     // 主送机关太多，断成几行。
-    if (i < 15 && /[,、]$/.test(x.t) && !x.center && plain(next) && !next.gap && next.colon && !next.heading && receiver.test(next.t)) { tie(i,i+1); continue; }
+    if (i < 15 && /[,、]$/.test(x.t) && !x.center) {
+      let k = i+1;
+      while (k < i+4 && plain(f[k]) && !f[k].gap && !f[k].heading && /[,、]$/.test(f[k].t)) k++;
+      if (plain(f[k]) && !f[k].gap && f[k].colon && !f[k].heading && receiver.test(f[k].t)) { tie(i,k); continue; }
+    }
     // 附件名称太长，断成两行。
     listing = /^附件[^:]{0,3}:./.test(x.t) || listing && /^\d+[.、]/.test(x.t);
     if (listing && !x.punct && x.t.length >= 12) {
@@ -265,6 +271,7 @@ function foresee(lines) {
     else if (f.remark || f.party || f.joint || f.reach === 'aux') continue;
     else if (!f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32)) more = true;
   }
+  for (const [i,f] of lines.entries()) if (f.right && !f.afterBody && /^[\u4e00-\u9fa5]{2,4}$/.test(f.t) && (lines[i-1]?.issuer === 0 || lines[i-1]?.cosign)) f.cosign = true;
   // 正文写完以后连着两行以上都是签字的位置，每一行都是落款。
   const spot = f => f?.party && f.afterBody && !f.more && !f.cell && !f.auto && !f.remark;
   for (const [i,f] of lines.entries()) if (spot(f) && (spot(lines[i-1]) || spot(lines[i+1]))) f.spot = true;
@@ -447,6 +454,8 @@ function score(lines,size,i) {
   const toward = /^致:?[^:。;]{3,40}:?$/.test(t) && !f.afterBody;
   // 占位符和两三个字的姓名也算收件人。说的是一件事的不是主送，自动编号的和靠右的也不是。
   const doubt = receiver.test(t) ? 0 : leadIn.test(t) && len > 5 ? 60 : len <= 5 || /[X×*_]{2}|[【\[(]/.test(t) || /^(?:各|尊敬|全体|致)/.test(t) ? 0 : 12;
+  // 「会签人：」下面靠右只写着姓名的几行，也是会签的人。
+  const cosign = right && !f.afterBody && len >= 2 && len <= 4 && f.cosign;
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。「各省、自治区、直辖市教育厅」里前几个不像单位名称，多数像就行。
   const each = colon ? t.slice(0,-1).split(/[、,]/) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x)).length >= each.length*.6;
@@ -458,7 +467,7 @@ function score(lines,size,i) {
   const caption = !f.cell && after?.cell && center;
   // 普通左排段、整句及条款共同提供正文连续性的依据。
   const body = (center ? -4 : right ? -9 : 7)+(heading ? 12 : 0)
-    +(punct ? 10 : 0)+(f.listed || ending || caption && f.afterBody ? 30 : 0)-(f.appended ? 40 : 0)-(f.remark && !f.appended ? 50 : 0)+(f.reach === 'body' && !f.more ? 20 : 0)-(f.joint ? 20 : 0)-(alone || doc || red ? 20 : 0);
+    +(punct ? 10 : 0)+(f.listed || ending || caption && f.afterBody ? 30 : 0)-(f.appended ? 40 : 0)+(f.reach === 'body' && !f.more ? 20 : 0)-(f.joint ? 20 : 0)-(alone || doc || red ? 20 : 0);
   // 靠右短行和紧挨日期、印章的名称像落款；同一行的日期也提供这个依据。
   // 单位名称太长折成两行时，上一行也算。
   const folded = (center || right) && f.gap && after && !after.gap && (after.center || after.right) && !after.punct && after.t.length <= 32 && lines[i+2]?.alone;
@@ -476,13 +485,14 @@ function score(lines,size,i) {
   const pre = f.stamp && !f.afterBody ? 50 : issued || (marker ? 25 : after?.size > f.size && (after.gap || after.rule || after.newPage) ? 18 : -4);
   // 文号、签发人和成文日期有固定骨架，版记和经办信息通常另起一行。
   const scores = {
-    pre, red_head:redHead, doc_no:doc && !cited && !f.afterBody ? 58 : -43, issuer_person:issuer === 0 ? 56 : -42,
-    title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : signed ? 15 : -35, signer,
+    pre, red_head:redHead, doc_no:doc && !cited && !f.afterBody ? 58 : -43, issuer_person:issuer === 0 || cosign ? 56 : -42,
+    title:cosign ? title-60 : title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : signed ? 15 : -35, signer,
     date:alone ? 56 : -50, note, appendix, imprint:imprint ? 55 : -15,
     // 纯标点和分隔符不延长正文，表内普通栏目也没有正文身份。
     unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) && to < 0 ? 50 : -50,
   };
   if (f.cell) for (const role of roles) if (!cellRoles.has(role)) scores[role] = -Infinity;
+  if (f.frame) for (const role of roles) if (!frameRoles.has(role)) scores[role] = -Infinity;
   return scores;
 }
 
@@ -556,7 +566,7 @@ function mend(main, path, rows) {
   }
   for (let i = 1; i < path.length-1; i++) {
     const to = path.indexOf('title',i+1);
-    if (path[i] !== 'title' && path[i-1] === 'title' && to > 0 && to-i <= 2 && main.slice(i,to).every(f => !f.cell && f.center && f.size === main[i-1].size && !f.gap)) for (let k = i; k < to; k++) adjust(k,'title',160);
+    if (path[i] !== 'title' && path[i-1] === 'title' && to > 0 && to-i <= 2 && !main[i-1].type && main.slice(i,to).every(f => !f.cell && f.center && f.size === main[i-1].size && !f.gap)) for (let k = i; k < to; k++) adjust(k,'title',160);
   }
   return changed;
 }
@@ -582,8 +592,10 @@ export function outline(lines, options = {}) {
 // 用表格摆放的落款：全文最后一张小表格里只有单位、签字的位置和日期，按普通的几行看。
 function framed(all) {
   const last = all.findLastIndex(f => f.cell), {table} = all[last] || {};
-  if (!table || all.slice(last+1).some(f => !f.marker && !f.right)) return;
+  if (!table || all[last+1] && !all[last+1].marker) return;
   const own = all.filter(f => f.table === table), at = all.indexOf(own[0]), above = all[at-1];
+  // 几个日期各不相同的是日程，不是落款。
+  if (new Set(own.filter(f => f.alone && /\d/.test(f.t)).map(f => f.t)).size > 1) return;
   if (own.length <= 8 && above && !above.cell && above.punct && own.some(f => f.alone) && own.every(f => f.alone || f.sign || f.party || names.test(f.t))) for (const f of own) Object.assign(f,{cell:false,frame:true});
 }
 function read(lines, options) {
@@ -599,7 +611,7 @@ function read(lines, options) {
   let path = [], margins = {};
   if (kind !== 'form' && kind !== 'other') {
     // 表格里填好的日期、单位不决定全文的先后，只当作间隔。
-    const pin = i => main[i].cell && pins[i] && !cellRoles.has(pins[i]) ? 'unknown' : pins[i];
+    const pin = i => pins[i] && (main[i].cell && !cellRoles.has(pins[i]) || main[i].frame && !frameRoles.has(pins[i])) ? 'unknown' : pins[i];
     const rows = strict => main.map((f,i) => {
       const row = score(main,size,i);
       for (const role of roles) {

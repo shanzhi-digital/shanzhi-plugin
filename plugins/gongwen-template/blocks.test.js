@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
-import {hints,openDoubts,pick} from './lib/review.js';
+import {hints,openDoubts,overview,pick} from './lib/review.js';
 const para=(t,align='left',size=16,{indent=0,bold=false,extra=''}={})=>'<w:p><w:pPr>'+extra+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+(bold?'<w:b/>':'')+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,{indent:640}), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
@@ -105,8 +105,8 @@ test('questions are only asked when leaving them out would go wrong',()=>{
   assert.deepEqual(asked(table),[]); assert.ok(told(table).includes('date'));
   const note=parse(title('示例学生代表大会工作规定'),para('（2017年7月21日示例委员会第二次会议通过　2017年8月1日发布','left',12,{indent:480}),para('2021年3月23日示例委员会第二十七次会议主席团会议修订　2021年4月1日重新发布）','left',12,{indent:480}),title('第一章　总则',16),body('第一条　'+long),body('第二条　'+more));
   assert.deepEqual(asked(note),[]);
-  // 第一行就是文号的，来样本来就没有标题，只提醒。别的情形缺标题照样要问。
-  const order=parse(title('第28号',16),body(long),body(more),closing); assert.deepEqual([asked(order),told(order).includes('title')],[[],true]);
+  // 第一行就是文号的，来样本来就没有标题，第一屏写明没有找到就够了。别的情形缺标题照样要问。
+  const order=parse(title('第28号',16),body(long),body(more),closing); assert.deepEqual([asked(order),overview(order).items.find(x=>x.item==='title').status],[[],'missing']);
   assert.deepEqual(asked(parse(body(long),body(more),closing)),['title']);
 });
 test('a file whose text sits in one big table cell says what to do about it',()=>{

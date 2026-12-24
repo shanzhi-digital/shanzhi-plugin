@@ -17,6 +17,7 @@ const blankText = /[X×_*○]{2,}|【|\[|某|\{\{/;
 /**
  * 要不要提醒，看几条线索合起来的分数。标题、文号、主送、正文开头算一头，正文结尾、落款、日期算另一头，每头够 enough 分才提醒。
  * 分数是拿 700 多份公开公文上的对错拟合出来再取整的，按网站分组交叉验证过，见 docs/adr/0007。
+ * 样本里很少见、但故意改错时只有它能发现，误报又少的几条，也给足分。
  * margins 看识别时差多少分就会认成别的样子：差得越少分越高，差到 within 就不算。
  */
 export const sides = {
@@ -62,9 +63,8 @@ export function checkStructure(blocks, lines) {
       // 纪要、简报的红色刊头也可能就是标题。
       const heads = opening.filter(x => x.role === 'red_head' && !/文件$/.test(x.t));
       const best = [...heads,...centred.filter(x => !dateShape.test(x.t) && !numberShape.test(x.t)).sort((a,b) => b.size-a.size || a.index-b.index)].slice(0,2);
-      // 第一行就是文号、下面直接是主送或正文的，来样本来就没有标题，提醒一声就够了。
-      if (!best.length && free[0].keys.includes('doc_no')) remind('title',[],'文号下面直接就是正文，来样里没有标题');
-      else add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
+      // 第一行就是文号、下面直接是主送或正文的，来样本来就没有标题，第一屏标题一栏已经写着没有找到，不再问。
+      if (best.length || !free[0].keys.includes('doc_no')) add('title',[],best.map(x => pin(block(x),'title')),'没有找到公文标题');
     }
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
@@ -126,7 +126,7 @@ export function checkStructure(blocks, lines) {
     const day = free.findLast(x => x.index > flow.at(-1).index && !x.keys.some(k => k !== 'note') && x.t.length <= 24 && dateShape.test(x.t) && !/印发$/.test(x.t));
     // 落款和日期都没有，清除的内容里却有日期，多半是把落款也划进了附件，要问清楚。已经有落款、日期又隔得远的，是附件自己的日期，只提醒。
     // 只写着「　年　月　日」的，是附表里等人填的日期。
-    if (day?.old && !/\d/.test(day.t)) remind('date',[day],'正文后面没有落款和日期，清除的附件里倒有一处要填的日期');
+    if (day?.old && !/[\d〇○零一二三四五六七八九十]/.test(day.t)) remind('date',[day],'正文后面没有落款和日期，清除的附件里倒有一处要填的日期');
     else if (day?.old && has('signer').length && free.filter(x => x.old === day.old && x.index < day.index).length > 3) remind('date',[day],'正文后面没有日期，后面清除的旧内容里倒有「'+day.t+'」');
     else if (day?.old) {
       // 紧挨着日期上面的单位名称是落款，跟着日期一起认回来。
@@ -143,9 +143,11 @@ export function checkStructure(blocks, lines) {
     const whole = title.map(x => x.t).join(''), start = flow[0], end = free.findLast(x => x.disposition === 'FLOW' || x.old === 'body');
     if (title.length && !title[0].cell) {
       const joined = title.slice(0,-1).find((x,i) => genre.test(x.t) && !/^(?:的|及|和|与|》|、|[（(])/.test(title[i+1].t));
+      // 两行标题中间夹着期号或文号的，上面一行多半是刊名。
+      const numbered = has('doc_no').some(x => x.index > title[0].index && x.index < title.at(-1).index);
       const mark = title.find(x => /^附(?:件|表|录)[\d一二三四五六七八九十]*[:：]?$|^(?:份号|签发人|密级|编号)[:：]/.test(x.t));
       if (mark) remind('title',[mark],name(mark)+'不像标题的一部分');
-      else if (joined) remind('title',[joined],name(joined)+'自己就像一个完整的标题，看看这几行是不是同一个标题',1);
+      else if (joined) remind('title',[joined],name(joined)+'自己就像一个完整的标题，看看这几行是不是同一个标题',numbered ? 5 : 1);
       else if (!genre.test(whole) && !/关于/.test(whole) && !blankText.test(whole)) {
         // 只写着单位名称、特别短，或者样子也不像标题的才提醒。
         if (partyEnd.test(whole) || whole.length < 6 || title[0].align !== 'center' || start && title[0].size <= start.size) remind('title',title,'认出的标题'+name(title[0])+'不太像公文标题',partyEnd.test(whole) ? 5 : 1);
@@ -164,7 +166,7 @@ export function checkStructure(blocks, lines) {
     if (table.length) remind('body_start',[],'标题和正文之间有一张表格，没有算进正文，请在下面逐格决定去留');
     const to = has('addressee');
     if (!to.length && /(?:通知|请示|批复|关于.*函)$/.test(whole)) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
-    else if (to.length && !/^各.*[:：]$/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t !== ':' && !partyEnd.test(to.at(-1).t.replace(/[:：]$/,'')) && (to.at(-1).t.length > 12 || headingShape.test(to.at(-1).t) || !/[:：]$/.test(to.at(-1).t) || /[是为将已请现经]|决定/.test(to.at(-1).t))) remind('addressee',to,name(to.at(-1))+'不太像主送机关',2);
+    else if (to.length && !/^各.*[:：]$/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t !== ':' && !partyEnd.test(to.at(-1).t.replace(/[:：]$/,'')) && (to.at(-1).t.length > 12 || headingShape.test(to.at(-1).t) || !/[:：]$/.test(to.at(-1).t) || /[是为将已请现经]|决定/.test(to.at(-1).t))) remind('addressee',to,name(to.at(-1))+'不太像主送机关');
     if (start.align !== 'center' && start.t.length <= 24 && !/^(?:当事人|被处罚|申请人)|[。；;！!？?，,]|(?:决定|承诺|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文',2);
     const after = items.filter(x => x.index > end.index), next = after.find(x => !x.cell), signer = has('signer').filter(x => x.index > end.index), columns = items.filter(x => x.role === 'signer' && x.disposition === 'KEEP');
     const date = has('date').filter(x => x.index > end.index), closing = signer.length+columns.length;
@@ -174,7 +176,7 @@ export function checkStructure(blocks, lines) {
     if (!/[。；;！!？?）)…]$/.test(end.t) && !headingShape.test(end.t) && !/^(?:特此|专此|此致|附件|附[:：]|附表)|^[^:：]{1,16}[:：]./.test(end.t) && (!blankText.test(end.t) || partyEnd.test(end.t) || end.align !== 'left') && !items[end.index-1]?.t.startsWith('附件')) remind('body_end',[end],'正文最后一行'+name(end)+'不像写完的一句话',3);
     else if (trailing) remind('body_end',[trailing],name(trailing)+'写在最后面，看看是不是正文');
     else if (next && next.role === 'note' && sentenceLike(next)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾');
-    else if (flow.some((x,i) => i && /^附(?:件|表|录)[\d一二三四五六七八九十]*[:：]?$/.test(x.t) && !/^\d/.test(flow[i+1]?.t || ''))) remind('body_end',[end],'正文里有单独一行「附件」，看看附件是不是混进了正文',1);
+    else if (flow.some((x,i) => i && /^附(?:件|表|录)[\d一二三四五六七八九十]*[:：]?$/.test(x.t) && !/^\d/.test(flow[i+1]?.t || ''))) remind('body_end',[end],'正文里有单独一行「附件」，看看附件是不是混进了正文');
     else if (next && next.role === 'aux' && !closing && !date.length && !/^(?:出席|列席|请假|缺席|记录|主持)/.test(next.t)) remind('body_end',[next],name(next)+'没有算进正文，看看对不对',2);
     if (closing && !date.length) {
       const by = columns.find(x => /年.*月.*日/.test(x.t));
@@ -182,7 +184,7 @@ export function checkStructure(blocks, lines) {
     }
     if (date.length && !closing) {
       // 日期前后紧挨着一行短文字，又没有归到落款里。
-      const beside = after.find(x => !x.cell && !x.old && !x.keys.includes('date') && x.index < date.at(-1).index+2 && x.t.length <= 30 && (partyEnd.test(x.t) || /[签章]/.test(x.t)) && !/^(?:注|附|联系|抄送|报送)/.test(x.t));
+      const beside = after.find(x => !x.cell && !x.old && !x.keys.includes('date') && x.index <= date.at(-1).index+3 && x.t.length <= 30 && (partyEnd.test(x.t) || /[签章]/.test(x.t)) && !/^(?:注|附|联系|抄送|报送)/.test(x.t));
       if (beside) remind('signer',[beside],'有日期，没有找到落款。看看'+name(beside)+'是不是');
     }
     if (signer.length && columns.length) remind('signer',[...signer,...columns],'签字栏和单位名称都算进了落款',1);
@@ -191,7 +193,7 @@ export function checkStructure(blocks, lines) {
     const odd = signer.find(x => x.keys.length === 1 && !blankText.test(x.t) && !/[:：]/.test(x.t) && !known(x.t) && x.t.length > 3);
     if (odd) remind('signer',[odd],name(odd)+'不太像单位名称或姓名',1);
     const attached = free.find(x => x.role === 'appendix');
-    if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文',1);
+    if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
   }
   /** 版式上的旁证。单独一条说明不了问题，合起来够分才提醒。负分说明这样写很正常。 */
   function weigh() {
