@@ -122,6 +122,9 @@ test('a text box between tables and the last lines does not stop the text there'
 test('a time after the applicant or buyer in the text is not the date of signing',()=>{
   const day='2026年5月1日';
   for(const [name,...lines] of [['关于示例项目的公示',long,'申请人：示例公司','项目名称：示例项目','公示时间：'+day,more],['关于示例项目的公示',long,'申请人：示例公司','公示时间：'+day,more],['关于示例项目的公示',long,'建设单位：示例公司','项目地址：示例路1号','公示时间：'+day],
+    ['关于示例许可的公示',long,'申请人：示例公司','申请事项：示例许可','申请日期：'+day,more],['关于示例许可的公示',long,'申请人：示例公司','申请事项：示例许可','申请日期：'+day],
+    ['关于示例项目的公告',long,'建设单位：示例公司','项目名称：示例项目','时间：'+day,'地点：示例楼'],['关于示例项目的公告',long,'建设单位：示例公司','时间：'+day,'地点：示例楼'],
+    ['关于示例合同的公告',long,'甲方：示例局','乙方：示例公司','公告时间：'+day,more],
     ['示例项目采购公告','采购单位：示例市教育局','项目名称：示例项目','报名时间：'+day,'公告时间：'+day,long,more],['示例会议纪要',long,'委托方：示例公司','时间：'+day,more]]){
     const q=parse(title(name),blank,lines.map(body),closing);
     assert.deepEqual(field(q,'date'),['2026年11月8日'],lines.join('/')); assert.equal(flow(q).at(-1),lines.at(-1),lines.join('/'));
@@ -131,6 +134,14 @@ test('a time after the applicant or buyer in the text is not the date of signing
   // 先签字，后面还有审批意见的，写的仍是签字的日期。
   const form=parse(title('示例申请书'),blank,body(long),body(more),para('申请人：'),para('联系电话：'),para('申请日期：'+blankDay),body(long));
   assert.ok(field(form,'date').some(t=>t.startsWith('申请日期')));
+});
+test('a remark under the signatures leaves the only date alone',()=>{
+  const day='2026年5月1日', text=[body(long),body('一、有关约定'),body(more)];
+  for(const [name,n,...lines] of [['示例租赁合同',2,'出租方：张三','时间：'+day,'承租方：李四','时间：2026年5月2日','备注：本合同一式两份，双方各执一份，具有同等法律效力。'],
+    ['示例申请书',1,'申请人：王小明','时间：'+day,'说明：本申请书一式两份，由申请人和示例单位各保存一份。'],['示例交接单说明',2,'经办人：张三','时间：'+day,'负责人：李四','时间：2026年5月2日'],['示例承诺书',1,'承诺人：','时间：'+blankDay,'说明：本承诺书一式两份，由承诺人和示例单位各保存一份。']]){
+    const q=parse(title(name),blank,text,lines.map(t=>para(t)));
+    assert.equal(q.structure.kind,'single',name); assert.equal(field(q,'date').length,n,name);
+  }
 });
 test('a long line of underscores is read in time',()=>{
   const t=performance.now(); parse(title('关于开展示例工作的通知'),blank,body(long),para('_'.repeat(20000)+'甲'),closing); assert.ok(performance.now()-t<1000);

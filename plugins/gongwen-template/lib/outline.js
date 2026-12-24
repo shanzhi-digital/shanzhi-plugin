@@ -352,7 +352,7 @@ const bidder = /^(?:供应商|投标人|参选|响应|报价|比选|申请人|�
 const isTender = (lines,name,cover,head) => {
   // 公告、办法说的是同一批事，也会逐项提到，名称写明了是一份公文。
   const single = /(?:公告|公示|通知|通告|办法|规定|规则|细则|制度|函|邀请书)(?:\([^()]*\))*$/;
-  if (lines.length < 60 || single.test(name) || !head.some(f => /(?:文件|方案)(?:\([^()]*\))*$/.test(f.t)) && cover.some(f => !f.heading && single.test(f.t))) return false;
+  if (lines.length < 60 || single.test(name) || !cover.some(f => /文件(?:\([^()]*\))*$/.test(f.t)) && !head.some(f => /方案(?:\([^()]*\))*$/.test(f.t)) && cover.some(f => !f.heading && single.test(f.t))) return false;
   const short = lines.filter(f => f.t.length <= 50), names = short.map(f => f.t.replace(numbering,'')), found = tenderParts.filter(r => names.some(t => r.test(t))).length;
   return found >= (tenderName.test(name) ? 3 : 5) && short.filter(f => bidder.test(f.t)).length >= 2;
 };
@@ -652,33 +652,36 @@ function framed(all) {
 // 正文里的「公示时间：」「申请日期：」写的是事情本身。上面没有落款，下面还有正文或者真正的成文日期的，都不是落款的日期。
 const noticeDay = /^(?!承诺|填报|填表|签|成文|制表|编制|落款)(?:[^:。;,]{2,8}(?:日期|时间|期限)|时间):/;
 function timetable(lines) {
-  // 「甲方（盖章）：」到下一段正文之前，写的都是这一方的落款。「申请人：」「采购单位：」在正文里也常见，
-  // 要正文之后写着签字盖章、日期和它是一对（申请人、申请日期），或者后面没有正文也没有另外的成文日期了，才当成落款。
-  const prose = f => !f.cell && !f.bracket && f.punct && f.t.length >= 20;
-  let below = false, signing = false, loose = false, seen = false, who = '', later = false, dated = false;
-  const ends = lines.map(() => false), last = lines.map(() => false);
+  const prose = f => !f.cell && !f.bracket && f.punct && f.t.length >= 20 && !/^(?:备注|附注|说明|注):/.test(f.t);
+  // 每一行下面到附件为止：有没有正文，有没有另外的成文日期，有没有别的内容。
+  const under = [];
+  let text = false, dated = false, below = false;
   for (let i = lines.length-1; i >= 0; i--) {
     const f = lines[i];
-    ends[i] = !later; last[i] = !dated;
-    if (f.marker) later = dated = false;
-    else if (prose(f)) later = true;
-    else if (f.alone && !f.cell && !noticeDay.test(f.t)) dated = true;
-  }
-  const signed = lines.map((f,i) => {
-    if (f.sign || f.party || f.joint) {
-      signing = signing || (ends[i] || seen) && (f.joint || /^[甲乙丙丁]方|盖章|公章|签字|签名|签章/.test(f.t));
-      loose = ends[i];
-      who = seen ? f.t.slice(0,2) : '';
-    } else if (!f.cell && (f.heading || prose(f))) { signing = loose = false; who = ''; }
-    seen ||= prose(f);
-    return signing || loose && (last[i] || f.t.startsWith('时间')) || who && f.t.startsWith(who);
-  });
-  for (let i = lines.length-1; i >= 0; i--) {
-    const f = lines[i], above = lines[i-1];
+    under[i] = {text,dated,below};
     if (f.cell) continue;
-    if (f.marker) below = false;
-    if (f.alone && noticeDay.test(f.t) && below && !f.right && !f.center && !signed[i] && !(above && (above.right || above.alone || names.test(above.t) || issuing.test(above.t)))) f.alone = false;
-    if (f.alone || !f.bracket && f.punct && f.t.length >= 25 || f.heading) below = true;
+    if (f.marker) text = dated = below = false;
+    if (prose(f)) text = true;
+    if (f.alone && !noticeDay.test(f.t)) dated = true;
+    if (f.alone || f.heading || prose(f) && f.t.length >= 25) below = true;
+  }
+  // 写在签字栏下面的：正文之后写着签字盖章的，时间就是签字的时间。「申请人：」「甲方：」在正文里也常见，
+  // 下面另有成文日期的不算；没有的，要么后面不再有正文，要么日期和它是一对（申请人、申请日期）。
+  let seen = false, sealed = false, open = false, who = '';
+  for (const [i,f] of lines.entries()) {
+    const {text,dated,below} = under[i], above = lines[i-1];
+    if (f.sign || f.party || f.joint) {
+      sealed ||= (seen || !text) && (f.joint || /盖章|公章|签字|签名|签章/.test(f.t));
+      open = true; who = f.t.slice(0,2);
+    } else if (!f.cell && (f.heading || prose(f))) sealed = open = false;
+    seen ||= prose(f);
+    if (f.cell || !f.alone || !noticeDay.test(f.t) || !below || f.right || f.center || sealed) continue;
+    // 同一个时间写了两遍的，是各方各自签的。
+    const name = f.t.slice(0,f.t.indexOf(':')+1);
+    if (!text && !dated && lines.some((x,j) => j !== i && x.alone && !x.cell && x.t.startsWith(name))) continue;
+    if (open && !dated && (!text || seen && (f.t.startsWith('时间') || f.t.startsWith(who)))) continue;
+    if (above && (above.right || above.alone || !above.party && (names.test(above.t) || issuing.test(above.t)))) continue;
+    f.alone = false;
   }
 }
 function read(lines, options) {
