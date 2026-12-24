@@ -7,7 +7,7 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, turnPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, takeOver, turnPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -328,6 +328,17 @@ function anchorFooterLine(main, blocks) {
     if (all(b.node,'w:sectPr').length || all(b.node,'w:br').some(n => n.attrs['w:type'] === 'page')) return;
   }
 }
+/** 旧正文里的流程图，框里的字清掉以后只剩箭头和空框，会堆在新正文后面。有箭头的才算，红线和用户勾选保留的图片不动。返回有没有去掉。 */
+function dropCharts(blocks, approved) {
+  const hosts = blocks.filter(b => b.disposition === 'FLOW' && b.part === MAIN && !b.cell && !b.box && containers.some(name => all(b.node,name).length)), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
+  const items = hosts.flatMap(b => { const found = []; walk(b.node,n => { if (!containers.includes(n.name)) return; found.push(n); return false; }); return found; }).filter(c => hasShape(c) && !hasRedLine(c) && !all(c,'w:p').some(p => written.has(p)));
+  const pointed = c => ['a:headEnd','a:tailEnd'].some(name => all(c,name).some(n => !['none',undefined].includes(n.attrs.type))) || all(c,'v:stroke').some(n => ['startarrow','endarrow'].some(key => !['none',undefined].includes(n.attrs[key]))) || all(c,'a:prstGeom').some(n => /(?:Connector[2-5]|Arrow)$/.test(n.attrs.prst));
+  const chart = new Set(items.some(pointed) ? items.filter(c => !holdsImage(c,approved)) : []);
+  for (const b of hosts) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !chart.has(c)); });
+  return chart.size > 0;
+}
+// 里面有用户勾选保留的图片。
+const holdsImage = (c, approved) => { let kept = false; walk(c,n => { if (n.imageId && approved.has(n.imageId)) kept = true; }); return kept; };
 /** 正文里让人打勾的小方框，常是画上去的空文本框。旧正文换掉以后没有了用处，留着会堆在新正文后面。 */
 function dropTicks(blocks) {
   const size = text => { const m = /^([\d.]+)(pt|mm|cm|in)?$/.exec(text || ''); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt'] : NaN; };
@@ -537,6 +548,7 @@ export function compileTemplate(parsed) {
   const area = child(child(main,'w:document'),'w:body'), before = [...area.children];
   dropOld(docs,parsed,blocks);
   dropTicks(blocks);
+  if (dropCharts(blocks,approved)) notes.push('旧正文里的流程图没有保留，需要时请在成品里重新插入');
   dropCleared(parsed,blocks);
   anchorFooterLine(main,blocks);
   dropBareLines(main,blocks);
@@ -662,7 +674,14 @@ export function compileTemplate(parsed) {
     }
   });
   // 保留下来的另一个附件照样另起一页，版记和落款接着排。
-  closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),merge);
+  closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),(section,node) => {
+    if (merge(section)) return true;
+    // 版面不同，但后面一直到这一节末尾只剩版记的，照正文那一节排。
+    const rest = area.children.slice(area.children.indexOf(node)), end = rest.findIndex(n => all(n,'w:sectPr').length || n.name === 'w:sectPr'), held = (end < 0 ? rest : rest.slice(0,end+1)).flatMap(own).map(p => byNode.get(p)).filter(b => b?.text.trim() && !deleted.has(b.node));
+    if (!held.length || !held.every(b => b.disposition === 'FIELD' && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)) || b.disposition === 'REMOVE' || b.role === 'cc' || b.role === 'print_info')) return false;
+    takeOver(all(main,'w:sectPr'),section,numbered);
+    return true;
+  });
   // 段前分页可以写在段落上，也可以来自样式。
   const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));
   const leads = p => {

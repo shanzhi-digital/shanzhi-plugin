@@ -156,7 +156,7 @@ export function closeGaps(doc, tail, blank, apart, merge) {
     }
     // 前后版面相同就并成一节，版记不必另起一页。版面不同时保留，由后面的内容自己起一节。
     const section = own && next && !split && sectionOf(own);
-    if (!section || !merge(section)) continue;
+    if (!section || !merge(section,next.node)) continue;
     without(own,section);
     if (own !== before) body.children = body.children.filter(n => n !== own);
   }

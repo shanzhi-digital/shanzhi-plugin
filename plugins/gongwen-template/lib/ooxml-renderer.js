@@ -5,7 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
-import { areaWidths, fitLine, keepCenter, setHanging, setProp } from './adjust.js';
+import { areaWidths, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 
@@ -352,6 +352,9 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
+      // 并排写几家单位的落款分成几行时，后面几行也对着日期。
+      const closing = aim ? all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()) : [], date = closing.find(p => p.keys[0] === 'date');
+      if (date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0])) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);

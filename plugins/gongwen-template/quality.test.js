@@ -62,8 +62,12 @@ test('旧附件夹在落款和版记之间时，清掉后版记接在落款后�
     const date = texts.indexOf('2027年1月15日'), last = texts.findIndex(t => t.includes('印发'));
     assert.ok(date > 0 && last > date && last-date <= 2,texts.join('|'));
   }
-  // 附件后面另有横排的正文以外内容时版面不同，不强行合并。
-  const kept = write(drop(parseDocx(sample(head+closing+sectionEnd(portrait)+appendix+imprint,landscape)),'附件'));
+  // 版记原来在横排页上，附件清掉以后只剩版记，接到竖排的正文后面。
+  const turned = write(drop(parseDocx(sample(head+closing+sectionEnd(portrait)+appendix+imprint,landscape)),'附件'));
+  assert.equal(turned.sections.length,1);
+  assert.match(JSON.stringify(turned.sections[0]),/"w:w":"11906"/);
+  // 横排页上另有保留的内容时版面不同，不强行合并。
+  const kept = write(settled(parseDocx(sample(head+closing+sectionEnd(portrait)+appendix+para('意见反馈表',{jc:'center'}),landscape)),b => b.text === '意见反馈表' ? keep : /^附件$|分工表|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
   assert.equal(kept.sections.length,2);
 });
 test('版记的上边线画在旧附件后面的空段落里时要留下',()=>{
@@ -500,7 +504,7 @@ test('拿掉中间的分节以后，页码还在，也从头连续数',()=>{
   assert.deepEqual(refsOf(sections[0]),[['default','foot']]);
   assert.equal(child(sections[0],'w:pgNumType')?.attrs['w:start'],undefined);
   // 版面不同、没法合并的，也不从第 9 页数起。
-  const wide = write(drop(parseDocx(sample(head+closing+sectionEnd(portrait)+oldAppendix+stamped,landscape+'<w:pgNumType w:start="9"/>')),'附件')).sections;
+  const wide = write(settled(parseDocx(sample(head+closing+sectionEnd(portrait)+para('意见反馈表',{jc:'center'}),landscape+'<w:pgNumType w:start="9"/>')),b => b.text === '意见反馈表' ? keep : undefined)).sections;
   assert.deepEqual(wide.map(s => child(s,'w:pgNumType')?.attrs['w:start']),[undefined,undefined]);
 });
 test('前一节有页码、只放版记的后一节没有时，合并后每页都有页码',()=>{
@@ -831,4 +835,36 @@ test('连着的几处分页只留一处，最前面的和分节前后多出来�
   assert.equal(count(beside),0);
   assert.equal(beside.sections.length,2);
   assert.ok(at(double) >= 0);
+});
+test('来样的落款只写了缩进多宽、没写几个字的，挪位以后也只写多宽',()=>{
+  const at = (props,name = '示例市人民政府办公室') => indent(paragraphOf(write(parseDocx(sample(head+para(name,{ind:props})+para('2026年10月7日',{ind:'w:firstLine="5200"'})))).body,fields.signer));
+  // 排版软件按样式的字号算字数，样式和正文字号不同时会差出好几个字。
+  const wide = at('w:firstLine="4899"');
+  assert.equal(wide['w:firstLineChars'],undefined);
+  assert.equal(wide['w:firstLine'],'5219');
+  assert.deepEqual([at('w:firstLineChars="1500" w:firstLine="4800"')['w:firstLineChars'],at('w:firstLineChars="1500" w:firstLine="4800"')['w:firstLine']],['1600','5120']);
+});
+test('版记单独成一节、页边距又和正文不同时，旧附件清掉后版记接着落款排',()=>{
+  const imprint = para('抄送：市委办公室。')+para('示例市教育局办公室　　　2026年10月7日印发'), other = portrait.replace('w:left="1440"','w:left="1700"');
+  const {sections,texts} = write(settled(longDoc([[head+closing,portrait],[para('附件')+para('一、逐项列出旧任务和旧责任人。',first),footLink('arab')+portrait],[imprint,footLink('arab')+other]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
+  assert.equal(sections.length,1);
+  assert.match(JSON.stringify(sections[0]),/"w:left":"1440"/);
+  // 正文那一节没有页码、版记那一节有的，页码留给正文，第一页照来样不显示。
+  assert.deepEqual(shapeOf(sections[0]),{foot:['default:arab'],start:undefined,fmt:undefined,first:true,type:undefined});
+  assert.ok(texts.findIndex(t => t.includes('印发')) > texts.indexOf(fields.date));
+});
+test('几家单位分两行并排写的落款，第二行填了也对着日期',()=>{
+  const parsed = parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局')+para('示例市文化馆')+para('2026年10月7日',{ind:'w:firstLine="5760"'}))), second = parsed.blocks.find(b => b.text === '示例市文化馆');
+  Object.assign(second,{disposition:'FIELD',role:'signer',slots:[{key:'field_2',label:'落款机关2',start:0,end:6,kind:'single',required:false,policy:'user_only'}]});
+  const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => { const p = paragraphOf(body,text); return (Number(indent(p)?.['w:firstLine']) || 0)/320+[...textOf(p).trim()].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0)/2; };
+  assert.ok(Math.abs(middle('云溪区消防救援大队')-middle(fields.date)) <= 0.6,[middle('云溪区消防救援大队'),middle(fields.date)].join());
+});
+test('旧正文里的流程图去掉文字以后，箭头和空框不留在新正文后面；红线和单独的线条照留',()=>{
+  const line = (id,extra='') => '<w:p><w:r><w:pict><v:line id="'+id+'" from="0,0" to="20,40" style="position:absolute"'+(extra ? '>'+extra+'</v:line>' : '/>')+'</w:pict></w:r></w:p>';
+  const arrow = id => line(id,'<v:stroke endarrow="block"/>'), made = drawing => write(settled(parseDocx(sample(head+drawing+para('图示说明了各环节的先后次序，请参照执行。',first)+closing)),b => b.text ? undefined : {disposition:'FLOW',role:'body',slots:[]}));
+  const chart = made(arrow('a')+line('b')+arrow('c'));
+  assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
+  assert.ok(chart.compiled.notes.some(n => /流程图/.test(n)));
+  // 只有一条普通线条的不是流程图，照旧排在正文后面，并提醒用户。
+  assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,1);
 });

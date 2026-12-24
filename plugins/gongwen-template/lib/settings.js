@@ -78,6 +78,13 @@ const paged = (section, numbered) => section.children.some(n => /Reference defau
 const startOf = section => child(section,'w:pgNumType')?.attrs['w:start'];
 /** 从哪里开始：另起一页、接着排、从单数页起。 */
 export const typeOf = section => child(section,'w:type')?.attrs['w:val'] || 'nextPage';
+/** 后一节只剩版记时不必自成一节：版面照前一节，只在前一节没有页码时借它的页码。 */
+export function takeOver(sections, section, numbered) {
+  const next = sections[sections.indexOf(section)+1], own = {children:next.children};
+  next.children = section.children.map(n => structuredClone(n));
+  next.at = section.at;
+  lendPages(next,own,numbered);
+}
 /** 前面的旧封面、旧目录清掉以后，单数页、双数页对不上，正文改成另起一页，免得中间空出一页。 */
 export function turnPage(section) {
   if (/^(?:odd|even)Page$/.test(typeOf(section))) put(section,el('w:type',{'w:val':'nextPage'}));
