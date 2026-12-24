@@ -29,6 +29,7 @@ export function blankTest(stylesDoc) {
 /** 带下划线的空格，是留给人手写的横线。 */
 const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
+const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。 */
 export function trimTail(doc, blank, merge) {
@@ -177,15 +178,16 @@ export function keepClosing(doc, blank, flow, join) {
   if (last < 0 || list[last].filled !== 'closing' && !(list[last].name === 'w:tbl' && all(list[last],'w:p').some(p => p.filled === 'closing'))) return;
   // 各行也不分开。
   if (list[last].name === 'w:tbl') for (const row of all(list[last],'w:tr').slice(0,-1)) for (const p of all(row,'w:p')) join(p);
-  const open = n => n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
+  // 段落之间的书签、校对标记不占地方，跳过去。
+  const open = n => mark(n) || n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
   const reach = stop => {
     let from = last;
-    while (from > 0 && last-from < 20 && open(list[from-1])) if (stop(list[--from])) break;
+    while (from > 0 && last-from < 20 && open(list[from-1])) if (!mark(list[--from]) && stop(list[from])) break;
     return from;
   };
   // 正文和落款之间可能夹着联系人等栏目，一直连到正文。连不到时至少连上前面有字的一段。
   const near = reach(n => flow.has(n)), from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
-  if (last-from < 20) for (const p of list.slice(from,last)) join(p);
+  if (last-from < 20) for (const p of list.slice(from,last)) if (!mark(p)) join(p);
   // 单位和日期写在同一段里、用换行隔开的，这一段也不从中间断开。
   for (const n of list.slice(0,last+1)) if (n.filled === 'closing' && all(n,'w:br').length) join(n,'w:keepLines');
 }

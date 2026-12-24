@@ -85,19 +85,28 @@ export function areaWidths(main) {
   });
   return p => found.get(p) ?? width;
 }
+/** WPS 有时把首行缩进的磅值写成上限 31680，这时只有字数是真的。 */
+const spotOf = (p, f) => {
+  const chars = Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']);
+  return f.first >= 31680 && chars > 0 ? {...f,first:chars*f.size/5} : f;
+};
 /** 标题没有设居中、靠空格或缩进摆在中间的，改成真正的居中。几行标题要都在中间才算。 */
 export function centerTitle(lines, format, width) {
-  const first = lines[0]?.node, looks = lines.map(b => ({b,f:format(b.node)}));
+  const first = lines[0]?.node, looks = lines.map(b => ({b,f:spotOf(b.node,format(b.node))}));
   if (!first) return;
   const spots = looks.map(({b,f}) => {
     // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
     const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
     const own = textWidth(b.text.trim(),f.size), offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420;
-    return { own, offset, off:Math.abs(offset+own/2-width/2) };
+    // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
+    const u = f.size*20, rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
+    if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
+    return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
   });
-  const placed = looks.every(({f}) => f.align === 'left') && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
+  const placed = looks[0].f.align === 'left' && looks.every(({f}) => ['left','center'].includes(f.align)) && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
   if (!placed && looks[0].f.align !== 'center') return;
-  if (placed) {
+  // 居中又带悬挂缩进的，标题一折行，后面几行就偏到右边。
+  if (placed || looks[0].f.first < 0) {
     setProp(first,el('w:ind',Object.fromEntries(['left','leftChars','right','rightChars','firstLine','firstLineChars'].map(key => ['w:'+key,'0']))));
     setProp(first,el('w:jc',{'w:val':'center'}));
   }
@@ -247,7 +256,7 @@ const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
 export function aimOf(signer, date, { paragraph }, width) {
   if (!signer || !date || !sideBySide(signer.text)) return 0;
   const middle = ({node,text}) => {
-    const f = paragraph(node), own = textWidth(text.trim(),f.size);
+    const f = spotOf(node,paragraph(node)), own = textWidth(text.trim(),f.size);
     return f.align === 'right' ? width-rightOf(node,f.size)-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
   };
   return Math.round((middle(date)-middle(signer))/paragraph(signer.node).size/2)/10;
@@ -258,7 +267,7 @@ export function aimOf(signer, date, { paragraph }, width) {
  * 来样一行并排写几个单位的，只填一个时改为对着日期，aim 是两者的中点差几个字。
  */
 export function keepCenter(p, { paragraph }, width, grown, aim) {
-  const f = paragraph(p), u = f.size*20;
+  const f = spotOf(p,paragraph(p)), u = f.size*20;
   if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
   const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size), shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
   if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size);

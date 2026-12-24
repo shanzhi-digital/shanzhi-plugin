@@ -89,6 +89,22 @@ export function settleRefs(sections, numbered) {
   }
 }
 /**
+ * 版记单独成一节、只有那一节带页码的，正文写长以后第二页就没有页码。把那一节的页脚也用到正文这一节，首页照来样不显示。
+ */
+export function lendPages(section, next, numbered) {
+  const own = kind => section.children.find(n => refKey(n) === kind), foot = next?.children.find(n => refKey(n) === 'w:footerReference default');
+  if (!foot || !numbered(foot.attrs['r:id']) || on(child(section,'w:titlePg')) || ['w:headerReference default','w:footerReference default'].some(kind => numbered(own(kind)?.attrs['r:id']))) return;
+  const refs = section.children.filter(n => isRef(n) && refKey(n) !== 'w:footerReference default'), rest = section.children.filter(n => !isRef(n) && n.name !== 'w:titlePg');
+  for (const kind of ['w:headerReference','w:footerReference']) {
+    const usual = own(kind+' default');
+    if (usual && !own(kind+' first')) refs.push(el(kind,{...usual.attrs,'w:type':'first'}));
+  }
+  const i = rest.findIndex(n => tail.includes(n.name));
+  rest.splice(i < 0 ? rest.length : i,0,el('w:titlePg'));
+  refs.push(el(foot.name,{...foot.attrs}));
+  section.children = [...refs.filter(n => n.name === 'w:headerReference'),...refs.filter(n => n.name === 'w:footerReference'),...rest];
+}
+/**
  * 页码从头连续数。来样后面几节常写着从第几页起，前面的内容换掉以后就对不上了。
  * at 是正文所在的那一节，first 是来样第一节写的起始页码。
  */

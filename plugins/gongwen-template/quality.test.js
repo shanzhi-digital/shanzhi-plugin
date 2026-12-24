@@ -667,3 +667,53 @@ test('画着版记上边线的旧段落清除以后，下面还有版记表格�
   const {body} = write(settled(parseDocx(sample(head+closing+'<w:p>'+line+run('内部传阅：各科室。')+'</w:p>'+grid([['抄送：市委办公室。']],[9000])+para(''))),b => /传阅/.test(b.text) ? remove : undefined),{cc:'区委办公室'});
   assert.equal(body.flatMap(n => all(n,'v:line')).length,1);
 });
+test('版记单独成一节、只有那一节带页码时，正文写长了第二页也有页码',()=>{
+  const rels = ['blank','paged'].map((id,i) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
+  const parts = {'word/footer1.xml':'<w:ftr '+ns+'><w:p/></w:ftr>','word/footer2.xml':'<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p></w:ftr>'};
+  const ref = id => '<w:footerReference w:type="default" r:id="'+id+'"/>', start = '<w:pgNumType w:start="2"/>';
+  const imprint = para('示例市教育局办公室　　　2026年10月7日印发');
+  const refs = s => s.children.filter(n => n.name === 'w:footerReference').map(n => [n.attrs['w:type'],n.attrs['r:id']]);
+  // 前后两节版面不同、没法合成一节时，也要有页码。首页照来样不显示。
+  for (const own of ['',ref('blank')]) {
+    const {sections} = write(parseDocx(sample(head+closing+sectionEnd(own+portrait+start+'<w:docGrid w:type="lines"/>')+imprint,ref('paged')+portrait+start,parts,rels)));
+    assert.ok(child(sections[0],'w:titlePg'));
+    assert.deepEqual(refs(sections[0]).find(([type]) => type === 'default'),['default','paged']);
+    assert.deepEqual(refs(sections[0]).filter(([type]) => type === 'first'),own ? [['first','blank']] : []);
+    const names = sections[0].children.map(n => n.name);
+    assert.ok(names.indexOf('w:titlePg') < names.indexOf('w:docGrid') && names.indexOf('w:titlePg') > names.indexOf('w:pgMar'),names.join());
+  }
+  // 后面是保留下来的附件时，正文没有页码是来样的意思，不加。
+  const kept = write(settled(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+para('附件')+para('填表说明',{jc:'center'}),ref('paged')+portrait+start,parts,rels)),b => /^(?:附件|填表说明)$/.test(b.text) ? keep : undefined));
+  assert.equal(child(kept.sections[0],'w:titlePg'),undefined);
+});
+test('正文和落款之间夹着书签标记时，落款也不会单独占一页',()=>{
+  const {body} = write(parseDocx(sample(head+'<w:bookmarkStart w:id="1" w:name="a"/><w:bookmarkEnd w:id="1"/>'+para('')+closing)));
+  const at = body.findIndex(n => textOf(n) === '新正文第二段。'), end = body.findIndex(n => textOf(n) === fields.date);
+  assert.ok(at > 0 && end > at);
+  assert.ok(body.slice(at,end).filter(n => n.name === 'w:p').every(n => child(propsOf(n),'w:keepNext')));
+  assert.ok(body.filter(n => /bookmark/.test(n.name)).every(n => !child(n,'w:pPr')));
+});
+test('标题有一行靠缩进摆在中间、其余几行居中，或者悬挂缩进时，换成长标题也居中',()=>{
+  const big = '<w:sz w:val="44"/>', rest = para('各有关单位：')+para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',first)+closing;
+  const lined = [para('示例市人民政府',{jc:'both',ind:'w:firstLine="2970"',fmt:big})+para('关于历史事项的通知',{jc:'center',fmt:big}),
+    para('示例市普惠托育服务',{jc:'center',ind:'w:left="3519" w:hanging="3080"',fmt:big})+para('发展示范项目工作专班',{jc:'center',ind:'w:left="3519" w:hanging="3080"',fmt:big}),
+    para('“我的黄河我的家”第二届沿黄省（区）大学生短视频征集展播活动作品原创声明',{ind:'w:left="891" w:right="337" w:hanging="863"',fmt:'<w:sz w:val="42"/>'})];
+  for (const title of lined) {
+    const parsed = parseDocx(sample(title+rest)), to = parsed.blocks.findIndex(b => b.text === '各有关单位：');
+    parsed.blocks.slice(0,to).forEach((b,i) => Object.assign(b,i ? {disposition:'REMOVE',role:'title_continuation',slots:[]} : {disposition:'FIELD',role:'title',slots:[{key:'title',label:'标题',start:0,end:b.text.length,kind:'single',required:true,policy:'model'}]}));
+    const line = paragraphOf(write(settled(parsed)).body,fields.title);
+    const look = child(propsOf(line),'w:jc')?.attrs['w:val'], ind = child(propsOf(line),'w:ind')?.attrs || {};
+    assert.equal(look,'center',title.slice(0,160));
+    assert.ok(['w:left','w:firstLine','w:hanging'].every(key => !Number(ind[key])),JSON.stringify(ind));
+  }
+});
+test('首行缩进的磅值溢出、只有字数是真的时，落款不折行',()=>{
+  const odd = chars => ({ind:'w:firstLineChars="'+chars+'" w:firstLine="31680"',jc:'left'});
+  const {body} = write(parseDocx(sample(head+para('示例市教育局',odd(1450))+para('2026年10月7日',odd(1400))))), ind = child(propsOf(paragraphOf(body,fields.signer)),'w:ind').attrs;
+  assert.ok(Number(ind['w:firstLineChars']) <= 1450,JSON.stringify(ind));
+});
+test('带编号的段落顶格、正文开头几段空两字时，正文照开头几段',()=>{
+  const item = n => para(n+'. 开展专项检查。'+'各单位要对照任务清单逐项推进，认真抓好落实，确保按期完成各项任务。'.repeat(4));
+  const {body} = write(parseDocx(sample(head+Array.from({length:18},(_,i) => item(i+1)).join('')+closing)));
+  assert.equal(child(propsOf(paragraphOf(body,'新正文第一段。')),'w:ind')?.attrs['w:firstLine'],'640');
+});
