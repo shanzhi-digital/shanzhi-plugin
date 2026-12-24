@@ -90,7 +90,9 @@ export function centerTitle(lines, format, width) {
   const first = lines[0]?.node, looks = lines.map(b => ({b,f:format(b.node)}));
   if (!first) return;
   const spots = looks.map(({b,f}) => {
-    const own = textWidth(b.text.trim(),f.size), offset = f.left+f.first+leadOf(b.text)*f.size*20+f.tabs*420;
+    // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
+    const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
+    const own = textWidth(b.text.trim(),f.size), offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420;
     return { own, offset, off:Math.abs(offset+own/2-width/2) };
   });
   const placed = looks.every(({f}) => f.align === 'left') && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
@@ -189,6 +191,12 @@ export function alignImprint(b, format, main, cleared) {
   if (!width || tabs.some(n => val(n) === 'right')) return host;
   // 左边空一个字的，右边也空一个字。
   setProp(host,el('w:tabs',{},[el('w:tab',{'w:val':'right','w:pos':String(Math.round(width-(f.left+f.first > 0 || leadOf(text) ? u : 0)))})]));
+  // 日期后面剩下的空格会把日期往左顶。
+  for (const t of runs(host).reverse()) {
+    const own = textOf(t);
+    if (t.children[0]) t.children[0].value = own.trimEnd();
+    if (own.trim()) break;
+  }
   return host;
 }
 /** 几个字的悬挂缩进：首行从 start 开始，折行后从 left 开始，单位都是字。leftChars 按 Word 的写法记首行的起点，left 才是折行后的。 */
@@ -198,13 +206,15 @@ export function setHanging(p, start, left, size) {
 }
 /**
  * 靠空格隔开或顶到右边的一行，填进更长的名称后会折行，折下来的字掉到最左边。
+ * 联合落款分成几行时，slack 是这一行比最长的一行短几个字，各行按最长的一行算，减得一样多才对得齐。
  * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行同样处理。
  */
-export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
+export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, slack = 0) {
   const f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
-  let at = 0, han = false, used = f.left+f.first+textWidth(text.replace(/ /g,''),f.size);
+  // 行首的空格跟着后面第一个字的字体走。
+  let at = 0, han = text.trimStart().codePointAt(0) > 255, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size);
   for (const t of nodes) {
     const own = spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
     // 生僻字占两个位置，统一按字符串里的位置数。
@@ -229,13 +239,26 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown) {
     if (t.children[0]) t.children[0].value = kept;
   }
 }
+/** 一行里并排写着几个名称，中间用空格隔开。 */
+const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
+/** 并排写几个单位的落款，中点和日期的中点差几个字。只有一个单位，或位置算不出来时为 0。 */
+export function aimOf(signer, date, { paragraph }, width) {
+  if (!signer || !date || !sideBySide(signer.text)) return 0;
+  const middle = ({node,text}) => {
+    const f = paragraph(node), own = textWidth(text.trim(),f.size);
+    return f.align === 'right' ? width-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
+  };
+  return Math.round((middle(date)-middle(signer))/paragraph(signer.node).size/2)/10;
+}
 /**
  * 靠空格或缩进摆在右边的落款，本来是对着日期居中的。换成长短不同的单位名称后从同一处写起就会偏到一边，
  * 所以按差出来的一半挪动缩进，中点留在原处。grown 是比来样多出几个字。
+ * 来样一行并排写几个单位的，只填一个时改为对着日期，aim 是两者的中点差几个字。
  */
-export function keepCenter(p, { paragraph }, grown) {
-  const f = paragraph(p), u = f.size*20, shift = -grown*u/2;
-  if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || (f.left+f.first)/u+leadOf(f.text) < 2) return;
+export function keepCenter(p, { paragraph }, width, grown, aim) {
+  const f = paragraph(p), u = f.size*20;
+  if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
+  const room = width-f.left-f.first-textWidth(f.text.trimEnd(),f.size), shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
   if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size);
 }
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */

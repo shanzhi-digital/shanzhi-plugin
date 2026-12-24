@@ -7,11 +7,11 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, layoutSettings, mergeSection } from './settings.js';
-import { createFormatter, isRed, sectionWidth, textWidth } from './format.js';
-import { containers, graphicItems, graphics, hasShape, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
+import { carryRefs, continuePages, footOf, layoutSettings, mergeSection, settleRefs } from './settings.js';
+import { createFormatter, sectionWidth, textWidth } from './format.js';
+import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics } from './graphics.js';
 import { blankTest, closeGaps, closeUp, edged, markTail, trimTail } from './tidy.js';
-import { alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -88,7 +88,7 @@ function prototype(p, numbering, run, { level, lead = 0, format } = {}) {
 function unwanted(n, approved) {
   const refs = [];
   walk(n,c => { if (c.imageId) refs.push(c.imageId); });
-  return (refs.length > 0 || ['pic:pic','v:imagedata'].some(name => all(n,name).length)) && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length && !hasShape(n);
+  return (refs.length > 0 && !hasShape(n) || isPicture(n)) && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length;
 }
 const approvedImages = parsed => new Set(parsed.images.filter(i => i.keep === true && i.supported).map(i => i.id));
 function cleanPart(doc, approved, links, output, files, part, settings) {
@@ -270,63 +270,74 @@ function dropOld(docs, parsed, blocks) {
     return !(own.some(n.name === 'w:tbl' ? written : old) && own.every(p => old(p) || free(p) && byNode.get(p).disposition !== 'FIELD' && (!byNode.get(p).text.trim() || byNode.get(p).old && byNode.get(p).readOnly)));
   });
 }
-const shape = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/, colour = text => (text || '').replace(/^#/,'').replace(/\s.*$/s,'').replace(/^([\da-f])([\da-f])([\da-f])$/i,'$1$1$2$2$3$3');
-/** 图形里有没有红色的直线，多半是红头下面的红线。 */
-function hasRedLine(root) {
-  let found = false;
-  walk(root,n => { found ||= shape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))); });
-  return found;
-}
+const shape = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/;
 const mm = 36000, twip = 635;
 /**
  * 函的第一页页底有一条红线，来样里挂在第一页的某段正文上。换了正文以后它会跟着跑到后面，压在落款上。
  * 改挂到标题上面那条红线所在的段落，按国标离纸边 20 毫米定位。
  */
 function anchorFooterLine(main, blocks) {
-  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), width = sectionWidth(all(main,'w:sectPr')[0])*twip;
-  const lines = b => b.node.children.filter(r => r.name === 'w:r' && r.children.some(c => containers.includes(c.name) && isPlainLine(c) && hasRedLine(c)));
-  const head = own.slice(0,Math.max(0,titled)).findLast(b => lines(b).length), height = Number(child(all(main,'w:sectPr')[0],'w:pgSz')?.attrs['w:h']);
+  const present = new Set(child(child(main,'w:document'),'w:body').children), own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && present.has(b.node));
+  const paper = all(main,'w:sectPr')[0], titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), width = sectionWidth(paper)*twip, height = Number(child(paper,'w:pgSz')?.attrs['w:h'])*twip;
+  const red = c => containers.includes(c.name) && isPlainLine(c) && hasRedLine(c), lines = b => b.node.children.filter(r => r.name === 'w:r').flatMap(run => run.children.filter(red).map(line => ({run,line})));
+  const head = own.slice(0,Math.max(0,titled)).findLast(b => lines(b).length);
   if (!head || !height) return;
-  const point = text => { const m = /^(-?[\d.]+)(pt|mm|cm|in)?$/.exec(text || ''); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt'] : NaN; };
-  const spot = height*twip-20*mm, points = String(Math.round(spot/1270)/10);
-  // 离所在段落 1 厘米以内的，是跟着那段文字的线。
-  const low = v => v*12700 >= 10*mm && v*12700 < height*twip;
+  const point = text => { const m = /^(-?[\d.]+)(pt|mm|cm|in)?$/.exec(text || ''); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt']*12700 : NaN; };
   // 老式画法的位置写在 from、to 里，WPS 存的写在 style 里。
   const styleOf = n => Object.fromEntries((n.attrs.style || '').split(';').filter(x => x.includes(':')).map(x => [x.slice(0,x.indexOf(':')).trim(),x.slice(x.indexOf(':')+1).trim()]));
-  for (const b of own.slice(titled+1)) for (const run of lines(b)) {
-    let place = false;
-    walk(run,n => {
-      if (n.name === 'wp:anchor') {
-        const at = child(n,'wp:positionV'), offset = child(at,'wp:posOffset');
-        if (['paragraph','line'].includes(at?.attrs.relativeFrom) && low(Number(textOf(offset))/12700) && Number(child(n,'wp:extent')?.attrs.cx) > width*0.8) place = true;
-      }
-      if (n.name === 'v:line') {
-        const style = styleOf(n), [x1,y1] = (n.attrs.from || '').split(','), [x2] = (n.attrs.to || '').split(','), top = n.attrs.from ? y1 : style['margin-top'] ?? style.top, wide = n.attrs.from ? point(x2)-point(x1) : point(style.width);
-        if (/^(?:text|line)?$/.test(style['mso-position-vertical-relative'] || '') && low(point(top)) && wide*12700 > width*0.8) place = true;
-      }
+  const ends = n => n.attrs.from && n.attrs.to;
+  // 离所在段落多远。离得不到 1 厘米的是跟着那段文字的线，短线和方框也不是。
+  const dropOf = line => {
+    let found;
+    walk(line,n => {
+      if (found !== undefined || n.name === 'mc:Fallback') return false;
+      const at = n.name === 'wp:anchor' && child(n,'wp:positionV'), size = at && child(n,'wp:extent')?.attrs, style = n.name === 'v:line' && styleOf(n);
+      const [y,wide] = at && ['paragraph','line'].includes(at.attrs.relativeFrom) && Number(size?.cy) < 2*mm ? [Number(textOf(child(at,'wp:posOffset'))),Number(size.cx)]
+        : style && /^(?:text|line)?$/.test(style['mso-position-vertical-relative'] || '') ? ends(n) ? [point(n.attrs.from.split(',')[1]),point(n.attrs.to.split(',')[0])-point(n.attrs.from.split(',')[0])] : [point(style['margin-top'] ?? style.top),point(style.width)] : [];
+      if (y >= 10*mm && y < height && wide > width*0.8) found = y;
     });
-    if (!place) continue;
-    walk(run,n => {
-      if (n.name === 'wp:positionV') {
-        n.attrs.relativeFrom = 'page';
-        n.children = [el('wp:posOffset',{},[txt(String(spot))])];
-      }
-      if (n.name === 'v:line') {
+    return found;
+  };
+  for (const b of own.slice(titled+1)) {
+    const low = lines(b).map(x => ({...x,drop:dropOf(x.line)})).filter(x => x.drop !== undefined);
+    for (const {run,line,drop} of low) {
+      // 上下两条线的，保持原来的间距。
+      const spot = Math.round(height-20*mm+drop-low[0].drop), points = String(Math.round(spot/1270)/10)+'pt';
+      walk(line,n => {
+        if (n.name === 'wp:positionV') Object.assign(n,{attrs:{...n.attrs,relativeFrom:'page'},children:[el('wp:posOffset',{},[txt(String(spot))])]});
+        if (n.name !== 'v:line') return;
         const style = {...styleOf(n),'mso-position-vertical-relative':'page'};
-        if (n.attrs.from) for (const key of ['from','to']) n.attrs[key] = n.attrs[key].replace(/,.*/,','+points+'pt');
-        else style['margin-top'] = points+'pt';
+        if (ends(n)) for (const key of ['from','to']) n.attrs[key] = n.attrs[key].replace(/,.*/,','+points);
+        else style['margin-top'] = points;
         n.attrs.style = Object.entries(style).map(x => x.join(':')).join(';');
-      }
-    });
-    b.node.children = b.node.children.filter(n => n !== run);
-    head.node.children.push(run);
+      });
+      // 只搬线，同一处的文字留在原来的段落。
+      run.children = run.children.filter(c => c !== line);
+      const look = child(run,'w:rPr');
+      head.node.children.push(el('w:r',{},[...(look ? [structuredClone(look)] : []),line]));
+    }
+    // 只看第一页：到第一处分页、分节为止。
+    if (all(b.node,'w:sectPr').length || all(b.node,'w:br').some(n => n.attrs['w:type'] === 'page')) return;
   }
+}
+/** 正文里让人打勾的小方框，常是画上去的空文本框。旧正文换掉以后没有了用处，留着会堆在新正文后面。 */
+function dropTicks(blocks) {
+  const size = text => { const m = /^([\d.]+)(pt|mm|cm|in)?$/.exec(text || ''); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt'] : NaN; };
+  const tick = c => {
+    const sizes = [];
+    walk(c,n => {
+      if (n.name === 'wp:extent') sizes.push(Number(n.attrs.cx)/12700,Number(n.attrs.cy)/12700);
+      else if (shape.test(n.name) && n.name !== 'wps:wsp') for (const key of ['width','height']) sizes.push(size(new RegExp('(?:^|;)\\s*'+key+':([^;]+)').exec(n.attrs.style || '')?.[1].trim()));
+    });
+    return sizes.length > 0 && sizes.every(v => v > 0 && v <= 24) && !textOf(c).trim() && !isPlainLine(c) && hasShape(c);
+  };
+  for (const b of blocks) if (b.disposition === 'FLOW' && !b.cell && !b.box && b.text.trim()) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !tick(c)); });
 }
 /** 版记的文字全部清除、后面也没有别的内容时，画的线没有了用处。 */
 function dropBareLines(blocks) {
-  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE');
+  const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE');
   if (!own.some(b => b.disposition === 'FLOW')) return;
-  for (const b of own.slice(last+1)) if (b.text.trim() && !b.readOnly && isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
+  for (const b of own.slice(last+1)) if (!b.cell && b.text.trim() && !b.readOnly && isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
 }
 /** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
 function dropCleared(parsed, blocks) {
@@ -394,7 +405,8 @@ export function flowSamples(blocks, stylesDoc) {
   const inset = x => x.format.first > 0 || x.lead > 0, picked = samples.body, opening = flow.find(b => !/^h[1-3]$/.test(b.role) && paragraph(b.node).align === 'left');
   if (picked && opening && !inset(picked) && picked.format.left <= 0 && [picked.block,opening].every(b => b.numbering !== 'auto')) {
     const format = paragraph(opening.node), own = groups.body?.get(looks(format,leading(opening,format))+'|'+opening.numbering);
-    if (own && inset(own) && own.plain === picked.plain) samples.body = {...own,total:picked.total};
+    // 顶格的多出太多时，是第一段例外，不是续行。
+    if (own && inset(own) && own.plain === picked.plain && picked.weight <= own.weight*6) samples.body = {...own,total:picked.total};
   }
   // 正文只有几个短条目时，借附件说明或条目的样子，总好过没有字号和缩进。
   if (!samples.body) {
@@ -477,15 +489,18 @@ export function compileTemplate(parsed) {
     const doc = docs.get(parsed.rels.get(MAIN)?.get(id)?.path);
     return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
   };
-  const merge = section => mergeSection(all(main,'w:sectPr'),section,numbered);
-  const foot = section => section?.children.find(n => n.name === 'w:footerReference' && (n.attrs['w:type'] || 'default') === 'default')?.attrs['r:id'];
+  const merge = (section, borrow) => mergeSection(all(main,'w:sectPr'),section,numbered,borrow);
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
-  const lead = all(main,'w:sectPr')[0], opening = numbered(foot(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
+  const lead = all(main,'w:sectPr')[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
-  const titles = titleLines(blocks);
+  const titles = titleLines(blocks), placedAt = key => blocks.find(b => b.part === MAIN && !b.cell && !b.box && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === key);
+  const aim = aimOf(placedAt('signer'),placedAt('date'),createFormatter(stylesDoc),placedAt('signer') ? areaWidths(main)(placedAt('signer').node) : 0);
+  // 目录在下一步就会拿掉，先记下标题和正文之间原来有哪些段落。
+  const area = child(child(main,'w:document'),'w:body'), before = [...area.children];
   dropOld(docs,parsed,blocks);
+  dropTicks(blocks);
   dropCleared(parsed,blocks);
   anchorFooterLine(main,blocks);
   dropBareLines(blocks);
@@ -541,7 +556,7 @@ export function compileTemplate(parsed) {
     }
     let hasContainer = all(p,'w:sectPr').length || all(p,'w:txbxContent').length || all(p,'w:drawing').length || all(p,'w:pict').length;
     // 正文里不保留的图片，连所在的段落一起去掉，否则每张图都会在正文后面留一个空行。标题以上的留着位置，方便补红头。
-    if (flow && hasContainer && !b.cell && !b.box && !all(p,'w:sectPr').length && !all(p,'w:object').length) {
+    if (flow && hasContainer && !b.cell && !b.box && !all(p,'w:sectPr').length && !all(p,'w:object').length && !all(p,'w:br').some(n => n.attrs['w:type'] === 'page')) {
       let kept = false;
       walk(p,n => { if (!containers.includes(n.name)) return; kept ||= !unwanted(n,approved); return false; });
       if (!kept) hasContainer = false;
@@ -590,13 +605,15 @@ export function compileTemplate(parsed) {
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名或单位：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
-  const area = child(child(main,'w:document'),'w:body');
   // 标题分成几段的，中间的空行跟着旧标题一起去掉。
   const heads = titles.map(b => area.children.indexOf(b.node));
   if (heads.length > 1 && heads.every(i => i >= 0)) area.children = area.children.filter((n,i) => i <= heads[0] || i >= heads.at(-1) || !blank(n) || all(n,'w:sectPr').length || all(n,'w:br').length);
-  const title = area.children.findIndex(n => titles[0]?.node === n), start = area.children.findIndex(n => byNode.get(n)?.disposition === 'FLOW');
-  // 标题下面的旧单位、旧日期清掉以后，前后的空行只留一处。
-  if (title >= 0 && start > title) area.children.splice(title+1,start-title-1,...closeUp(area.children.slice(title+1,start),new Set([...deleted].filter(p => byNode.get(p)?.text.trim())),blank));
+  const head = list => list.slice(list.findIndex(n => titles[0]?.node === n)+1,Math.max(0,list.findIndex(n => byNode.get(n)?.disposition === 'FLOW'))), opened = head(area.children);
+  // 标题下面的旧单位、旧日期、旧目录清掉以后，前后的空行只留一处。
+  if (titles.length && opened.length) {
+    const present = new Set(opened), was = head(before), left = new Set(closeUp(was,new Set(was.filter(n => !present.has(n) || deleted.has(n) && byNode.get(n)?.text.trim())),blank));
+    area.children = area.children.filter(n => !present.has(n) || left.has(n) || !was.includes(n));
+  }
   for (const doc of docs.values()) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));
     if (n.name === 'w:pPr') sortProps(n);
@@ -611,8 +628,9 @@ export function compileTemplate(parsed) {
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
     const sections = all(main,'w:sectPr');
-    return numbered(foot(sections[sections.indexOf(section)+1])) && !numbered(foot(section)) && merge(section);
+    return numbered(footOf(sections[sections.indexOf(section)+1])) && !numbered(footOf(section)) && merge(section,true);
   });
+  settleRefs(all(main,'w:sectPr'),numbered);
   if (flow) {
     const sections = all(main,'w:sectPr'), host = all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
     let at = 0;
@@ -625,7 +643,7 @@ export function compileTemplate(parsed) {
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
-  if (flow) (styles.body ??= prototype(el('w:p'), 'manual')).was = was;
+  if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,...(aim ? {aim} : {})});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
   const cleanDocx = pack(parsed,docs);

@@ -67,13 +67,25 @@ const isRef = n => /^w:(?:header|footer)Reference$/.test(n.name);
 const refKey = n => n.name+' '+(n.attrs['w:type'] || 'default');
 const on = n => !!n && !['0','false','off'].includes(n.attrs['w:val']);
 const tail = ['w:textDirection','w:bidi','w:rtlGutter','w:docGrid','w:printerSettings','w:sectPrChange'];
-/** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，免得页码跟着一起丢。 */
+export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
+/** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
 export function carryRefs(sections) {
   const seen = new Map();
-  for (const s of sections) {
-    const own = s.children.filter(isRef), missing = [...seen].filter(([key]) => !own.some(n => refKey(n) === key)).map(([,n]) => structuredClone(n));
-    for (const n of own) seen.set(refKey(n),n);
+  sections.forEach((s,i) => {
+    s.at = i;
+    const own = s.children.filter(isRef), missing = [...seen].filter(([key]) => !own.some(n => refKey(n) === key)).map(([,n]) => ({...structuredClone(n),from:n.from ?? n.at}));
+    for (const n of own) seen.set(refKey(n),{...n,at:i});
     s.children = [...missing,...s.children];
+  });
+}
+/** 分节都整理完以后，沿用来的页眉页脚去掉，照常接着上一节。原来那一节已经拿掉、上一节又没有页码的，留下带页码的页脚。 */
+export function settleRefs(sections, numbered) {
+  const alive = new Set(sections.map(s => s.at));
+  let above;
+  for (const s of sections) {
+    const paged = numbered(above);
+    s.children = s.children.filter(n => n.from === undefined || !alive.has(n.from) && !paged && refKey(n) === 'w:footerReference default' && numbered(n.attrs['r:id']));
+    above = footOf(s) ?? above;
   }
 }
 /**
@@ -91,9 +103,9 @@ export function continuePages(sections, at, first) {
 /**
  * 来样常在正文中间插入分节符，让第一页不显示页码。模板的正文长短不定，分节符留着会把落款强行推到新的一页。
  * 前后两节版面相同时合并成一节，第一页的不同之处改用「首页不同」表示。版面不同，或后一节另有自己的首页页眉页脚时不动，返回 false。
- * numbered 判断一个页脚里有没有页码。
+ * numbered 判断一个页眉或页脚里有没有页码。borrow 表示后一节只剩空壳，只借它的页码。
  */
-export function mergeSection(sections, first, numbered) {
+export function mergeSection(sections, first, numbered = () => false, borrow = false) {
   const at = sections.indexOf(first), next = sections[at+1];
   if (at < 0 || !next || !alike(first,next)) return false;
   // 某一节没有写的页眉页脚沿用上一节。
@@ -102,9 +114,12 @@ export function mergeSection(sections, first, numbered) {
     return map;
   },new Map());
   const later = new Map(inherited), id = (map, key) => map.get(key)?.attrs['r:id'], foot = 'w:footerReference default';
-  const theirs = new Map([...inherited,...next.children.filter(isRef).map(n => [refKey(n),n])]);
+  // 从已经拿掉的附件那一节沿用来的，不是后一节自己的：只在前一节没有页码时借它的页脚，页眉不借。
+  const theirs = next.children.filter(isRef).map(n => [refKey(n),n]), written = theirs.filter(([,n]) => n.from === undefined && !borrow), lent = theirs.find(([key]) => key === foot)?.[1];
+  const merged = new Map([...inherited,...written]), paged = map => ['w:footerReference default','w:headerReference default'].some(key => numbered(id(map,key)));
   // 前一节有页码、后一节没有的，后一节多半只放版记，页眉页脚都照前一节。
-  if (!(numbered?.(id(inherited,foot)) && !numbered(id(theirs,foot)) && !on(child(first,'w:titlePg')))) for (const [key,n] of theirs) later.set(key,n);
+  if (!paged(inherited) || paged(merged)) for (const [key,n] of written) later.set(key,n);
+  if (lent && !paged(later) && numbered(lent.attrs['r:id'])) later.set(foot,lent);
   const kinds = ['w:headerReference','w:footerReference'], own = on(child(first,'w:titlePg'));
   const differs = own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
   const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first'), firstOf = kind => kind+(own ? ' first' : ' default');
@@ -128,6 +143,6 @@ export function mergeSection(sections, first, numbered) {
   if (start !== undefined) style['w:start'] = start;
   if (Object.keys(style).length) insert(el('w:pgNumType',style),['w:cols','w:formProt','w:vAlign','w:noEndnote',...tail]);
   if (differs) insert(el('w:titlePg'),tail);
-  next.children = [...refs.filter(n => n.name === kinds[0]),...refs.filter(n => n.name === kinds[1]),...rest].map(n => structuredClone(n));
+  next.children = [...refs.filter(n => n.name === kinds[0]),...refs.filter(n => n.name === kinds[1]),...rest].map(n => { const {from:_,...copy} = structuredClone(n); return copy; });
   return true;
 }

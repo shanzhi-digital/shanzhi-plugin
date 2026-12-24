@@ -1,5 +1,5 @@
 import { all, child, el, textOf, walk } from './xml.js';
-import { containers, isPlainLine } from './graphics.js';
+import { containers, hasRedLine, isPlainLine } from './graphics.js';
 import { setProp } from './adjust.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
@@ -26,6 +26,8 @@ export function blankTest(stylesDoc) {
   }
   return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
 }
+/** 带下划线的空格，是留给人手写的横线。 */
+const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。 */
@@ -43,7 +45,7 @@ export function trimTail(doc, blank, merge) {
       continue;
     }
     const previous = list.slice(0,at).findLast(solid);
-    if (!blank(p) || !previous || previous.name === 'w:tbl') return;
+    if (!blank(p) || ruled(p) || !previous || previous.name === 'w:tbl') return;
     list.splice(at,1);
   }
 }
@@ -110,9 +112,11 @@ export function dropImprint(doc, imprint, flow) {
   body.children = list.filter(n => !gone.has(n));
 }
 const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
+// 带下划线的空格、带编号的空段是留给人手写的，不算空行。
+const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
 /** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
 export function closeUp(list, gone, blank) {
-  const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || blank(n));
+  const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || idle(n,blank));
   for (let i = 0; i < list.length; i++) {
     if (!loose(list[i])) continue;
     let end = i;
@@ -127,20 +131,23 @@ export function closeUp(list, gone, blank) {
 }
 /**
  * 标题和正文之间的选填项（副标题等）留空时，单独成段的整段去掉，不留一行空白。没写的附注同样去掉。
- * 文号常在印发时才编，留着空行等人补。
+ * 文号、日期常在印发时才定，留着空行等人补。
  */
 export function dropUnfilled(doc, blank, flow) {
   const body = bodyOf(doc), list = body.children, start = list.findLastIndex(n => n.keys?.includes('title')), end = list.findIndex(n => flow.has(n));
   const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => key === 'note');
-  const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !n.keys.includes('doc_no') && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n)))));
+  // 两张表格之间、表格和文末之间按规定要有一个段落。
+  const needed = i => list[i-1]?.name === 'w:tbl' && list[i+1]?.name !== 'w:p';
+  const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !needed(i) && !n.keys.some(key => /^(?:doc_no|date)$/.test(key)) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n) && !hasRedLine(n)))));
   if (gone.size) body.children = closeUp(list,gone,blank);
 }
-/** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文以后连着的空行太多时只留几行。 */
+/** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文到版记之间连着的空行太多时只留几行。分页以后、最后一处填写内容以后的不动。 */
 export function trimRuns(doc, blank, flow) {
-  const body = bodyOf(doc), list = body.children, gone = new Set(), idle = n => n && blank(n) && !turns(n);
-  for (let i = list.findLastIndex(n => flow.has(n))+1; i > 0 && i < list.length; i++) {
+  const body = bodyOf(doc), list = body.children, gone = new Set(), from = list.findLastIndex(n => flow.has(n))+1, turn = list.findIndex((n,i) => i >= from && solid(n) && turns(n));
+  const until = list.slice(0,turn < 0 ? list.length : turn).findLastIndex(n => solid(n) && own(n).some(p => p.keys));
+  for (let i = from; from > 0 && i < until; i++) {
     let end = i;
-    while (idle(list[end])) end++;
+    while (end < until && idle(list[end],blank)) end++;
     if (end-i > 6) for (const n of list.slice(i+3,end)) gone.add(n);
     i = Math.max(i,end);
   }
@@ -148,9 +155,12 @@ export function trimRuns(doc, blank, flow) {
 }
 /** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
 export function keepClosing(doc, blank, flow, join) {
-  const list = bodyOf(doc).children, signed = n => own(n).some(p => p.filled === 'closing'), last = list.findLastIndex(n => solid(n) && signed(n));
-  if (last < 0) return;
-  // 落款排成表格的，各行也不分开。
+  const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n));
+  let last = list.findLastIndex(n => n.filled === 'closing');
+  // 落款排成表格的，只认紧跟在正文后面的那一张。附件里的回执、申请表也有日期栏，不算。
+  if (last < 0 && body >= 0) last = list.findIndex((n,i) => i > body && solid(n) && !blank(n));
+  if (last < 0 || list[last].filled !== 'closing' && !(list[last].name === 'w:tbl' && all(list[last],'w:p').some(p => p.filled === 'closing'))) return;
+  // 各行也不分开。
   if (list[last].name === 'w:tbl') for (const row of all(list[last],'w:tr').slice(0,-1)) for (const p of all(row,'w:p')) join(p);
   const open = n => n.name === 'w:p' && !sectionOf(n) && !all(n,'w:br').some(pageBreak);
   const reach = stop => {
@@ -161,4 +171,5 @@ export function keepClosing(doc, blank, flow, join) {
   // 正文和落款之间可能夹着联系人等栏目，一直连到正文。连不到时至少连上前面有字的一段。
   const near = reach(n => flow.has(n)), from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
   if (last-from < 20) for (const p of list.slice(from,last)) join(p);
+  for (const n of list.slice(0,last+1)) if (n.filled === 'closing') join(n,'w:keepLines');
 }
