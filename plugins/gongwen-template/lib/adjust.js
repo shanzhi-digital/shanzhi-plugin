@@ -239,6 +239,8 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
     if (t.children[0]) t.children[0].value = kept;
   }
 }
+/** 段落自己写的右缩进。 */
+const rightOf = (p, size) => { const own = child(child(p,'w:pPr'),'w:ind')?.attrs || {}; return Number(own['w:right'] ?? own['w:end']) || (Number(own['w:rightChars']) || 0)*size/5; };
 /** 一行里并排写着几个名称，中间用空格隔开。 */
 const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
 /** 并排写几个单位的落款，中点和日期的中点差几个字。只有一个单位，或位置算不出来时为 0。 */
@@ -246,7 +248,7 @@ export function aimOf(signer, date, { paragraph }, width) {
   if (!signer || !date || !sideBySide(signer.text)) return 0;
   const middle = ({node,text}) => {
     const f = paragraph(node), own = textWidth(text.trim(),f.size);
-    return f.align === 'right' ? width-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
+    return f.align === 'right' ? width-rightOf(node,f.size)-own/2 : f.align === 'center' ? width/2 : f.left+f.first+leadOf(text)*f.size*20+own/2;
   };
   return Math.round((middle(date)-middle(signer))/paragraph(signer.node).size/2)/10;
 }
@@ -258,7 +260,7 @@ export function aimOf(signer, date, { paragraph }, width) {
 export function keepCenter(p, { paragraph }, width, grown, aim) {
   const f = paragraph(p), u = f.size*20;
   if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
-  const room = width-f.left-f.first-textWidth(f.text.trimEnd(),f.size), shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
+  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size), shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
   if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size);
 }
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */

@@ -247,6 +247,9 @@ test('抄送和印发都没填时，不留下空的版记框；填了一样就�
   const spot = '<wp:positionV relativeFrom="paragraph"><wp:posOffset>127000</wp:posOffset></wp:positionV>', shape = '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic>';
   const anchored = drawn.replace(/<w:pict>.*<\/w:pict>/,'<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor>'+spot+shape+'</wp:anchor></w:drawing>');
   assert.equal(write(parseDocx(sample(head+closing+para('')+anchored)),{print_info:''}).body.flatMap(n => all(n,'w:drawing')).length,0);
+  // 上边线也可以是一串带下划线的空格。
+  const ruled = '<w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">                              </w:t></w:r></w:p>';
+  assert.equal(textOf(write(parseDocx(sample(head+closing+para('')+ruled+stamped)),{print_info:''}).body.at(-2)),fields.date);
   for (const imprint of [table,lines]) {
     const parsed = () => parseDocx(sample(head+closing+para('')+imprint));
     assert.equal(textOf(write(parsed(),{print_info:'',cc:''}).body.filter(n => n.name !== 'w:sectPr').at(-1)),fields.date);
@@ -560,6 +563,9 @@ test('靠缩进或空格摆在右边的落款，单位名称长短变了仍和�
   // 来样一行并排写两个单位、只填一个时，对着日期居中。
   const pair = body => center(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{ind:'w:firstLine="1280"'})+para('2026年10月7日',{ind:'w:firstLine="5760"'})))).body,fields.signer));
   assert.ok(Math.abs(pair()-21.5) <= 0.6,String(pair()));
+  // 带着右缩进、日期右对齐的，挪过去也不能折行。
+  const tight = write(parseDocx(sample(head+para(' '.repeat(11)+'示例市教育局'+' '.repeat(8)+'示例市公安局',{ind:'w:right="316" w:firstLine="960"'})+para('2026年10月7日',{jc:'right',ind:'w:right="1263"'})))).body, spot = paragraphOf(tight,fields.signer);
+  assert.ok(Number(indent(spot)['w:firstLine'])+(11*0.5+8)*320 <= 11906-2880-316,xmlOf(indent(spot)));
   // 右对齐的不用管。
   assert.equal(indent(paragraphOf(write(parseDocx(sample(head+closing))).body,fields.signer))['w:firstLine'],undefined);
 });

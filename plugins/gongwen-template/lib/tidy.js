@@ -106,8 +106,8 @@ const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t
 export function dropImprint(doc, imprint, flow) {
   const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
   if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
-  const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && edged(child(n,'w:pPr')) && bare(n) && !sectionOf(n);
-  // 紧挨着的空边框段是版记的分隔线。
+  const gone = new Set(hosts), line = n => n?.name === 'w:p' && !gone.has(n) && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
+  // 紧挨着的空边框段、一串带下划线的空格是版记的分隔线。
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
   body.children = list.filter(n => !gone.has(n));
 }
