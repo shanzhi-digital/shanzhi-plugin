@@ -511,7 +511,10 @@ export function compileTemplate(parsed) {
   const beside = [], unmerged = [];
   // 红线画在页眉里时位置是固定的，标题上面的旧文字清掉后要留着空行，否则标题上移会压到线上。
   const pinned = [...docs].some(([part,doc]) => part !== MAIN && story.test(part) && /header/.test(part) && hasRedLine(doc));
-  const upper = new Set(pinned ? blocks.slice(0,Math.max(0,blocks.findIndex(b => b.slots.some(s => s.key === 'title')))) : []);
+  const titled = Math.max(0,blocks.findIndex(b => b.slots.some(s => s.key === 'title')));
+  // 红头是浮动文本框的也一样，它下面的旧文字清掉后文号上移，会被文本框盖住。
+  const floats = blocks.slice(0,titled).findIndex(b => b.part === MAIN && !b.cell && !b.box && b.disposition !== 'REMOVE' && all(b.node,'w:txbxContent').some(n => textOf(n).trim()) && (all(b.node,'wp:anchor').length || all(b.node,'v:rect').concat(all(b.node,'v:shape')).some(n => /position:absolute/.test(n.attrs.style || ''))) && blocks.some(x => x.box && x.disposition !== 'REMOVE' && x.text.trim() && all(b.node,'w:p').includes(x.node)));
+  const upper = new Set(pinned ? blocks.slice(0,titled) : floats >= 0 ? blocks.slice(floats+1,titled) : []);
   const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
   const approved = approvedImages(parsed);
@@ -679,8 +682,7 @@ export function compileTemplate(parsed) {
     // 版面不同，但后面一直到这一节末尾只剩版记的，照正文那一节排。
     const rest = area.children.slice(area.children.indexOf(node)), end = rest.findIndex(n => all(n,'w:sectPr').length || n.name === 'w:sectPr'), held = (end < 0 ? rest : rest.slice(0,end+1)).flatMap(own).map(p => byNode.get(p)).filter(b => b?.text.trim() && !deleted.has(b.node));
     if (!held.length || !held.every(b => b.disposition === 'FIELD' && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)) || b.disposition === 'REMOVE' || b.role === 'cc' || b.role === 'print_info')) return false;
-    takeOver(all(main,'w:sectPr'),section,numbered);
-    return true;
+    return takeOver(all(main,'w:sectPr'),section,numbered);
   });
   // 段前分页可以写在段落上，也可以来自样式。
   const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));

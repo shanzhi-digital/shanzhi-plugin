@@ -868,3 +868,21 @@ test('旧正文里的流程图去掉文字以后，箭头和空框不留在新�
   // 只有一条普通线条的不是流程图，照旧排在正文后面，并提醒用户。
   assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,1);
 });
+test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{
+  const box = '<w:p><w:r><w:pict><v:rect id="top" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:120pt"><v:textbox><w:txbxContent>'+para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="52"/>'})+'</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>';
+  const at = top => { const {body} = write(settled(parseDocx(sample(top+para('')+para('旧教字〔201')+para('示教发〔2026〕6号',{jc:'center'})+head+closing)),b => /^旧教字/.test(b.text) ? remove : b.box ? {...keep,role:'red_head'} : undefined),{doc_no:'云应急发〔2027〕8号'}); return body.findIndex(n => textOf(n).includes('云应急发')); };
+  assert.equal(at(box),3);
+  // 没有浮动红头的照旧往上收。
+  assert.equal(at(''),1);
+});
+test('正文分两栏的来样，版记那一节不照着分栏排',()=>{
+  const imprint = para('示例市教育局办公室　　　2026年10月7日印发'), columns = '<w:type w:val="continuous"/>'+portrait+'<w:cols w:num="2" w:space="425"/>';
+  const {sections} = write(settled(longDoc([[head+closing,columns],[para('附件')+para('一、逐项列出旧任务和旧责任人。',first),portrait],[imprint,portrait.replace('w:left="1440"','w:left="1700"')]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
+  assert.equal(sections.length,2);
+  assert.equal(child(sections.at(-1),'w:cols')?.attrs['w:num'],undefined);
+});
+test('落款原来靠空格摆位的，缩进的写法跟着日期那一行',()=>{
+  const at = ind => indent(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局')+para('2026年10月7日',{ind})))).body,fields.signer));
+  assert.ok(Number(at('w:firstLineChars="1800" w:firstLine="5760"')['w:firstLineChars']) > 0);
+  assert.equal(at('w:firstLine="5760"')['w:firstLineChars'],undefined);
+});
