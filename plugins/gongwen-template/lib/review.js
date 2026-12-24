@@ -1,7 +1,7 @@
 import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
-import { onlyLabels, recognize, recheck } from './structure.js';
+import { noteSpare, onlyLabels, recognize, recheck } from './structure.js';
 import { dateIndex } from './outline.js';
 import { sides } from './checks.js';
 
@@ -14,6 +14,8 @@ const questions = { title:'标题是哪一段？', doc_no:'文号是哪一段？
 const order = ['kind','title','doc_no','addressee','body_start','body_end','appendix','signer','date','other_text'];
 // 用户能直接指定位置的各项，最多选几段。
 const limits = { title:4, doc_no:2, addressee:4, body_start:1, body_end:1, appendix:1, signer:8, date:4 };
+const natures = { standard:'这份文件是团体标准、行业标准一类的技术文件，不是公文。它的封面和章条编号有自己的格式，按公文做模板会错位。只想用其中一部分的话，请在 Word 里把那部分另存成一份再导入',
+  criteria:'这份文件是一套评审标准，内容大半是逐条打分的表格，不是一份能填写的公文。只想用前面的通知或说明的话，请在 Word 里把那部分另存成一份再导入' };
 const kinds = { multiple:'这份文件里好像有不止一份公文，目前只识别了第一份。如果确实是几份，请拆开后再导入', other:'这份文件看起来不像一份公文，暂时没有识别', unsure:'不确定这份文件是不是一份完整的公文' };
 const clip = (text,size = 24) => { const t = text.replace(/\s+/g,' ').trim(); return t.length > size ? t.slice(0,size)+'…' : t; };
 
@@ -61,7 +63,7 @@ export function reconcile(parsed) {
     if (now.length && !/^body_|^appendix$/.test(item)) picks[item] = left;
     else delete picks[item];
   }
-  return { ...parsed, picks, accepted:forget(parsed.accepted,changed) };
+  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare(parsed.warnings || [],parsed.blocks) };
 }
 /** 用户先前亲手定的段落里，哪些要给这一次指定的位置让位。 */
 function displaced({ blocks }, manual, wanted) {
@@ -172,7 +174,7 @@ function findDoubts(parsed) {
       .filter(o => o?.next).map(({picks,next}) => ({ picks, text:explain(parsed,next,picks,d.item,byId) })).filter(o => o.text && o.text !== now), found = merged.get(d.item);
     // 识别和检查对同一项各有说法时，回答一次就都算答过。
     if (found) found.keys.push(key);
-    if (!found) merged.set(d.item,{ item:d.item, keys:[key], question:questions[d.item] || '', reason:d.item === 'kind' ? kinds[structure.kind] || d.reason : d.reason, now, options });
+    if (!found) merged.set(d.item,{ item:d.item, keys:[key], question:questions[d.item] || '', reason:d.item === 'kind' ? natures[structure.nature] || kinds[structure.kind] || d.reason : d.reason, now, options });
     else for (const o of options) if (found.options.length < 5 && !found.options.some(x => x.text === o.text)) found.options.push(o);
   }
   for (const {item,lines,reason,clear,text} of leftovers(blocks)) {
@@ -290,8 +292,8 @@ function attempt(parsed, wanted) {
 const signedOn = (parsed,id) => onColumn(parsed,id) || dateIndex(parsed.blocks.find(b => b.id === id).text) > 0;
 // 交回重新识别后变了的部分。
 function outcome(parsed) {
-  const { picks, whole, blocks, docType, historical, structure, manual } = parsed;
-  return { picks, whole, blocks, docType, historical, structure, manual, accepted:settle(parsed) };
+  const { picks, whole, blocks, docType, historical, structure, manual, warnings } = parsed;
+  return { picks, whole, blocks, docType, historical, structure, manual, warnings, accepted:settle(parsed) };
 }
 function place(parsed, wanted) {
   const next = attempt(parsed,wanted);

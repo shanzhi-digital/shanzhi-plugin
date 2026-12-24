@@ -163,6 +163,9 @@ export function checkStructure(blocks, lines) {
     const sentenceLike = x => headingShape.test(x.t) || /^附件.{0,3}[:：]./.test(x.t) || x.align !== 'center' && x.align !== 'right' && !/^[（(]|^(?:注|备注|说明|附|联系|抄送|报送)/.test(x.t) && (/[。；;！!:：]$/.test(x.t) || x.t.length >= 32);
     const above = free.findLast(x => x.index < start.index && x.role === 'subtitle' && sentenceLike(x));
     if (above) remind('body_start',[above],name(above)+'当作了标题下的说明，看看是不是正文的开头');
+    // 附注写在落款下面。正文前面的多半是讲话人、作者的署名。
+    const early = free.find(x => x.index < start.index && x.role === 'note');
+    if (early) remind('signer',[early],name(early)+'写在正文前面，却当作了附注，看看是不是署名');
     const table = items.filter(x => x.cell && x.index < start.index && x.index > (title.at(-1)?.index ?? Infinity) && x.disposition === 'REVIEW');
     if (table.length) remind('body_start',[],'标题和正文之间有一张表格，没有算进正文，请在下面逐格决定去留');
     const to = has('addressee');
@@ -198,7 +201,10 @@ export function checkStructure(blocks, lines) {
     const odd = signer.find(x => x.keys.length === 1 && !blankText.test(x.t) && !/[:：]/.test(x.t) && !known(x.t) && x.t.length > 3);
     if (odd) remind('signer',[odd],name(odd)+'不太像单位名称或姓名',1);
     const attached = free.find(x => x.role === 'appendix');
-    if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
+    // 「附件：1.某某表」是写在正文末尾的清单，附件本身从单独一行「附件1」开始。
+    const signed = free.some(x => attached && x.index < attached.index && x.keys.some(k => k === 'signer' || k === 'date'));
+    if (attached && !signed && /^附(?:件|表|图|录)[\d一二三四五六七八九十]*[:：].*[^\d.、．\s]/.test(attached.t)) remind('body_end',[attached],name(attached)+'像是正文末尾列的附件清单，现在当作附件清除了');
+    else if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
   }
   /** 版式上的旁证。单独一条说明不了问题，合起来够分才提醒。负分说明这样写很正常。 */
   function weigh() {
