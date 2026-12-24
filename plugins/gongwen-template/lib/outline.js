@@ -342,14 +342,18 @@ const isStandard = lines => {
   return cover.length >= 2 && first <= 3 && !top.some(f => /编制说明(?:\([^()]*\))?$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
 };
 // 比选文件、采购文件由公告、须知、评审办法、响应文件格式等好几部分合成，后面还附着各种表格的格式。单独一份公告只会提到其中几样。
-const part = '^(?:附件[一二三四五六七八九十\\d]*:?|第[一二三四五六七八九十\\d]+(?:章|部分|节)|\\(?[一二三四五六七八九十\\d]+\\)?[、.]?)*';
-const tenderParts = ['(?:投标人|供应商|响应人|参选人|申请人|报价人|投标|磋商|谈判|询价|比选|竞价)须知','.{0,8}(?:评标|评审|评选|评分|比选|打分|定标|评定)(?:办法|标准|方法|细则|程序|评分表)','.{0,12}(?:投标|响应|比选(?:申请)?|报价|参选|竞价|磋商|应答)文件的?(?:格式|组成|构成|编制|内容)',
-  '(?:法定代表人|法人代表|法人|单位负责人)?(?:身份证明书?|(?:授权)?(?:委托)?(?:授权)?(?:证明)?书)(?:\\(.*\\))?$','.{0,8}(?:报价(?:函|表|单|一览表)|开标一览表|投标函|响应函|比选函)(?:\\(.*\\))?$','(?:采购|项目|服务|技术|用户)(?:需求|要求|规格)(?:书|及要求)?$',
-  '.{0,30}(?:招标|采购|比选|询价|磋商|谈判|竞价|遴选)(?:公告|邀请书?|邀请函)$','(?:合同(?:条款|草案|格式|文本|主要条款)|拟签订的合同.*)(?:\\(.*\\))?$','.{0,30}(?:无重大违法|重大违法记录|信用|廉洁|资格).{0,14}(?:声明函?|承诺书|声明书)$'].map(x => new RegExp(part+x));
+const numbering = /^(?:附件[一二三四五六七八九十\d]{0,3}:?|第[一二三四五六七八九十\d]{1,3}(?:章|部分|节))?(?:\(?[一二三四五六七八九十\d]{1,3}\)?[、.]?)?/;
+const tenderParts = [/^(?:投标人|供应商|响应人|参选人|申请人|报价人|投标|磋商|谈判|询价|比选|竞价)须知/,/^.{0,8}(?:评标|评审|评选|评分|比选|打分|定标|评定)(?:办法|标准|方法|细则|程序|评分表)/,/^.{0,12}(?:投标|响应|比选(?:申请)?|报价|参选|竞价|磋商|应答)文件的?(?:格式|组成|构成|编制|内容)/,
+  /^(?:法定代表人|法人代表|法人|单位负责人)?(?:身份证明书?|(?:授权)?(?:委托)?(?:授权)?(?:证明)?书)(?:\([^()]*\))?$/,/^.{0,8}(?:报价(?:函|表|单|一览表)|开标一览表|投标函|响应函|比选函)(?:\([^()]*\))?$/,/^(?:采购|项目|服务|技术|用户)(?:需求|要求|规格)(?:书|及要求)?$/,
+  /^.{0,30}(?:招标|采购|比选|询价|磋商|谈判|竞价|遴选)(?:公告|邀请书?|邀请函)$/,/^(?:合同(?:条款|草案|格式|文本|主要条款)|拟签订的合同)/,/^.{0,30}(?:无重大违法|重大违法记录|信用|廉洁|资格).{0,14}(?:声明函?|承诺书|声明书)$/];
 const tenderName = /(?:招标|采购|比选|询价|磋商|谈判|竞价|遴选|征询)文件(?:\([^()]*\))?$/;
+// 响应文件的格式里，每一份都留着供应商签字盖章的位置。
+const bidder = /^(?:供应商|投标人|参选|响应|报价|比选|申请人|投标单位|法定代表人|被?授权).{0,20}(?:盖章|签字|签章|公章)/;
 const isTender = (lines,name) => {
-  const short = lines.filter(f => f.t.length <= 50), found = tenderParts.filter(r => short.some(f => r.test(f.t))).length;
-  return lines.length >= 30 && found >= (tenderName.test(name) ? 3 : 5);
+  // 公告、办法说的是同一批事，也会逐项提到，名称写明了是一份公文。
+  if (lines.length < 60 || /(?:公告|公示|通知|通告|办法|规定|规则|细则|制度|函)(?:\([^()]*\))?$/.test(name)) return false;
+  const short = lines.filter(f => f.t.length <= 50), names = short.map(f => f.t.replace(numbering,'')), found = tenderParts.filter(r => names.some(t => r.test(t))).length;
+  return found >= (tenderName.test(name) ? 3 : 5) && short.filter(f => bidder.test(f.t)).length >= 2;
 };
 // 「某某评审标准实施细则」内容大半是逐条打分的表格时，是一套标准。没有表格的评审细则、考核办法是正常公文。
 const criteria = /(?:评审|评定|评价|评估|考核|考评|评分|验收|检查)(?:标准|指标)(?:体系)?(?:实施)?(?:细则)?(?:\([^()]*\))?$/;
@@ -481,7 +485,7 @@ function score(lines,size,i) {
   const issued = joined && !f.afterBody ? 40 : 0;
   if (f.sole) title += 40;
   // 靠左排、和正文一样大的红字，是范本里提醒人填写的，不是红头。
-  const prompt = red && !center && !right && !large && !mast && !f.afterBody;
+  const prompt = red && !center && !right && !large && !mast && !f.afterBody && !after?.doc;
   const redHead = (f.sole ? -44 : prompt ? -8 : red ? 44 : after?.doc ? -8 : -24)+(mast ? 60 : 0)+issued-(f.afterBody ? 90 : 0);
   if (red && after?.doc && (lines[i+2]?.center && lines[i+2].size > size || lines[i+2]?.type)) title -= 56;
   // 副题、署名和通过日期通常在主标题下缩小一号或加括号。
@@ -517,7 +521,7 @@ function score(lines,size,i) {
     -(!signed && (punct || heading || len > 32 || alone || seal || aux || doc || bracket || red || f.listed || ending || remark || caption || labelled || colon && (!after?.alone || /(?:号码?|电话|类型|地址|邮箱|时间):$/.test(t))) ? 62 : 0);
   // 日期后的小字和括号行多为附注，印章提示不占落款一行。
   // 附注写在落款下面。紧跟在正文后面、和正文一样大的括号行，下面又是落款的，是正文的最后一句。
-  const inside = bracket && f.afterBody && !f.closed && !right && !center && !red && !seal && !sealHint.test(t) && f.size === before?.size && !before.bracket && !/^(?:特此|专此|此致)/.test(before.t) && !/^\((?:联系|注|备注|此|以下|本页)/.test(t) &&
+  const inside = bracket && f.afterBody && !f.closed && !right && !center && !red && !seal && !sealHint.test(t) && f.size === before?.size && !before.bracket && !/^(?:特此|专此|此致)/.test(before.t) && !/^\((?:联系|注|备注|此|以下|本页)|公开|结束|到此/.test(t) &&
     after && !after.cell && (after.right || after.sign) && (lines[i+2]?.alone || after.alone || after.joined);
   const note = f.remark && !f.appended ? 40 : inside ? -9 : f.more && !bracket ? -30 : seal || bracket || remark && f.closed ? 22 : heading || len > 50 ? -9 : f.closed && (f.size < size || red) ? 20 : f.closed ? 3 : -9;
   // 独立附件标记开启新内容，内含的标题、日期不应再算到主文。
@@ -647,12 +651,18 @@ function framed(all) {
 // 正文里的「公示时间：」「申请日期：」写的是事情本身。上面没有落款，下面还有正文或者真正的成文日期的，都不是落款的日期。
 const noticeDay = /^(?!承诺|填报|填表|签|成文|制表|编制|落款)(?:[^:。;,]{2,8}(?:日期|时间|期限)|时间):/;
 function timetable(lines) {
-  let below = false;
+  // 「甲方（盖章）：」到下一段正文之前，写的都是这一方的落款。
+  let below = false, signing = false;
+  const signed = lines.map(f => {
+    if (f.sign || f.party || f.joint) signing = true;
+    else if (!f.cell && (f.heading || f.punct && f.t.length >= 20)) signing = false;
+    return signing;
+  });
   for (let i = lines.length-1; i >= 0; i--) {
     const f = lines[i], above = lines[i-1];
     if (f.cell) continue;
     if (f.marker) below = false;
-    if (f.alone && noticeDay.test(f.t) && below && !(above && (above.sign || above.party || above.right || above.joint || above.alone || names.test(above.t) || issuing.test(above.t)))) f.alone = false;
+    if (f.alone && noticeDay.test(f.t) && below && !f.right && !f.center && !signed[i] && !(above && (above.sign || above.party || above.right || above.joint || above.alone || names.test(above.t) || issuing.test(above.t)))) f.alone = false;
     if (f.alone || !f.bracket && f.punct && f.t.length >= 25 || f.heading) below = true;
   }
 }

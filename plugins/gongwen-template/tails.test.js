@@ -74,8 +74,42 @@ test('text in red with an ordinary layout is not a masthead',()=>{
 });
 test('a tender file made of many parts is not one document, a tender notice is',()=>{
   const kind=q=>openDoubts(q).filter(d=>d.items.includes('kind')).map(d=>d.reason).join(), parts=['第一章　比选公告','第二章　供应商须知','第三章　采购需求','第四章　评审办法','第五章　响应文件格式'];
-  const file=parse(title('示例项目'),title('比选文件'),blank,title('示例市教育局',16),title('2026年11月',16),parts.map(t=>[title(t,18),body(long),body(more),body(long),body(more)]),body('1.法定代表人授权委托书'),body(long),right('供应商（盖章）：'),right('日期：　年　月　日'),body('2.报价表'),body(long),body('3.无重大违法记录声明'),body(long));
+  const file=parse(title('示例项目'),title('比选文件'),blank,title('示例市教育局',16),title('2026年11月',16),parts.map(t=>[title(t,18),Array.from({length:6},()=>[body(long),body(more)])]),body('1.法定代表人授权委托书'),body(long),right('供应商（盖章）：'),right('日期：　年　月　日'),body('2.报价表'),body(long),right('供应商（盖章）：'),right('日期：　年　月　日'),body('3.无重大违法记录声明'),body(long));
   assert.match(kind(file),/采购|比选/); assert.match(kind(file),/不是一份公文.*另存/);
   const notice=parse(title('示例项目比选公告'),blank,body('一、项目基本情况'),body(long),body('二、采购需求'),body(more),body('三、评审办法'),body(long),body('四、报名方式'),body(more),closing,para('附件1'),title('法定代表人授权委托书'),body(long),para('附件2'),title('报价表'),body(long));
   assert.doesNotMatch(kind(notice),/不是一份公文/);
 });
+test('long numbers do not slow the reading down',()=>{
+  const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', t=performance.now();
+  parse(title('关于开展示例工作的通知'),blank,body(long),body('1'.repeat(60)+'号'),body('一'.repeat(48)),closing,para('附件'),'<w:tbl>'+Array.from({length:400},(_,i)=>row('示例人','6222000000000000'+(1000+i))).join('')+'</w:tbl>');
+  assert.ok(performance.now()-t<1500);
+});
+test('each party keeps its own signature and date',()=>{
+  for(const [who,mark] of [['甲方代表：张三','时间'],['经办人：张三','时间'],['签约代表：','时间'],['地址：示例市示例路1号','时间'],['身份证号：','委托日期'],['联系电话：','委托日期']]) for(const day of mark==='时间'?['2026年5月1日','　年　月　日']:[blankDay]){
+    const lines=['甲方（盖章）：',who,mark+'：'+day,'乙方（盖章）：',who.replace('甲方','乙方'),mark+'：'+day.replace('1日','2日')], q=parse(title('示例合作协议'),blank,Array.from({length:4},()=>[body(long),body(more)]),blank,lines.map(t=>para(t)));
+    assert.equal(flow(q).at(-1),more,lines.join('/')); assert.equal(field(q,'date').length,2,lines.join('/'));
+  }
+  // 居中或靠右写的，后面再跟一句说明，也还是落款。
+  const last='如有异议，请在公示期内拨打监督电话或者以书面形式向本单位反映。';
+  for(const align of ['center','right']) assert.deepEqual(field(parse(title('关于示例事项的公示'),blank,body(long),body(more),blank,para('示例市第一中学',align),para('公示时间：2026年12月21日',align),body(last)),'date'),['公示时间：2026年12月21日'],align);
+});
+test('a full notice or a set of purchasing rules is not a tender file',()=>{
+  const kind=q=>openDoubts(q).filter(d=>d.items.includes('kind')).map(d=>d.reason).join(), items=['二、服务要求',long,'三、供应商须知',more,'四、合同条款',long,'五、响应文件的组成','1.报价表','2.法定代表人授权委托书','3.无重大违法记录声明','六、评审办法',more];
+  for(const name of ['示例项目比选公告','示例项目竞争性磋商公告','示例大学采购管理办法']) assert.doesNotMatch(kind(parse(title(name),blank,body('一、项目概况'),Array.from({length:30},()=>body(long)),items.map(body),Array.from({length:30},()=>body(more)),closing)),/一整套/,name);
+});
+test('only what really conflicts gives way, and the person is told',()=>{
+  const q=parse(title('示例市委员会'),title('2026年单位预算公开'),para('示教〔2026〕5号','center'),blank,body(long),body('示例市教育局牵头负责'),body(more),body(long),body(more),closing);
+  const on=(p,item,...ts)=>{const r=pick(p,item,ts.map(t=>p.blocks.findLast(b=>b.text===t).id)); assert.ok(r&&!r.failed,item); return {...p,...r};};
+  let p=on(q,'title','2026年单位预算公开'); p=on(p,'doc_no'); p=on(p,'signer','示例市教育局牵头负责'); p=on(p,'body_end',more);
+  assert.deepEqual(field(p,'title'),['2026年单位预算公开']); assert.deepEqual(field(p,'doc_no'),[]); assert.ok(!p.picks.signer);
+  assert.match(p.warnings.join(),/落款.*冲突.*重新/);
+  // 下一次操作以后不再提。
+  assert.doesNotMatch(on(p,'title','2026年单位预算公开').warnings.join(),/冲突/);
+});
+test('how the document is published is a note, who explains it is a field',()=>{
+  for(const t of ['（主动公开）','（信息公开形式：主动公开）']) assert.ok(field(parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(t),closing),'note').includes(t),t);
+  const q=parse(title('《示例条例》废止解读'),blank,body('一、废止背景'),body(long),body('二、工作衔接'),body(more),body('解读单位：示例市民政局'),body('解读人：王小明'),body('联系电话：0000-0000000'));
+  assert.ok(q.blocks.filter(b=>/^(?:解读|联系)/.test(b.text)).every(b=>b.disposition==='FIELD'));
+  assert.equal(at(parse(para('示例市教育局','left',16,0,'<w:color w:val="FF0000"/>'),para('示教〔2026〕5号'),title('关于开展示例工作的通知'),blank,body(long),body(more),closing),'示例市教育局').role,'red_head');
+});
+

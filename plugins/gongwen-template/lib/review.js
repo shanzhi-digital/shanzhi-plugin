@@ -64,7 +64,7 @@ export function reconcile(parsed) {
     if (now.length && !/^body_|^appendix$/.test(item)) picks[item] = left;
     else delete picks[item];
   }
-  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare(parsed.warnings || [],parsed.blocks) };
+  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare((parsed.warnings || []).filter(w => !w.endsWith(yieldNote)),parsed.blocks) };
 }
 /** 用户先前亲手定的段落里，哪些要给这一次指定的位置让位。 */
 function displaced({ blocks }, manual, wanted) {
@@ -296,18 +296,29 @@ function outcome(parsed) {
   const { picks, whole, blocks, docType, historical, structure, manual, warnings } = parsed;
   return { picks, whole, blocks, docType, historical, structure, manual, warnings, accepted:settle(parsed) };
 }
+/** 先前指定的位置里，和这一次说的先后对不上的。正文在标题、主送后面，在落款、附件前面。 */
+function clashing(parsed, wanted) {
+  const at = new Map(parsed.blocks.map((b,i) => [b.id,i])), rows = ids => (ids || []).map(id => at.get(id)), later = {...parsed.picks,...wanted};
+  const from = Math.min(...rows(later.body_start?.length ? later.body_start : current(parsed,'body_start'))), to = Math.max(...rows(later.body_end)), tail = Math.min(...rows(later.appendix));
+  const inside = i => i > from && i <= to, wrong = {
+    body_start:() => from >= tail || from > to || ['title','addressee'].some(k => wanted[k] && rows(wanted[k]).some(i => i >= from)),
+    body_end:() => to >= tail || from > to || ['signer','date'].some(k => wanted[k] && rows(wanted[k]).some(i => i <= to && i > from)),
+    appendix:() => tail <= from || tail <= to,
+  };
+  return Object.keys(parsed.picks || {}).filter(item => !Object.hasOwn(wanted,item) && (wrong[item] ? wrong[item]() : rows(parsed.picks[item]).some(i => inside(i) || !['signer','date'].includes(item) && i >= from || i >= tail)));
+}
+const spots = { title:'标题', doc_no:'文号', addressee:'主送', body_start:'正文开头', body_end:'正文结尾', appendix:'附件位置', signer:'落款', date:'日期' };
+const yieldNote = '和这一次指定的位置冲突，已经作废并重新认过，请再看一眼。';
 function place(parsed, wanted) {
-  let next = attempt(parsed,wanted);
-  // 和先前指定、确认过的位置冲突时，以这一次为准。先放开附件的位置，再放开正文的首尾，还不行就全放开，由疑问重新问。
-  const others = Object.keys(parsed.picks || {}).filter(item => !Object.hasOwn(wanted,item));
-  let dropped = 0;
-  for (const loose of [['appendix'],['appendix','body_start','body_end'],others]) {
-    const items = others.filter(item => loose.includes(item));
-    if (next || items.length === dropped) continue;
-    dropped = items.length;
-    next = attempt({...parsed,picks:Object.fromEntries(Object.entries(parsed.picks).filter(([item]) => !items.includes(item))),accepted:forget(parsed.accepted,items)},wanted);
+  let next = attempt(parsed,wanted), dropped = [];
+  // 和先前指定、确认过的位置冲突时，以这一次为准，只放开真正冲突的那几项，并且告诉用户。
+  if (!next) {
+    dropped = clashing(parsed,wanted);
+    if (dropped.length) next = attempt({...parsed,picks:Object.fromEntries(Object.entries(parsed.picks).filter(([item]) => !dropped.includes(item))),accepted:forget(parsed.accepted,dropped)},wanted);
   }
-  return next ? outcome(reconcile(next)) : { failed:true };
+  if (!next) return { failed:true };
+  const made = outcome(reconcile(next)), told = dropped.filter(item => parsed.picks[item].length && questions[item]).map(item => spots[item]);
+  return told.length ? {...made,warnings:[...made.warnings,'先前指定的'+told.join('、')+yieldNote]} : made;
 }
 /** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。
  *  id 也可以是默认清除的那一批旧内容，null 表示改为逐段处理，0 表示仍旧一起清除。 */
