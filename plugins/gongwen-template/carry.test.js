@@ -232,21 +232,21 @@ test('老式 BMP 的高度没有负数，又高又窄的图不会被截短',()=>
 });
 test('图片的关系编号、样式开关的各种写法、潜在样式名、字体别名、编号里的英文都不带出旧内容',()=>{
   const id = 'OldName_13800003123.png', picture = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="'+id+'"/></v:shape></w:pict></w:r></w:p>';
-  const styles = on => '<w:styles '+ns+'><w:latentStyles w:count="2"><w:lsdException w:name="owner_13800007777"/><w:lsdException w:name="Old Name"/><w:lsdException w:name="Medium Shading 1 Accent 6"/></w:latentStyles>'+styled('OldNameBody','OldName Body').replace('w:customStyle="1"','w:customStyle="'+on+'"').replace('<w:rPr>','<w:rPr><w:rFonts w:ascii="黑体" w:hAnsi="楷体" w:eastAsia="仿宋"/>')+'</w:styles>';
-  const fonts = '<w:fonts '+ns+'><w:font w:name="仿宋"><w:altName w:val="王小星专用13800008888"/></w:font><w:font w:name="楷体"><w:altName w:val="华文楷体"/></w:font><w:font w:name="黑体"><w:altName w:val="王小星"/></w:font></w:fonts>';
+  const styles = on => '<w:styles '+ns+'><w:latentStyles w:count="2"><w:lsdException w:name="owner_13800007777"/><w:lsdException w:name="Old Name"/><w:lsdException w:name="Medium Shading 1 Accent 6"/></w:latentStyles>'+styled('OldNameBody','OldName Body').replace('w:customStyle="1"','w:customStyle="'+on+'"').replace('<w:rPr>','<w:rPr><w:rFonts w:ascii="黑体" w:hAnsi="楷体" w:eastAsia="仿宋" w:cs="Times"/>')+'</w:styles>';
+  const fonts = '<w:fonts '+ns+'><w:font w:name="仿宋"><w:altName w:val="王小星专用13800008888"/></w:font><w:font w:name="楷体"><w:altName w:val="华文楷体"/></w:font><w:font w:name="黑体"><w:altName w:val="王小星"/></w:font><w:font w:name="Times"><w:altName w:val="Times New Roman"/></w:font></w:fonts>';
   // 编号引用里另写了一遍命名空间的，也要认得出来。
   const listed = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:val="4"/></w:numPr></w:pPr>';
-  const numbering = '<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="OldName-%1."/></w:lvl></w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
+  const numbering = '<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="OldName-%1."/></w:lvl><w:lvl w:ilvl="1"><w:lvlText w:val="Table %2"/></w:lvl></w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
   for (const on of ['1','true','on']) {
     const look = '<w:pPr><w:pStyle w:val="OldNameBody"/></w:pPr>';
-    const parsed = parseDocx(fixture(p('关于开展示例检查的通知',look.replace('</w:pPr>','<w:jc w:val="center"/></w:pPr>'))+p('各单位：')+picture+p('为做好有关工作，现将有关事项通知如下，请认真抓好落实。')+p('一、加强组织领导',listed)+p('由 OldName 负责的具体事项另行通知。'),{'word/styles.xml':styles(on),'word/fontTable.xml':fonts,'word/numbering.xml':numbering,['word/media/'+id]:red},link(id,'image','media/'+id)+link('f','fontTable','fontTable.xml')+link('n','numbering','numbering.xml')));
+    const parsed = parseDocx(fixture(p('关于开展示例检查的通知',look.replace('</w:pPr>','<w:jc w:val="center"/></w:pPr>'))+p('各单位：')+picture+p('为做好有关工作，现将有关事项通知如下，请认真抓好落实。')+p('一、加强组织领导',listed)+p('由 OldName 负责的具体事项另行通知，格式见 Table 一项，字体用 Times New Roman。'),{'word/styles.xml':styles(on),'word/fontTable.xml':fonts,'word/numbering.xml':numbering,['word/media/'+id]:red},link(id,'image','media/'+id)+link('f','fontTable','fontTable.xml')+link('n','numbering','numbering.xml')));
     parsed.images.forEach(image => { image.keep = true; });
     const {c,master,product,says} = carried({...parsed,blocks:parsed.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b)});
     for (const word of ['OldName','Old Name','13800003123','13800007777','13800008888','王小星']) assert.ok(!says(word),on+word);
     assert.equal(mediaOf(product).length,1);
-    assert.ok(master.get('word/styles.xml').toString().includes('Medium Shading 1 Accent 6') && master.get('word/fontTable.xml').toString().includes('华文楷体'));
+    assert.ok(master.get('word/styles.xml').toString().includes('Medium Shading 1 Accent 6') && master.get('word/fontTable.xml').toString().includes('华文楷体') && master.get('word/fontTable.xml').toString().includes('Times New Roman'));
     assert.match(master.get('word/numbering.xml').toString(),/<w:num w:numId="4">/);
-    assert.match(master.get('word/numbering.xml').toString(),/w:lvlText w:val="%1\."/);
+    assert.match(master.get('word/numbering.xml').toString(),/w:lvlText w:val="%1\.".*w:lvlText w:val="Table %2"/);
     assert.ok(c.notes.some(n => /自动编号里.*OldName/.test(n)));
   }
 });
@@ -283,10 +283,11 @@ test('不显示的页眉去掉以后，它的必填也不留在同名字段上',
 });
 test('落款、日期都留空时，末节页眉里的固定文字和图片照样留着；只有页码的不留',()=>{
   const image = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="im"/></v:shape></w:pict></w:r></w:p>', rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+link('im','image','media/a.png')+'</Relationships>';
-  const made = (header,images = {}) => {
-    const q = settle(twoSections(['',headed(1)],{1:header},{images})), blocks = q.blocks.map(b => ({...b,slots:b.slots.map(s => /^(?:signer|date)$/.test(s.key) ? {...s,required:false} : s)})), c = compileTemplate({...q,images:q.images.map(i => ({...i,keep:true})),blocks});
+  const made = (header,images = {},end = '') => {
+    const q = settle(twoSections(['',headed(1)],{1:header},{images,end})), blocks = q.blocks.map(b => ({...b,slots:b.slots.map(s => /^(?:signer|date)$/.test(s.key) ? {...s,required:false} : s)})), c = compileTemplate({...q,images:q.images.map(i => ({...i,keep:true})),blocks});
     return readZip(renderDocument({...c,fields:{title:'新标题'},bodyMarkdown:'新正文。'}).docx);
   };
   for (const files of [made(p('内部资料')),made(image,{'word/media/a.png':red,'word/_rels/header1.xml.rels':rels})]) assert.ok(sections(files) === 2 && files.get(MAIN).toString().includes('headerReference'));
-  assert.equal(sections(made('<w:p><w:fldSimple w:instr=" PAGE ">'+run('2')+'</w:fldSimple></w:p>')),1);
+  // 分栏不同，保存时并不起来；写作时落款空着，这一节只剩页码，照旧去掉。
+  assert.equal(sections(made('<w:p><w:fldSimple w:instr=" PAGE ">'+run('2')+'</w:fldSimple></w:p>',{},'<w:cols w:num="2" w:space="425"/>')),1);
 });

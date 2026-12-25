@@ -1091,7 +1091,8 @@ test('同一段里重复很多标记、后面跟一长串空格，生成时不�
   const deep = Array.from({length:3000},(_,i) => '<w:style w:type="paragraph" w:styleId="S'+i+'"><w:name w:val="S'+i+'"/>'+(i ? '<w:basedOn w:val="S'+(i-1)+'"/>' : '')+'<w:rPr><w:sz w:val="32"/></w:rPr></w:style>').join('');
   const formatter = createFormatter(parseXml('<w:styles '+ns+'>'+deep+'</w:styles>')), at = i => el('w:p',{},[el('w:pPr',{},[el('w:pStyle',{'w:val':'S'+i})]),el('w:r',{},[el('w:t',{},[{name:'#text',value:'字'}])])]);
   quick('每层都用',1000,() => { for (let i = 0; i < 3000; i++) formatter.paragraph(at(i)); });
-  const zip = readZip(sample(para('{{标题}}')+('<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="hd"/>'+portrait+'</w:sectPr></w:pPr>'+run('{{正文}}')+'</w:p>').repeat(400)+para('{{落款}}')+para('{{日期}}'),portrait,{'word/header1.xml':'<w:hdr '+ns+'><w:p>'+run('{{登').concat(run('记机关}}'))+run('字').repeat(3000)+'</w:p></w:hdr>'}));
+  // 八百多处分节共用一个页眉，页眉里的文字一字一块。
+  const zip = readZip(sample(para('{{标题}}')+('<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="hd"/>'+portrait+'</w:sectPr></w:pPr>'+run('{{正文}}')+'</w:p>').repeat(850)+para('{{落款}}')+para('{{日期}}'),portrait,{'word/header1.xml':'<w:hdr '+ns+'><w:sdt><w:sdtPr><w:tag w:val="登记机关"/></w:sdtPr><w:sdtContent><w:p>'+run('字').repeat(9000)+'</w:p></w:sdtContent></w:sdt></w:hdr>'}));
   const parsed = settled(parseDocx(writeZip(zip)));
-  quick('碎页眉',1500,() => { try { compileTemplate(parsed); } catch (e) { assert.equal(e.code,'RESIDUE'); } });
+  quick('碎页眉',1500,() => compileTemplate(parsed));
 });

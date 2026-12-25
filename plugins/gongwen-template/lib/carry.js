@@ -92,10 +92,11 @@ export function plainStyles(docs, quoted) {
 
 // 自动编号里除了数字，只该有这些字。
 const counting = new Set([...'第章节条款项目编篇卷回讲课步附件录则表图注例问题答号之其〇零一二三四五六七八九十百甲乙丙丁戊己庚辛壬癸','单元','部分','阶段','步骤','示例','案例','任务','措施','目标','专题','专栏','方案','序号']);
+const plainEnglish = /\b(?:table|figure|chapter|section|part|annex|appendix|article|step|note|example|item|question|unit)\b/gi;
 const ahead = /(?:第|附件|附录|附表|附图|步骤|示例|[表图注例])$/, behind = /^(?:部分|单元|阶段|[章节条款项目编篇卷步级])/;
 /** 去掉编号里夹着的旧文字，只留编号本身、标点和紧挨着编号的「第」「条」这类字。没有旧文字时原样返回。 */
 function plainLevel(text, quoted) {
-  const bare = text.replace(/%\d/g,' '), old = (bare.match(/[\u3400-\u9fff]+/g) || []).some(t => !spelled(t,counting)) || /\d{5}|@/.test(bare) || fingerprints(bare).length > 0 || quoted(bare);
+  const bare = text.replace(/%\d/g,' '), old = (bare.match(/[\u3400-\u9fff]+/g) || []).some(t => !spelled(t,counting)) || /\d{5}|@/.test(bare) || fingerprints(bare).length > 0 || quoted(bare.replace(plainEnglish,''));
   if (!old) return text;
   return text.replace(/%\d|[\u3400-\u9fff]+|[\w@][\w@.-]*/g,(t,at) => {
     if (/^%\d$/.test(t)) return t;
@@ -121,8 +122,8 @@ export function plainNumbering(docs, protos, quoted) {
   return [...found];
 }
 /** 字体表只留用得到的字体。来样里各种字体的名字，有的是单位自己起的。别名用来在缺字体时找替代，不像字体名的去掉。 */
-const fontName = name => !/\d{6}|@/.test(name) && (!han.test(name) || /[宋黑楷仿隶圆体體线雅魏方明书]/.test(name));
-export function plainFonts(docs, protos, quoted) {
+const fontName = name => !/\d{6}|@/.test(name) && (!han.test(name) || /[宋黑楷仿隶圆体體线雅魏方明书笔]/.test(name));
+export function plainFonts(docs, protos) {
   const root = child(docs.get('word/fontTable.xml'),'w:fonts'), used = new Set();
   if (!root) return;
   for (const doc of docs.values()) walk(doc,n => {
@@ -132,7 +133,7 @@ export function plainFonts(docs, protos, quoted) {
   });
   for (const m of protos.matchAll(/<w:rFonts ([^>]*)>/g)) for (const [,value] of m[1].matchAll(/="([^"]*)"/g)) used.add(value);
   root.children = root.children.filter(n => n.name !== 'w:font' || used.has(n.attrs['w:name']));
-  drop(root,n => n.name === 'w:altName' && (!fontName(val(n) || '') || quoted(val(n))));
+  drop(root,n => n.name === 'w:altName' && !fontName(val(n) || ''));
 }
 const themeName = /^(?:Office|WPS|Default|Office Theme|Office 主题|Default Theme|)$/;
 /** 主题和配色方案的名字也能随便起。 */

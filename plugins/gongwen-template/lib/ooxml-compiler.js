@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
 import { blankTest, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -590,7 +590,9 @@ export function compileTemplate(parsed) {
   };
   /** 去掉 section 这处分节。页眉页脚里不能丢的内容会跟着丢时，退回原样，返回 false。 */
   const safely = (section, act) => {
-    const sections = sectionsOf(main), was = sections.map(s => [s,s.children,s.at]), before = showing(sections);
+    const sections = sectionsOf(main);
+    if (refsOf(section) === refsOf(sections[sections.indexOf(section)+1])) return act(sections);
+    const was = sections.map(s => [s,s.children,s.at]), before = showing(sections);
     if (!act(sections)) return false;
     const after = new Set(showing(sections.filter(s => s !== section)).flat()), gone = before.map(list => list.some(x => !after.has(x)));
     if (!gone.includes(true)) return true;
@@ -739,6 +741,7 @@ export function compileTemplate(parsed) {
     }
   });
   // 保留下来的另一个附件照样另起一页，版记和落款接着排。
+  known.clear();
   closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),(section,node) => {
     if (merge(section)) return true;
     // 版面不同，但后面一直到这一节末尾只剩版记的，照正文那一节排。
@@ -841,7 +844,7 @@ export function compileTemplate(parsed) {
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
-  plainFonts(docs,protos,quoted);
+  plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
   for (const [part,items] of placed) {

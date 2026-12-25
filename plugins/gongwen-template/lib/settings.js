@@ -134,6 +134,8 @@ export function shownParts(files, doc, without) {
   const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
   return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
+/** 这一节引用哪些页眉页脚、首页是否不同。前后两节一样时，合起来不会丢东西。 */
+export const refsOf = section => section?.children.filter(n => isRef(n) || n.name === 'w:titlePg').map(n => refKey(n)+' '+(n.attrs['r:id'] ?? n.attrs['w:val'])).sort().join('|');
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
 /** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
 export function carryRefs(sections) {
