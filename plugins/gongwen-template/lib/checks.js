@@ -12,7 +12,7 @@ const headingShape = /^(?:[一二三四五六七八九十]+、|[（(][一二三�
 
 // 反向核验用的写法：标题常见的文种、落款和主送常见的结尾、来样里等人填写的占位文字。
 const genre = /(?:通知|报告|请示|批复|通报|决定|决议|意见|公告|通告|公报|函|纪要|办法|方案|总结|讲话|汇报|规定|规程|细则|制度|规划|计划|要点|简报|快报|专报|签报|证明|介绍信|说明|公示|命令|令|答复|预案|章程|解读|解答|声明|启事|守则|须知|规则|标准|规范|指引|指南|条例|书|信|目录|清单|提示|安排|致辞|报)(?:[(（].{1,16}[)）])?[》”」]?$/;
-const partyEnd = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库行团学]|中心|机关|单位|机构|集团|支部|党委|小组|专班|代表|企业|们|同志|人|先生|女士|领导|委员|军)(?:[（(].*[)）])?$/;
+const partyEnd = /(?:[局厅部门委会院校处室科办所站社队馆园店场组县市区镇乡村街道府司署厂库团学]|(?<![施执进实])行|中心|机关|单位|机构|集团|支部|党委|小组|专班|代表|企业|们|同志|人|先生|女士|领导|委员|军)(?:[（(].*[)）])?$/;
 // 「某某局　某某局」几家写在一行的，逐个看。
 const unitLine = text => text.trim().split(/\s{2,}/).every(x => partyEnd.test(normal(x).replace(/^\((.*)\)$/,'$1')));
 const signMark = /签字|签名|手签|签章|盖章|公章|鲜章|手印|\(章\)|(?:人|代表|单位|机构|企业|公司)(?:\([^()]*\))?:/;
@@ -193,7 +193,9 @@ export function checkStructure(blocks, lines) {
     const date = has('date').filter(x => x.index > end.index), closing = signer.length+columns.length;
     // 「特此通知」「请批示」以后除了附件说明，一般不再有正文。
     const done = flow.findIndex(x => x.t.length <= 24 && /^(?:特此|专此).{2,6}[。!！]?$|请(?:予)?(?:批示|批复|审批|审阅|审议|批准)[。!！]?$/.test(x.t));
-    const trailing = done < 0 ? flow.slice(1).slice(-4).find((x,i,rest) => /^(?:备注|附注|注)\d*[:：.、]/.test(x.t) && !rest.slice(i+1).some(y => headingShape.test(y.t))) || /^(?:说明\d*[:：]|(?:报送|分送|抄送|抄报|编发|印发)[:：].*[^。；;]$)/.test(end.t) && end : flow.slice(done+1).find((x,i,rest) => !/^附/.test(x.t) && !rest.slice(0,i).some(y => /^附/.test(y.t)));
+    // 工作报告开头也写「请予审议」，后面还有好几页，不算结束语。
+    const over = done >= 0 && flow.length-done <= 9;
+    const trailing = !over ? flow.slice(1).slice(-4).find((x,i,rest) => /^(?:备注|附注|注)\d*[:：.、]/.test(x.t) && !rest.slice(i+1).some(y => headingShape.test(y.t))) || /^(?:说明\d*[:：]|(?:报送|分送|抄送|抄报|编发|印发)[:：].*[^。；;]$)/.test(end.t) && end : flow.slice(done+1).find((x,i,rest) => !/^附/.test(x.t) && !rest.slice(0,i).some(y => /^附/.test(y.t)));
     if (!/[。；;！!？?）)…]$/.test(end.t) && !headingShape.test(end.t) && !/^(?:特此|专此|此致|附件|附[:：]|附表)|^[^:：]{1,16}[:：]./.test(end.t) && (!blankText.test(end.t) || partyEnd.test(end.t) || end.align !== 'left') && !items[end.index-1]?.t.startsWith('附件')) remind('body_end',[end],'正文最后一行'+name(end)+'不像写完的一句话',2);
     else if (trailing) remind('body_end',[trailing],name(trailing)+'写在正文后面，看看从这里开始还是不是正文');
     else if (next && next.role === 'note' && sentenceLike(next)) remind('body_end',[next],name(next)+'当作了附注，看看是不是正文的结尾');
@@ -218,6 +220,9 @@ export function checkStructure(blocks, lines) {
     const known = t => partyEnd.test(t.replace(/^[（(](.*)[)）]$/,'$1').replace(/[（(][^（()）]*[)）]$|公章$/,'')) || /(?:长|主任|书记|经理|代表)[\u4e00-\u9fa5]{2,3}$/.test(t);
     const opinion = signer.find(x => /意见(?:\([^()]*\))?:/.test(x.t));
     if (opinion) remind('signer',[opinion],name(opinion)+'像审批意见栏，看看是不是落款');
+    // 成文日期已经写过，后面同一行又写着单位和日期的，多半是印发的机关和日期。
+    const issuedBy = signer.find(x => x.keys.includes('date') && date[0].index < x.index);
+    if (issuedBy) remind('signer',[issuedBy],'前面已经有成文日期，'+name(issuedBy)+'看看是不是印发的机关和日期');
     // 单位、姓名前面不会写着编号。
     const entry = signer.find(x => headingShape.test(x.t) || /^附[件表图]/.test(x.t));
     if (entry) remind('signer',[entry],name(entry)+'像清单里的一条，看看是不是落款');
@@ -227,7 +232,8 @@ export function checkStructure(blocks, lines) {
     // 「附件：1.某某表」是写在正文末尾的清单，附件本身从单独一行「附件1」开始。
     const signed = free.some(x => attached && x.index < attached.index && x.keys.some(k => k === 'signer' || k === 'date'));
     if (attached && !signed && /^附(?:件|表|图|录)[\d一二三四五六七八九十]*[:：].*[^\d.、．\s]/.test(attached.t)) remind('body_end',[attached],name(attached)+'像是正文末尾列的附件清单，现在当作附件清除了');
-    else if (attached && !/^附/.test(attached.t) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
+    // 印发、公布的那份文件，名称在标题或正文里提到过，就是附件。
+    else if (attached && !/^附/.test(attached.t) && ![whole,...flow.map(x => x.t)].some(t => t.includes(attached.t)) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
   }
   /** 版式上的旁证。单独一条说明不了问题，合起来够分才提醒。负分说明这样写很正常。 */
   function weigh() {

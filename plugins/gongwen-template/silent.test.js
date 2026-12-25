@@ -290,6 +290,12 @@ test('reminders stay quiet when the usual signs of a mistake have a plain explan
   assert.match(reason(parse(...notice,blank,para('示例图形说明'),right('2026年11月8日')),'signer'),/靠左排/);
   // 联系方式写在说完的一句话下面。
   assert.equal(reason(parse(...notice,body('联系人：王小明，联系电话：010-00000000'),closing),'body_end'),'');
+  // 印发的那份文件靠左排，名称在标题里写着。
+  assert.deepEqual(told(parse(title('关于印发《示例垃圾收集运输管理规定》的通知'),blank,para('各示例单位：'),body(long),closing,blank,para('示例垃圾收集运输管理规定','left',18),body('第一条 '+long),body('第二条 '+more))).includes('body_end'),false);
+  // 工作报告开头就写「请予审议」；最后一句写「施行」，没有句号。
+  const many=Array.from({length:12},(_,i)=>body(i%2?long:more));
+  assert.equal(reason(parse(title('示例区政府工作报告'),blank,para('各位代表：'),body('现在向大会报告工作，请予审议。'),...many),'body_end'),'');
+  assert.equal(reason(parse(title('关于示例规定的起草说明'),blank,...many,body('本规定自公布之日起施行')),'signer'),'');
   // 「名单如下：」下面就是表格。
   assert.equal(reason(parse(title('关于示例名单的公示'),blank,body(long),body('现将名单如下：'),table([['序号','名称'],['1','甲']]),closing),'body_end'),'');
   // 主送只写着「（实习单位）」，或者一长串单位。
@@ -306,6 +312,10 @@ test('results that cannot be right are pointed out',()=>{
     const p=parse(...notice,para(t)), n={...p,blocks:p.blocks.map(b=>b.text===t?{...b,disposition:'FIELD',role:'signer',slots:[{...slot('signer',0,t.length)}]}:b)};
     assert.match(hints(n).map(h=>h.reason).join(),r,t);
   }
+});
+test('a unit and date written on one line after the date may be the issuing note',()=>{
+  const q=parse(...notice,blank,right('2026年2月9日'),para('是否宜公开选项：经申请宜公开'),para('示例县人民政府办公室　　　　2026年2月9日'));
+  assert.match(reason(q,'signer'),/印发的机关和日期/);
 });
 test('the word 文件 in its own cell beside several units stays in the masthead',()=>{
   const red=(t,align,size)=>para(t,align,size).replace('<w:rPr>','<w:rPr><w:color w:val="FF0000"/>'), head='<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/>'+red('示例市教育局','distribute',44)+red('示例市财政局','distribute',44)+'</w:tc><w:tc><w:tcPr/>'+red('文件','left',48)+'</w:tc></w:tr></w:tbl>';
