@@ -8,10 +8,10 @@ import { readZip } from './zip.js';
 const formal = /(?:通知|请示|报告|批复|函|意见|决定|通报|公告|通告|决议|命令|公报|议案)$/;
 const closing = { signer:'落款机关', date:'成文日期' };
 
-// 旧模板的字段键可能是大写的 SIGNER、DATE。几方各自签名、写日期的，第二处起另有编号，靠名称认。
+// 旧模板的字段键可能是大写的 SIGNER、DATE。几方各自签名、写日期的，第二处起编号是 signer_2、date_2，改了名称也认得；更早的模板靠名称认。
 const canonical = s => {
   const key = s.key.toLowerCase();
-  return Object.hasOwn(closing,key) ? key : /^落款机关\d/.test(s.label) ? 'signer' : /^成文日期[\d（(]/.test(s.label) ? 'date' : key;
+  return /^(signer|date)(?:_\d+)?$/.exec(key)?.[1] || (/^落款机关\d/.test(s.label) ? 'signer' : /^成文日期[\d（(]/.test(s.label) ? 'date' : key);
 };
 
 /** 模板里有落款、日期的位置却还空着的字段。须由本人补填，或在核对卡确认留空。 */

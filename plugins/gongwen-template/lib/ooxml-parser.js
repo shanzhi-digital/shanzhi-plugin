@@ -9,6 +9,7 @@ import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } f
 import { noteSpare, onlyLabels, pageNumber, recognize } from './structure.js';
 import { startsWithSurname } from './person.js';
 import { takenFromText } from './kept.js';
+import { spelled } from './carry.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
 
 export { MAIN, fieldBlock, normal };
@@ -45,12 +46,12 @@ function hiddenRun(n, hiddenStyles) {
   return !!props && (props.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle'))));
 }
 // 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。
-function controlLabel(props, inside, unnamed) {
+function controlLabel(props, inside, unnamed, paged) {
   // 「经办人：张三」只取栏目名，字段名会随模板上传。
   const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
     .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
-  // 控件里写着页码的，名称是机器编的。
-  if (!names.length || /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
+  // 控件里写着页码的，名称是机器编的。正文里的数字是金额、年份，仍是字段。
+  if (!names.length || paged && /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
   const known = names.find(name => aliases.has(name.replace(/\s+/g,'')) || aliases.has(name.replace(/\s+/g,'').toLowerCase()));
   return known || names.find(name => !takenFromText(name,inside)) || '待命名栏目'+(++unnamed.count);
 }
@@ -74,7 +75,9 @@ function scrubShape(n, index) {
     else delete n.attrs[key];
   }
 }
-function sanitize(doc, warnings, isStory, hiddenStyles, unnamed) {
+const pageField = /(?<![A-Z])(?:PAGE|NUMPAGES|SECTIONPAGES)(?![A-Z])/i;
+const countsPages = content => all(content,'w:instrText').some(n => pageField.test(textOf(n))) || all(content,'w:fldSimple').some(n => pageField.test(n.attrs['w:instr'] || ''));
+function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
   let shapeCount = 0;
   function visit(parent, control, hiddenParagraph = false) {
     if (parent.name === 'w:p') {
@@ -120,7 +123,7 @@ function sanitize(doc, warnings, isStory, hiddenStyles, unnamed) {
       if (n.name === 'w:sdt') {
         const props = child(n, 'w:sdtPr'), content = child(n, 'w:sdtContent');
         if (!content) return [];
-        const label = controlLabel(props,all(content,'w:t').map(textOf).join(''),unnamed);
+        const label = controlLabel(props,all(content,'w:t').map(textOf).join('').replace(/\{\{[^{}]*\}\}/g,''),unnamed,edge || countsPages(content));
         // 星数公文导出的控件标明了标题的位置，标题还没拟时靠它定位。
         if (/^xs:TITLE\|/.test(val(child(props,'w:alias')))) for (const p of parent.name === 'w:p' ? [parent] : all(content,'w:p')) p.titlePlace = true;
         // Word 和 WPS 自动生成的目录外面套着一层控件。
@@ -158,7 +161,7 @@ function explicit(p, text, cell, warnings) {
   for (const n of runs(p)) {
     const next = offset + textOf(n).length;
     for (let control = n.control; control; control = control.parent) {
-      if (!controls.has(control)) controls.set(control, slot(control.label, offset, next, type, true));
+      if (!controls.has(control)) controls.set(control, {...slot(control.label, offset, next, type, true),control:true});
       controls.get(control).end = next;
     }
     offset = next;
@@ -171,12 +174,24 @@ function explicit(p, text, cell, warnings) {
         t.policy = 'user_only';
         t.policyLocked = true;
       }
-      if (t.key !== s.key || t.label !== s.label) {
+      if (t.label !== s.label) {
         warnings.add('内容控件「'+s.label+'」与字段「'+t.label+'」名称不一致，请人工核对字段含义。');
       }
     }
   }
   return result.sort((a,b) => a.start - b.start);
+}
+/** 控件和来样里的标记同名的是同一个字段，用标记的编号。自动起的名称让开已有的标记。 */
+function matchControls(blocks) {
+  const slots = blocks.flatMap(b => b.slots), marks = new Map(slots.filter(s => !s.control).map(s => [s.label,s.key])), renamed = new Map();
+  let n = 0;
+  for (const s of slots) if (s.control) {
+    delete s.control;
+    if (/^待命名栏目\d+$/.test(s.label)) {
+      if (!renamed.has(s.label)) { do n++; while (marks.has('待命名栏目'+n)); renamed.set(s.label,'待命名栏目'+n); }
+      Object.assign(s,(({key,label}) => ({key,label}))(slot(renamed.get(s.label),0,0)));
+    } else if (marks.has(s.label)) s.key = marks.get(s.label);
+  }
 }
 const formFields = new Set([
   '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
@@ -196,7 +211,7 @@ function isApprovalLabel(name) {
   return approvalLabels.has(name) || approvalLabels.has(name.replace(/^(?:办公室|党政办|党委|学院|拟稿部门|拟稿单位|移交部门|接收部门|部门(?:（系部）)?)/,''));
 }
 const approvalCore = /审核意见|领导签字|审批意见|签章|签名/;
-const approvalExtra = /^(?:非?自然人|法人|法定|代表人?|本人|代理人?|申请|承诺|经营者|保管|起草|填报|填表|制表|经办|承办|联络员|登记|监护|家长|学生|教师|老师|导师|职工|员工|干部|领导|负责|主要|主管|分管|直接|上级|入户|人员?|[受出转让]+方?|[甲乙丙丁]方|单位|部门|项目|实施|主办|承接|推荐|申报|接收|移交|用人|所在|学校|院系|学院|大学|公司|企业|机构|机关|中心|集体|社区|街道|乡镇|村委?|县级?|市级?|省级?|区级?|校级?|院级?|系|部|处|科|室|所|局|厅|司|组|小组|组长|合议|执委会|理事会|董事会|监事会|委员会|党委|党组|党支部|党总支|支部|工会|团委|纪委|人事|财务|后勤|保卫|科研|教务|资产|审计|法务|办公室|专家|评审|初审|复审|终审|名称|意见|日期|时间|盖章|公章|手印|确认|签收|及|和|与|或|、|[/()])*$/;
+const approvalExtra = new Set('业务|自然人|非自然人|法人|法定|代表|代表人|本人|代理|代理人|申请|承诺|经营者|保管|起草|填报|填表|制表|经办|承办|联络员|登记|监护|家长|学生|教师|老师|导师|职工|员工|干部|领导|负责|主要|主管|分管|直接|上级|入户|人|人员|受让|出让|转让|受让方|出让方|转让方|甲方|乙方|丙方|丁方|单位|部门|项目|实施|主办|承接|推荐|申报|接收|移交|用人|所在|学校|院系|学院|大学|公司|企业|机构|机关|中心|集体|社区|街道|乡镇|村|村委|县|县级|市|市级|省|省级|区|区级|校|校级|院|院级|系|部|处|科|室|所|局|厅|司|组|小组|组长|合议|执委会|理事会|董事会|监事会|委员会|党委|党组|党支部|党总支|支部|工会|团委|纪委|人事|财务|后勤|保卫|科研|教务|资产|审计|法务|办公室|专家|评审|初审|复审|终审|名称|意见|日期|时间|盖章|公章|手印|确认|签收|及|和|与|或|、|/|(|)'.split('|'));
 function clearApproval(b) {
   Object.assign(b,{disposition:'REMOVE',readOnly:true,role:'protected',slots:[]});
 }
@@ -361,7 +376,7 @@ function formRows(doc, byNode) {
         seal(i+1);
         protectApproval(group,approvals[i],!values || adjacent || group.length > approvals[i]);
         // 前后缀不是通用的词，可能写着人名，由用户决定去留。
-        if (values && approvalCore.test(t) && !approvalLines(group) && !approvalExtra.test(normal(t).replace(approvalCore,''))) Object.assign(group[0],{disposition:'REVIEW',role:'body'});
+        if (values && approvalCore.test(t) && !approvalLines(group) && !spelled(normal(t).replace(approvalCore,''),approvalExtra)) Object.assign(group[0],{disposition:'REVIEW',role:'body',readOnly:false});
         if (adjacent) protectApproval(values,approvals[i+1],true);
         else values?.forEach(clearApproval);
         continue;
@@ -442,7 +457,7 @@ export function parseDocx(bytes) {
     const before = story.test(part) ? graphics(doc, n => hiddenRun(n,hiddenStyles) ||
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
     chunked ||= all(doc,'w:altChunk').length > 0;
-    sanitize(doc, warnings, story.test(part), hiddenStyles, unnamed);
+    sanitize(doc, warnings, story.test(part), hiddenStyles, unnamed, story.test(part) && part !== MAIN);
     const expanded = story.test(part) ? expandFields(doc,styleDoc) : {};
     if (expanded.contents) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
     if (expanded.fixed) warnings.add('来样里有用公式算出来的页码，没法照搬，可能变成固定的数字。请核对成品里的页码，不对就重新插入。');
@@ -517,6 +532,7 @@ export function parseDocx(bytes) {
   // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
   check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
   check(all(docs.get(MAIN),'w:body').length === 1 && child(child(docs.get(MAIN),'w:document'),'w:body') && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
+  matchControls(blocks);
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
   const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
   const found = recognize(base,docs);

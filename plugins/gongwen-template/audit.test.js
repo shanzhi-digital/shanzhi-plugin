@@ -7,6 +7,8 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
 import {answer,openDoubts,overview,pick} from './lib/review.js';
 import {readZip} from './lib/zip.js';
+import {judge} from './lib/kept.js';
+import {blankClosing,contentNotes} from './lib/content.js';
 const para=(t,align='left',size=16,indent=0,extra='')=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+extra+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), left=t=>para(t), right=t=>para(t,'right'), blank='<w:p/>';
 const table=(...rows)=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
@@ -162,7 +164,7 @@ test('ordinary words are not taken for somebody, and names before a department w
   for(const t of ['推荐高中生入党{{事项}}','聘任高级工为{{岗位}}','给予金融类{{事项}}','同意施工方为{{施工方}}','同意项目组的{{事项}}']) assert.match(beside(t),/核对/,t);
   for(const t of ['同意王小明离职{{日期}}','任命王小明为{{职务}}','同意欧阳小明辞职{{日期}}']) assert.equal(beside(t),'RESIDUE',t);
   // 正常的栏目名、写着提示语的控件不用改名。
-  for(const [name,text] of [['批准人','（略）'],['批准文号','（略）'],['审议事项','（略）'],['审议意见','（略）'],['决定事项','（略）'],['是否同意','（略）'],['会议主题','请输入会议主题'],['会议主题','单击此处输入会议主题'],['会议主题','[会议主题]'],['项目负责人姓名及联系方式','（略）']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name,name+text);
+  for(const [name,text] of [['批准人','（略）'],['批准文号','（略）'],['审议事项','（略）'],['审议意见','（略）'],['决定事项','（略）'],['是否同意','（略）'],['会议主题','请输入会议主题'],['会议主题','单击此处输入会议主题'],['会议主题','[请输入会议主题]'],['项目负责人姓名及联系方式','（略）']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name,name+text);
   assert.equal(parse(control('Title','Title'),para('{{正文}}')).blocks[0].slots[0].key,'title');
   for(const [name,text='（略）'] of [['王小明离职'],['任命王小明'],['同意王小明离职'],['审议王小明晋升教授有关事项'],['示例市甲项目二期','示例市甲项目二期申请'],['王小明','[王小明]']]) assert.match(parse(control(name,text),marks).blocks[0].slots[0].label,/^待命名栏目/,name);
   const form=t=>{const q=parse(title(t),table(['姓名',''])); return [q.blocks[0].disposition,compileTemplate(change(q,q.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'})))).notes.join()];};
@@ -175,4 +177,99 @@ test('a form name that carries a matter can be saved, and is listed for the pers
   }
   // 固定保留一句完整的原话仍然不能保存。
   const q=parse(notice(),closing), old=at(q,long); assert.throws(()=>compileTemplate(change(q,[{id:old.id,disposition:'KEEP'}])),{code:'RESIDUE'});
+});
+
+// 外部复审查出的问题。
+const parties=(a,b,...mid)=>[right('甲方（盖章）：'),right(a),mid,right('乙方（盖章）：'),right(b)], days=q=>q.blocks.filter(b=>b.slots.some(s=>s.family==='day'||s.key==='date')&&b.disposition==='FIELD').map(b=>b.slots.find(s=>s.family==='day'||s.key==='date'));
+const signed='2026年5月1日', later='2026年5月2日', set=(q,t,more={})=>change(q,[{id:(q.blocks.find(b=>b.id===t)||at(q,t)).id,disposition:'FIELD',slots:[{...(q.blocks.find(b=>b.id===t)||at(q,t)).slots[0],...more}]}]), drop=(q,...ts)=>change(q,ts.map(t=>({id:(q.blocks.find(b=>b.id===t)||at(q,t)).id,disposition:'REMOVE'})));
+test('an approval column that waits for the person can be settled',()=>{
+  const q=parse(title('示例登记表'),table(['姓名',''],['王小明审核意见：','领导签字：'])), b=at(q,'王小明审核意见：'); assert.equal(b.disposition,'REVIEW'); assert.ok(!b.readOnly);
+  assert.doesNotMatch(master(q).text,/王小明/); assert.match(master(change(q,[{id:b.id,disposition:'KEEP'}])).text,/王小明审核意见/); assert.ok(at(q,'领导签字：').readOnly);
+  assert.equal(at(parse(title('示例登记表'),table(['姓名',''],['业务科审核意见：','领导签字：'])),'业务科审核意见：').disposition,'KEEP');
+});
+test('a control named like a mark is the same field',()=>{
+  const q=parse(para('{{ProjectCode}}'),control('ProjectCode','请输入项目编号'),para('{{正文}}')), {c}=master(q);
+  assert.deepEqual(c.manifest.fields.map(s=>s.key),['ProjectCode']); assert.deepEqual([...q.warnings],[]);
+  // 控件正好套着标记的，不说名称不一致。
+  assert.doesNotMatch(parse(control('ProjectCode','{{ProjectCode}}'),para('{{正文}}')).warnings.join(),/不一致/);
+  // 自动起的名称让开来样里已有的标记。
+  const two=parse(control('示例市甲项目结算','示例市甲项目结算'),para('{{待命名栏目1}}'),marks); assert.equal(new Set(two.blocks.flatMap(b=>b.slots.map(s=>s.key))).size,3); assert.equal(two.blocks[0].slots[0].label,'待命名栏目2');
+});
+test('a number in a named control of the text is a field, only page numbers are left out',()=>{
+  const inline=(name,t)=>'<w:sdt><w:sdtPr><w:alias w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+t+'</w:sdtContent></w:sdt>';
+  for(const [name,t] of [['Budget','8700'],['Year','2024'],['StaffCount','356']]){
+    const q=parse('<w:p>'+shown('{{项目}}（')+inline(name,shown(t))+shown('）')+'</w:p>',para('{{正文}}')); assert.deepEqual(q.blocks[0].slots.map(s=>s.label),['项目',name]); assert.ok(!master(q).text.includes(t),name);
+  }
+  assert.deepEqual(feet('<w:p>'+inline('BlockSdt1',shown('— 3 —'))+'</w:p>').blocks.at(-1).slots,[]);
+  assert.deepEqual(parse('<w:p>'+inline('PageNo',page)+'</w:p>',marks).blocks[0].slots,[]);
+});
+test('a control whose name is its own text is never trusted, whatever it looks like',()=>{
+  for(const [name,text] of [['请张海东报到','请张海东报到'],['【海桥拆除】','【海桥拆除】'],['海桥拆除','【海桥拆除】'],['张海东报到','请张海东报到'],['海桥拆除','请海桥拆除组到场']]) assert.match(parse(control(name,text),marks).blocks[0].slots[0].label,/^待命名栏目/,name+text);
+  for(const text of ['请输入会议主题','请填写会议主题','[请选择会议主题]','单击此处输入会议主题','点击输入会议主题','在此输入会议主题','此处填写会议主题']) assert.equal(parse(control('会议主题',text),marks).blocks[0].slots[0].label,'会议主题',text);
+});
+test('numbers beside a mark and plain sentences in the next cell are listed',()=>{
+  const notes=(...x)=>compileTemplate(parse(x,marks)).notes.join();
+  for(const [t,say] of [['{{部门}} B-2024-6837','B-2024-6837'],['{{项目}} ¥8700','¥8700'],['{{项目}}（￥8）','8']]) assert.match(notes(para(t)),new RegExp('核对.*'+say),t);
+  for(const t of ['第{{期号}}期','附件1：{{附件}}','1.{{事项}}','¥{{金额}}元','{{项目}} A4']) assert.doesNotMatch(notes(para(t)),/核对/,t);
+  assert.match(notes(table(['本月解聘薛玉江','{{事项}}'])),/核对.*本月解聘薛玉江/); assert.match(notes(table(['王小明意见','{{事项}}'])),/王小明/);
+  assert.doesNotMatch(notes(table(['项目预算','{{预算}}'],['合作单位','{{单位}}'],['主要内容','{{内容}}'],['申报理由','{{理由}}'])),/核对/);
+});
+test('a form name that opens with somebody going somewhere is left to the person',()=>{
+  for(const t of ['张海东赴江南大学出差审批表','黄知远赴省教育厅出差审批表','王小明参加示例大学会议审批表','王小明调入示例市教育局审批表']) assert.equal(at(parse(title(t),table(['姓名',''],['部门',''])),t).disposition,'REVIEW',t);
+  assert.equal(at(parse(title('示例大学公务接待审批表'),table(['姓名',''],['部门',''])),'示例大学公务接待审批表').role,'red_head');
+});
+test('a bar typed in the footer does not hide a phone number, nor does a formula',()=>{
+  for(const rows of [[para('值班电话：'),'<w:p>'+shown('3256 | 7685 ')+page+'</w:p>'],['<w:p>'+mark('begin')+instr(' PAGE ')+mark('separate')+shown('3160|7650')+mark('end')+'</w:p>'],[para('值班电话：'),'<w:p>'+shown('3256 ')+page+'</w:p>']]) assert.doesNotMatch(master(feet(rows)).text,/3256|3160/);
+  const whole=feet('<w:p>'+mark('begin')+instr(' IF ')+page+instr(' = 2 876-543-21 "" ')+mark('separate')+mark('end')+'</w:p>'); assert.doesNotMatch(master(whole).text,/876/);
+});
+test('settings stay with the paragraph they were given to',()=>{
+  // 清掉甲方的日期，乙方不接着用甲方改过的名称。
+  let q=parse(notice(parties(signed,later))); q=drop(set(q,signed,{label:'甲方签约日期',required:true}),signed);
+  assert.deepEqual(days(q).map(s=>[s.key,s.label,s.required]),[['date','成文日期',false]]);
+  // 再恢复，甲方的设置还在，乙方照旧。
+  q=change(q,[{id:at(q,signed).id,disposition:'FIELD'}]); assert.deepEqual(days(q).map(s=>s.label),['甲方签约日期','成文日期（乙方）']);
+  // 只有一处日期时改过的名称，重新指定位置时跟着走，后来又添一处也不丢。
+  const one=set(parse(notice(closing,right('会签日期：'))),'2026年11月8日',{label:'签发日'}); assert.equal(days(one)[0].label,'签发日'); assert.equal(days(put(one,'date','示例市教育局'))[0].label,'签发日');
+  const added=change(one,[{id:at(one,'会签日期：').id,disposition:'FIELD',label:'日期'}]); assert.ok(days(added).some(s=>s.label==='签发日'));
+  // 表格里先清掉再单独恢复的一格，新设置只写到这一格。
+  const farm='示例农场', two=parse(marks,table(['单位',farm],['单位',farm]),body(long),table(['单位',farm])), ids=two.blocks.filter(b=>b.text===farm).map(b=>b.id), of=(q,i)=>q.blocks.find(b=>b.id===ids[i]).slots[0];
+  const back=set(drop(two,ids[0],ids[1]),ids[1],{label:'收货单位',policy:'user_only',required:true}); assert.equal(of(back,1).label,'收货单位'); assert.notEqual(of(back,2).label,'收货单位'); assert.notEqual(of(back,1).key,of(back,2).key);
+  // 两处分别改成一样的名称，清掉别的格子以后还是两个字段。
+  const farms=parse(marks,table(['单位',farm],['单位',farm]),body(long),table(['单位',farm],['单位',farm])), cells=farms.blocks.filter(b=>b.text===farm).map(b=>b.id), key=(q,i)=>q.blocks.find(b=>b.id===cells[i]).slots[0].key;
+  const same={label:'承办单位',policy:'user_only',required:true}, both=set(set(farms,cells[1],same),cells[2],same); assert.notEqual(key(both,1),key(both,2)); const rest=drop(both,cells[0],cells[3]); assert.notEqual(key(rest,1),key(rest,2));
+  // 没有另外设置的，恢复以后仍和原来那一处填一样的。
+  const plain=change(drop(two,ids[0]),[{id:ids[0],disposition:'FIELD'}]); assert.equal(of(plain,0).key,of(plain,2).key);
+});
+test('bringing one of several like marks back does not undo the name given to the others',()=>{
+  const mark='日期：{{日期}}'; let q=parse(notice(parties(mark,mark))); const ids=q.blocks.filter(b=>b.text===mark).map(b=>b.id);
+  q=change(set(drop(q,ids[1]),ids[0],{label:'签约日期'}),[{id:ids[1],disposition:'FIELD'}]); assert.deepEqual(days(q).map(s=>s.label),['签约日期','签约日期']);
+});
+test('a name given while a field stood alone does not pass to the one brought back after it is cleared',()=>{
+  let q=drop(parse(notice(parties(signed,later))),later); q=drop(set(q,signed,{label:'甲方签约日期',required:true}),signed); q=change(q,[{id:at(q,later).id,disposition:'FIELD'}]);
+  assert.deepEqual(days(q).map(s=>[s.label,s.required]),[['成文日期',false]]);
+  let t=drop(parse(marks,table(['单位','示例甲厂'],['单位','示例乙厂'])),'示例乙厂'); t=drop(set(t,'示例甲厂',{label:'供货单位'}),'示例甲厂'); t=change(t,[{id:at(t,'示例乙厂').id,disposition:'FIELD'}]);
+  assert.doesNotMatch(slot(t,'示例乙厂').label,/供货/);
+});
+test('two parties never share a date, marked or not, full or not',()=>{
+  for(const [a,b] of [['日期：{{日期}}',later],[signed,'日期：{{日期}}']]){const q=parse(notice(parties(a,b))), d=days(q); assert.equal(new Set(d.map(s=>s.key)).size,2,a); assert.equal(d[a.includes('{')?0:1].key,'date',a);}
+  assert.equal(new Set(days(parse(notice(parties('日期：{{日期}}','日期：{{日期}}')))).map(s=>s.key)).size,1);
+  const many=Array.from({length:10},(_,i)=>para('{{栏目'+'甲乙丙丁戊己庚辛壬癸'[i]+'}}')), blank='　　年　　月　　日', q=parse(para('{{标题}}'),many,left('委托单位：'),left(blank),left('受托单位：'),left(blank));
+  assert.equal(days(q).length,1); assert.equal(master(q).c.manifest.fields.length,12); assert.match(q.warnings.join(),/先留空/); const spare=q.blocks.findLast(b=>b.text===blank); assert.equal(spare.disposition,'KEEP');
+  // 用户要填的话还能改回来。
+  const again=change(q,[{id:spare.id,disposition:'FIELD'}]); assert.equal(new Set(days(again).map(s=>s.key)).size,2); assert.doesNotMatch(again.warnings.join(),/先留空/);
+});
+test('the second date and signer are still known after they are renamed',()=>{
+  const q=set(parse(notice(parties(signed,later))),later,{label:'乙方签字日期'}), {c}=master(q), s=c.manifest.fields.find(s=>s.label==='乙方签字日期'); assert.equal(s.key,'date_2');
+  assert.ok(blankClosing(c.manifest,{date:'2027年1月1日'}).some(x=>x.key==='date_2')); assert.match(contentNotes({docType:'协议',manifest:c.manifest,fields:{date:'2027年1月1日'},bodyMarkdown:''}).join(),/乙方签字日期/);
+  const many=parse(notice(right('示例市教育局'),right('示例市财政局'),right(signed))); assert.deepEqual(many.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots:[]).filter(s=>s.family==='signer').map(s=>s.key),['signer','signer_2']);
+});
+test('a line with only a date gives up the signature it was pointed at',()=>{
+  for(const t of ['成文日期　2026年4月30日','签发日期：2026年4月30日','出具日期：2026年4月30日']){let q=parse(notice(right('示例市教育局'),right(t))); q=put(put(q,'signer',t),'date',t); assert.deepEqual(q.picks.date,[at(q,t).id],t); assert.equal(q.picks.signer,undefined,t); assert.match(q.warnings.join(),/先前指定的落款/,t);}
+  const both='示例市教育局　2026年4月30日', q=put(put(parse(notice(right(both))),'signer',both),'date',both); assert.deepEqual([q.picks.signer,q.picks.date],[[at(q,both).id],[at(q,both).id]]);
+});
+test('repeated words, thousands of numbers and a long blank never hold things up',()=>{
+  for(const n of [20,24]) assert.ok(spent(()=>judge('现将'.repeat(n)+'甲_',true))<100); assert.ok(spent(()=>judge('现将'.repeat(20000)+'甲_',true))<1000);
+  assert.ok(spent(()=>feet(Array.from({length:3000},()=>para('18')).join('')))<1500);
+  const name='示政发〔2026〕7号 签发人：杨'+' '.repeat(20000)+'岸'; assert.ok(spent(()=>parse(para(name),notice(),closing))<400);
+  assert.deepEqual(parse(para('示政发〔2026〕7号　　签发人：王 小明  '),notice(),closing).blocks[0].slots.map(s=>s.key),['doc_no','issuer_person']);
 });

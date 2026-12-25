@@ -263,7 +263,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       p.slack = widest-textWidth(line.trim(),1)/20;
     }
     if (parts.length) {
-      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^(?:落款|成文日期)/.test(values.get(key)?.label)) ? 'closing' : 'line';
+      p.filled = p.keys.every(key => /^(?:signer|date)(?:_\d+)?$/i.test(key) || /^(?:落款|成文日期)/.test(values.get(key)?.label)) ? 'closing' : 'line';
       if (start < raw.length) parts.push({value:raw.slice(start)});
       replacements.set(node,parts);
     }
@@ -392,7 +392,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0,chars); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
       // 并排写几家单位的落款分成几行时，后面几行也对着日期。另一方的日期照来样的位置。
-      if (aim && date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
+      if (aim && date) for (const p of closing) if (!/^(?:signer|date(?:_\d+)?)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
