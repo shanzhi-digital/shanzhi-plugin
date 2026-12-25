@@ -255,6 +255,38 @@ test('生成时断网，本人填的内容留在补充卡里，助手不能覆�
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/改过的标题/);
   await assert.rejects(submit(1,values),{code:'REVISION_CONFLICT'});
 });
+test('点生成时第一次联网就失败，本人填的内容也已收进任务，刷新还在，助手改不了，恢复后再点就能接上',async t=>{
+  const w=await world(t), id=await job(w), submit=(revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
+  w.inject(LIST,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(submit(1,values),{code:'NETWORK',message:/内容都还在/});
+  // 断着网反复点，不会一直加修订号。
+  await assert.rejects(submit(1,values),{code:'NETWORK',message:/内容都还在/});
+  w.heal();
+  const card=await w.rpc.getWritingJob(id);
+  assert.equal(card.jobRevision,2);
+  assert.equal(card.fields.signer,'落款');
+  assert.equal(card.bodyMarkdown,'正文内容');
+  assert.deepEqual([...card.protected].sort(),Object.keys(values).sort());
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{title:'擅改'}})).code,'USER_ONLY');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1})).code,'REVISION_CONFLICT');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:2,bodyMarkdown:'擅改'})).code,'USER_ONLY');
+  const result=await submit(1,values);
+  assert.deepEqual([result.status,result.jobRevision],['GENERATED',3]);
+  assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/正文内容/);
+});
+test('先收进任务再联网，修订号只加一次；不合格的、对不上对话的不收',async t=>{
+  const w=await world(t), id=await job(w), submit=(revision,fields,session='s')=>w.rpc.submitSupplementAndRender(id,revision,fields,'',session);
+  w.inject(LIST,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(submit(1,{...values,title:'字'.repeat(501)}),{code:'BAD_VALUE'});
+  await assert.rejects(submit(1,values,'other'),{code:'NOT_FOUND'});
+  await assert.rejects(submit(3,values),{code:'REVISION_CONFLICT'});
+  w.heal();
+  const card=await w.rpc.getWritingJob(id);
+  assert.deepEqual([card.jobRevision,card.fields,card.protected],[1,{},[]]);
+  assert.equal((await submit(1,{title:'标题'})).jobRevision,2);
+  assert.equal((await submit(2,values)).jobRevision,3);
+  assert.equal((await submit(3,{})).jobRevision,4);
+});
 test('暂存的内容没让对方看过，就不会混进对方提交的成品',async t=>{
   const w=await world(t), fail=()=>w.inject(FILE,()=>{throw TypeError('fetch failed');}), submit=(id,revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
   const id=await job(w);

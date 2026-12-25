@@ -33,6 +33,7 @@ const summary = ({ id,name,docType,summary,currentVersion,slotCount,updatedAt })
 const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','内容已更新，请刷新核对卡，当前修订号为 ' + actual + '。');
 const outdated = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','这份模板刚在别处更新过，现在是第 ' + actual + ' 版。请刷新后再操作。');
 const stale = ok => check(ok,'NOT_FOUND','这张卡片已经失效，可能是超过 30 分钟没有操作、换了账号或对话，或者重启过小智办公。请重新导入文件，或重新开始写作。');
+const idle = x => check(!x.busy,'BUSY','上一步还在处理，请等几秒再点。');
 const unsaved = d => check(!d.saved,'SAVED','这份模板已经保存好了，请点「刷新」查看。');
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 const sameRef = (a,b) => Boolean(a && b) && (a === b || (a[CORDIS_ORIGINAL] ?? a) === (b[CORDIS_ORIGINAL] ?? b));
@@ -335,7 +336,7 @@ export function createStore(ctx, options = {}) {
   }
   async function locked(x,env,run) {
     validate(x,env);
-    check(!x.busy,'BUSY','上一步还在处理，请等几秒再点。');
+    idle(x);
     x.busy = true;
     try { return await run(); } finally { x.busy = false; }
   }
@@ -413,7 +414,7 @@ export function createStore(ctx, options = {}) {
     if (transient(error)) x.expires = Date.now()+ttl;
     return reassure(error,note);
   }
-  // 内容没问题、只是没生成出来时，先收进任务，重试不用重填。修订号照常加一，并记下是哪一版改了哪几项。
+  // 内容没问题、只是还没生成出来时，先收进任务，重试不用重填。修订号照常加一，并记下是哪一版改了哪几项。真的加了才返回新修订号。
   function hold(job, next) {
     const changed = Object.keys(next.fields).filter(key => next.fields[key] !== job.fields[key]);
     if (next.bodyMarkdown !== job.bodyMarkdown) changed.push('bodyMarkdown');
@@ -423,43 +424,57 @@ export function createStore(ctx, options = {}) {
       for (const key of changed) job.unseen.at.set(key,job.jobRevision);
     }
     Object.assign(job,next);
+    return changed.length ? job.jobRevision : null;
+  }
+  /** 核对修订号，把这次交来的字段和正文并到任务已有的内容上。有一处不合格就整个不收，任务不变。 */
+  function merge(job, args, human) {
+    const known = args.expectedRevision ?? (human ? undefined : 1), {unseen} = job;
+    // 上次没生成成功的一方手里还是旧修订号，把收进任务的内容重新交一遍就接着做。没交全说明没看过，要先刷新，免得混进成品。
+    const resumed = unseen && known >= unseen.since && known < job.jobRevision;
+    if (!resumed) conflict(known,job.jobRevision);
+    const {given,...edits} = mergeFields(job,args.fields ?? {},human);
+    if (args.bodyMarkdown !== undefined) given.add('bodyMarkdown');
+    if (resumed && [...unseen.at].some(([key,revision]) => revision > known && !given.has(key))) conflict(known,job.jobRevision);
+    if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
+    if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
+    const written = typeof args.bodyMarkdown === 'string' ? tidy(args.bodyMarkdown) : args.bodyMarkdown;
+    const bodyMarkdown = written === undefined ? job.bodyMarkdown : human || typeof written !== 'string' ? written : plain(written);
+    if (bodyMarkdown || args.bodyMarkdown !== undefined) {
+      check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
+      check(!bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel).some(line => line.level && bareNumber.test(line.value)),
+        'BAD_BODY','正文里有一个标题只有编号，没有文字。请补上文字，或删掉这一行。');
+    }
+    // 落款和日期空着时先请本人核对一次，本人提交过核对卡后不再拦。
+    return {...edits,bodyMarkdown,confirmed:human || job.confirmed === true};
   }
   async function render(args,exec,human = false) {
     // 目录填错要在联网之前说，不让用户白等。
     const chosen = human && typeof args.outputDir === 'string' ? args.outputDir.trim().replace(/^["“](.*)["”]$/,'$1') : '';
     check(!chosen || isAbsolute(chosen),'BAD_FOLDER','保存目录要填完整的路径，请从盘符或根目录写起，例如 '+(process.platform === 'win32' ? 'D:\\公文' : '/Users/我的名字/Documents')+'。');
+    const sessionId = exec.agent?.id || exec.sessionId, own = human ? jobs.get(args.jobId) : null;
+    // 本人填的先收进任务再联网。断了网、刷新了都不会丢，助手也改不了。
+    let reserved = null;
+    if (own && own.expires > Date.now()) {
+      stale(typeof sessionId === 'string' && sessionId.trim());
+      validateSession(own,sessionId);
+      idle(own);
+      reserved = hold(own,merge(own,args,true));
+    }
     let env;
     try { env = await online(exec.signal); } catch (e) { throw keep(jobs.get(args.jobId),e,human ? '填好的内容都还在，稍后再点一次即可。' : ''); }
-    const sessionId = exec.agent?.id || exec.sessionId;
     stale(typeof sessionId === 'string' && sessionId.trim());
     const candidates = [...jobs.values()].filter(j => j.sessionId === sessionId && j.expires > Date.now());
     if (!args.jobId && !human && candidates.length !== 1) return {status:'SELECT_JOB',candidates:candidates.map(({jobId,templateName,jobRevision}) => ({jobId,templateName,jobRevision}))};
     const job = args.jobId ? jobs.get(args.jobId) : candidates[0];
     validate(job,env,sessionId);
     return locked(job,env,async () => {
-      const known = args.expectedRevision ?? (human ? undefined : 1), {unseen} = job;
-      // 上次没生成成功的一方手里还是旧修订号，把收进任务的内容重新交一遍就接着做。没交全说明没看过，要先刷新，免得混进成品。
-      const resumed = unseen && known >= unseen.since && known < job.jobRevision;
-      if (!resumed) conflict(known,job.jobRevision);
-      const {given,...edits} = mergeFields(job,args.fields ?? {},human);
-      if (args.bodyMarkdown !== undefined) given.add('bodyMarkdown');
-      if (resumed && [...unseen.at].some(([key,revision]) => revision > known && !given.has(key))) conflict(known,job.jobRevision);
-      if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
-      if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
-      const written = typeof args.bodyMarkdown === 'string' ? tidy(args.bodyMarkdown) : args.bodyMarkdown;
-      const bodyMarkdown = written === undefined ? job.bodyMarkdown : human || typeof written !== 'string' ? written : plain(written);
-      if (bodyMarkdown || args.bodyMarkdown !== undefined) {
-        check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
-        check(!bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel).some(line => line.level && bareNumber.test(line.value)),
-          'BAD_BODY','正文里有一个标题只有编号，没有文字。请补上文字，或删掉这一行。');
-      }
+      const merged = merge(job,args,human), {bodyMarkdown,confirmed,...edits} = merged;
       const {jobId,templateId,version,cleanHash} = job;
-      const pin = {jobId,jobRevision:job.jobRevision+1,templateId,version};
+      // 刚才收进任务时已经加过修订号的，不再加一次。
+      const pin = {jobId,jobRevision:reserved === job.jobRevision ? reserved : job.jobRevision+1,templateId,version};
       const missing = missingFields(job.manifest,edits.fields,bodyMarkdown);
-      // 落款和日期空着时先请本人核对一次，本人提交过核对卡后不再拦。
-      const confirmed = human || job.confirmed === true;
       if (!confirmed) missing.push(...blankClosing(job.manifest,edits.fields));
-      const next = { ...edits,bodyMarkdown,confirmed,jobRevision:pin.jobRevision,unseen:null };
+      const next = {...merged,jobRevision:pin.jobRevision,unseen:null};
       function commit() {
         if (!human) {
           const source = bind(env,exec);
@@ -503,7 +518,7 @@ export function createStore(ctx, options = {}) {
         const error = safeError(e);
         if (!sound) throw broken(error);
         if (jobs.get(jobId) !== job) throw error;
-        hold(job,{...edits,bodyMarkdown,confirmed});
+        hold(job,merged);
         throw keep(job,error,human ? '填好的内容都还在，稍后再点一次即可。' : '本次的字段和正文已暂存，请把 expectedRevision 填 '+job.jobRevision+' 再调用一次，不用重发正文。');
       }
       commit();
