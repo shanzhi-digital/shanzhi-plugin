@@ -145,6 +145,41 @@ test('做成品预览的途中切换账号，不留下副本',async t=>{
   assert.deepEqual(await temps(dir),[]);
   await access(outputPath);
 });
+test('读成品的途中切换账号或卸载，不再建预览，也不返回副本',async t=>{
+  for(const [name,end] of Object.entries({切换账号:h=>h.account.switch(),卸载:h=>h.dispose()})){
+    const before=process.listeners('exit').length, h=await harness(t), {call,rpc,server,dir}=h;
+    const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+    const {outputPath}=await rpc.submitSupplementAndRender(jobId,1,values,'','s');
+    const restore=swap(t,fs.promises,'open',async(open,path,...rest)=>{if(String(path).endsWith(outputPath.split('/').at(-1))) end(h);return open(path,...rest);});
+    try { await assert.rejects(rpc.previewOutput(outputPath),{code:'NOT_FOUND'},name); } finally { restore(); }
+    assert.deepEqual(await temps(dir),[],name);
+    if(name==='卸载') assert.equal(process.listeners('exit').length,before);
+    // 换账号以后重新点，是新的一次预览；卸载以后不再受理。
+    else await access((await rpc.previewOutput(outputPath)).previewPath);
+  }
+});
+test('核对已有副本的途中切换账号，不返回刚清掉的那一份',async t=>{
+  const {call,rpc,server,account,dir}=await harness(t);
+  const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+  const {outputPath}=await rpc.submitSupplementAndRender(jobId,1,values,'','s'), {previewPath}=await rpc.previewOutput(outputPath);
+  const restore=swap(t,fs.promises,'lstat',async(lstat,path,...rest)=>{const stat=await lstat(path,...rest);if(path===previewPath) account.switch();return stat;});
+  try { await assert.rejects(rpc.previewOutput(outputPath),{code:'NOT_FOUND'}); } finally { restore(); }
+  assert.deepEqual(await temps(dir),[]);
+});
+test('写作任务过期时，它的成品预览一起清掉，成品还在',async t=>{
+  t.mock.timers.enable({apis:['setInterval','Date']});
+  const {call,rpc,server,dir}=await harness(t);
+  const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+  const one=await rpc.submitSupplementAndRender(jobId,1,values,'','s'), two=await rpc.submitSupplementAndRender(jobId,2,{title:'改过'},'','s');
+  const {previewPath}=await rpc.previewOutput(one.outputPath);
+  await rpc.previewOutput(two.outputPath);
+  assert.equal((await temps(dir)).length,2);
+  t.mock.timers.tick(31*60*1000);
+  assert.deepEqual(await temps(dir),[]);
+  await assert.rejects(rpc.getWritingJob(jobId),{code:'NOT_FOUND'});
+  await access(one.outputPath);
+  assert.notEqual((await rpc.previewOutput(one.outputPath)).previewPath,previewPath);
+});
 test('上传、预览、生成途中切换账号：立刻停下，不留临时文件和半截成品',async t=>{
   for(const step of ['保存','预览','生成']){
     const {call,rpc,server,account,dir,filePath}=await harness(t);

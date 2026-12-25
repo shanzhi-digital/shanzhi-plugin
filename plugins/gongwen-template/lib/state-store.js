@@ -231,6 +231,7 @@ export function createStore(ctx, options = {}) {
   const ttl = options.ttlMs ?? 30*60*1000;
   // 来样只为测量短暂留在内存。草稿保存、取消、过期或账号切换时立即中止并释放。
   function endMeasuring(d) { d.measuring?.abort(Error('草稿已结束')); }
+  // 账号换过几次。做预览的途中变了，就不留下副本。
   let epoch = 0;
   function clearPreview(path) {
     if (!previews.has(path)) return true;
@@ -281,6 +282,7 @@ export function createStore(ctx, options = {}) {
         map.delete(id);
         endMeasuring(x);
         discard(x.preview?.previewPath);
+        for (const path of x.outputs?.values() ?? []) dropProduct(path);
       }
     }
     for (const path of spent) clearPreview(path);
@@ -290,6 +292,8 @@ export function createStore(ctx, options = {}) {
   function dispose() {
     clearInterval(timer);
     api.dispose();
+    // NaN 和谁都不相等，卸载以后不再做预览。
+    epoch = NaN;
     // 还有删不掉的预览时，留到软件退出再删一次。
     if (!previews.size) process.off('exit',clear);
   }
@@ -544,15 +548,16 @@ export function createStore(ctx, options = {}) {
     const env = await online(signal);
     return {env,detail:await env.client.detail(templateId,version ?? undefined)};
   }
-  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
-  async function makePreview(outputPath, bytes, hash) {
-    const started = epoch, path = await writePreview('output-preview',previewCopy(bytes));
+  function dropProduct(outputPath) {
+    discard(productPreviews.get(outputPath)?.path);
+    productPreviews.delete(outputPath);
+  }
+  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。started 是开始时的账号代次。 */
+  async function makePreview(outputPath, bytes, hash, started) {
+    const path = await writePreview('output-preview',previewCopy(bytes));
     // 写的过程中切换了账号或退出，不留下这份副本。
     if (started !== epoch) { discard(path); stale(false); }
-    for (const [output,old] of [...productPreviews]) if (output === outputPath || productPreviews.size >= 20) {
-      discard(old.path);
-      productPreviews.delete(output);
-    }
+    for (const output of [...productPreviews.keys()]) if (output === outputPath || productPreviews.size >= 20) dropProduct(output);
     productPreviews.set(outputPath,{hash,path});
     return {previewPath:path};
   }
@@ -688,15 +693,23 @@ export function createStore(ctx, options = {}) {
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
     async previewOutput(outputPath) {
+      const started = epoch, current = () => stale(started === epoch);
       const found = ok => check(ok,'NOT_FOUND','成品文件已不在原位置，请重新生成。');
       found(typeof outputPath === 'string' && isAbsolute(outputPath) && productName.test(basename(outputPath)));
-      found(await lstat(outputPath).then(stat => stat.isFile(), () => false));
-      const bytes = await readSample(outputPath), hash = sha256(bytes), known = productPreviews.get(outputPath);
-      if (known?.hash === hash && await isPreview(known.path)) return {previewPath:known.path};
+      const exists = await lstat(outputPath).then(stat => stat.isFile(), () => false);
+      current();
+      found(exists);
+      const bytes = await readSample(outputPath);
+      current();
+      const hash = sha256(bytes), known = productPreviews.get(outputPath), ready = known?.hash === hash && await isPreview(known.path);
+      current();
+      if (ready) return {previewPath:known.path};
       // 两个窗口同时打开同一份成品时，只做一份预览。
-      const key = outputPath+'\n'+hash, making = previewing.get(key) || makePreview(outputPath,bytes,hash).finally(() => previewing.delete(key));
+      const key = [started,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,started).finally(() => previewing.delete(key));
       previewing.set(key,making);
-      return making;
+      const made = await making;
+      current();
+      return made;
     },
     async openDocument(kind,targetId,revision,sessionId,signal) {
       check(kind === 'preview' || kind === 'output');

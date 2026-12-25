@@ -75,5 +75,5 @@ export async function harness(t,options={}) {
     assert.doesNotMatch(JSON.stringify(value),/test-only|private|13800001111/);
     return value;
   }
-  return {dir,filePath,tools,records,sessions,call,account,server,rpc:services.remote||instance.remoteHandlers};
+  return {dir,filePath,tools,records,sessions,call,account,server,dispose:instance.dispose,rpc:services.remote||instance.remoteHandlers};
 }
