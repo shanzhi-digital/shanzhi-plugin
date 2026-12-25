@@ -453,6 +453,51 @@ test('选好的升级对象又出了新版本时换成最新一版再提交，�
   await card.click('预览模板效果');
   assert.deepEqual(sent,[{overwriteTemplateId:'T',expectedVersion:2}]);
 });
+test('发现上次其实已经存好时，自动换上选好的升级对象，手里的修改还在，并说明这次还没存',async()=>{
+  const notice='上次已经存好了，名称是「通知模板」。这次的修改还没存，要更新请选择升级那一份。';
+  for(const step of ['改了再预览','直接确认']){
+    let data={...draft,summary:'',overwriteTemplateId:null}, found=false;
+    const card=await mountCard(review,{openFile:()=>{},respond(method,args){
+      if(method==='getImportDraft') return data;
+      if(method==='previewImportDraft') return preview(args);
+      if(!found){
+        found=true;
+        data={...data,draftRevision:2,notice,overwriteTemplateId:'A',expectedVersion:1,templates:[{id:'A',name:'通知模板',currentVersion:1}]};
+        throw failure('SAVED_EARLIER',notice+'已经替您选好，请重新预览后再保存。');
+      }
+      if(method==='updateImportDraft'){
+        assert.equal(args.expectedRevision,2);
+        data={...data,...args.patch,draftRevision:3};
+        return {draftRevision:3};
+      }
+      return {status:'SAVED',name:data.name,version:2};
+    }});
+    if(step==='直接确认'){await card.click('预览模板效果');await card.click('确认并保存模板');}
+    else {card.change(control(card,'模板名称'),{value:'改过的名称'});await card.click('预览模板效果');}
+    assert.equal(control(card,'保存方式').props.value,'A',step);
+    assert.equal(control(card,'模板名称').props.value,step==='直接确认'?'通知模板':'改过的名称');
+    assert.match(card.text(),/上次已经存好了，名称是「通知模板」。这次的修改还没存/);
+    assert.match(card.text(),/已经替您选好，请重新预览后再保存。/);
+    assert.ok(!card.button('确认发布新版本') && !card.button('确认并保存模板'),step);
+    await card.click('预览模板效果');
+    await card.click('确认发布新版本');
+    assert.match(card.text(),/已保存.* · v2/s);
+  }
+});
+test('刷新才发现已经保存好时，说明手里没提交的修改没有存进去；取消时照宿主的说明显示',async()=>{
+  let saved=false;
+  const card=await mountCard(review,{respond:()=>saved?{draftId:'d',status:'SAVED',name:'通知模板',version:1}:draft});
+  card.change(control(card,'模板名称'),{value:'改过的名称'});
+  saved=true;
+  await card.click('刷新');
+  assert.match(card.text(),/已保存.*通知模板 · v1.*还没提交的修改没有存进去.*重新导入.*升级/s);
+  const plain=await mountCard(review,{respond:()=>({draftId:'d',status:'SAVED',name:'通知模板',version:1})});
+  assert.doesNotMatch(plain.text(),/没有存进去/);
+  const note='本机草稿已取消；刚才那次保存可能已经成功，请到模板库里看一下。';
+  const cancelled=await mountCard(review,{respond:method=>method==='cancelImportDraft'?{status:'CANCELLED',note}:draft});
+  await cancelled.click('取消导入');
+  assert.ok(cancelled.text().includes('导入已取消') && cancelled.text().includes(note));
+});
 test('清除后恢复表格字段，只改这一格，不碰已经换了编号的别的格子',async t=>{
   const {rpc,call,filePath,server}=await harness(t);
   const cells=(...row)=>'<w:tr>'+row.map(x=>'<w:tc>'+p(x)+'</w:tc>').join('')+'</w:tr>';

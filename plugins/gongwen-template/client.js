@@ -947,6 +947,16 @@ body[data-ds-dark-theme] .gwt {
         setStale(false);
       }
       useEffect(()=>{run(()=>load(page));},[draftId]);
+      // 刚发现上次其实已经存好时，宿主会选好升级对象。先换成最新的核对卡，再把这件事说清楚。
+      function act(action,slow) {
+        return run(async()=>{
+          try { await action(); }
+          catch(e) {
+            if (e.code==="SAVED_EARLIER") await load(page).catch(()=>{});
+            throw e;
+          }
+        },slow);
+      }
       function edit(patch) {
         if (stale) return;
         const next = {...changes,...patch};
@@ -970,7 +980,7 @@ body[data-ds-dark-theme] .gwt {
         return draftRevision;
       }
       function generate(mode) {
-        return run(async()=>{
+        return act(async()=>{
           const expectedRevision = await persist();
           try {
             const p = await rpcCall(connection,"previewImportDraft",{draftId,expectedRevision,mode});
@@ -983,7 +993,7 @@ body[data-ds-dark-theme] .gwt {
         },MEASURING);
       }
       function send(patch) {
-        return run(async()=>{
+        return act(async()=>{
           const expectedRevision = await persist();
           setPreview(null);
           try { await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision,patch}); }
@@ -993,7 +1003,7 @@ body[data-ds-dark-theme] .gwt {
       const reply = (id,choice)=>send({answer:{id,choice}}), pick = (item,ids)=>send({pick:{item,ids}});
       const listLines = (item,from,query)=>rpcCall(connection,"listPickLines",{draftId,item,from,query});
       function changePage(target) {
-        return run(async()=>{await persist();await load(target);});
+        return act(async()=>{await persist();await load(target);});
       }
       const cancel = button("取消导入",()=>run(async()=>{
         setDone(await rpcCall(connection,"cancelImportDraft",{draftId}));
@@ -1007,7 +1017,7 @@ body[data-ds-dark-theme] .gwt {
       const overLimit = view.byKey.size>12;
       const ready = !stale && !!preview && !dirty && preview.draftRevision===d.draftRevision;
       function confirm() {
-        return run(async()=>{
+        return act(async()=>{
           setDone(await rpcCall(connection,"confirmImportDraft",{
             draftId,expectedRevision:preview.draftRevision,expectedCleanHash:preview.cleanHash,sessionId}));
           await notifyLibraries();
@@ -1020,6 +1030,7 @@ body[data-ds-dark-theme] .gwt {
             dirty && !stale && button("放弃修改",discard,busy),
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
+          d.notice && h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8}},d.notice),
           clashNote(merged.clash),
           merged.gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。"),
           h("fieldset",{disabled:stale,style:fieldset},
@@ -1151,9 +1162,10 @@ body[data-ds-dark-theme] .gwt {
       const editable = item.status==="GENERATED" && item.jobId && sessionId;
       if (editable && editing) return h(Supplement,{connection,item,sessionId,openFile,sidebarRight,
         onBack:()=>setEditing(false),onGenerated:result=>{setGenerated(result);setEditing(false);}});
-      if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"));
+      if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"),item.note && h("div",{style:muted},item.note));
       if (item.status==="SAVED") return h("section",{style},
-        h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)));
+        h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)),
+        unsent.has(item.draftId) && h("div",{style:muted},"刚才还没提交的修改没有存进去。需要的话，请重新导入，并选择升级这份模板。"));
       return h("section",{style},
         h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
         h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
