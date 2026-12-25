@@ -48,6 +48,13 @@ const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].inclu
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
+/** 表格后面按规定要留一个段落。表格正好排满一页时，它会被挤到下一页，多出一张空白页，所以压到最小。 */
+function flatten(p) {
+  if (child(child(p,'w:pPr'),'w:numPr')) return;
+  setProp(p,el('w:snapToGrid',{'w:val':'0'}));
+  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'20','w:lineRule':'exact'}));
+  setProp(p,el('w:rPr',{},[el('w:sz',{'w:val':'2'})]));
+}
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
 export function trimTail(doc, blank, merge, stay) {
   const list = bodyOf(doc)?.children;
@@ -64,7 +71,8 @@ export function trimTail(doc, blank, merge, stay) {
       continue;
     }
     const previous = list.slice(0,at).findLast(solid);
-    if (!blank(p) || ruled(p) || !previous || previous.name === 'w:tbl') return;
+    if (!blank(p) || ruled(p) || !previous) return;
+    if (previous.name === 'w:tbl') return flatten(p);
     list.splice(at,1);
   }
 }
@@ -209,6 +217,18 @@ export function dropImprint(doc, imprint, flow) {
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
   body.children = list.filter(n => !gone.has(n));
 }
+/** 版记不分在两页：第一条线到最后一条线，各段都和下一段排在一起，排成表格的各行也是。参数同 dropImprint。 */
+export function keepImprint(doc, imprint, flow, join) {
+  const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), mine = (n,i) => i > body && solid(n) && own(n).some(p => p.keys?.some(imprint));
+  let from = list.findIndex(mine), to = list.findLastIndex(mine);
+  if (body < 0 || from < 0) return;
+  while (from-1 > body && separator(list[from-1])) from--;
+  while (separator(list[to+1])) to++;
+  if (to-from < 10) for (let i = from; i <= to; i++) {
+    if (list[i].name === 'w:p') { if (i < to && !sectionOf(list[i])) join(list[i]); }
+    else if (list[i].name === 'w:tbl') for (const row of all(list[i],'w:tr').slice(0,i < to ? undefined : -1)) for (const p of all(row,'w:p')) join(p);
+  }
+}
 const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
 const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
@@ -254,8 +274,13 @@ export function trimRuns(doc, blank, flow) {
   body.children = list.filter(n => !gone.has(n));
 }
 /** 分页前面的空行看不见，封面标题变长以后却会把分页挤到下一页，多出一页空白。上下居中的一节，空行影响位置，不动。 */
-export function trimCover(doc, blank, flow) {
-  const body = bodyOf(doc), list = body.children, gone = new Set();
+export function trimCover(doc, blank, flow, longer) {
+  const body = bodyOf(doc), list = body.children, gone = new Set(), start = list.findIndex(n => flow.has(n)), title = list.findIndex(n => n.keys?.includes('title')), closing = list.findIndex((n,i) => i > title && n.filled === 'closing');
+  // 封面上标题多占的几行，从标题和落款之间的空行里扣，落款才不会被挤到下一页。
+  if (title >= 0 && closing > title && closing < start && list.slice(closing,start).some(n => solid(n) && turns(n))) {
+    const spare = list.slice(title+1,closing).filter(n => n.name === 'w:p' && idle(n,blank));
+    for (const n of spare.slice(0,Math.max(0,Math.min(longer(list[title]),spare.length-1)))) gone.add(n);
+  }
   list.slice(0,Math.max(0,list.findIndex(n => flow.has(n)))).forEach((n,i) => {
     if (!solid(n) || !turns(n) || !blank(n)) return;
     const section = sectionOf(n);
@@ -270,6 +295,8 @@ export function keepClosing(doc, blank, flow, join) {
   let last = list.findLastIndex(n => n.filled === 'closing');
   // 落款排成表格的，只认紧跟在正文后面的那一张。附件里的回执、申请表也有日期栏，不算。
   if (last < 0 && body >= 0) last = list.findIndex((n,i) => i > body && solid(n) && !blank(n));
+  // 封面上的日期在正文前面，不和标题排在一起。
+  if (last >= 0 && last < list.findIndex(n => flow.has(n))) return;
   if (last < 0 || list[last].filled !== 'closing' && !(list[last].name === 'w:tbl' && all(list[last],'w:p').some(p => p.filled === 'closing'))) return;
   // 各行也不分开。
   if (list[last].name === 'w:tbl') for (const row of all(list[last],'w:tr').slice(0,-1)) for (const p of all(row,'w:p')) join(p);

@@ -32,13 +32,23 @@ export function setFirstLine(p, twips, size, was, chars) {
   const plain = kept['w:firstLineChars'] === undefined && was !== undefined && was === (Number(kept['w:firstLine']) || 0) && !(chars === size && !was);
   setProp(p,el('w:ind',{...kept,...(plain ? {} : {'w:firstLineChars':String(Math.floor(first*5/size+1e-6))}),'w:firstLine':String(first)}));
 }
-// 底色是提醒人填写用的，写进成品就成了瑕疵。白色和自动底纹看不出来，不动。
-const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && !/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '');
+/** 生成时把首行起点挪到 first。样式的字比实际的大时，预览按样式的字算字数，会顶到版心外面、一行只剩一个字，这时只写宽度。 */
+function moveTo(p, first, f, { styleSize }, chars) {
+  setFirstLine(p,first,f.size,f.first,chars);
+  const own = child(child(p,'w:pPr'),'w:ind').attrs;
+  if (own['w:firstLineChars'] && styleSize(p) > f.size) own['w:firstLineChars'] = '0';
+}
+// 底色是提醒人填写用的，写进成品就成了瑕疵。底是白的，上面铺着灰点的也算。
+const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && (!/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '') || /^(?:pct|solid|.+(?:Stripe|Cross)$)/.test(val(n)));
 // 白字靠深色底才看得见，底色是版式的一部分，不去。
 const pale = r => { const rgb = val(child(child(r,'w:rPr'),'w:color')); return /^[a-f\d]{6}$/i.test(rgb) && rgb.match(/../g).every(v => parseInt(v,16) > 200); };
 export function removeTint(node) {
   if ([node,...all(node,'w:r')].some(pale)) return;
-  for (const props of [child(node,'w:rPr'),child(node,'w:pPr')]) if (props) props.children = props.children.filter(n => !tinted(n));
+  for (const props of [child(node,'w:rPr'),child(node,'w:pPr')]) if (props) {
+    props.children = props.children.filter(n => !tinted(n));
+    // 白底平时看不出来，折成几行以后，预览会用下一行的白底盖住上一行的下半截。改成没有底，样式里另有底色的也不会露出来。
+    for (const n of props.children) if (n.name === 'w:shd' && /^ffffff$/i.test(n.attrs['w:fill'] || '')) n.attrs = {...n.attrs,'w:fill':'auto'};
+  }
 }
 /** 带下划线的字各在第几个。下划线上的空白是让人手填的，不是排版用的空格。 */
 function underlines(p) {
@@ -62,7 +72,9 @@ export function fieldSpans(b) {
     const text = b.text.slice(s.start,s.end), tail = text.length-text.trimEnd().length;
     if (!text.trim()) return s;
     let start = s.start+text.length-text.trimStart().length;
-    if (start === s.start && !b.given) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
+    // 文号两边都是带下划线的空白，是画在版头下面的一条线，前面的空白管着文号的位置，留着。
+    const line = s.key === 'doc_no' && !b.text.slice(0,start).trim() && !b.text.slice(s.end).trim() && underlined.has(s.end);
+    if (start === s.start && !b.given && !line) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
     return {...s,start,end:s.end-tail};
   });
 }
@@ -102,13 +114,19 @@ export function centerTitle(lines, format, width) {
   const spots = looks.map(({b,f}) => {
     // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
     const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
-    const own = textWidth(b.text.trim(),f.size), offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420;
-    // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
-    const u = f.size*20, rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
-    if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
-    return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
+    const offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420, u = f.size*20;
+    // 占位的 × 有的软件按一个字宽排，有的按半个，两种都量，取更像居中的那种。
+    return [b.text.trim(),b.text.trim().replace(/×/g,'一')].map(text => {
+      const own = textWidth(text,f.size);
+      // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
+      const rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
+      if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
+      return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
+    }).reduce((a,b) => b.off < a.off ? b : a);
   });
-  const placed = looks[0].f.align === 'left' && looks.every(({f}) => ['left','center'].includes(f.align)) && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
+  // 顶格写、最后一行也写满了的，看不出是不是居中，按公文的规矩居中。
+  const u = looks[0].f.size*20, line = Math.floor(width/u)*u, full = lines.length === 1 && looks[0].f.align === 'left' && !spots[0].offset && spots[0].own-Math.floor((spots[0].own-1)/line)*line > width*0.88;
+  const placed = full || looks[0].f.align === 'left' && looks.every(({f}) => ['left','center'].includes(f.align)) && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
   if (!placed && looks[0].f.align !== 'center') return;
   // 居中又带悬挂缩进的，标题一折行，后面几行就偏到右边。
   if (placed || looks[0].f.first < 0) {
@@ -179,7 +197,9 @@ const issued = /印\s*[发制]/, dated = /^\s*(?:[\dXx×〇○零一二三四五
  */
 export function alignImprint(b, format, main, cleared) {
   let host = b.node, text = b.text, width = 0;
-  if (!issued.test(text) || format(host).align !== 'left' && !dated.test(text)) return host;
+  // 整行居中或靠右、中间用一长串空格隔开的，看上去也是一左一右。
+  const spread = ['center','right'].includes(format(host).align) && !all(host,'w:br').length && /\S\s{3,}[\dXx×〇○零一二三四五六七八九]{4}\s*年/.test(text);
+  if (!issued.test(text) || format(host).align !== 'left' && !dated.test(text) && !spread) return host;
   const table = b.cell && all(main,'w:tbl').find(t => all(t,'w:p').includes(host)), row = table && all(table,'w:tr').find(r => all(r,'w:p').includes(host));
   if (row) {
     const cells = row.children.filter(n => n.name === 'w:tc'), at = cells.findIndex(c => all(c,'w:p').includes(host)), left = cells[at-1];
@@ -204,7 +224,14 @@ export function alignImprint(b, format, main, cleared) {
   const tabs = child(child(host,'w:pPr'),'w:tabs')?.children || [], f = format(host), u = f.size*20;
   if (!width || tabs.some(n => val(n) === 'right')) return host;
   // 左边空一个字的，右边也空一个字。
-  setProp(host,el('w:tabs',{},[el('w:tab',{'w:val':'right','w:pos':String(Math.round(width-(f.left+f.first > 0 || leadOf(text) ? u : 0)))})]));
+  let edge = f.left+f.first > 0 || leadOf(text) ? u : 0;
+  if (spread) {
+    edge = Math.max(0,Math.round((width-textWidth(text.trim(),f.size))/(f.align === 'center' ? 2 : 1)));
+    setProp(host,el('w:ind',{...Object.fromEntries(['left','leftChars','right','rightChars','firstLineChars'].map(key => ['w:'+key,'0'])),'w:firstLine':String(edge)}));
+    setProp(host,el('w:jc',{'w:val':'left'}));
+    if (f.align === 'right') edge = 0;
+  }
+  setProp(host,el('w:tabs',{},[el('w:tab',{'w:val':'right','w:pos':String(Math.round(width-edge))})]));
   // 日期后面剩下的空格会把日期往左顶。
   for (const t of runs(host).reverse()) {
     const own = textOf(t);
@@ -218,19 +245,27 @@ export function setHanging(p, start, left, size) {
   const n = chars => String(Math.round(chars*100)), twips = chars => String(Math.round(chars*size*20));
   setProp(p,el('w:ind',{'w:leftChars':n(start),'w:left':twips(left),'w:hangingChars':n(left-start),'w:hanging':twips(left-start)}));
 }
+/** 一段填好以后比来样多占几行。以前保存的模板没有记来样有多长，算 0。 */
+export function extraLines(p, { paragraph }, width) {
+  const f = paragraph(p), lines = chars => Math.max(1,Math.ceil(chars*f.size*20/width)), own = textWidth(f.text.trim(),1)/20;
+  return Number.isFinite(p.grown) ? lines(own)-lines(own-p.grown) : 0;
+}
 /**
  * 靠空格隔开或顶到右边的一行，填进更长的名称后会折行，折下来的字掉到最左边。
  * 联合落款分成几行时，slack 是这一行比最长的一行短几个字，各行按最长的一行算，减得一样多才对得齐。
  * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行同样处理。
  */
-export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, slack = 0) {
-  const f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
+export function fitLine(p, formatter, area, movable, grown, slack = 0) {
+  const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-rightOf(p,f.size);
+  // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
+  if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setFirstLine(p,0,f.size);
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
-  // 行首的空格跟着后面第一个字的字体走。
+  // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
-  const end = text.trimEnd().length;
-  let at = 0, han = text.trimStart().codePointAt(0) > 255, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size);
+  // 汉字和数字挨着的地方，软件会自动空出四分之一个字，「2027年1月15日」一共多出一个多字。来样的日期常空着没填，看不出来。中间隔着空格的几栏也常正好占满一行。
+  const end = text.trimEnd().length, seams = !movable && !(gap && text.slice(0,gap.index).trim()) ? 0 : (text.match(/[\u3400-\u9fff](?=[0-9A-Za-z])|[0-9A-Za-z](?=[\u3400-\u9fff])/g) || []).length/4;
+  let at = 0, han = true, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size)+seams*u;
   for (const t of nodes) {
     if (!textOf(t)) continue;
     const own = spaceWidth(owner.get(t),p);
@@ -244,9 +279,9 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
       at += ch.length;
     }
   }
-  let over = Math.min(used-width,grown*u);
+  let over = Math.min(used-width,(grown+seams)*u);
   if (over <= (gap || !movable ? 0 : -spare*u)) return;
-  if (!gap) { over = Math.min(used-width+spare*u,grown*u); if (movable && over > 0 && f.first >= over) setFirstLine(p,f.first-over,f.size,f.first); return; }
+  if (!gap) { over = Math.min(used-width+spare*u,(grown+seams)*u); if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter); return; }
   const least = gap.index && text.slice(0,gap.index).trim() ? 2 : 0, cut = new Set();
   for (let i = gap.index+gap[0].length-1; i >= gap.index+least && over > 0; i--) { cut.add(i); over -= wide.get(i); }
   if (over > 0) return;
@@ -274,21 +309,21 @@ function middleOf({ node, text, from = 0 }, paragraph, width) {
   return side+textWidth(line.slice(0,at),f.size)+textWidth(line.slice(at),f.size)/2;
 }
 /** 几家单位分两行并排写的，第一行已经改为对着日期，后面几行也对过去。 */
-export function follow(p, date, { paragraph }, width) {
-  const f = spotOf(p,paragraph(p)), text = textOf(p), day = textOf(date), gap = middleOf({node:date,text:day,from:Math.max(0,day.search(/\S{4}年/))},paragraph,width)-middleOf({node:p,text},paragraph,width);
+export function follow(p, date, formatter, width) {
+  const { paragraph } = formatter, f = spotOf(p,paragraph(p)), text = textOf(p), day = textOf(date), gap = middleOf({node:date,text:day,from:Math.max(0,day.search(/\S{4}年/))},paragraph,width)-middleOf({node:p,text},paragraph,width);
   const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(text.trimEnd(),f.size)-spare*f.size*20, shift = Math.min(gap,Math.max(0,room));
-  if (f.align === 'left' && !f.tabs && f.first >= 0 && shift > f.size*20) setFirstLine(p,f.first+shift,f.size,f.first,charSize(date,{paragraph}));
+  if (f.align === 'left' && !f.tabs && f.first >= 0 && shift > f.size*20) moveTo(p,f.first+shift,f,formatter,charSize(date,formatter));
 }
 /**
  * 靠空格或缩进摆在右边的落款，本来是对着日期居中的。换成长短不同的单位名称后从同一处写起就会偏到一边，
  * 所以按差出来的一半挪动缩进，中点留在原处。grown 是比来样多出几个字。
  * 来样一行并排写几个单位的，只填一个时改为对着日期，aim 是两者的中点差几个字。
  */
-export function keepCenter(p, { paragraph }, width, grown, aim, chars) {
-  const f = spotOf(p,paragraph(p)), u = f.size*20;
+export function keepCenter(p, formatter, width, grown, aim, chars) {
+  const { paragraph } = formatter, f = spotOf(p,paragraph(p)), u = f.size*20;
   if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
   const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
-  if (f.first+shift >= 0) setFirstLine(p,f.first+shift,f.size,f.first,chars);
+  if (f.first+shift >= 0) moveTo(p,f.first+shift,f,formatter,chars);
 }
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
