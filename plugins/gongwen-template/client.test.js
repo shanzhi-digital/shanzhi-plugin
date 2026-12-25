@@ -964,6 +964,13 @@ test('layout verdicts show amber issues, a plain pass, an unchecked note, and no
   assert.match(await card({status:'unchecked',issues:[]}),/未能自动比对版式，请人工核对/);
   assert.doesNotMatch(await card(),/比对|待核对/);
 });
+test('有必填内容在成品里看不到时，结果卡不说必填项检查通过',async()=>{
+  const text=async audit=>(await mountCard({...result,audit})).text();
+  const hidden=await text({requiredSlotsCovered:false,notes:['「登记机关」在成品里看不到']});
+  assert.doesNotMatch(hidden,/必填项检查通过/);
+  assert.match(hidden,/有必填内容在成品里看不到.*「登记机关」在成品里看不到/s);
+  for(const audit of [{requiredSlotsCovered:true},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
+});
 test('persisted outputs need no job for encoded sidebar resources',async()=>{
   const resources=[];
   const sidebarRight={mounted:{getSnapshot:()=> 'live/1'},openResource:(url,opts)=>resources.push([url,opts.destination])};

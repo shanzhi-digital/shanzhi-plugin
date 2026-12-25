@@ -1168,7 +1168,7 @@ body[data-ds-dark-theme] .gwt {
         unsent.has(item.draftId) && h("div",{style:muted},"刚才还没提交的修改没有存进去。需要的话，请重新导入，并选择升级这份模板。"));
       return h("section",{style},
         h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
-        h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
+        h("p",{style:muted},item.audit?.requiredSlotsCovered===false ? "有必填内容在成品里看不到，请看下面的提醒，并在 Word 或 WPS 中核对。" : "结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
         h(NoteList,{notes:item.audit?.notes}),h(LayoutNote,{layout:item.audit?.layout,target:"模板"}),notice,
         h("div",{style:row},
           item.outputPath && button("在右侧 Word 预览",()=>run(show),busy,true),

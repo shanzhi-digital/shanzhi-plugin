@@ -16,7 +16,7 @@ import { answer, awaiting, clearable, imageNotes, openDoubts, overview, pick, pi
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
-import { blankClosing, bodyNotes, contentNotes } from './content.js';
+import { blankClosing, bodyNotes, contentNotes, hiddenFields } from './content.js';
 import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
@@ -512,7 +512,8 @@ export function createStore(ctx, options = {}) {
         sound = true;
         audit = product.audit;
         audit.layout = await checkProduct(template,product.docx,env.client.signal);
-        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
+        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown'),
+          hidden:audit.requiredSlotsCovered ? [] : hiddenFields(template,product.docx)});
         const dir = [chosen,options.outputDir,job.workspace].find(path => typeof path === 'string' && isAbsolute(path)) || join(homedir(),'Documents','小智办公');
         await mkdir(dir,{recursive:true});
         outputPath = join(await located(dir),'公文-'+randomUUID()+'.docx');

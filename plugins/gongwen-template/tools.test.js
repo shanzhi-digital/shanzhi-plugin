@@ -4,8 +4,11 @@ import {readFile,symlink,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness,assertLossless} from './test-support.js';
 import {toToolOutput} from './tool-output.js';
-import {readZip} from './lib/zip.js';
-import {fixture,run,p} from './fixtures.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {sha256} from './lib/common.js';
+import {fixture,ns,run,p} from './fixtures.js';
 
 test('exact surface, import summary without sample, realpath guard, unknown parameters and online errors',async t=>{
   const {call,filePath,tools,server,dir}=await harness(t);
@@ -134,6 +137,26 @@ test('a label equal to another field key never blocks filling either field by ke
   server.detail.manifest.fields[1].label='date';
   const again=await call('gwt_prepare',{templateId:server.item.id});
   await assert.rejects(rpc.submitSupplementAndRender(again.jobId,1,{成文日期:'x'},'','s'),{code:'UNKNOWN_FIELD'});
+});
+
+test('a required field that only sits in an unused header is named on the result, never reported as fine',async t=>{
+  const {call,rpc,server}=await harness(t), header='<w:hdr '+ns+'>'+p('{{登记机关}}')+'</w:hdr>', rel='<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';
+  const made=compileTemplate(parseDocx(fixture(p('{{标题}}')+p('{{正文}}'),{'word/header1.xml':header},rel))), key=made.manifest.fields.find(f=>f.label==='登记机关').key;
+  // 旧版保存的模板：页眉还在包里，没有哪一节引用它。
+  const files=readZip(made.cleanDocx), main='word/document.xml';
+  files.set(main,Buffer.from(files.get(main).toString().replace(/<w:headerReference[^>]*>/,'')));
+  const old=writeZip(files), generate=async cleanDocx=>{
+    Object.assign(server.detail,{manifest:made.manifest,bindings:made.bindings,prototypes:made.prototypes,cleanHash:sha256(cleanDocx)});
+    server.cleanDocx=cleanDocx;
+    const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+    return (await rpc.submitSupplementAndRender(jobId,1,{title:'标题',[key]:'新办公室',bodyMarkdown:'正文。'},'','s')).audit;
+  };
+  const audit=await generate(old);
+  assert.equal(audit.requiredSlotsCovered,false);
+  assert.ok(audit.notes.some(n=>/「登记机关」.*成品里看不到.*重新导入/.test(n)),audit.notes.join());
+  const fine=await generate(made.cleanDocx);
+  assert.equal(fine.requiredSlotsCovered,true);
+  assert.ok(!fine.notes.some(n=>/看不到/.test(n)));
 });
 
 test('renaming an existing slot to secret_level prevents model writes through the original key',async t=>{
