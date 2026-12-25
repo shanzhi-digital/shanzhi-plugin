@@ -19,7 +19,7 @@ export function registerRemote(ctx, handlers, protocol = {}) {
       for (const init of initializers) init.call(this);
     }
     async getStatus(signal) { return call('getStatus',arguments); }
-    async getImportDraft(draftId, page, pageSize) { return call('getImportDraft',arguments); }
+    async getImportDraft(draftId, page, pageSize, quick) { return call('getImportDraft',arguments); }
     async listPickLines(draftId, item, from, query) { return call('listPickLines',arguments); }
     async updateImportDraft(draftId, expectedRevision, patch) { return call('updateImportDraft',arguments); }
     async previewImportDraft(draftId, expectedRevision, mode) { return call('previewImportDraft', arguments); }

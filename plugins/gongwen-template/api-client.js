@@ -181,6 +181,11 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
     }
     return {
       origin, issuer:identity, verify, signal:abort,
+      // 这次操作结束以后还能接着用的那一半：只看账号有没有切换，不联网，也不受这次操作的取消影响。
+      account:{ signal:lifecycle, verify() {
+        connect();
+        if (lifecycle.aborted) throw switched();
+      } },
       async list(query) {
         const data = await request(query ? '?q='+encodeURIComponent(query) : '',{task:'list'});
         if (!Array.isArray(data.items) || !data.items.every(isObject)) throw garbled();

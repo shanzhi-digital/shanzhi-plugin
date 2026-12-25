@@ -121,14 +121,14 @@ for(const [name,[match,prepare]] of Object.entries(operations)) test(name,{concu
   const faults=Object.keys(transient).filter(fault=>fault!=='内容不完整' || ![FILE,DELETE].includes(match));
   const runs=[];
   for(const fault of faults) runs.push(t.test('偶尔'+fault+'：自动重试后成功，不重复保存',async t=>{
-    const w=await world(t), run=await prepare(w), before=w.lib.rows.size;
+    const w=await world(t,{recentMs:0}), run=await prepare(w), before=w.lib.rows.size;
     w.inject(match,transient[fault],1);
     await run();
     assert.equal(w.state.calls,1);
     assert.equal(w.lib.rows.size,before+(name==='保存新模板' ? 1 : name==='删除模板' ? -1 : 0));
   }));
   for(const fault of [...faults,...Object.keys(refusals)]) runs.push(t.test('一直'+fault+'：说清下一步，恢复后原样再点就能接上',async t=>{
-    const w=await world(t), run=await prepare(w), status=refusals[fault];
+    const w=await world(t,{recentMs:0}), run=await prepare(w), status=refusals[fault];
     w.inject(match,status ? ()=>new Response('private',{status}) : transient[fault]);
     const error=await run().then(()=>assert.fail('应当失败'),e=>e);
     plain(error.message,name+' '+fault);
@@ -139,6 +139,40 @@ for(const [name,[match,prepare]] of Object.entries(operations)) test(name,{concu
     assert.ok(w.lib.rows.size<=2);
   }));
   await Promise.all(runs);
+});
+test('刚核对过账号时，核对卡上的点选、修改和预览不联网；刷新和保存照样联网',async t=>{
+  const w=await world(t), d=await draft(w), sent=w.lib.log.length;
+  w.inject(/./,transient.连不上);
+  const card=await w.rpc.getImportDraft(d,1,20,true);
+  assert.equal(card.templates.length,1);
+  assert.ok((await w.rpc.listPickLines(d,'title',null,'')).lines.length);
+  assert.equal((await w.rpc.updateImportDraft(d,1,{summary:'断网时改的'})).draftRevision,2);
+  const {cleanHash}=await w.rpc.previewImportDraft(d,2);
+  assert.equal(w.state.calls,0);
+  assert.equal(w.lib.log.length,sent);
+  await assert.rejects(w.rpc.getImportDraft(d,1,20),{code:'NETWORK'});
+  await assert.rejects(w.rpc.confirmImportDraft(d,2,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  assert.equal((await w.rpc.confirmImportDraft(d,2,cleanHash,'s')).status,'SAVED');
+});
+test('不联网的几步也认得账号切换；保存或删除模板以后重新取列表',async t=>{
+  const w=await world(t), d=await draft(w), other=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(d,1), names=async()=>(await w.rpc.getImportDraft(other,1,20,true)).templates.length;
+  assert.equal(await names(),1);
+  await w.rpc.confirmImportDraft(d,1,cleanHash,'s');
+  assert.equal(await names(),2);
+  await w.rpc.deleteTemplate(w.server.item.id,1);
+  assert.equal(await names(),1);
+  w.account.switch();
+  const sent=w.lib.log.length;
+  await assert.rejects(w.rpc.listPickLines(other,'title',null,''),{code:'NOT_FOUND'});
+  assert.ok(w.lib.log.length>sent,'换账号以后要重新核对');
+});
+test('保存没收到回音的，下一次点选先联网看是不是已经存好',async t=>{
+  const w=await world(t), id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  assert.equal((await w.rpc.getImportDraft(id,1,20,true)).status,'SAVED');
 });
 test('宿主核对登录时断网也会重试，宿主不理会取消时照样按时放弃',async t=>{
   const w=await world(t), get=w.account.getAiReadyDeviceGrant.bind(w.account);

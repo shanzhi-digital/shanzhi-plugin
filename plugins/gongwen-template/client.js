@@ -953,8 +953,9 @@ body[data-ds-dark-theme] .gwt {
         setChanges(next);
         store(next,...rest);
       }
-      async function load(target) {
-        const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE});
+      // quick 表示不必先联网取最新的模板列表，点「刷新」时才取。
+      async function load(target,quick = true) {
+        const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE,quick});
         if (data.status==="SAVED") return setDone(data);
         const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes,mine.lost) : {changes:{},clash:[],lost:[]};
         if (data.overwriteTemplateId || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
@@ -1048,7 +1049,7 @@ body[data-ds-dark-theme] .gwt {
           h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
             waiting ? pill("待确认 "+waiting+" 项","amber") : pill("已自动识别","green"),
             (dirty || merged.lost.length>0) && !stale && button("放弃修改",discard,busy),
-            button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
+            button("刷新",()=>run(()=>{setPreview(null);return load(page,false);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
           d.notice && h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8}},d.notice),
           clashNote(merged.clash),

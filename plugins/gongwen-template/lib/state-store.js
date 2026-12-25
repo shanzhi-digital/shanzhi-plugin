@@ -234,6 +234,8 @@ function mergeFields(job, input, human) {
 function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
+  // 最近一次联网核对过的账号和模板列表。
+  let recent;
   const spent = new Set(), savedPreviews = new Map(), productPreviews = new Map(), previewing = new Map(), activeOpens = new Map();
   const layout = createLayoutChecker(ctx,options);
   const ttl = options.ttlMs ?? 30*60*1000;
@@ -275,6 +277,7 @@ export function createStore(ctx, options = {}) {
   sweep().catch(() => {});
   function clear() {
     epoch++;
+    recent = undefined;
     for (const d of drafts.values()) endMeasuring(d);
     drafts.clear();
     jobs.clear();
@@ -308,7 +311,10 @@ export function createStore(ctx, options = {}) {
   async function online(signal,query) {
     const client = await api.open(signal);
     const { accountId,items } = await client.list(query);
-    return {client,items,accountId:String(accountId),issuer:client.issuer};
+    const env = {client,items,accountId:String(accountId),issuer:client.issuer};
+    // 按名称查出来的不是全部模板，不留。
+    if (!query) recent = {...env,client:client.account,until:Date.now()+(options.recentMs ?? 10*60_000)};
+    return env;
   }
   function bind(env,exec) {
     const sessionId = exec.agent?.id || exec.sessionId;
@@ -540,9 +546,12 @@ export function createStore(ctx, options = {}) {
     });
   }
   // editing 表示用户这次带着新的修改来。
-  async function draftAction(id,signal,run,editing = false) {
+  // quick 的几步只用本机的草稿，十分钟内核对过账号的不再联网，免得每点一下都等网络。切换账号时宿主会通知，草稿和核对结果一起作废。
+  // 保存没等到回音的除外，要先看模板库里是不是已经有了。
+  async function draftAction(id,signal,run,{quick,editing} = {}) {
     let env;
-    try { env = await online(signal); }
+    if (quick && recent && Date.now() < recent.until && !drafts.get(id)?.sent?.size) env = recent;
+    else try { env = await online(signal); }
     catch (e) { throw keep(drafts.get(id),e,'核对卡上做过的修改都还在。'); }
     const d = drafts.get(id);
     return locked(d,env,async () => {
@@ -681,10 +690,11 @@ export function createStore(ctx, options = {}) {
       if (item) {
         outdated(expectedVersion,item.currentVersion);
         await env.client.delete(templateId,expectedVersion);
+        recent = undefined;
       }
       return {deleted:true};
     },
-    getImportDraft(draftId,page,pageSize) {
+    getImportDraft(draftId,page,pageSize,quick) {
       return draftAction(draftId,null,(d,env) => {
         if (d.saved) return d.saved;
         const {blocks,warnings} = d.parsed, asked = awaiting(d.parsed), notes = imageNotes(d.parsed), images = d.parsed.images.map(img => notes[img.id] ? {...img,note:notes[img.id]} : img);
@@ -692,7 +702,7 @@ export function createStore(ctx, options = {}) {
         return {draftId,draftRevision:d.draftRevision,...d.meta,...(d.earlier ? {notice:d.earlier.notice} : {}),templates:env.items.map(summary),total:blocks.length,images,warnings,
           ...draftSummary(blocks),askedCount:asked.size,outline:overview(d.parsed),
           blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(b => ({...reviewBlock(b),...(asked.has(b.id) ? {asked:true} : {})}))};
-      });
+      },{quick:quick === true});
     },
     listPickLines(draftId,item,from,query) {
       return draftAction(draftId,null,d => {
@@ -701,7 +711,7 @@ export function createStore(ctx, options = {}) {
         const list = pickList(d.parsed,item,{from:from ?? undefined,query:query ?? ''});
         check(list);
         return {draftRevision:d.draftRevision,...list};
-      });
+      },{quick:true});
     },
     updateImportDraft(draftId,expectedRevision,patch) {
       return draftAction(draftId,null,(d,env) => {
@@ -709,7 +719,7 @@ export function createStore(ctx, options = {}) {
         sameDraft(d,expectedRevision);
         edit(d,patch,env.items,discard);
         return {draftId,draftRevision:d.draftRevision};
-      },true);
+      },{quick:true,editing:true});
     },
     previewImportDraft(draftId,expectedRevision,mode) {
       return draftAction(draftId,null,async (d,env) => {
@@ -725,7 +735,7 @@ export function createStore(ctx, options = {}) {
         discard(d.preview?.previewPath);
         d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
         return {...d.preview,mode:previewMode,layout:checked};
-      });
+      },{quick:true});
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
     async previewOutput(outputPath) {
@@ -807,6 +817,7 @@ export function createStore(ctx, options = {}) {
           throw reassure(e,'');
         }
         env.client.verify();
+        recent = undefined;
         check(saved.cleanHash === cleanHash,'HASH_MISMATCH','服务器返回的模板和刚保存的不一致，请到模板库里预览核对这一份。');
         // 已经存进模板库了。这时即使切到了别的对话，也要记成已保存，免得再存一遍。
         return finish(d,saved);

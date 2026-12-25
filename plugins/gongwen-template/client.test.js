@@ -212,7 +212,7 @@ test('Review auto-saves edits, previews the new revision, switches views and con
     if(method==='previewImportDraft') return preview(args);
     if(method==='confirmImportDraft') return {status:'SAVED',name:data.name,version:1};
   }});
-  assert.deepEqual(card.calls[0],{method:'getImportDraft',args:{draftId:'d',page:1,pageSize:50}});
+  assert.deepEqual(card.calls[0],{method:'getImportDraft',args:{draftId:'d',page:1,pageSize:50,quick:true}});
   assert.match(card.text(),/已自动识别/);
   assert.match(card.text(),/AI 撰写 1.*人工填写 1.*正文区 2 段.*固定保留 0/s);
   assert.match(card.text(),/1.*发文字号.*例：示例政发〔2026〕12号.*2.*公文标题.*例：关于开展重点工作专项督查的通知/s);
@@ -740,7 +740,7 @@ test('bulk removal stays local until preview, allows single-row undo and discard
   await card.click('放弃修改');
   assert.match(card.text(),/待确认段落（2 项）/);
   assert.ok(!card.button('放弃修改'));
-  assert.deepEqual(card.calls.map(c=>c.method),['getImportDraft','getImportDraft']);
+  assert.deepEqual(card.calls.map(c=>[c.method,c.args.quick]),[['getImportDraft',true],['getImportDraft',false]],'点「刷新」要联网取最新的模板列表');
   card.change(control(card,'模板名称'),{value:'本次模板'});
   card.change(mode(card,2),{value:'user_only'});
   await card.click('全部设为清除历史');
