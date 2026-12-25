@@ -38,8 +38,9 @@ test('B strips revisions, metadata, seal, print table and both text box branches
   assert.ok(![...readZip(compileTemplate(parsed).cleanDocx).keys()].some(k=>k.includes('media')));
   parsed.images.find(i=>i.placement==='header').keep=true;
   const c = compileTemplate(parsed), zip = readZip(c.cleanDocx);
-  assert.ok(zip.has('word/media/logo.png'));
-  assert.ok(!zip.has('word/media/seal.png') && !zip.has('word/comments.xml') && !zip.has('docProps/core.xml'));
+  // 图片换成没有含义的文件名，公章没有勾选，不带走。
+  assert.deepEqual([...zip.keys()].filter(k=>k.includes('media')),['word/media/image1.png']);
+  assert.ok(!zip.has('word/comments.xml') && !zip.has('docProps/core.xml'));
   assert.match(xml(c.cleanDocx),/某市人民政府文件.*FF0000.*w:pgMar w:top="2222"/);
   assert.equal(c.manifest.fields.length,5);
   assert.equal(JSON.parse(c.prototypes).h1.numbering,'manual');
@@ -318,10 +319,11 @@ test('table and drawing metadata and nested runs of a hidden paragraph never rea
   assert.match(xml(c.cleanDocx),/wp:docPr.*pic:cNvPr/);
   assert.doesNotMatch(data(c.cleanDocx),/旧|13800001111|tblDescription|tblCaption|vanish|(?:\s|:)(?:descr|title)=/);
 });
-test('compile audit detects historical entities in retained attributes outside paragraph text',()=>{
+test('historical entities in style names never leave the sample',()=>{
   for(const value of ['电话 138 0000 1111','旧发〔2023〕17号','2023年12月1日','预算50万元']){
     const parsed=parseDocx(fixture(p('{{标题}}'),{'word/styles.xml':'<w:styles '+ns+'><w:style w:styleId="Local"><w:name w:val="'+value+'"/></w:style></w:styles>'}));
-    assert.throws(()=>compileTemplate(parsed),{code:'RESIDUE'});
+    const made=xml(compileTemplate(parsed).cleanDocx,'word/styles.xml');
+    assert.ok(!made.includes(value) && /w:styleId="Local"><w:name w:val="模板样式 1"/.test(made),made);
   }
 });
 test('historical sentences on either side of explicit slots still block compilation',()=>{
@@ -515,7 +517,7 @@ test('PANOSE and numeric layout attributes are not prose, descriptive story attr
   const digits = '02020603050405020304';
   const fonts = '<w:fonts '+ns+'><w:font w:name="Test"><w:panose1 w:val="'+digits+'"/></w:font></w:fonts>';
   const part = '<w:p xmlns:w14="urn:test" w14:paraId="13800001111" w14:textId="'+digits+'">'+
-    '<w:pPr><w:ind w:left="'+digits+'"/><w:rPr><w:color w:val="'+digits+'"/></w:rPr></w:pPr>'+
+    '<w:pPr><w:ind w:left="'+digits+'"/><w:rPr><w:rFonts w:ascii="Test"/><w:color w:val="'+digits+'"/></w:rPr></w:pPr>'+
     '<w:bookmarkStart w:id="'+digits+'" w:name="Test"/>'+run('{{标题}}')+'</w:p>';
   const control = '<w:sdt><w:sdtPr><w:tag w:val="电话"/></w:sdtPr><w:sdtContent>'+p('13800001111')+'</w:sdtContent></w:sdt>';
   const c = compileTemplate(parseDocx(fixture(part+control,{'word/fontTable.xml':fonts})));

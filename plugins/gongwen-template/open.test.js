@@ -427,6 +427,7 @@ test('压缩包的各种写法都能读：大文件格式、反斜杠、国标�
   assert.throws(()=>parseDocx(repack(files,{flags:0x801})),{code:'INVALID_ZIP',message:/加了密/});
   assert.throws(()=>parseDocx(repack(files).subarray(0,-9)),{code:'INVALID_ZIP',message:/损坏/});
 });
+const dot=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64');
 test('名称过长的控件、很深的嵌套和很多图片都不拦',()=>{
   const control='<w:sdt><w:sdtPr><w:alias w:val="'+'很长的说明'.repeat(20)+'"/></w:sdtPr><w:sdtContent>'+p('控件里的内容')+'</w:sdtContent></w:sdt>';
   assert.ok(texts(whole(fixture(letter(control))).parsed).includes('控件里的内容'));
@@ -439,7 +440,7 @@ test('名称过长的控件、很深的嵌套和很多图片都不拦',()=>{
   assert.equal(parsed.images.length,500);
   assert.ok(parsed.warnings.some(w=>/图片太多/.test(w)));
   assert.doesNotMatch(data(compileTemplate(settle(parsed)).cleanDocx),/imagedata/);
-  const cased=parseDocx(fixture(letter()+para('<w:r><w:pict><v:shape style="width:9pt"><v:imagedata r:id="a"/></v:shape><v:shape style="width:9pt"><v:imagedata r:id="b"/></v:shape></w:pict></w:r>'),{'word/media/IMAGE1.PNG':'x','word/other/b.png':'y'},link('a','image','media/IMAGE1.PNG')+link('b','image','other/b.png')));
+  const cased=parseDocx(fixture(letter()+para('<w:r><w:pict><v:shape style="width:9pt"><v:imagedata r:id="a"/></v:shape><v:shape style="width:9pt"><v:imagedata r:id="b"/></v:shape></w:pict></w:r>'),{'word/media/IMAGE1.PNG':dot,'word/other/b.png':dot},link('a','image','media/IMAGE1.PNG')+link('b','image','other/b.png')));
   cased.images.forEach(i=>{i.keep=true;});
   assert.equal([...readZip(compileTemplate(settle(cased)).cleanDocx).keys()].filter(k=>/media/.test(k)).length,2);
   const encoded=parseDocx(fixture(letter()+pictures.slice(0,pictures.indexOf('</w:p>')+6),{'word/media/图 1.png':'x'},link('im','image','media/%E5%9B%BE%201.png')));

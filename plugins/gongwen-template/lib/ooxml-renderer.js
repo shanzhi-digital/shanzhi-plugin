@@ -8,6 +8,7 @@ import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns,
 import { areaWidths, charSize, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
+import { dropMarks } from './carry.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -337,6 +338,8 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
+    // 以前保存的模板里可能还带着。
+    dropMarks(doc);
     if (preview) preparePreview(doc);
     let body = null;
     if (part === 'word/document.xml' && manifest.flow) {

@@ -6,6 +6,7 @@ import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
+import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme } from './carry.js';
 import { onlyLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
@@ -91,8 +92,7 @@ function unwanted(n, approved) {
   walk(n,c => { if (c.imageId) refs.push(c.imageId); });
   return (refs.length > 0 && !hasShape(n) || isPicture(n)) && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length;
 }
-const approvedImages = parsed => new Set(parsed.images.filter(i => i.keep === true && i.supported).map(i => i.id));
-function cleanPart(doc, approved, links, output, files, part, settings) {
+function cleanPart(doc, approved, links, output, media, docs, part, settings) {
   const used = new Map();
   function prune(n) {
     if (n.imageId && !approved.has(n.imageId)) return false;
@@ -106,11 +106,12 @@ function cleanPart(doc, approved, links, output, files, part, settings) {
       if (!/^r:|^o:relid$/.test(attr)) continue;
       const rid = n.attrs[attr], link = links.get(rid);
       if (link?.type === 'image' && approved.has(n.imageId)) {
-        output.set(link.path, files.get(link.path));
-        used.set(rid, link);
-      } else if (link && supported.test(link.path) && typeOf(link.path) === link.type) used.set(rid, link);
+        const file = media.get(link.path);
+        output.set(file.path,file.bytes);
+        used.set(rid,{...link,path:file.path});
+      } else if (link && docs.has(link.path) && typeOf(link.path) === link.type) used.set(rid, link);
       else {
-        if (['w:headerReference','w:footerReference'].includes(n.name)) return false;
+        if (linked.test(n.name)) return false;
         delete n.attrs[attr];
       }
     }
@@ -125,7 +126,7 @@ function cleanPart(doc, approved, links, output, files, part, settings) {
     for (const level of all(bullets,'w:lvl')) level.children = level.children.filter(n => n.name !== 'w:lvlPicBulletId' || !ids.has(n.attrs['w:val']));
   }
   for (const [id, link] of links) {
-    if (supported.test(link.path) && typeOf(link.path) === link.type) used.set(id,link);
+    if (docs.has(link.path) && typeOf(link.path) === link.type) used.set(id,link);
   }
   const list = [...used].map(([id, link]) => [id,link.type,posix.relative(posix.dirname(part),link.path)]);
   if (part === MAIN && settings) {
@@ -135,12 +136,11 @@ function cleanPart(doc, approved, links, output, files, part, settings) {
   }
   if (list.length) output.set(relPath(part), relationships(list));
 }
-function pack(parsed, docs) {
+function pack(parsed, docs, media, approved) {
   const out = new Map();
-  const approved = approvedImages(parsed);
   const overrides = [];
   for (const [part,doc] of docs) {
-    cleanPart(doc, approved, parsed.rels.get(part), out, parsed.files, part, parsed.settings);
+    cleanPart(doc, approved, parsed.rels.get(part), out, media, docs, part, parsed.settings);
     overrides.push(el('Override',{ PartName:'/'+part, ContentType:content+types[typeOf(part)]+'+xml' }));
     out.set(part, serializeXml(doc));
   }
@@ -185,6 +185,14 @@ export function packageGraphics(bytes) {
 }
 function auditAttribute(value) {
   check(!fingerprints(value).length, 'RESIDUE', '文档属性中仍有历史日期、文号、联系方式或金额，请清理后重试。');
+}
+/** 打包以后再查一遍：图片只有勾选的那几张，没有留下编辑者，也没有丢了关系编号的空壳。 */
+function auditCarried(bytes, media) {
+  const allowed = new Map([...media.values()].map(file => [file.path,file.bytes]));
+  for (const [part,data] of readZip(bytes)) {
+    if (part.startsWith('word/media/')) check(allowed.get(part)?.equals(data),'INTEGRITY','文档里有没勾选的图片。');
+    else if (story.test(part)) walk(parseXml(data),n => check(!n.attrs || !personal(n) && (!linked.test(n.name) || Object.keys(n.attrs).some(key => key.startsWith('r:'))),'INTEGRITY','文档里还留着编辑者信息，或者有失效的引用。'));
+  }
 }
 export function auditPackage(bytes, compiling = false) {
   const files = readZip(bytes);
@@ -476,15 +484,15 @@ function checkFlow(body, blocks) {
 }
 export function compileTemplate(parsed) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
+  for (const doc of docs.values()) dropMarks(doc);
+  const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
+  grantImages(docs,parsed,approved);
+  plainStyles(docs,(parsed.base || []).map(b => b.original ?? b.text).join('\n'));
+  plainTheme(docs);
   singleNote(blocks);
   if (blocks.some(b => b.disposition === 'FLOW')) dropEmptied(docs,blocks);
   splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
-  // 样式显示名可由用户填写，沿用独立的敏感信息检查。
-  for (const style of all(docs.get('word/styles.xml'),'w:style')) {
-    const name = child(style,'w:name')?.attrs['w:val'];
-    if (name) auditAttribute(name);
-  }
   const fields = new Map(), anchors = [], styles = {}, was = {}, deleted = new Set();
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
@@ -506,6 +514,7 @@ export function compileTemplate(parsed) {
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
   // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
+  if (wanted.length > approved.size) notes.push('有 '+(wanted.length-approved.size)+' 张图片的内容读不出来，没法去掉里面的附带信息，所以没有保留。需要时请在 Word 里另存成 PNG 再插入');
   const byNode = new Map(blocks.map(b => [b.node,b]));
   let flow = false, inside = 0;
   const beside = [], unmerged = [];
@@ -517,7 +526,6 @@ export function compileTemplate(parsed) {
   const upper = new Set(pinned ? blocks.slice(0,titled) : floats >= 0 ? blocks.slice(floats+1,titled) : []);
   const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
-  const approved = approvedImages(parsed);
   carryRefs(all(main,'w:sectPr'));
   // 哪几节原来有字。旧目录的字在读取时就去掉了。
   const worded = new Set();
@@ -765,7 +773,11 @@ export function compileTemplate(parsed) {
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,...(aim ? {aim} : {})});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
-  const cleanDocx = pack(parsed,docs);
+  const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos);
+  if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
+  plainFonts(docs,protos);
+  const cleanDocx = pack(parsed,docs,media,approved);
+  auditCarried(cleanDocx,media);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
   for (const [part,items] of placed) {
     for (const {item,owners} of items) if (!owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
