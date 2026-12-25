@@ -137,6 +137,8 @@ function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
   const places = edgePlaces(blocks);
   let afterCc = false, opening = true, position = 0, told = false;
+  // 简报、纪要最后几行写着「报：」「发：」，和抄送一样属于版记。
+  const last = new Set(blocks.filter(b => b.part === MAIN && !b.box && b.text.trim()).slice(-4));
   const below = b => blocks.slice(blocks.indexOf(b)+1).find(x => x.text.trim())?.text.trim() || '';
   for (const b of blocks) {
     const t = b.text.trim();
@@ -170,6 +172,11 @@ function bindKnown(blocks, styles, formatter) {
         b.role = 'cc';
       } else bind(b,'cc',false);
       afterCc = true;
+      continue;
+    } else if (last.has(b) && open && /^[报发]\s*[:：]\s*\S/.test(t)) {
+      const start = b.text.search(/[:：]/)+1, value = b.text.slice(start);
+      bind(b,t[0] === '报' ? '抄报' : '发送',false,[start+value.length-value.trimStart().length,start+value.replace(/(?<![。.\s])[。.\s]+$/,'').length]);
+      b.role = 'cc';
       continue;
     } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
       b.disposition = 'REMOVE';
@@ -291,7 +298,7 @@ export function onlyLabels(text) {
   return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {
     // 「（抄报：……）」的括号跨在栏目两边。
     const name = x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
-    return !name || labelName.test(name) || columnName.test(name) || /^(?:抄送|抄报|送|主送|年月日)$/.test(name);
+    return !name || labelName.test(name) || columnName.test(name) || /^(?:抄送|抄报|报|送|发|主送|年月日)$/.test(name);
   });
 }
 /** 整段只有栏目名和空白，等人手写。 */
@@ -344,6 +351,8 @@ function bindDay(b, line, signed) {
     return;
   }
   if (!front.trim() || dayLabel(front)) return bindClosing(b,line,'date');
+  // 「承诺人（签名）：　　年　月　日」签名和日期都等人手写，整行留着。
+  if (signLine.test(normal(front)) && !/[\d〇○零一二三四五六七八九十]/.test(normal(b.text.slice(day)))) return void Object.assign(b,{disposition:'KEEP',role:'signer'});
   // 前面并排着别的空栏目时，栏目名留下，只换日期。
   if (onlyLabels(front)) return bind(b,'date',false,[day,b.text.trimEnd().length]);
   splitDay(b,!signed && unitFront(b.text) ? 'signer' : beforeDay,0,day);
@@ -653,10 +662,12 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     } else if (role === 'subtitle') {
       if (/[:：][\s_]*$/.test(b.text)) { bindColumn(b,'aux'); continue; }
       // 一句话断成几行的，跟着第一行一起换掉。
-      if (result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
+      // 「——在某某大会」下一行接着写「第二次会议上」的，也是同一句。
+      const told = i && at(i-1).role === 'subtitle' && /^[—–-].*(?:大会|会议|全会)$/.test(at(i-1).text.trim()) && /(?:会议?上?|报告|讲话|发言)[)）]?$/.test(t) && !/^[—–(（-]/.test(t);
+      if (told || result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
-      // 「（征求意见稿）（2026年1月）」写着两样，整行按副标题填。
-      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) && !/[)）][(（]/.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) ? 'signer' : '';
+      // 「（征求意见稿）（2026年1月）」写着两样，整行按副标题填。「——在某某大会上」「——某某大会」说的是在哪里讲的，不是落款。
+      const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) && !/[)）][(（]/.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) && !/^[—–-].*(?:大会|会议|全会)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
       else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
     } else if (role === 'contents') b.role = 'contents';

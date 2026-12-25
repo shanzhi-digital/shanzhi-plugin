@@ -100,7 +100,7 @@ export function checkStructure(blocks, lines) {
     if (start.align === 'center' && start.t.length <= 40 && !sentence.test(start.t) && !headingShape.test(start.t) && flow.length > 1) {
       add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
-        !headingShape.test(start.t) && !contractParty.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
+        !headingShape.test(start.t) && !contractParty.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t) && !/(?:签字|签名|签章|盖章)\)?:$/.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
     else if (!has('addressee').length && /^[^。;:]{2,120}:.{15}/.test(start.t) && start.t.split(':')[0].split(/[,、]/).every(x => /^.{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心|机构)$/.test(x) && !/^[^各有]{0,6}(?:单位|部门)$/.test(x))) {
       remind('addressee',[start],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
     }

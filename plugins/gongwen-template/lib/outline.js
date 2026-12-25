@@ -1,4 +1,4 @@
-import { blanks, optionalHeadKey } from './blocks.js';
+import { blanks, normal, optionalHeadKey } from './blocks.js';
 import { startsWithSurname } from './person.js';
 
 const roles = ['pre','red_head','doc_no','issuer_person','title','subtitle','contents','addressee','body',
@@ -132,7 +132,7 @@ const section = /^(?:[一二三四五六七八九十]+、|\([一二三四五六�
 
 // 只在识别用的副本中折叠空白，分段位置始终以原文为准。
 function describe(line) {
-  const t = line.text.normalize('NFKC').replace(/\s/g,'');
+  const t = normal(line.text);
   // 签发人也有写成「签发：」的，还有只写姓名、和文号隔着一段空格的。
   const signedNo = /^\s*\S{1,20}[〔\[【(（]\s*\d{4}\s*[〕\]】)）]\s*\d+\s*号\s{2,}(?=[\u4e00-\u9fa5](?:\s{0,3}[\u4e00-\u9fa5]){1,3}\s*$)/.exec(line.text.normalize('NFKC'))?.[0];
   const issuer = signedNo && !/(?:急|密|公开|存档|附件|印发|归档)$/.test(t) && startsWithSurname(t.slice(signedNo.replace(/\s/g,'').length)) ? signedNo.replace(/\s/g,'').length : t.search(/签发人|会签人|签发:/), number = issuer < 0 ? t : t.slice(0,issuer);
@@ -534,7 +534,7 @@ function score(lines,size,i) {
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。「各省、自治区、直辖市教育厅」里前几个不像单位名称，多数像就行。
   const each = colon ? t.slice(0,-1).split(/[、,]/) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x)).length >= each.length*.6;
-  const to = f.front || f.auto || f.twin ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附[件图表]|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
+  const to = f.front || f.auto || f.twin || signature.test(t) ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附[件图表]|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
     -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0)-doubt-(right ? 30 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
   const ending = /^(?:特此|专此|此复|此致)/.test(t), remark = /^注\d*:/.test(t);

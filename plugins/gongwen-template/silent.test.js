@@ -324,3 +324,18 @@ test('the word 文件 in its own cell beside several units stays in the masthead
   // 正文后面的表格里写着「文件」的不是。
   assert.notEqual(state(parse(...notice,table([['文件','份数'],['','']]),closing),'文件'),'KEEP red_head');
 });
+test('small things found while checking real files that raised no reminder',()=>{
+  // 讲话稿标题下写着在哪里讲的，不是落款机关。
+  const speech=parse(title('凝心聚力谱写示例新篇章'),title('——2026年1月20日在示例市第十届人民代表大会',14),title('第二次会议上',14),para('各位代表：'),body(long),body(more),body(long));
+  assert.deepEqual([field(speech,'signer'),speech.blocks.find(b=>b.text.startsWith('——')).role,state(speech,'第二次会议上')],[[],'subtitle','REMOVE subtitle']);
+  assert.deepEqual(field(parse(title('示例交流发言'),title('——示例县农业农村局',14),para('各位领导：'),body(long),body(more)),'signer'),['——示例县农业农村局']);
+  // 签名和日期空在一行，整行留着手写。写了日期的照旧换日期。
+  assert.equal(state(parse(title('示例承诺书'),blank,body(long),body(more),para('承诺人（签名）：　　　　年　月　日')),'承诺人（签名）：　　　　年　月　日'),'KEEP signer');
+  // 冒号打成了比号。
+  assert.deepEqual(field(parse(title('示例同志述职报告'),blank,para('示例学院委员会∶'),body(long),body(more),closing),'addressee'),['示例学院委员会∶']);
+  const signed=parse(title('示例工作总结'),blank,para('领导签字：'),body(long),body(more),closing);
+  assert.deepEqual([field(signed,'addressee'),reason(signed,'addressee')],[[],'']);
+  // 简报末尾的报、发。
+  const brief=parse(...notice,para('报：示例县委办公室、示例县政府办公室'),para('发：各示例乡镇'));
+  assert.deepEqual([flow(brief).at(-1),brief.blocks.slice(-2).map(b=>b.slots.map(s=>s.label+'='+b.text.slice(s.start,s.end)).join())],[more,['抄报=示例县委办公室、示例县政府办公室','发送=各示例乡镇']]);
+});
