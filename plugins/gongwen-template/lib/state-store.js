@@ -17,7 +17,7 @@ import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
 import { blankClosing, bodyNotes, contentNotes } from './content.js';
-import { schema, missingFields, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
+import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
 function requestId(d,hash) {
@@ -224,6 +224,7 @@ function mergeFields(job, input, human) {
     check(typeof value === 'string' && value.length <= (kind === 'single' ? 500 : 8000)
       && !(kind === 'single' && /[\r\n]/.test(value)) && !/⟦GWT:|\{\{/.test(value),'BAD_VALUE',
       '字段「'+label+'」不符合要求（单行上限 500 字且不可换行，多行上限 8000 字，且不可含模板标记）。');
+    checkLines(label,value);
     fields[key] = human ? value : plain(value);
     if (human) locked.add(key);
   }

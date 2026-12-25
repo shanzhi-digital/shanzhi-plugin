@@ -410,6 +410,17 @@ test('先收进任务再联网，修订号只加一次；不合格的、对不�
   assert.equal((await submit(2,values)).jobRevision,3);
   assert.equal((await submit(3,{})).jobRevision,4);
 });
+test('行数超过上限时整份都不收，不加修订号，也不锁住字段',async t=>{
+  const w=await world(t);
+  for(const field of w.lib.rows.get(w.server.item.id).manifest.fields) if(field.key==='addressee') field.kind='multi';
+  const id=await job(w), lines=n=>Array.from({length:n},(_,i)=>'第'+i).join('\n');
+  await assert.rejects(w.rpc.submitSupplementAndRender(id,1,{...values,addressee:lines(501)},'','s'),{code:'BAD_VALUE',message:/「主送机关」有 501 行，超过上限 500 行/});
+  const card=await w.rpc.getWritingJob(id);
+  assert.deepEqual([card.jobRevision,Object.keys(card.fields),card.bodyMarkdown,card.protected],[1,[],'',[]]);
+  // 助手交的也一样，正好 500 行的照收。
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{addressee:lines(501)}})).code,'BAD_VALUE');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{addressee:lines(500)}})).status,'WAITING_USER');
+});
 test('暂存的内容没让对方看过，就不会混进对方提交的成品',async t=>{
   const w=await world(t), fail=()=>w.inject(FILE,()=>{throw TypeError('fetch failed');}), submit=(id,revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
   const id=await job(w);
