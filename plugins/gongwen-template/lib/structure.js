@@ -298,7 +298,7 @@ export function onlyLabels(text) {
   return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {
     // 「（抄报：……）」的括号跨在栏目两边。
     const name = x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
-    return !name || labelName.test(name) || columnName.test(name) || /^(?:抄送|抄报|送|主送|年月日)$/.test(name);
+    return !name || labelName.test(name) || columnName.test(name) || /^(?:抄送|抄报|报|送|发|主送|年月日)$/.test(name);
   });
 }
 /** 整段只有栏目名和空白，等人手写。 */

@@ -381,4 +381,5 @@ test('small things found while checking real files that raised no reminder',()=>
   // 简报末尾的报、发。
   const brief=parse(...notice,para('报：示例县委办公室、示例县政府办公室'),para('发：各示例乡镇'));
   assert.deepEqual([flow(brief).at(-1),brief.blocks.slice(-2).map(b=>b.slots.map(s=>s.label+'='+b.text.slice(s.start,s.end)).join())],[more,['抄报=示例县委办公室、示例县政府办公室','发送=各示例乡镇']]);
+  assert.doesNotThrow(()=>compileTemplate(brief));
 });
