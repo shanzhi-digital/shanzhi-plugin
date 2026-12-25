@@ -74,6 +74,14 @@ function replaceSpans(p, spans) {
     const written = !main.han && hits.find(h => h.han), fonts = h => child(child(owner.get(h.n),'w:rPr'),'w:rFonts')?.attrs;
     if (written && fonts(main) && fonts(written)?.['w:eastAsia']) { delete fonts(main)['w:eastAsiaTheme']; fonts(main)['w:eastAsia'] = fonts(written)['w:eastAsia']; }
   }
+  // 落款和日期写在一段里、中间什么都没有的，来样靠名称正好占满一行才分成两行。名称长短一变就乱，明写换行。
+  const at = spans.find(s => /^signer/.test(s.key)), date = at && spans.find(s => /^date/.test(s.key) && s.start === at.end);
+  if (date) walk(p,r => {
+    if (r.name === 'w:r') r.children = r.children.flatMap(t => {
+      const i = t.name === 'w:t' ? textOf(t).indexOf(token(date.key)) : -1;
+      return i < 0 ? [t] : [...(i ? [el('w:t',{},[txt(textOf(t).slice(0,i))])] : []),el('w:br'),el('w:t',{},[txt(textOf(t).slice(i))])];
+    });
+  });
   dropHollow(p);
   // 和固定文字混在一起的不动，那是版式的一部分。整段的底色铺在提示语下面，已经去掉。
   const written = new Set(nodes);
@@ -87,7 +95,7 @@ function firstTextFormat(p) {
  * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
  * lead 是来样段首打的空格，换算成首行缩进。
  */
-function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, odd = [] } = {}) {
+function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, upright, odd = [] } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
   if (props && !turned) props.children = props.children.filter(n => n.name !== 'w:pageBreakBefore' || /^(?:0|false|off)$/.test(n.attrs['w:val']));
   const fmt = run ? child(run,'w:rPr') : firstTextFormat(p);
@@ -97,7 +105,9 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
     setProp(clean,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
     foldIndent(clean,level,format.size);
   }
-  if (lead) setFirstLine(clean,format.first+lead*format.size*20,format.size);
+  // 正文区只有居中的一两行可照时，整篇正文不能跟着居中，改成两端对齐、空两个字。
+  if (upright) setProp(clean,el('w:jc',{'w:val':'both'}));
+  if (lead || upright) setFirstLine(clean,format.first+(upright ? 2 : lead)*format.size*20,format.size);
   if (props) sortProps(child(clean,'w:pPr'));
   // 样式里写着「和下一段排在一起」的，整篇正文会连成一块，挪到下一页去。
   if (unlink) setProp(clean,el('w:keepNext',{'w:val':'0'}));
@@ -301,6 +311,14 @@ function dropEmptied(docs, blocks) {
   }
   return count;
 }
+/** 版记排成表格的，「分送」「公开属性」这样整行清掉的不留空行。 */
+function dropImprintRows(main, blocks) {
+  const byNode = new Map(blocks.map(b => [b.node,b])), written = row => all(row,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
+  for (const table of all(main,'w:tbl')) if (all(table,'w:p').some(p => byNode.has(p) && byNode.get(p).disposition === 'FIELD' && imprinted(byNode.get(p)))) {
+    const gone = all(table,'w:tr').filter(row => written(row).length && written(row).every(b => b.disposition === 'REMOVE' && !b.readOnly) && !all(row,'w:vMerge').length);
+    table.children = table.children.filter(n => !gone.includes(n));
+  }
+}
 /** 用户整批清除的旧正文和旧附件，连同所在的表格从文档里拿掉。分节、保留的图片和签批栏留在原处。 */
 function dropOld(docs, parsed, blocks) {
   const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.blockId)), byNode = new Map(blocks.map(b => [b.node,b]));
@@ -498,8 +516,8 @@ export function flowSamples(blocks, stylesDoc) {
     const list = [...groups[key].values()].sort((a,b) => b.weight-a.weight), sums = new Map(), total = x => sums.get(x.plain);
     for (const x of list) sums.set(x.plain,(sums.get(x.plain) || 0)+x.weight);
     let best = list.reduce((a,b) => total(b) > total(a) ? b : a);
-    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。
-    const plain = key === 'body' && best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best));
+    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，整篇正文不能跟着居中。
+    const plain = key === 'body' && (best.format.align === 'center' ? list.find(x => x.format.align !== 'center') : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
     if (plain) best = plain;
     return {...best,total:total(best)};
   };
@@ -577,7 +595,7 @@ export function compileTemplate(parsed) {
     if (follows) restart(level);
     // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
     const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && format.align === 'center', odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
     const mark = !level && markOf(role,block.text);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
@@ -676,6 +694,7 @@ export function compileTemplate(parsed) {
   // 目录在下一步就会拿掉，先记下标题和正文之间原来有哪些段落。
   const area = child(child(main,'w:document'),'w:body'), before = [...area.children];
   dropOld(docs,parsed,blocks);
+  dropImprintRows(main,blocks);
   for (const doc of docs.values()) typeShapes(doc);
   dropTicks(blocks);
   if (dropCharts(main,blocks,approved)) notes.push('来样里的流程图没有保留，需要时请在成品里重新插入');

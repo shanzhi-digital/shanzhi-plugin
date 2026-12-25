@@ -169,3 +169,39 @@ test('落款后面是不换行空格再加普通空格的，换成普通空格�
   const p = write(title+text+para('             示例市教育局\u00a0  ',{props:right})+para('2026年10月7日',{props:right})).find(fields.signer);
   assert.equal(textOf(p).slice(-3),'   ');
 });
+test('日期前面空得多、差一点就放不下的，按汉字和数字之间自动加的间距算，不把「日」字折到下一行',()=>{
+  const line = (label,n,blankDate) => write(title+text+'<w:p>'+spaces(n)+run(label+blankDate,size(32))+'</w:p>',{decide:b => b.text.includes(blankDate) ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:b.text.indexOf(blankDate),end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).find(fields.date);
+  const room = area/320, taken = p => { const t = textOf(p); return [...t].reduce((n,ch) => n+(ch.codePointAt(0) > 255 ? 1 : 0.5),0)+1.25; };
+  const p = line('日期：',Math.floor((room-3-6)*2),'年   月   日');
+  assert.ok(taken(p) <= room,textOf(p));
+  // 放得下的一个空格也不动。
+  assert.equal(/^ */.exec(textOf(line('日期：',10,'年   月   日')))[0].length,10);
+});
+test('落款有右缩进的，联合落款里较长的一家不把最后一个字折下去',()=>{
+  const props = center+'<w:ind w:right="1280"/>', made = write(title+text+para(' '.repeat(35)+'示例市教育局',{props}),{values:{signer:'云溪区应急管理局\n云溪区消防救援支队'}}), p = made.find('云溪区消防救援支队');
+  assert.ok(/^ */.exec(textOf(p))[0].length*160+9*320 <= area-1280,textOf(p));
+});
+test('标题居中又写着首行缩进的，新标题一行放不下时去掉缩进，放得下时照来样',()=>{
+  const made = t => write(para('关于历史事项的通知',{props:center+'<w:ind w:firstLine="880" w:firstLineChars="200"/>',fmt:size(44)})+text+closing,{values:{title:t}}).find(t);
+  assert.equal(indent(made('关于进一步做好全区既有住宅小区电动自行车充电设施建设工作的通知'))['w:firstLine'],'0');
+  assert.equal(indent(made('关于开展检查的通知'))['w:firstLine'],'880');
+});
+test('封面标题变长占掉的行从空行里扣，落款不会单独掉到下一页',()=>{
+  const cover = para('').repeat(5)+title+para('').repeat(8)+para('示例市教育局',{props:center})+para('2026年10月7日',{props:center,inner:'<w:r><w:br w:type="page"/></w:r>'}), decide = b => b.text === '示例市教育局' ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : b.text === '2026年10月7日' ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:0,end:10,kind:'single',required:false,policy:'user_only'}]} : undefined;
+  const gap = t => { const {list} = write(cover+text,{decide,values:{title:t}}), at = x => list.findIndex(n => textOf(n).includes(x)); return at(fields.signer)-at(t)-1; };
+  assert.equal(gap('关于开展检查的通知'),8);
+  assert.equal(gap('关于进一步做好全区既有住宅小区电动自行车充电设施建设和安全管理工作的通知'),7);
+});
+test('正文区只有居中的一两行可照时，新正文也不居中',()=>{
+  const p = write(title+para('联系手机：旧号码旧号码旧号码',{props:center})+closing,{decide:b => /^联系手机/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段');
+  assert.deepEqual([align(p),indent(p)['w:firstLine']],['both','640']);
+});
+test('落款和日期连着写在一段里、靠名称占满一行才分开的，明写换行',()=>{
+  const p = write(title+text+para('示例市教育局办公室2026年10月7日',{props:'<w:ind w:left="5696" w:hanging="320"/>'}),{decide:b => /^示例市/.test(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:9,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:9,end:19,kind:'single',required:false,policy:'user_only'}]} : undefined}).find(fields.signer);
+  assert.deepEqual(all(p,'w:r').flatMap(r => r.children).filter(n => n.name === 'w:br' || n.name === 'w:t' && textOf(n)).map(n => n.name === 'w:br' ? '换行' : textOf(n)),[fields.signer,'换行',fields.date]);
+});
+test('版记表格里「分送」一行清掉以后不留空行',()=>{
+  const row = t => '<w:tr>'+cell(para(t),9000)+'</w:tr>', imprint = '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+row('分送：相关旧单位')+row('示例市教育局办公室　　　2026年10月7日印发')+'</w:tbl>';
+  const made = write(title+text+closing+imprint+para(''),{decide:b => /^分送/.test(b.text) ? {disposition:'REMOVE',slots:[]} : /印发$/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined});
+  assert.equal(all(made.list.find(n => n.name === 'w:tbl'),'w:tr').length,1);
+});

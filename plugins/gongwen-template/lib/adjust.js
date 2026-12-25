@@ -241,19 +241,27 @@ export function setHanging(p, start, left, size) {
   const n = chars => String(Math.round(chars*100)), twips = chars => String(Math.round(chars*size*20));
   setProp(p,el('w:ind',{'w:leftChars':n(start),'w:left':twips(left),'w:hangingChars':n(left-start),'w:hanging':twips(left-start)}));
 }
+/** 一段填好以后比来样多占几行。以前保存的模板没有记来样有多长，算 0。 */
+export function extraLines(p, { paragraph }, width) {
+  const f = paragraph(p), lines = chars => Math.max(1,Math.ceil(chars*f.size*20/width)), own = textWidth(f.text.trim(),1)/20;
+  return Number.isFinite(p.grown) ? lines(own)-lines(own-p.grown) : 0;
+}
 /**
  * 靠空格隔开或顶到右边的一行，填进更长的名称后会折行，折下来的字掉到最左边。
  * 联合落款分成几行时，slack 是这一行比最长的一行短几个字，各行按最长的一行算，减得一样多才对得齐。
  * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行同样处理。
  */
-export function fitLine(p, formatter, width, movable, grown, slack = 0) {
-  const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20;
+export function fitLine(p, formatter, area, movable, grown, slack = 0) {
+  const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-rightOf(p,f.size);
+  // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
+  if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setFirstLine(p,0,f.size);
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
-  // 行首的空格跟着后面第一个字的字体走。
+  // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
-  const end = text.trimEnd().length;
-  let at = 0, han = text.trimStart().codePointAt(0) > 255, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size);
+  // 汉字和数字挨着的地方，软件会自动空出四分之一个字，「2027年1月15日」一共多出一个多字。来样的日期常空着没填，看不出来。
+  const end = text.trimEnd().length, seams = !movable ? 0 : (text.match(/[\u3400-\u9fff](?=[0-9A-Za-z])|[0-9A-Za-z](?=[\u3400-\u9fff])/g) || []).length/4;
+  let at = 0, han = true, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size)+seams*u;
   for (const t of nodes) {
     if (!textOf(t)) continue;
     const own = spaceWidth(owner.get(t),p);
@@ -267,9 +275,9 @@ export function fitLine(p, formatter, width, movable, grown, slack = 0) {
       at += ch.length;
     }
   }
-  let over = Math.min(used-width,grown*u);
+  let over = Math.min(used-width,(grown+seams)*u);
   if (over <= (gap || !movable ? 0 : -spare*u)) return;
-  if (!gap) { over = Math.min(used-width+spare*u,grown*u); if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter); return; }
+  if (!gap) { over = Math.min(used-width+spare*u,(grown+seams)*u); if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter); return; }
   const least = gap.index && text.slice(0,gap.index).trim() ? 2 : 0, cut = new Set();
   for (let i = gap.index+gap[0].length-1; i >= gap.index+least && over > 0; i--) { cut.add(i); over -= wide.get(i); }
   if (over > 0) return;

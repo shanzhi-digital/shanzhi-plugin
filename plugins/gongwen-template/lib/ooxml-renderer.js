@@ -5,7 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
-import { areaWidths, charSize, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
+import { areaWidths, charSize, extraLines, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { dropMarks } from './carry.js';
@@ -408,7 +408,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
       if (body) {
-        trimCover(doc,blank,flow);
+        trimCover(doc,blank,flow,p => extraLines(p,formatter,width(p)));
         trimRuns(doc,blank,flow);
       }
       keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));

@@ -262,8 +262,13 @@ export function trimRuns(doc, blank, flow) {
   body.children = list.filter(n => !gone.has(n));
 }
 /** 分页前面的空行看不见，封面标题变长以后却会把分页挤到下一页，多出一页空白。上下居中的一节，空行影响位置，不动。 */
-export function trimCover(doc, blank, flow) {
-  const body = bodyOf(doc), list = body.children, gone = new Set();
+export function trimCover(doc, blank, flow, longer) {
+  const body = bodyOf(doc), list = body.children, gone = new Set(), start = list.findIndex(n => flow.has(n)), title = list.findIndex(n => n.keys?.includes('title')), closing = list.findIndex((n,i) => i > title && n.filled === 'closing');
+  // 封面上标题多占的几行，从标题和落款之间的空行里扣，落款才不会被挤到下一页。
+  if (title >= 0 && closing > title && closing < start && list.slice(closing,start).some(n => solid(n) && turns(n))) {
+    const spare = list.slice(title+1,closing).filter(n => n.name === 'w:p' && idle(n,blank));
+    for (const n of spare.slice(0,Math.max(0,Math.min(longer(list[title]),spare.length-1)))) gone.add(n);
+  }
   list.slice(0,Math.max(0,list.findIndex(n => flow.has(n)))).forEach((n,i) => {
     if (!solid(n) || !turns(n) || !blank(n)) return;
     const section = sectionOf(n);
