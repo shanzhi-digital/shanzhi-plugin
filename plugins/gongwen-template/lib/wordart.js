@@ -10,7 +10,7 @@ const styleOf = n => new Map((n.attrs.style || '').split(';').map(item => item.s
 function sizeOf(shape, groups) {
   const group = groups.at(-1), outer = group && sizeOf(group,groups.slice(0,-1)), grid = (group?.attrs.coordsize || '1000,1000').split(',').map(Number);
   return ['width','height'].map((key,i) => {
-    const [,number,unit] = /^([\d.]+)\s*(\w*)$/.exec(styleOf(shape).get(key) || '') || [];
+    const [,number,unit] = /^([\d.]+)\s*([a-z]*)$/i.exec(styleOf(shape).get(key) || '') || [];
     return Number(number)*(units[unit] ?? (group ? outer[i]/grid[i] : units.px)) || 0;
   });
 }

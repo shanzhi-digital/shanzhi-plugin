@@ -532,7 +532,7 @@ body[data-ds-dark-theme] .gwt {
     }
     const roleLabels = {
       copy_no:"份号",secret_level:"密级和保密期限",urgency:"紧急程度",
-      red_head:"版头红头",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
+      red_head:"版头红头",form_name:"表名",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
       h1:"一级标题",h2:"二级标题",h3:"三级标题",body:"正文",signer:"落款单位",date:"成文日期",note:"附注",
       cc:"抄送",print_info:"印发信息",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
       protected:"签字审核栏",cell:"表格单元格",divider:"分隔线",title_continuation:"公文标题（续）",doc_no_continuation:"发文字号（续）",addressee_continuation:"主送机关（续）"

@@ -26,7 +26,7 @@ function relationships(links) {
 }
 export function setText(n, value) {
   n.children = [txt(value)];
-  if (/^\s|\s$/.test(value)) n.attrs['xml:space'] = 'preserve';
+  if (value !== value.trim()) n.attrs['xml:space'] = 'preserve';
 }
 // 逆序写入，未命中的 run 和书签不移动。跨 run 的标记继承首字符格式，开头只是一小截空格或零星几个字时，改用后面的主体文字。
 function replaceSpans(p, spans) {

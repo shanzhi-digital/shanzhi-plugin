@@ -19,6 +19,10 @@ test('only empty optional signature and date need the person to confirm',()=>{
   const upper={...manifest,fields:[field('SIGNER','SIGNER'),field('DATE','DATE')]};
   assert.deepEqual(blankClosing(upper,{}).map(s=>s.key),['SIGNER','DATE']);
   assert.deepEqual(notes({SIGNER:'市政府',DATE:'2026年1月1日'},'请落实。',{manifest:upper}),[]);
+  // 几方各写各的，漏了哪一方都要说清楚。
+  const both={...manifest,fields:[...manifest.fields,field('field_2','落款机关2'),field('field_3','成文日期（乙方）'),field('field_4','成文日期2')]}, one={signer:'市政府',date:'2026年1月1日'};
+  assert.deepEqual(blankClosing(both,one).map(s=>s.key),['field_2','field_3','field_4']);
+  assert.deepEqual(notes({...one,field_2:'区政府',field_4:'2026年1月2日'},'请落实。',{manifest:both}),['成品里成文日期（乙方）是空的']);
 });
 test('a signature or date written at the end of the body is noticed, ordinary dates are not',()=>{
   for(const [body,expected] of [

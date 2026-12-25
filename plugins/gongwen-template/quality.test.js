@@ -1048,3 +1048,30 @@ test('样式继承只看起作用的几层，先后不变：近的盖住远的�
   const blank = blankTest(doc), p = id => el('w:p',{},[el('w:pPr',{},[el('w:pStyle',{'w:val':id})])]);
   assert.deepEqual(['A','B','C','D','E'].map(id => blank(p(id))),[false,false,false,false,true]);
 });
+test('双方各写各的日期，第二处也按落款日期排，不会被挪去对齐第一处',()=>{
+  // 单位和日期居中对齐：日期右边空四个字，单位右边空三个字。
+  const day = {jc:'right',ind:'w:right="1280"'}, unit = {jc:'right',ind:'w:right="1440"'}, other = {jc:'right',ind:'w:right="640"'};
+  const parsed = settled(parseDocx(sample(head+para('示例市教育局',unit)+para('2026年10月7日',day)+para('示例市公安局',unit)+para('2026年10月9日',other))));
+  const slotOf = text => parsed.blocks.find(b => b.text === text).slots[0], second = slotOf('2026年10月9日');
+  assert.match(second.label,/^成文日期/);
+  assert.notEqual(second.key,'date');
+  const {body} = write(parsed,{[slotOf('示例市公安局').key]:'云溪区公安局',[second.key]:'2027年1月8日'}), of = text => propsOf(paragraphOf(body,text));
+  // 右边留的空照来样，不跟着第一处改。
+  assert.equal(child(of('2027年1月8日'),'w:ind').attrs['w:right'],'640');
+  // 第二家单位跟着它的日期走，不会单独留在上一页。
+  assert.ok(child(of('云溪区公安局'),'w:keepNext'));
+  // 第一处是几家并排落款、只填了一家时，要挪到日期上方。另一方的日期不跟着挪。
+  const joint = parseDocx(sample(head+para('示例市教育局      示例市公安局')+para('2026年10月7日',{ind:'w:firstLine="5400"'})+para('示例市法院')+para('2026年10月9日',{ind:'w:firstLine="960"'})));
+  const field = (text,key,label) => Object.assign(joint.blocks.find(b => b.text === text),{disposition:'FIELD',role:/日/.test(text) ? 'date' : 'signer',slots:[{key,label,start:0,end:text.length,kind:'single',required:false,policy:'user_only'}]});
+  field('示例市教育局      示例市公安局','signer','落款机关'); field('2026年10月7日','date','成文日期'); field('示例市法院','field_2','落款机关2'); field('2026年10月9日','field_3','成文日期（乙方）');
+  const moved = write(settled(joint),{field_2:'云溪区法院',field_3:'2027年1月8日'}).body, left = text => Number(child(propsOf(paragraphOf(moved,text)),'w:ind')?.attrs['w:firstLine'] ?? 0);
+  assert.ok(left('云溪区应急管理局') > 2000);
+  assert.equal(left('2027年1月8日'),960);
+});
+test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
+  const wide = ' '.repeat(2500), parsed = settled(parseDocx(sample(head+closing+para('旧的抄送'+wide+'（')))), b = parsed.blocks.find(x => x.text.startsWith('旧的抄送'));
+  Object.assign(b,{disposition:'FIELD',role:'cc',slots:[{key:'cc',label:'抄送机关',start:0,end:4,kind:'single',required:false,policy:'user_only'}]});
+  const began = performance.now();
+  write(parsed);
+  assert.ok(performance.now()-began < 1500);
+});

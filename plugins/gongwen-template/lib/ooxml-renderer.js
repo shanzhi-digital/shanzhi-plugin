@@ -149,21 +149,21 @@ function shade(run, fill) {
 const copyName = slot => /^(抄送|抄报|分送|报送)(?:机关)?$/.exec(slot?.label?.replace(/[\s:：]/g,'') ?? '')?.[1] ?? (slot?.key === 'cc' ? '抄送' : '');
 const ccPrefix = /^\s*(抄\s*送|抄\s*报|分\s*送|报\s*送|送)\s*[:：]\s*/;
 /** 去掉抬头和句号以后剩下的机关名称。 */
-const copied = value => value.replace(ccPrefix,'').replace(/[。.\s]+$/,'').trim();
+const copied = value => value.replace(ccPrefix,'').replace(/(?<![。.\s])[。.\s]+$/,'').trim();
 function dedicatedCc(before, after) {
-  return /^\s*[（(]?\s*(?:(?:抄送|抄报|送|分送|报送)[:：]\s*)?$/.test(before) && /^\s*[。.]?\s*[）)]?\s*$/.test(after);
+  return /^[（(]?\s*(?:(?:抄送|抄报|送|分送|报送)[:：])?$/.test(before.trim()) && /^[。.]?\s*[）)]?$/.test(after.trim());
 }
 function inContext(value, before, after, slot, inCell) {
   const ccBefore = /(?:抄送|抄报|送|分送)[:：]\s*$/.test(before);
   const colonAfter = /^[:：]/.test(after), periodAfter = /^[。.]/.test(after);
   if (ccBefore) value = value.replace(ccPrefix,'');
-  if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/[。.]+$/,'');
+  if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/(?<![。.])[。.]+$/,'');
   if (/签发人[:：]\s*$/.test(before)) value = value.replace(/^签发人[:：]\s*/,'');
   if (/[（(]\s*$/.test(before) && /^\s*[）)]/.test(after)) {
     value = value.replace(/^(?:（(.*)）|\((.*)\))$/s,'$1$2');
   }
-  if (colonAfter) value = value.replace(/[:：]+$/,'');
-  if (periodAfter) value = value.replace(/[。.]+$/,'');
+  if (colonAfter) value = value.replace(/(?<![:：])[:：]+$/,'');
+  if (periodAfter) value = value.replace(/(?<![。.])[。.]+$/,'');
   if (slot?.key === 'addressee' && !inCell && value.trim() &&
       !before.trim() && !after.trim() && !/[:：]\s*$/.test(value)) {
     value = value.trimEnd() + '：';
@@ -258,7 +258,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       p.slack = widest-textWidth(line.trim(),1)/20;
     }
     if (parts.length) {
-      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^落款/.test(values.get(key)?.label)) ? 'closing' : 'line';
+      p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^(?:落款|成文日期)/.test(values.get(key)?.label)) ? 'closing' : 'line';
       if (start < raw.length) parts.push({value:raw.slice(start)});
       replacements.set(node,parts);
     }
@@ -374,8 +374,8 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0,chars); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
-      // 并排写几家单位的落款分成几行时，后面几行也对着日期。
-      if (aim && date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0])) follow(p,date,formatter,width(p));
+      // 并排写几家单位的落款分成几行时，后面几行也对着日期。另一方的日期照来样的位置。
+      if (aim && date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
       if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
