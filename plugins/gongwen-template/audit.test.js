@@ -139,7 +139,8 @@ test('clearing the old attachment in one go clears what was kept piece by piece'
   // 别处亲手定过的不受影响。
   let kept=change(first,[{id:at(first,more).id,disposition:'REMOVE'}]); kept=on(kept,answer(kept,'appendix_text',null)); kept=on(kept,answer(kept,'appendix_text',0)); assert.equal(at(kept,more).disposition,'REMOVE');
 });
-const spent=fn=>{const t=performance.now(); fn(); return performance.now()-t;};
+// 按占用的处理器时间算，机器忙的时候不会误报。
+const spent=fn=>{const t=process.cpuUsage(); fn(); const {user,system}=process.cpuUsage(t); return (user+system)/1000;};
 test('one odd line never holds the import up',()=>{
   const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x'};
   for(const [name,t] of Object.entries(lines)) assert.ok(spent(()=>parse(notice(body(t)),closing))<1000,name);
