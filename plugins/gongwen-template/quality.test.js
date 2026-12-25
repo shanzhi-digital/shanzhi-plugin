@@ -20,7 +20,9 @@ const newPage = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
 // 夹具自带的收尾分节没有纸张大小，换成常见的 A4。
 function sample(body,last=portrait,extra={},rels='') {
   const zip = readZip(fixture(body,extra,rels));
-  zip.set(MAIN,zip.get(MAIN).toString().replace('<w:pgMar w:top="2222"/>',last));
+  // 用例自己写了页脚引用的，不用夹具补的那一个。
+  const auto = rels.includes('Target="footer') ? /(?:<w:footerReference[^>]*>)?<w:pgMar w:top="2222"\/>/ : '<w:pgMar w:top="2222"/>';
+  zip.set(MAIN,zip.get(MAIN).toString().replace(auto,last));
   return writeZip(zip);
 }
 /** 旧附件整批清除，其余按识别结果。 */
@@ -671,6 +673,8 @@ test('画着版记上边线的旧段落清除以后，下面还有版记表格�
   const {body} = write(settled(parseDocx(sample(head+closing+'<w:p>'+line+run('内部传阅：各科室。')+'</w:p>'+grid([['抄送：市委办公室。']],[9000])+para(''))),b => /传阅/.test(b.text) ? remove : undefined),{cc:'区委办公室'});
   assert.equal(body.flatMap(n => all(n,'v:line')).length,1);
 });
+// 偶数页的页眉页脚要开着「奇偶页不同」才会显示。
+const oddEven = {part:{'word/settings.xml':'<w:settings '+ns+'><w:evenAndOddHeaders/></w:settings>'},rel:'<Relationship Id="set" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>'};
 test('版记单独成一节、只有那一节带页码时，正文写长了第二页也有页码',()=>{
   const rels = ['blank','paged'].map((id,i) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
   const parts = {'word/footer1.xml':'<w:ftr '+ns+'><w:p/></w:ftr>','word/footer2.xml':'<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p></w:ftr>'};
@@ -687,8 +691,8 @@ test('版记单独成一节、只有那一节带页码时，正文写长了第�
     assert.ok(names.indexOf('w:titlePg') < names.indexOf('w:docGrid') && names.indexOf('w:titlePg') > names.indexOf('w:pgMar'),names.join());
   }
   // 奇偶页的页脚分开写的，第二页用的是偶数页那一个，也要带上。
-  const even = '<w:footerReference w:type="even" r:id="even"/>', more = rels+'<Relationship Id="even" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer3.xml"/>';
-  const both = write(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+imprint,even+ref('paged')+portrait+start,{...parts,'word/footer3.xml':parts['word/footer2.xml']},more)));
+  const even = '<w:footerReference w:type="even" r:id="even"/>', more = rels+'<Relationship Id="even" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer3.xml"/>'+oddEven.rel;
+  const both = write(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+imprint,even+ref('paged')+portrait+start,{...parts,...oddEven.part,'word/footer3.xml':parts['word/footer2.xml']},more)));
   assert.deepEqual(refs(both.sections[0]).sort(),[['default','paged'],['even','even']]);
   // 后面是保留下来的附件时，正文没有页码是来样的意思，不加。
   const kept = write(settled(parseDocx(sample(head+closing+sectionEnd(portrait+start+'<w:docGrid w:type="lines"/>')+para('附件')+para('填表说明',{jc:'center'}),ref('paged')+portrait+start,parts,rels)),b => /^(?:附件|填表说明)$/.test(b.text) ? keep : undefined));
@@ -738,10 +742,10 @@ test('图片做的项目符号去掉图以后，编号定义里不留空壳',()=
 });
 // 长文档：封面、目录、正文、附件各自成节。下面几条来自按两两组合自造的一批来样。
 const pageFoot = '<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>';
-const longDoc = parts => {
-  const rels = ['arab','roman'].map((id,i) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
+const longDoc = (parts,even = {part:{},rel:''}) => {
+  const rels = ['arab','roman'].map((id,i) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('')+even.rel;
   const body = parts.map(([content,section],i) => content+(i < parts.length-1 ? sectionEnd(section) : '')).join('');
-  const parsed = parseDocx(sample(body,parts.at(-1)[1],{'word/footer1.xml':pageFoot,'word/footer2.xml':pageFoot},rels)), start = parsed.blocks.findIndex(b => b.text.startsWith('为做好相关工作'));
+  const parsed = parseDocx(sample(body,parts.at(-1)[1],{'word/footer1.xml':pageFoot,'word/footer2.xml':pageFoot,...even.part},rels)), start = parsed.blocks.findIndex(b => b.text.startsWith('为做好相关工作'));
   // 正文从「为做好相关工作」那一段起，前面的空段不算正文。
   return {...parsed,blocks:parsed.blocks.map((b,i) => i < start && b.disposition === 'FLOW' ? {...b,...(b.text.trim() ? remove : keep)} : b)};
 };
@@ -788,7 +792,7 @@ test('正文原来靠第一章的段前分页另起一页时，新正文也另�
   }
 });
 test('页眉页脚写在第一节、中间几节都清掉时，正文照样沿用；目录和正文连着排的也整节去掉',()=>{
-  const {sections} = write(settled(longDoc([[para('资料页封面',{jc:'center'}),footLink('arab')+footLink('roman','even')+portrait+begin(1)],[contents,portrait+begin(1)],[para('资料页二'),portrait+begin(1)],[head+closing,portrait+begin(1)]]),sweep));
+  const {sections} = write(settled(longDoc([[para('资料页封面',{jc:'center'}),footLink('arab')+footLink('roman','even')+portrait+begin(1)],[contents,portrait+begin(1)],[para('资料页二'),portrait+begin(1)],[head+closing,portrait+begin(1)]],oddEven),sweep));
   assert.deepEqual(sections.map(shapeOf),[{foot:['default:arab','even:roman'],start:'1',fmt:undefined,first:false,type:undefined}]);
   assert.equal(write(settled(longDoc([[contents,portrait],[head+closing,'<w:type w:val="continuous"/>'+portrait]]),sweep)).sections.length,1);
 });

@@ -111,3 +111,43 @@ test('编辑权限、作者、修订编号和打印机设置都不带走，不�
   const cleanDocx = writeZip(files), docx = renderDocument({...old,cleanDocx,cleanHash:sha(cleanDocx),fields:{title:'新标题'},bodyMarkdown:'新正文。'}).docx;
   assert.doesNotMatch(readZip(docx).get(MAIN).toString(),/w:perm|printerSettings/);
 });
+// 正文一节、落款一节，两节的页边距不同。heads 是两节各自的页眉引用，parts 是各个页眉的内容。
+const twoSections = (heads,parts,{end = '',settings,images = {},rels = '',tail = p('{{落款}}')+p('{{日期}}')} = {}) => {
+  const size = left => '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="'+left+'"/>', headers = Object.fromEntries(Object.entries(parts).map(([n,body]) => ['word/header'+n+'.xml','<w:hdr '+ns+'>'+body+'</w:hdr>']));
+  const zip = readZip(fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:pPr><w:sectPr>'+heads[0]+size(1200)+'</w:sectPr></w:pPr></w:p>'+tail,{...headers,...images,...(settings ? {'word/settings.xml':'<w:settings '+ns+'>'+settings+'</w:settings>'} : {})},Object.keys(parts).map(n => link('h'+n,'header','header'+n+'.xml')).join('')+(settings ? link('set','settings','settings.xml') : '')+rels));
+  zip.set(MAIN,Buffer.from(zip.get(MAIN).toString().replace(/<w:sectPr>(?:<w:headerReference[^>]*>)?<w:pgMar w:top="2222"\/>/,'<w:sectPr>'+heads[1]+size(2000)+end)));
+  return parseDocx(writeZip(zip));
+};
+const headed = (n,type = 'default') => '<w:headerReference w:type="'+type+'" r:id="h'+n+'"/>', settle = q => ({...q,blocks:q.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:b.part === MAIN ? 'REMOVE' : 'KEEP',slots:[]} : b)});
+const sections = files => files.get(MAIN).toString().match(/<w:sectPr/g).length, labels = c => c.manifest.fields.map(f => f.label);
+test('落款那一节的页眉里有字段、保留的图片或文字时不并进正文，也不丢',()=>{
+  const image = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="im"/></v:shape></w:pict></w:r></w:p>';
+  const field = carried(twoSections(['',headed(1)],{1:p('{{收件单位}}')}));
+  assert.equal(sections(field.product),2);
+  assert.ok(labels(field.c).includes('收件单位') && text(field.product.get(MAIN)).includes('headerReference') && text(field.product.get('word/header1.xml')).includes('新填的内容'));
+  assert.ok(field.c.notes.some(n => /落款会另起一页/.test(n)),field.c.notes.join());
+  const words = carried(settle(twoSections(['',headed(1)],{1:p('内部资料')})));
+  assert.equal(sections(words.product),2);
+  assert.ok(words.says('内部资料'));
+  const picture = twoSections(['',headed(1)],{1:image},{images:{'word/media/a.png':red,'word/_rels/header1.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+link('im','image','media/a.png')+'</Relationships>'}});
+  // 没勾选的图片不留，照常并成一节；勾选了的不能丢。
+  for (const keep of [false,true]) {
+    const {product} = carried({...picture,images:picture.images.map(i => ({...i,keep}))});
+    assert.deepEqual([sections(product),mediaOf(product).length],keep ? [2,1] : [1,0]);
+  }
+  // 两节的页眉一模一样，或者落款那一节的页眉是空的，照常合并。
+  for (const parts of [{1:p('内部资料'),2:p('内部资料')},{1:p('内部资料'),2:'<w:p/>'}]) {
+    const same = carried(settle(twoSections([headed(1),headed(2)],parts)));
+    assert.equal(sections(same.product),1);
+    assert.ok(same.says('内部资料'));
+  }
+});
+test('哪一节都显示不出来的页眉页脚不带走，只在那里出现的字段不再要求填写',()=>{
+  const parts = {1:p('示例市专用页眉'),2:p('{{收件单位}}')};
+  for (const [type,end,settings,shown] of [['first','',undefined,false],['first','<w:titlePg/>',undefined,true],['even','',undefined,false],['even','','<w:evenAndOddHeaders/>',true],['even','','<w:evenAndOddHeaders w:val="0"/>',false]]) {
+    const {c,product} = carried(settle(twoSections([headed(1),headed(1)+headed(2,type)],parts,{end,settings})));
+    assert.equal(labels(c).includes('收件单位'),shown,type+end+settings);
+    assert.equal([...product].some(([name,data]) => name.startsWith('word/header') && text(data).includes('GWT') || name === 'word/header2.xml'),shown,type+end+settings);
+    assert.equal(c.notes.some(n => /「收件单位」/.test(n)),!shown);
+  }
+});

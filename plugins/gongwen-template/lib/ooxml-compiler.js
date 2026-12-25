@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
 import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -547,7 +547,36 @@ export function compileTemplate(parsed) {
     walk(main,n => { if (n === titles[0]?.node && place === at) found = true; if (n.name === 'w:sectPr') place++; });
     return found;
   };
-  const merge = (section, borrow) => mergeSection(all(main,'w:sectPr'),section,numbered,borrow,heading(section));
+  const even = /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(parsed.settings || ''), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
+  // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
+  const matter = id => {
+    const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
+    if (doc) walk(doc,n => { if (approved.has(n.imageId)) images.push(parsed.images.find(i => i.id === n.imageId).path); });
+    return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.map(b => logical(b.node).trim()).concat(images).join('\n') : '';
+  };
+  // 还有内容的几节，各自会显示的页眉页脚里有哪些不能丢的。
+  const mattering = () => {
+    const shown = shownRefs(all(main,'w:sectPr'),even), found = new Set();
+    let lively = false;
+    for (const n of child(child(main,'w:document'),'w:body').children) {
+      const section = n.name === 'w:sectPr' ? n : child(child(n,'w:pPr'),'w:sectPr');
+      if (n.name === 'w:tbl' || n.name === 'w:p' && !blank(n)) lively = true;
+      if (!section) continue;
+      if (lively) for (const id of shown.get(section)) found.add(matter(id));
+      lively = false;
+    }
+    return found;
+  };
+  /** 去掉 section 这处分节。页眉页脚里不能丢的内容会跟着丢时，退回原样，返回 false。 */
+  const safely = (section, act) => {
+    const sections = all(main,'w:sectPr'), was = sections.map(s => [s,s.children,s.at]), needed = mattering();
+    if (!act(sections)) return false;
+    const left = sections.filter(s => s !== section), still = new Set([...shownRefs(left,even).values()].flat().map(matter));
+    if ([...needed].every(x => !x || still.has(x))) return true;
+    for (const [s,children,at] of was) Object.assign(s,{children,at});
+    return false;
+  };
+  const merge = (section, borrow) => safely(section,sections => mergeSection(sections,section,numbered,borrow,heading(section)));
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
   const lead = all(main,'w:sectPr')[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop),n => own(n).some(p => byNode.get(p)?.disposition === 'FIELD'));
@@ -691,7 +720,7 @@ export function compileTemplate(parsed) {
     // 版面不同，但后面一直到这一节末尾只剩版记的，照正文那一节排。
     const rest = area.children.slice(area.children.indexOf(node)), end = rest.findIndex(n => all(n,'w:sectPr').length || n.name === 'w:sectPr'), held = (end < 0 ? rest : rest.slice(0,end+1)).flatMap(own).map(p => byNode.get(p)).filter(b => b?.text.trim() && !deleted.has(b.node));
     if (!held.length || !held.every(b => b.disposition === 'FIELD' && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)) || b.disposition === 'REMOVE' || b.role === 'cc' || b.role === 'print_info')) return false;
-    return takeOver(all(main,'w:sectPr'),section,numbered);
+    return safely(section,sections => takeOver(sections,section,numbered));
   });
   // 段前分页可以写在段落上，也可以来自样式。
   const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));
@@ -736,7 +765,7 @@ export function compileTemplate(parsed) {
     const list = area.children, { at, section } = found, end = list.findIndex((n,i) => i > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), p = list[at];
     // 版面一样的，后面另有保留的内容也能合，只要紧挨着正文的是落款。
     const nodes = list.slice(at+1,end+1), ready = ending(nodes), next = nodes.flatMap(held)[0];
-    if (!ready && !(next && closes(next)) || !merge(section) && !(ready && takeClosing(all(main,'w:sectPr'),section,numbered))) break;
+    if (!ready && !(next && closes(next)) || !merge(section) && !(ready && safely(section,sections => takeClosing(sections,section,numbered)))) break;
     child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
     if (blank(p)) list.splice(at,1);
   }
@@ -764,8 +793,15 @@ export function compileTemplate(parsed) {
     if (blocks.slice(0,upto).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))) for (const s of sections.slice(0,body+1)) turnPage(s);
     continuePages(sections,body,sections[0] === lead ? opening : undefined);
   }
+  // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
+  const visible = new Set([...shownRefs(all(main,'w:sectPr'),even).values()].flat().map(partOf)), hidden = [...docs.keys()].filter(part => /^word\/(?:header|footer)\d*\.xml$/.test(part) && !visible.has(part));
+  for (const part of hidden) { docs.delete(part); placed.delete(part); }
+  const gone = anchors.filter(a => hidden.includes(a.part)).map(a => a.key).filter(key => !anchors.some(a => a.key === key && !hidden.includes(a.part)));
+  anchors.splice(0,anchors.length,...anchors.filter(a => !hidden.includes(a.part)));
+  if (gone.length) notes.push('这些栏目只写在不会显示的页眉页脚里，没有放进模板：'+[...new Set(gone)].map(key => '「'+fields.get(key).label+'」').join(''));
+  for (const key of gone) fields.delete(key);
   const apart = turning();
-  if (apart && area.children.slice(apart.at+1).flatMap(held).some(closes)) notes.push('正文中间有分节，且前后版面不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
+  if (apart && area.children.slice(apart.at+1).flatMap(held).some(closes)) notes.push('正文中间有分节，且前后版面或页眉页脚不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
   check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
