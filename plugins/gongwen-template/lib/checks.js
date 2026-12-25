@@ -232,8 +232,8 @@ export function checkStructure(blocks, lines) {
     // 「附件：1.某某表」是写在正文末尾的清单，附件本身从单独一行「附件1」开始。
     const signed = free.some(x => attached && x.index < attached.index && x.keys.some(k => k === 'signer' || k === 'date'));
     if (attached && !signed && /^附(?:件|表|图|录)[\d一二三四五六七八九十]*[:：].*[^\d.、．\s]/.test(attached.t)) remind('body_end',[attached],name(attached)+'像是正文末尾列的附件清单，现在当作附件清除了');
-    // 印发、公布的那份文件，名称在标题或正文里提到过，就是附件。
-    else if (attached && !/^附/.test(attached.t) && ![whole,...flow.map(x => x.t)].some(t => t.includes(attached.t)) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
+    // 印发、公布的那份文件，名称在标题或正文里提到过，就是附件。单独一行写着「注释：」的，下面是整块注释。
+    else if (attached && !/^附|^.{0,4}(?:注释|解释|备注|注)[:：]?$/.test(attached.t) && ![whole,...flow.map(x => x.t)].some(t => t.includes(attached.t)) && (attached.align !== 'center' && !attached.newPage || headingShape.test(attached.t))) remind('body_end',[attached],'从'+name(attached)+'开始当作附件清除了，看看是不是正文');
   }
   /** 版式上的旁证。单独一条说明不了问题，合起来够分才提醒。负分说明这样写很正常。 */
   function weigh() {

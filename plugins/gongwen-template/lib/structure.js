@@ -301,7 +301,9 @@ function bindMark(b) {
   else bindColumn(b,'pre');
 }
 // 签名栏只认通用的栏目词。「某某公司（盖章）」「王五（签字）」带着具体名称，要当字段换掉，不能留在母版里。
-const signWords = '(?:法定|被?授权|委托|受托|项目|课题|研究者|参与者|工会|主席|单位|部门|机构|企业|公司|学院|学校|党组织|院|校|系|部|主管|主要|全称|名称|姓名|领导|代表|负责|承诺|申请|申报|推荐|确认|移交|接收|报考|报名|应征|参选|投标|报价|代办|经办|审核|人员?|本人|家长|甲方|乙方|手写|或|[/、]|\\((?:印刷体|身份证号|部门|课题|主要负责人|直系亲属|承租方|甲方|乙方)?\\))*';
+// 审批表里一栏一栏签字的几步，「初审（签名）」是栏目，不是姓名。
+const steps = '初审|复审|终审|会审|审核|审定|审签|审批|审阅|复核|核稿|核签|核准|校对|校核|拟稿|起草|签发|签批|会签|承办|经办|代办|批准|验收|监制|制单|制表|填报|填表|记录';
+const signWords = '(?:'+steps+'|法定|被?授权|委托|受托|项目|课题|研究者|参与者|工会|主席|单位|部门|机构|企业|公司|学院|学校|党组织|院|校|系|部|主管|主要|全称|名称|姓名|领导|代表|负责|承诺|申请|申报|推荐|确认|移交|接收|报考|报名|应征|参选|投标|报价|人员?|本人|家长|甲方|乙方|手写|或|[/、]|\\((?:印刷体|身份证号|部门|课题|主要负责人|直系亲属|承租方|甲方|乙方)?\\))*';
 const signMark = '(?:\\((?:主要负责人|负责人|承租方|手|亲笔)?(?:签字|签名|签章|盖章|公章|鲜章|签)\\)|签字|手签|签名|签章|盖章|公章|鲜章)';
 const signLine = new RegExp('^'+signWords+'(?:'+signMark+'|(?:承诺|申请|确认)人):?_*(?:'+signWords+signMark+':?_*)?(?:(?:签[订署字名])?(?:日期|时间):_*(?:年_*月_*日)?)?$');
 // 能原样留在母版里的栏目名，一个栏目一个完整名称。并排几个栏目时逐个核对，免得把已经填写的单位当成栏目。
@@ -634,10 +636,18 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   const {picks,host} = picking, numbered = picks.doc_no?.find(id => roles[lines.findIndex(x => x.id === id)]?.parts.length);
   // 文号写成几行时，写进带签发人的那一行。
   if (numbered && !byId.get(host.doc_no).slots.length) host.doc_no = numbered;
+  // 附注只有一两行。文末整块的名词解释、来源注释每份都要重写，和旧附件一起清除。
+  const remarks = new Set(), remark = i => roles[i]?.role === 'note' && open(i) && !lines[i].cell && !picked.has(at(i).id);
+  for (let i = 0; i < lines.length; i++) {
+    const run = [];
+    while (remark(i)) run.push(at(i++));
+    if (run.length > 4 || run.reduce((n,b) => n+b.text.trim().length,0) > 120 && !(run.length === 1 && /^[（(].*[）)]$/s.test(run[0].text.trim()))) for (const b of run) remarks.add(b);
+  }
   let title = titled, opening = 0, cosigners = 0, issued = blocks.some(b => b.slots.some(s => s.key === 'issuer_person'));
   for (const [i,line] of lines.entries()) {
     if (!open(i)) continue;
     const b = at(i), {parts} = roles[i], t = b.text.trim(), item = picked.get(b.id);
+    if (remarks.has(b)) continue;
     // 「某某公司（盖章）」是落款，不是经办栏。
     const role = roles[i].role === 'aux' && new RegExp(signMark+'$').test(normal(t)) && !/[:：]/.test(t) ? 'signer' : roles[i].role;
     if (line.cell && role !== 'title' && !item && !(roles[i].frame && ['signer','date'].includes(role))) continue;
@@ -715,10 +725,10 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
   const given = !picks.body_start && !picks.body_end && blocks.some(b => b.disposition === 'FLOW' || b.part === MAIN && b.text.includes('{{'));
   if (result.kind !== 'form' || picks.body_start?.length || picks.body_end) bindBody(blocks,lines,roles,id => ['FIELD','KEEP'].includes(manual.get(id)?.disposition));
   // 用户指定过的表格字段不算旧内容，不跟着整批清除。
-  if (result.kind !== 'form') markOld(blocks,lines,roles,given,itemised,id => fieldItems.includes(picked.get(id)));
+  if (result.kind !== 'form') markOld(blocks,lines,roles,given,itemised,id => fieldItems.includes(picked.get(id)),remarks);
 }
 // 正文中间的表格和表格后面的正文、附件和附件里的表格，都是旧内容，做上记号 old 默认清除。用户选了逐段处理的只记 apart，留给他逐段定。
-function markOld(blocks, lines, roles, given, itemised, chosen) {
+function markOld(blocks, lines, roles, given, itemised, chosen, remarks) {
   const main = blocks.filter(b => b.part === MAIN), role = new Map(lines.map((x,i) => [x.id,roles[i].role]));
   // 用表格摆放的落款不是旧正文。
   const seated = new Set(lines.filter((_,i) => roles[i].frame).map(x => x.id));
@@ -749,6 +759,8 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   mark(main.filter(b => b.role === 'contents' || b.toc && b.drop),'contents');
   mark(main.slice(flow+1,end+1),'body');
   if (start >= 0) mark(main.slice(start,stop),'appendix');
+  for (const b of remarks) b.role = 'appendix';
+  mark([...remarks],'appendix');
 }
 const imprint = b => ['cc','print_info','banji'].includes(b.role);
 /** 版记排在全文最后，不属于附件。返回它从哪一段开始。 */

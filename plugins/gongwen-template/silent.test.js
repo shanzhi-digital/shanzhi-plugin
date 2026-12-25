@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {slot} from './lib/blocks.js';
-import {answer,hints,openDoubts} from './lib/review.js';
+import {answer,hints,openDoubts,overview} from './lib/review.js';
 import {recheck} from './lib/structure.js';
+import {judge} from './lib/kept.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {readZip} from './lib/zip.js';
@@ -390,6 +391,27 @@ test('a masthead written on several lines is kept whole and its stand-in names a
   assert.deepEqual([heads.map(b=>b.disposition),new Set(heads.map(b=>b.slots[0].key)).size,heads.map(b=>b.slots[0].required)],[Array(3).fill('FIELD'),3,[true,false,false]]);
   const master=compileTemplate(joint), made=renderDocument({...master,fields:Object.fromEntries(master.manifest.fields.map(f=>[f.key,f.key==='date'?'2027年1月15日':f.required?'示例内容':''])),bodyMarkdown:'示例正文。'});
   assert.doesNotMatch(readZip(made.docx).get('word/document.xml').toString(),/发文机关[二三]|XXXX/);
+});
+test('a block of explanations at the end is cleared with the old attachments, a line or two stays a note',()=>{
+  const item=i=>body(i+'.“示例工程”：围绕示例目标开展的专项行动，由各示例单位按年度计划组织实施。'), tail=[1,2,3,4,5,6].map(item);
+  const dropped=q=>q.blocks.filter(b=>b.old==='appendix'&&b.drop&&b.text.trim()).length, report=[title('示例区政府工作报告'),blank,body(long),body(more),body(long)];
+  const q=parse(report,blank,para('注释：'),...tail);
+  assert.deepEqual([field(q,'note'),dropped(q),flow(q).at(-1),reason(q,'body_end')],[[],7,long,'']);
+  assert.ok(overview(q).cleared.some(x=>/已清除旧附件.*从「注释：」开始/.test(x.text)));
+  // 改为逐段处理以后留给用户自己定。
+  const own={...q,...answer(q,'appendix_text',null)};
+  assert.deepEqual([state(own,'注释：').split(' ')[0],dropped(own)],['REVIEW',0]);
+  // 开头不是单独一行「注释：」的，提醒看一眼是不是正文。
+  assert.match(reason(parse(report,blank,para('注：如需要各示例单位的地址请联系相关负责人'),...tail),'body_end'),/当作附件清除了/);
+  // 夹在正文和落款中间的，落款不跟着清掉。
+  const signed=parse(report,blank,para('注：'),...tail,blank,right('示例市教育局'),right('2026年11月8日'));
+  assert.deepEqual([field(signed,'signer'),field(signed,'date')],[['示例市教育局'],['2026年11月8日']]);
+  // 一两行的、整段写在括号里的仍是附注。
+  for(const t of ['（此件公开发布）','（联系人：王小明，电话：0000-0000000）','（示例市有关部门接收举报的电话'+'、来信、来访地址以及网上受理的渠道见示例市政府网站'.repeat(6)+'）']) assert.deepEqual(field(parse(...notice,closing,para(t)),'note'),[t]);
+});
+test('steps of an approval form are column names, not people',()=>{
+  for(const step of ['初审','复审','终审','复核','审定','核稿','核准','拟稿','签批','验收','监制','填报']) for(const mark of ['（签名）','（签字）']) assert.deepEqual(judge(step+mark),{ask:[]},step);
+  for(const name of ['王小明','初雪']) assert.match(judge(name+'（签名）').problem,/像是姓名/);
 });
 test('small things found while checking real files that raised no reminder',()=>{
   // 讲话稿标题下写着在哪里讲的，不是落款机关。
