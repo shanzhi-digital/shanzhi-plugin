@@ -5,6 +5,8 @@ import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {slot} from './lib/blocks.js';
 import {answer,hints,openDoubts} from './lib/review.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument} from './lib/ooxml-renderer.js';
 const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', more='坚持问题导向，明确责任分工，按月报送进展情况，确保各项任务按期完成并取得实际成效。';
@@ -187,4 +189,121 @@ test('the list of attachments cleared together with them, or a signature turned 
   const t=parse(title('在示例工作会议上的讲话'),title('示例市市长　王小明',16),blank,body('同志们：'),body(long),body(more)), by=t.blocks.find(b=>/王小明/.test(b.text));
   assert.ok(by); const u=redo(t,b=>b.id===by.id?{disposition:'FIELD',role:'note',slots:[slot('附注',0,b.text.length)]}:{});
   assert.ok(items(u).includes('signer')); assert.ok(!items(t).includes('signer'));
+});
+
+// 下面几组来自第四张考卷和没标过答案的来样，写法都换成了示例。
+const keys=(q,t)=>q.blocks.find(b=>b.text===t)?.slots.map(s=>s.key) || [], state=(q,t)=>{const b=q.blocks.find(b=>b.text===t);return b.disposition+' '+b.role;}, reason=(q,item)=>hints(q).find(h=>h.item===item)?.reason || '';
+const table=rows=>'<w:tbl><w:tblPr/>'+rows.map(r=>'<w:tr>'+r.map(t=>'<w:tc><w:tcPr/>'+para(t)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+const notice=[title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more)];
+test('a date still to be filled in is a date however the gaps are written',()=>{
+  for(const day of ['хххх年хх月хх日','····年··月··日','○○○○年○○月○○日','□□□□年□□月□□日','YYYY年MM月DD日','________年____月____日','日期：________年____月____日','20XX.XX.XX','XXXX/XX/XX','……年……月……日','日期','（日期）','成文日期']){
+    const q=parse(...notice,blank,right('示例单位（公章）'),right(day));
+    assert.deepEqual([field(q,'date'),field(q,'signer'),told(q)],[[day],['示例单位（公章）'],[]],day);
+  }
+  // 带编号的一条、说的是一段时间的，不是成文日期。
+  for(const day of ['1.2026年5月1日','2026年1月1日至2026年5月1日']) assert.deepEqual(field(parse(...notice,para(day),body(more),closing),'date'),['2026年11月8日'],day);
+  // 表格里的「日期」是栏目名。
+  assert.deepEqual(field(parse(...notice,table([['日期','内容'],['','']]),closing),'date'),['2026年11月8日']);
+});
+test('two parties signing side by side leave two dates on the line below',()=>{
+  for(const day of ['年　月　日　　　　　　年　月　日','日期：　年　月　日　　　　日期：　年　月　日','2026年　月　日　　　　2026年　月　日']){
+    const q=parse(title('示例承诺书'),blank,body(long),body(more),blank,para('示例单位（印章）　　　　　　承诺人（签字）'),para(day)), b=q.blocks.find(b=>b.text===day);
+    // 同一天签的，两处填一样的内容，中间的空格和栏目名留在原处。
+    assert.deepEqual(b.slots.map(s=>[s.key,s.required,/年.*月.*日/.test(day.slice(s.start,s.end)),day.slice(s.start,s.end).includes('日期')]),[['date',false,true,false],['date',false,true,false]],day);
+    const c=compileTemplate(q), made=parseDocx(renderDocument({...c,fields:Object.fromEntries(c.manifest.fields.map(f=>[f.key,f.key==='date'?'2027年3月4日':'新内容'])),bodyMarkdown:'新的正文。'}).docx);
+    assert.equal(made.blocks.filter(b=>b.text.split('2027年3月4日').length===3).length,1,day);
+  }
+  // 两边日期不一样的不合并。
+  const q=parse(title('示例承诺书'),blank,body(long),body(more),blank,para('示例单位（印章）　　　　　　承诺人（签字）'),para('2026年3月2日　　　　2026年3月5日'));
+  assert.equal(new Set(keys(q,'2026年3月2日　　　　2026年3月5日')).size,2);
+});
+test('a number in brackets marked as an example is still the document number',()=>{
+  assert.deepEqual(field(parse(title('示例行为书面警告函'),para('（编号：20260311-001 号（示例））'),para('读者你好：'),body(long),body(more),closing),'doc_no'),['（编号：20260311-001 号（示例））']);
+  assert.deepEqual(field(parse(title('示例学会',30),right('[2026]示会字8号'),...notice,closing),'doc_no'),['[2026]示会字8号']);
+});
+test('the name above the document number is the masthead, the title is below it',()=>{
+  for(const [mast,number,...name] of [['示例市教育局（函）','示教函〔2026〕3号','关于示例提案协办意见答复的函'],['示例县财政局会议纪要','〔2026〕9 号','专题会议纪要']]){
+    const q=parse(title(mast),right(number),...name.map(t=>title(t)),blank,para('示例单位：'),body(long),body(more),closing);
+    assert.deepEqual([field(q,'title'),state(q,mast),told(q).includes('title')],[name,'KEEP red_head',false],mast);
+  }
+  // 标题分成两行、文号写在下面的照旧。
+  assert.deepEqual(field(parse(title('示例县人民政府'),title('关于开展示例工作的通知'),title('示政发〔2026〕3号',16),...notice.slice(2),closing),'title'),['示例县人民政府']);
+  // 隔着一页的封面说不准，留在原处并提醒。
+  const cover=parse(title('示例工作方案'),'<w:p><w:r><w:br w:type="page"/></w:r></w:p>',title('示政发〔2026〕3号',16),...notice,closing);
+  assert.ok(told(cover).includes('title'));
+});
+test('an explanation page followed by the sample itself is pointed out',()=>{
+  const again=parse(title('示例公示'),body('示例公示由支部张贴，时间不少于五个工作日。'),body(more),title('示例公示'),body(long),body(more),closing);
+  assert.match(reason(again,'title'),/又单独写了一次/);
+  const other=parse(title('延长示例期的情况报告'),body('情况报告落款为该支部委员会。'),title('关于延长示例同志示例期的情况报告（样式）',16),body(long),body(more),closing);
+  assert.match(reason(other,'title'),/像另一个标题/);
+  // 目录、落款里出现同样的话不算，正文中间的表名也不算。
+  assert.deepEqual(told(parse(...notice,title('示例指标表',16),table([['甲','乙']]),closing)).includes('title'),false);
+});
+test('attachments named in the list or starting with a form title are not body',()=>{
+  const form=table([['编号','姓名'],['','']]);
+  for(const list of ['附件：《示例津贴发放审批表》。','附件：示例津贴发放审批表']) assert.deepEqual(flow(parse(...notice,body(list),title('示例津贴发放审批表',20),form)).at(-1),list);
+  const figure=parse(...notice,title('示例区域图'));
+  assert.deepEqual([flow(figure).at(-1),field(figure,'signer')],[more,[]]);
+  // 「附件1：某某表」下面紧接着表格，说不准是清单还是附件本身，要提醒。
+  assert.match(reason(parse(...notice,blank,body('附件1：示例储备情况'),form),'body_end'),/看看是不是附件/);
+});
+test('the parties at the head of an agreement belong to its text, front matter of a letter does not',()=>{
+  const q=parse(title('示例土地使用协议'),blank,para('甲方：（经营者）'),para('法定代表人或委托代理人：'),para('联系电话：'),para('乙方：（示例组织）'),para('联系电话：'),body(long),body(more),body('一、'+long),body('二、'+more),body('三、'+long));
+  assert.equal(flow(q)[0],'甲方：（经营者）');
+  assert.equal(flow(parse(title('示例承租承诺书'),blank,para('承租方：'),para('法定代表人：'),para('联系电话：'),para('联系地址：'),blank,body(long),body(more),closing))[0],long);
+});
+test('blank columns beside a signature and names after the body are not signers or body',()=>{
+  const q=parse(title('示例承诺书'),blank,body(long),body(more),blank,right('承诺人：'),right('考生编号：'),right('复试专业：'),right('联系电话（办公、手机）：'),right('年　月　日'));
+  assert.deepEqual(['考生编号：','复试专业：','联系电话（办公、手机）：'].map(t=>state(q,t)),Array(3).fill('KEEP aux'));
+  const reply=parse(title('关于示例提案答复的函'),blank,para('示例单位：'),body(long),body(more),body('主要领导：王小明'),body('分管领导：李小红'),body('经办人员：张小军'),closing);
+  assert.equal(flow(reply).at(-1),more);
+  // 「此致」下面一行是收信的单位，不是落款。
+  const letter=parse(title('示例仲裁申请书'),blank,body(long),body(more),body('此致'),para('示例仲裁委员会'),right('申请人：示例有限公司（公章）'),right('年　月　日'));
+  assert.deepEqual([flow(letter).at(-1),field(letter,'signer')],['示例仲裁委员会',['申请人：示例有限公司（公章）']]);
+});
+test('several units run together before the date still sign the document',()=>{
+  const line='示例市人力资源社会保障局示例市发展改革委示例市教育局示例市科技局示例市财政局示例市总工会2026年1月30日';
+  const q=parse(...notice,right(line)), b=q.blocks.find(b=>b.text===line);
+  assert.deepEqual(b.slots.map(s=>s.key),['signer','date']);
+});
+test('a colon after a subject is a heading, not the addressee',()=>{
+  for(const head of ['项目概况：','单位简介：']) assert.deepEqual([field(parse(title('示例采购项目磋商公告'),para(head),body(long),body(more)),'addressee')],[[]],head);
+});
+test('a title that only appears after a few words of explanation still opens the document',()=>{
+  const q=parse(body('以下格式供参考，请根据实际情况填写。'),title('邀请函'),para('示例单位（示例专家）：'),body(long),body(more),closing);
+  assert.deepEqual([field(q,'title'),field(q,'addressee'),flow(q)[0]],[['邀请函'],['示例单位（示例专家）：'],long]);
+});
+test('a schedule with times and a letter of authority are documents, not forms',()=>{
+  const day=[title('示例调研接待方案'),blank,...['09:00　前往示例学院。','10:15　调研示例情况。','12:15　前往示例基地。','14:30　返回示例市。'].map(t=>body(t))];
+  assert.equal(parse(day).structure.kind,'single');
+  assert.equal(parse(title('法定代表人授权委托书'),para('示例市第二人民医院：'),para('我公司法定代表人　　　授权委托　　　为我公司代理人，办理示例事宜。'),para('特此委托！'),para('法定代表人签名：'),para('被授权人签名：　　　联系电话：'),para('被授权人身份证号码：'),para('委托公司名称（鲜章）：　　签署时间：　年　月　日')).structure.kind,'single');
+});
+test('centred cells of a table below the body are never the title',()=>{
+  const cell=t=>'<w:tc><w:tcPr/>'+para(t,'center',11)+'</w:tc>', rows='<w:tbl><w:tblPr/>'+Array.from({length:6},(_,i)=>'<w:tr>'+['2026年1月'+(i+1)+'日','示例市示例贸易有限公司','定向用于示例志愿者协会开展工作'].map(cell).join('')+'</w:tr>').join('')+'</w:tbl>';
+  const q=parse(title('示例市红十字会接收捐赠公示'),body('示例市红十字会今年一季度共接收社会捐赠八笔，现将明细公示如下，请予监督。'),rows);
+  assert.ok(!q.blocks.some(b=>b.cell && (b.role==='title_continuation' || b.slots.some(s=>s.key==='title'))));
+});
+test('reminders stay quiet when the usual signs of a mistake have a plain explanation',()=>{
+  // 落款顶格写，但写着签字盖章、本来就是单位名称的。
+  for(const by of ['申请单位（盖章）：','示例市教育局','示例市教育局　　示例市财政局']) assert.equal(reason(parse(...notice,blank,para(by),right('2026年11月8日')),'signer'),'',by);
+  assert.match(reason(parse(...notice,blank,para('示例图形说明'),right('2026年11月8日')),'signer'),/靠左排/);
+  // 联系方式写在说完的一句话下面。
+  assert.equal(reason(parse(...notice,body('联系人：王小明，联系电话：010-00000000'),closing),'body_end'),'');
+  // 「名单如下：」下面就是表格。
+  assert.equal(reason(parse(title('关于示例名单的公示'),blank,body(long),body('现将名单如下：'),table([['序号','名称'],['1','甲']]),closing),'body_end'),'');
+  // 主送只写着「（实习单位）」，或者一长串单位。
+  for(const to of ['（实习单位）：','示例区管委会，各镇人民政府、街道办事处，示例区政府各部门，示例区有关方面：']) assert.equal(reason(parse(title('关于开展示例工作的函'),blank,para(to),body(long),body(more),closing),'addressee'),'',to);
+});
+test('results that cannot be right are pointed out',()=>{
+  const q=parse(...notice,closing), as=(text,values)=>({...q,blocks:q.blocks.map(b=>b.text===text?{...b,slots:[],...values}:b)});
+  // 正文只剩一小截，别的文字却很多。
+  const cut=parse(title('示例工作方案'),blank,...Array.from({length:9},(_,i)=>body('各示例单位要在第'+(i+1)+'周结束前报送进展情况和下一步安排。')),body('以上安排请遵照执行。'));
+  const short={...cut,blocks:cut.blocks.map(b=>b.disposition==='FLOW'&&b.text.trim()&&b.text!=='以上安排请遵照执行。'?{...b,disposition:'REMOVE',role:'body'}:b)};
+  assert.match(hints(short).map(h=>h.reason).join(),/只认到/);
+  // 审批意见栏、清单里的一条当成了落款。
+  for(const [t,r] of [['教学院长意见（盖章）：',/审批意见/],['2.示例登记表',/清单里的一条/]]){
+    const p=parse(...notice,para(t)), n={...p,blocks:p.blocks.map(b=>b.text===t?{...b,disposition:'FIELD',role:'signer',slots:[{...slot('signer',0,t.length)}]}:b)};
+    assert.match(hints(n).map(h=>h.reason).join(),r,t);
+  }
 });

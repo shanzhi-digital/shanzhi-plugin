@@ -13,11 +13,13 @@ for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'s
   主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
 export const optionalHead = {
   copy_no:/^(?:\d{6}|[X×_]{6})$/,
-  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)$/,
+  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)?$/,
   urgency:/^(?:特急|加急|特提|平急)$/
 };
 export const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optionalHead[key].test(text));
 export const placeholder = /X{3,}|×{3,}|_{3,}/;
+/** 等人填的地方写法很多：俄文的 х、圆圈、方框、连着的点，还有「YYYY年MM月DD日」。统一换成 X 再认，字数不变。 */
+export const blanks = text => text.replace(/[хХχΧ✕✖╳⨯◯◻□▢]/g,'X').replace(/[·•.]{2,}|[·•](?=[年月日号])|[YMDNymdn]{1,4}(?=[年月日])/g,m => 'X'.repeat(m.length));
 // 只用于去空白并转半角之后的文字。
 export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
 /** hidden 表示名称来自内容控件，不是作者写的标记：编号里不带控件自己的名字。 */

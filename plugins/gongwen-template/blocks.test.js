@@ -102,7 +102,8 @@ test('a form to fill in after a notice is its attachment, two letters of the sam
 test('questions are only asked when leaving them out would go wrong',()=>{
   // 附表里空着的日期不是成文日期；断成两行的标题说明、联系电话不是漏掉的正文。
   const table=parse(title('关于开展示例工作的方案'),blank,body(long),body(more),para('附件1'),title('示例登记表'),body(long),body('示例单位意见'),right('年　月　日'));
-  assert.deepEqual(asked(table),[]); assert.ok(told(table).includes('date'));
+  // 写明是附件的，里面那处日期是附表自己的，也不提醒。
+  assert.deepEqual([asked(table),told(table).includes('date')],[[],false]);
   const note=parse(title('示例学生代表大会工作规定'),para('（2017年7月21日示例委员会第二次会议通过　2017年8月1日发布','left',12,{indent:480}),para('2021年3月23日示例委员会第二十七次会议主席团会议修订　2021年4月1日重新发布）','left',12,{indent:480}),title('第一章　总则',16),body('第一条　'+long),body('第二条　'+more));
   assert.deepEqual(asked(note),[]);
   // 第一行就是文号的，来样本来就没有标题，第一屏写明没有找到就够了。别的情形缺标题照样要问。
