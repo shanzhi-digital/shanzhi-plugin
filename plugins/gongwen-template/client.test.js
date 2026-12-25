@@ -442,16 +442,47 @@ test('选好的升级对象又出了新版本时换成最新一版再提交，�
   await card.click('刷新');
   assert.equal(target().props.value,'T');
   assert.match(card.text(),/「保存方式」也有新的改动/);
+  // 没了的那一份不能悄悄换成别的，要重新选过才能预览。
   templates=[];
   await card.click('刷新');
-  assert.equal(target().props.value,'');
   assert.match(card.text(),/您选的那份模板已经不在了，请重新选择保存方式。/);
-  assert.ok(!card.button('放弃修改'));
-  templates=[{id:'T',name:'通知',currentVersion:2}];
+  assert.equal(target().props.value,'T');
+  assert.ok(target().children.some(o=>o?.props?.disabled && o.children.includes('请重新选择')));
+  assert.ok(card.button('预览模板效果').props.disabled);
+  templates=[{id:'T2',name:'通知二',currentVersion:2}];
   await card.click('刷新');
-  card.change(target(),{value:'T'});
+  assert.ok(card.button('预览模板效果').props.disabled);
+  card.change(target(),{value:'T2'});
+  assert.doesNotMatch(card.text(),/已经不在了/);
   await card.click('预览模板效果');
-  assert.deepEqual(sent,[{overwriteTemplateId:'T',expectedVersion:2}]);
+  assert.deepEqual(sent,[{overwriteTemplateId:'T2',expectedVersion:2}]);
+});
+test('新选的升级对象被删掉后，不会退回以前选过的那一份继续发布',async()=>{
+  let data={...draft,summary:'',overwriteTemplateId:'A',expectedVersion:1,templates:[{id:'A',name:'甲',currentVersion:1},{id:'B',name:'乙',currentVersion:1}]};
+  const card=await mountCard(review,{openFile:()=>{},respond(method,args){
+    if(method==='updateImportDraft'){data={...data,...args.patch,draftRevision:data.draftRevision+1};return {draftRevision:data.draftRevision};}
+    return method==='getImportDraft'?data:preview(args);
+  }});
+  const target=()=>control(card,'保存方式'), gone=()=>{
+    assert.match(card.text(),/已经不在了，请重新选择保存方式/);
+    for(const label of ['预览模板效果','确认发布新版本','标注模式','成稿效果']) assert.ok(!card.button(label) || card.button(label).props.disabled,label);
+  };
+  await card.click('预览模板效果');
+  card.change(target(),{value:'B'});
+  card.change(control(card,'摘要'),{value:'给乙的更新'});
+  data={...data,templates:data.templates.slice(0,1)};
+  await card.click('刷新');
+  gone();
+  assert.equal(control(card,'摘要').props.value,'给乙的更新');
+  await card.reopen();
+  gone();
+  card.change(target(),{value:''});
+  await card.click('预览模板效果');
+  assert.deepEqual([data.overwriteTemplateId,data.summary],[null,'给乙的更新']);
+  // 已经交上去的那一份后来被删，也一样要重新选。
+  data={...data,overwriteTemplateId:'B',expectedVersion:1};
+  await card.click('刷新');
+  gone();
 });
 test('发现上次其实已经存好时，自动换上选好的升级对象，手里的修改还在，并说明这次还没存',async()=>{
   const notice='上次已经存好了，名称是「通知模板」。这次的修改还没存，要更新请选择升级那一份。';

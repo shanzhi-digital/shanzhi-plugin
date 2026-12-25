@@ -656,10 +656,10 @@ body[data-ds-dark-theme] .gwt {
         next[key] = changes[key];
         if (base[key]!==data[key]) clash.push(label);
       }
-      const id = changes.overwriteTemplateId, chosen = data.templates.find(t=>t.id===id), gone = !!id && !chosen;
-      if (id!==undefined && !gone) {
-        // 升级对象换成最新一版，不然提交时总会说版本不对。
-        const expectedVersion = chosen?.currentVersion ?? null;
+      const id = changes.overwriteTemplateId;
+      if (id!==undefined) {
+        // 升级对象换成最新一版，不然提交时总会说版本不对。已经不在了的照样留着，等用户重新选，不能退回以前选过的。
+        const expectedVersion = data.templates.find(t=>t.id===id)?.currentVersion ?? changes.expectedVersion;
         if (id!==(data.overwriteTemplateId ?? null) || expectedVersion!==(data.expectedVersion ?? null)) Object.assign(next,{overwriteTemplateId:id,expectedVersion});
         if (next.overwriteTemplateId!==undefined && ((base.overwriteTemplateId ?? null)!==(data.overwriteTemplateId ?? null) || expectedVersion!==changes.expectedVersion)) clash.push("保存方式");
       }
@@ -677,7 +677,7 @@ body[data-ds-dark-theme] .gwt {
       }
       if (Object.keys(blocks).length) next.blocks = blocks;
       if (Object.keys(images).length) next.images = images;
-      return {changes:next,clash,gone};
+      return {changes:next,clash};
     }
     function Block({block:b,infoFor,change,expanded,expand}) {
       const slots = slotsFor(b), active = b.disposition==="FIELD";
@@ -939,7 +939,7 @@ body[data-ds-dark-theme] .gwt {
         const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE});
         if (data.status==="SAVED") return setDone(data);
         const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes) : {changes:{},clash:[]};
-        if (data.overwriteTemplateId || result.gone || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
+        if (data.overwriteTemplateId || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
         setDraft(data);
         setPage(target);
         keep(result.changes,data,target);
@@ -1015,6 +1015,8 @@ body[data-ds-dark-theme] .gwt {
       const current = {...d,...changes}, view = reviewView(d,changes,stale);
       const doubts = d.outline?.doubts.length || 0, waiting = view.review+doubts;
       const overLimit = view.byKey.size>12;
+      // 选好的升级对象已经被删掉的，重新选过才能预览和保存。
+      const gone = !!current.overwriteTemplateId && !d.templates.some(t=>t.id===current.overwriteTemplateId);
       const ready = !stale && !!preview && !dirty && preview.draftRevision===d.draftRevision;
       function confirm() {
         return act(async()=>{
@@ -1032,7 +1034,7 @@ body[data-ds-dark-theme] .gwt {
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
           d.notice && h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8}},d.notice),
           clashNote(merged.clash),
-          merged.gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。"),
+          gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。选好以后才能预览和保存。"),
           h("fieldset",{disabled:stale,style:fieldset},
           d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
@@ -1042,6 +1044,7 @@ body[data-ds-dark-theme] .gwt {
             h("label",{style:{display:"grid",gap:3,fontSize:12}},"保存方式",
               h("select",{style:input,value:current.overwriteTemplateId || "",onChange:e=>edit({
                 overwriteTemplateId:e.target.value || null,expectedVersion:d.templates.find(t=>t.id===e.target.value)?.currentVersion ?? null})},
+                gone && h("option",{value:current.overwriteTemplateId,disabled:true},"请重新选择"),
                 h("option",{value:""},"新建个人模板"),
                 d.templates.map(t=>h("option",{key:t.id,value:t.id},"升级 "+t.name+" · v"+t.currentVersion))))),
           h("div",{style:row},pill("字段 "+view.byKey.size+"/12"),pill("AI 撰写 "+view.model,"blue"),pill("人工填写 "+view.manual,"amber"),
@@ -1064,13 +1067,13 @@ body[data-ds-dark-theme] .gwt {
               toggle("保留 "+({header:"版头",body:"正文",footer:"页脚"})[img.placement]+" · "+(img.blockId || img.id)+" · "+img.format,
                 changes.images?.[img.id]?.keep ?? img.keep,keep=>edit({images:{...changes.images,[img.id]:{id:img.id,keep}}}),!img.supported),
               img.note && h("span",{style:{...tones.amber,background:"none",fontSize:12}},img.note)))),
-          !stale && preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || busy,
+          !stale && preview && h(PreviewBar,{preview,current:ready,generate,disabled:overLimit || gone || busy,
             view:()=>run(()=>showDocument(preview.previewPath,viewer)),
             open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))})),
           notice,
           h("div",{style:{...line,...group,justifyContent:"space-between"}},cancel,
-            ready ? button(doubts?"请先确认上面 "+doubts+" 处":current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy || doubts>0,true) :
-              button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit,true))));
+            ready ? button(doubts?"请先确认上面 "+doubts+" 处":current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy || gone || doubts>0,true) :
+              button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit || gone,true))));
     }
     function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {
       const {jobId} = item, folder = unsent.get(jobId)?.outputDir || "";
