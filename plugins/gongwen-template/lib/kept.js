@@ -1,4 +1,5 @@
 import { normal } from './blocks.js';
+import { spelled } from './carry.js';
 import { isSurname, personIn, startsWithSurname } from './person.js';
 import { isLabel, onlyLabels } from './structure.js';
 
@@ -50,14 +51,19 @@ const decided = /(?:同意|批准|任命|免去|聘任|聘用|录用|给予|推�
 const someone = t => { const name = decided.exec(t)?.[1]; return !!name && startsWithSurname(name) && (name.length === 3 || !isSurname(name[0])) && !/[生工类员师者组部方级位队班岗科室人制图]$/.test(name); };
 const leaving = /^[\u4e00-\u9fa5]{2,4}(?:离职|辞职|晋升|调离|调任|任职|入职|转正|退休|入党)/;
 // 每份都一样的公文套话，整段由这些词连成的不用核对。
-const joining = /^(?:关于|根据|按照|依据|依照|为了?|现将?|兹|特此?|有关|相关|规定|要求|精神|部署|安排|工作|情况|事项|问题|内容|意见|经|研究|函告|函复|函商|通知|报告|通报|公告|通告|公布|公示|批复|答复|说明|汇报|请示|决定|决议|纪要|方案|办法|证明|邀请函|复函|公函|函|申请书?|协议书?|合同|承诺书|会议|如下|以下|印发|转发|发给|报送|送|给|你们?|我们?|贵|本|该|各|单位|部门|机关|局|委|公司|请|予以?|认真|切实|严格|遵照|参照|执行|贯彻|落实|抓好|做好|组织|实施|办理|结合|实际|联系|支持|配合|审阅|审议|审批|批示|批准|为盼|为荷|妥否|附件|编印|合计|共计?|万元|亿元|元|工作日|年|月|日|期|号|第|之|的|地|和|与|及|并|对|向|在|于|将|把|就|由|至|等|人|名|份|项|个|次|届|页)+$/;
+const joiners = new Set('关于|根据|按照|依据|依照|为|为了|现|现将|兹|特|特此|有关|相关|规定|要求|精神|部署|安排|工作|情况|事项|问题|内容|意见|经|研究|函告|函复|函商|通知|报告|通报|公告|通告|公布|公示|批复|答复|说明|汇报|请示|决定|决议|纪要|方案|办法|证明|邀请函|复函|公函|函|申请|申请书|协议|协议书|合同|承诺书|会议|如下|以下|印发|转发|发给|报送|送|给|你|你们|我|我们|贵|本|该|各|单位|部门|机关|局|委|公司|请|予|予以|认真|切实|严格|遵照|参照|执行|贯彻|落实|抓好|做好|组织|实施|办理|结合|实际|联系|支持|配合|审阅|审议|审批|批示|批准|为盼|为荷|妥否|附件|编印|合计|共|共计|万元|亿元|元|工作日|年|月|日|期|号|第|之|的|地|和|与|及|并|对|向|在|于|将|把|就|由|至|等|人|名|份|项|个|次|届|页'.split('|')), joining = { test:t => { const plain = t.replace(/(?<!\d)\d{1,2}(?!\d)/g,''); return !!plain && spelled(plain,joiners); } };
+// 标记左边一格的文字也会留下。以这些词收尾的短语是栏目名，前面正好三个字、像人名的不算。
+const headingWords = '名称|单位|机构|部门|科室|姓名|人员|负责人|联系人|人数|日期|时间|期限|周期|年度|地点|地址|电话|方式|内容|事项|情况|意见|说明|备注|要求|目标|依据|原因|理由|用途|来源|类别|类型|种类|级别|等级|性质|编号|号码|代码|金额|经费|费用|预算|合计|总额|数量|规格|型号|主题|题目|标题|项目|任务|计划|安排|进度|步骤|措施|成果|结果|结论|范围|标准|条件|职责|分工|职务|职称|签字|签名|签章|盖章|签发|会签|核稿|复核|审核|审批|批示|校对|份数|页数|附件|事由|年龄|性别|民族|籍贯|学历|学位|专业|职级|岗位|工作|关系|称谓|政治面貌|出生年月日?|身份证号码?|班级|年级|学院|学校|院系|单价|总价|小计';
+const cellEnd = new RegExp('(?:'+headingWords+'):?$'), cellPerson = new RegExp('^.{3}(?:'+headingWords+'):?$');
+const cellName = t => t.length <= 14 && cellEnd.test(t) && !(startsWithSurname(t) && cellPerson.test(t));
 /** 内容控件的名称像不像原来写在里面的内容：和里面的文字一样、写着具体的人或事。这样的名称不能当字段名，字段名会随模板上传。 */
 export function takenFromText(name, inside) {
   const n = normal(name).replace(/:$/,''), t = normal(inside), label = tail(n);
   if (onlyLabels(n)) return false;
-  // 「请输入会议主题」「[会议主题]」是提示语，本来就写着栏目名。
-  const prompt = /^[\[【(<].*[\]】)>]$/.test(t) || /^[\[【(<]?(?:请(?!示)|单击|点击|在?此处)/.test(t) && t.length <= n.length+16;
-  if (t && !prompt && (t === n || n.length >= 4 && t.includes(n) && !t.startsWith(n+':'))) return true;
+  if (t && t === n) return true;
+  // 「请输入会议主题」是提示语，本来就写着栏目名。
+  const prompt = /^[\[【(<]?(?:请(?:输入|录入|填写|填入|选择|在此)|单击|点击|在此|此处)/.test(t) && t.length <= n.length+16;
+  if (!prompt && n.length >= 4 && t.includes(n) && !t.startsWith(n+':')) return true;
   const front = label && n.slice(0,-label.length).replace(/的$/,'');
   // 「批准人」「审议事项」「是否同意」是栏目，后面写了一长串的才是事情。
   return n.length > (label ? 24 : 16) && /[\u4e00-\u9fa5]/.test(n) || /关于|[。;!?,、]/.test(n) || n.length > 6 && /同意/.test(n) || n.length > 8 && /决定|审议|批准/.test(n)
@@ -75,8 +81,8 @@ export function judge(text, loose = false) {
   if (name) return { problem:'「'+name.trim()+'」像是姓名' };
   if (loose) {
     if (someone(t)) return { problem:'「'+t.slice(0,20)+'」写的是具体某个人的事' };
-    // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。
-    const beside = /_/.test(text) ? text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|(?<![，,、）):：])[，,、）):：]+$/g,'')).filter(x => (normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x))) : [];
+    // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。编号、金额没有汉字也算。
+    const beside = !/_/.test(text) ? (cellName(t) ? [] : [text.trim().replace(/\s+/g,' ')]) : text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|(?<![，,、）):：])[，,、）):：]+$/g,'')).filter(x => ((normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 || /\d{3}|[¥$]\d/.test(normal(x))) && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x)));
     return { ask:[...new Set([...beside,...pieces.filter(namesOne)])] };
   }
   if (writtenDate.test(t)) return { problem:'「'+t.slice(0,20)+'」里有具体日期' };
