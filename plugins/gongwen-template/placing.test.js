@@ -206,8 +206,9 @@ test('版记表格里「分送」一行清掉以后不留空行，线不跟着�
   for (const top of ['none','single']) assert.deepEqual([all(made(top),'w:tr').length,all(made(top),'w:tcBorders').map(n => child(n,'w:top').attrs['w:val'])],[1,['single']],top);
 });
 test('正文样板单独画着红字提示、多数文字不是红的，新正文不带红色；整篇都是红字的照来样',()=>{
-  const red = '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="32"/></w:rPr>', drawn = rest => all(write(title+'<w:p>'+run('（姓名）',red)+run('自愿参加本次活动并承诺遵守各项规定，所报材料真实有效。',rest)+'</w:p>'+closing,{}).find('新正文第一段'),'w:r').some(r => all(r,'w:color').some(n => n.attrs['w:val'] === 'FF0000'));
-  assert.deepEqual([drawn(size(32)),drawn(red)],[false,true]);
+  const look = (font,color) => '<w:rPr><w:rFonts w:eastAsia="'+font+'"/>'+(color ? '<w:color w:val="'+color+'"/>' : '')+'<w:sz w:val="32"/></w:rPr>';
+  const drawn = rest => all(write(title+'<w:p>'+run('本人自愿参加本次活动并',look('仿宋',rest))+run('（填写活动名称和报名编号）',look('楷体','FF0000'))+run('承诺遵守各项规定所报',look('宋体',rest))+'</w:p>'+closing).find('新正文第一段'),'w:r').some(r => all(r,'w:color').some(n => n.attrs['w:val'] === 'FF0000'));
+  assert.deepEqual([drawn(''),drawn('FF0000')],[false,true]);
 });
 test('标题拆成两行、只有头一行画着下划线的，新标题不带下划线；整个标题都画着的照来样',()=>{
   const lines = second => write(para('示例市第一中学',{props:center,fmt:under})+para('2026年自主招生实施方案',{props:center,fmt:second})+text+closing,{decide:b => b.text === '示例市第一中学' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'标题',start:0,end:7,kind:'single',required:true,policy:'model'}]} : /^2026年自主/.test(b.text) ? {disposition:'REMOVE',role:'title_continuation',slots:[]} : undefined}).find(fields.title);
@@ -228,4 +229,9 @@ test('正文只能照「时间：」这样第一行顶在外面的栏目时，�
   const made = t => indent(write(title+para(t,{props:'<w:ind w:left="1280" w:hanging="1280"/>'})+closing,{decide:b => b.text === t ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段'));
   const short = made('会议地点：第一会议室和第二会议室'), long = made('第一项工作要求各有关单位按照职责分工抓好落实，建立台账，明确责任人和完成时限，每月月底以前报送进展情况，年底统一组织考核。');
   assert.deepEqual([short['w:left'],short['w:firstLine'],short['w:hanging'],long['w:left'],long['w:hanging']],['0','640',undefined,'1280','1280']);
+});
+test('简报编印单位那一行下面画着版头红线的，清掉文字以后线还在',()=>{
+  const line = '<w:pBdr><w:bottom w:val="single" w:sz="18" w:space="3" w:color="FF0000"/></w:pBdr>', {list} = write(para('第　　期',{props:center})+para('示例市教育局办公室编　　　2026年10月7日',{props:line})+title+text+closing,{decide:b => /办公室编/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined});
+  const at = list.findIndex(n => textOf(n).includes(fields.title));
+  assert.ok(list.slice(0,at).some(p => all(p,'w:pBdr').length && !textOf(p).trim()));
 });

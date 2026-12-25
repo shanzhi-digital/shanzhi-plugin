@@ -815,7 +815,8 @@ export function compileTemplate(parsed) {
     if (b.cell || hasContainer || b.box) {
       clear(p,b);
       if (b.readOnly) p.children = p.children.filter(n => n.name === 'w:pPr');
-    } else if (upper.has(b) && b.part === MAIN && !b.drop) {
+    // 简报的版头红线常画在编印单位那一行下面，清掉文字以后线还要留着。
+    } else if (b.part === MAIN && !b.drop && (upper.has(b) || blocks.indexOf(b) < titled && edged(child(p,'w:pPr')))) {
       clear(p,b);
     } else deleted.add(p);
   }
