@@ -196,9 +196,11 @@ test('正文区只有居中的一两行可照时，新正文也不居中',()=>{
   const p = write(title+para('联系手机：旧号码旧号码旧号码',{props:center})+closing,{decide:b => /^联系手机/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段');
   assert.deepEqual([align(p),indent(p)['w:firstLine']],['both','640']);
 });
-test('落款和日期连着写在一段里、靠名称占满一行才分开的，明写换行',()=>{
-  const p = write(title+text+para('示例市教育局办公室2026年10月7日',{props:'<w:ind w:left="5696" w:hanging="320"/>'}),{decide:b => /^示例市/.test(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:9,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:9,end:19,kind:'single',required:false,policy:'user_only'}]} : undefined}).find(fields.signer);
-  assert.deepEqual(all(p,'w:r').flatMap(r => r.children).filter(n => n.name === 'w:br' || n.name === 'w:t' && textOf(n)).map(n => n.name === 'w:br' ? '换行' : textOf(n)),[fields.signer,'换行',fields.date]);
+test('落款和日期连着写在一段里、靠名称占满一行才分开的，明写换行；一行里并排的两栏不换',()=>{
+  const slot = (key,label,start,end) => ({key,label,start,end,kind:'single',required:false,policy:'user_only'});
+  const made = (t,cut) => all(write(title+text+para(t,{props:'<w:ind w:left="5696" w:hanging="320"/>'}),{decide:b => b.text === t ? {disposition:'FIELD',role:'signer',slots:[slot('signer','落款机关',0,cut),slot('date','成文日期',cut,t.length)]} : undefined}).find(fields.signer),'w:r').flatMap(r => r.children).filter(n => n.name === 'w:br' || n.name === 'w:t' && textOf(n)).map(n => n.name === 'w:br' ? '换行' : textOf(n));
+  assert.deepEqual(made('示例市教育局办公室2026年10月7日',9),[fields.signer,'换行',fields.date]);
+  assert.ok(!made('公司名称：签署时间：2026年10月7日',10).includes('换行'));
 });
 test('版记表格里「分送」一行清掉以后不留空行，线不跟着少',()=>{
   const row = t => '<w:tr>'+cell(para(t),9000)+'</w:tr>', side = (name,val) => '<w:'+name+' w:val="'+val+'" w:sz="4" w:space="0" w:color="auto"/>';

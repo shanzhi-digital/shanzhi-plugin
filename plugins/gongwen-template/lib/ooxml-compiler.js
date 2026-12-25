@@ -36,6 +36,8 @@ function replaceSpans(p, spans) {
     setText(t,text.replace(/\s+$/,x => x.replace(/\u00a0/g,' ')));
     if (text.trim()) break;
   }
+  // 落款和日期写在一段里、中间什么都没有的，来样靠名称正好占满一行才分成两行。名称长短一变就乱，明写换行。「单位名称：　　签署时间：　」是一行两栏，不算。
+  const at = spans.find(s => /^signer/.test(s.key)), date = at && /^[^\s：:]+$/.test(logical(p).slice(at.start,at.end)) && spans.find(s => /^date/.test(s.key) && s.start === at.end);
   dropBreaks(p,spans);
   removeTint(p);
   let nodes = runs(p);
@@ -74,8 +76,6 @@ function replaceSpans(p, spans) {
     const written = !main.han && hits.find(h => h.han), fonts = h => child(child(owner.get(h.n),'w:rPr'),'w:rFonts')?.attrs;
     if (written && fonts(main) && fonts(written)?.['w:eastAsia']) { delete fonts(main)['w:eastAsiaTheme']; fonts(main)['w:eastAsia'] = fonts(written)['w:eastAsia']; }
   }
-  // 落款和日期写在一段里、中间什么都没有的，来样靠名称正好占满一行才分成两行。名称长短一变就乱，明写换行。
-  const at = spans.find(s => /^signer/.test(s.key)), date = at && spans.find(s => /^date/.test(s.key) && s.start === at.end);
   if (date) walk(p,r => {
     if (r.name === 'w:r') r.children = r.children.flatMap(t => {
       const i = t.name === 'w:t' ? textOf(t).indexOf(token(date.key)) : -1;
