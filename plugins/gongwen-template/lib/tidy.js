@@ -19,27 +19,44 @@ function bare(node) {
 }
 /** 段落里没有任何看得见的东西。带边框的空段落常是红线或版记线，不算空。 */
 export function blankTest(stylesDoc) {
-  const styles = all(stylesDoc,'w:style'), lined = new Set(styles.filter(n => edged(child(n,'w:pPr'))).map(n => n.attrs['w:styleId']));
-  // 边框可能写在上级样式里。
-  for (let size = -1; size !== lined.size;) {
-    size = lined.size;
-    for (const n of styles) if (!child(child(n,'w:pPr'),'w:pBdr') && lined.has(val(child(n,'w:basedOn')))) lined.add(n.attrs['w:styleId']);
+  const styles = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n])), lined = new Set(), checked = new Set();
+  // 边框可能写在上级样式里：往上找到第一个写了边框的为止，查过的不再查。
+  for (const id of styles.keys()) {
+    const passed = [];
+    let at = id;
+    while (styles.has(at) && !checked.has(at)) {
+      checked.add(at);
+      passed.push(at);
+      const props = child(styles.get(at),'w:pPr');
+      if (child(props,'w:pBdr')) { if (edged(props)) lined.add(at); break; }
+      at = val(child(styles.get(at),'w:basedOn'));
+    }
+    if (lined.has(at)) for (const x of passed) lined.add(x);
   }
   return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
+}
+/** 字段写好以后，原来一字一块的文字块大多空了，没有用处，去掉。 */
+export function dropHollow(p) {
+  const spare = r => r.name === 'w:r' && r.children.every(c => !c.attrs || c.name === 'w:rPr' || c.name === 'w:t' && !textOf(c));
+  walk(p,n => {
+    if (n !== p && n.name === 'w:p') return false;
+    if (n.children && n.name !== 'w:r') n.children = n.children.filter(c => !spare(c));
+  });
 }
 /** 带下划线的空格，是留给人手写的横线。 */
 const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
-/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。 */
-export function trimTail(doc, blank, merge) {
+/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
+export function trimTail(doc, blank, merge, stay) {
   const list = bodyOf(doc)?.children;
   if (list?.at(-1)?.name !== 'w:sectPr') return;
   for (;;) {
     const at = list.findLastIndex(solid), p = list[at], section = p && sectionOf(p);
     if (!p) return;
     if (section) {
+      if (stay?.(list.at(-1))) return;
       // 最后一节是空的，改由前一节收尾。
       const merged = merge?.(section);
       without(p,section);
@@ -128,10 +145,10 @@ const closes = p => {
   return !!last && pageBreak(last);
 };
 const withoutBreaks = p => ({...p,children:p.children.map(function strip(n) { return n.children ? {...n,children:n.children.filter(c => !pageBreak(c)).map(strip)} : n; })});
-/** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件。 */
-export function markTail(doc, blank, isFlow, old) {
+/** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件，slotted 判断里面有没有要填的字段：空着的控件看上去和空段落一样。 */
+export function markTail(doc, blank, isFlow, old, slotted) {
   const list = bodyOf(doc).children.filter(solid), start = list.findLastIndex(isFlow);
-  return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node), old:old(node) }));
+  return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node) || slotted(node), old:old(node) }));
 }
 /** 旧附件拿掉以后，它前后的分节、分页和空段落一起收走，后面的版记接在落款之后。apart 判断后面的内容是不是要另起一页，如保留下来的另一个附件。merge 把一节并进后一节。 */
 export function closeGaps(doc, tail, blank, apart, merge) {

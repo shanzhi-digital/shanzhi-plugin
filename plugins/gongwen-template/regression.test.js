@@ -100,7 +100,7 @@ test('graphics next to old text survive when only the text is replaced',()=>{
   const kept=sample(picture);
   kept.images=kept.images.map(i=>({...i,keep:true}));
   const files=readZip(compileTemplate(kept).cleanDocx);
-  assert.ok(files.has('word/media/logo.png'));
+  assert.ok(files.has('word/media/image1.png'));
   assert.match(files.get('word/document.xml').toString(),/v:line/);
   // 清除批注框的文字时，框一起拿掉，旁边的线条留下。
   const noted=change(sample(para('旧批注')),'旧批注',{disposition:'REMOVE'}), xml=main(compileTemplate(noted).cleanDocx);

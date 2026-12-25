@@ -151,7 +151,7 @@ test('RPC binary decoration, page and image decisions, preview bound to hash, re
   assert.equal(metadata.cleanHash,preview.cleanHash);
   assert.match(metadata.clientRequestId,/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
   assert.doesNotMatch(JSON.stringify(metadata),/historical|旧|原文|sampleValue|accountId|userId|13800001111/);
-  assert.ok(readZip(bytes).has('word/media/logo.png'));
+  assert.ok(readZip(bytes).has('word/media/image1.png'));
   assert.equal(records.length,1);
   assert.deepEqual(await readFile(filePath),source);
 });

@@ -1,4 +1,6 @@
 import { all, child, el, serializeXml } from './xml.js';
+import { MAIN } from './blocks.js';
+import { linksOf } from './package.js';
 
 // 文档设置里既有变量、修订标识等历史信息，也有决定排版的开关。
 // 丢掉兼容模式会让表格、红头整体偏移，所以逐项按白名单重建排版开关，其余一律不带。
@@ -114,6 +116,23 @@ export function handOver(sections, section, numbered) {
   // 从 0 数起的那一页是不显示页码的封面，封面去掉以后从 1 数。
   const start = startOf(section);
   if (start !== undefined && startOf(next) === undefined && paged(section,numbered) && paged(next,numbered)) put(next,el('w:pgNumType',{...child(next,'w:pgNumType')?.attrs,'w:start':String(Math.max(1,Number(start) || 0))}));
+}
+/** 每一节真正会显示的页眉页脚。首页的要开着「首页不同」，偶数页的要开着「奇偶页不同」，没写的沿用上一节。 */
+export function shownRefs(sections, even) {
+  const seen = new Map();
+  return new Map(sections.map(s => {
+    for (const n of s.children.filter(isRef)) seen.set(refKey(n),n.attrs['r:id']);
+    const usable = { default:true, first:on(child(s,'w:titlePg')), even };
+    return [s,[...seen].filter(([key]) => usable[key.split(' ')[1]]).map(([,id]) => id)];
+  }));
+}
+/** 正文里的各节，按先后。分节几乎都写在正文的直接下级段落里，不用整篇找。 */
+export const sectionsOf = doc => (child(child(doc,'w:document'),'w:body')?.children || []).flatMap(n => n.name === 'w:sectPr' ? [n] : n.name === 'w:p' ? child(child(n,'w:pPr'),'w:sectPr') || [] : n.children ? all(n,'w:sectPr') : []);
+export const oddEven = settings => /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(settings || '');
+/** 整个文档包里真正会显示的页眉页脚部件。without 是打算去掉的一节。 */
+export function shownParts(files, doc, without) {
+  const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
+  return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
 /** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
