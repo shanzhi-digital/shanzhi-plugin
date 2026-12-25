@@ -268,6 +268,24 @@ test('存好以后用户自己改选了别的保存方式，只说明情况，�
   await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),e=>e.code==='SAVED_EARLIER' && /请核对保存方式/.test(e.message) && !/替您选好/.test(e.message));
   assert.equal((await w.rpc.getImportDraft(id,1,20)).overwriteTemplateId,other);
 });
+test('库里本来就有一份一模一样的，请求没到服务器时不会认成刚存的，也不会替用户选它去升级',async t=>{
+  const w=await world(t), first=await draft(w), p=await w.rpc.previewImportDraft(first,1), old=await w.rpc.confirmImportDraft(first,1,p.cleanHash,'s');
+  // 同一份文件再导入一次，名称、摘要、版式全都一样，这次的请求没有送到。
+  const id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1), lose=()=>w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  assert.equal(cleanHash,p.cleanHash);
+  lose();
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  assert.equal((await w.rpc.getImportDraft(id,1,20)).status,undefined);
+  await w.rpc.updateImportDraft(id,1,{name:'另一个名字'});
+  const card=await w.rpc.getImportDraft(id,1,20);
+  assert.deepEqual([card.draftRevision,card.overwriteTemplateId,card.notice],[2,null,undefined]);
+  const next=await w.rpc.previewImportDraft(id,2), saved=await w.rpc.confirmImportDraft(id,2,next.cleanHash,'s');
+  assert.deepEqual([saved.name,saved.version],['另一个名字',1]);
+  assert.notEqual(saved.id,old.id);
+  assert.deepEqual([w.lib.rows.get(old.id).name,w.lib.rows.get(old.id).currentVersion],[old.name,1]);
+});
 test('升级没收到回音、用户又改了内容时，接着升级同一份的下一版',async t=>{
   const w=await world(t), {id}=w.server.item, d=await draft(w);
   await w.rpc.updateImportDraft(d,1,{overwriteTemplateId:id,summary:'新版'});

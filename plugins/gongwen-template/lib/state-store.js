@@ -30,6 +30,7 @@ function requestId(d,hash) {
 const timestamp = updatedAt => typeof updatedAt === 'string' && updatedAt ? {updatedAt} : {};
 const summary = ({ id,name,docType,summary,currentVersion,slotCount,updatedAt }) =>
   ({ id,name,docType,summary,currentVersion,slotCount,...timestamp(updatedAt) });
+const edition = ({id,currentVersion}) => id+'@'+currentVersion;
 const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','内容已更新，请刷新核对卡，当前修订号为 ' + actual + '。');
 // 刚发现上次其实已经存好、替用户选了升级对象时，修订号也变了，要说清是这件事，不能只说内容已更新。
 function sameDraft(d, expected) {
@@ -558,8 +559,8 @@ export function createStore(ctx, options = {}) {
   }
   // 保存没等到回音的，先看模板库里是不是已经有了，免得改名再存又多出一份。
   async function settle(d,env,editing) {
-    for (const [key,{draftRevision,target,version,content}] of d.sent ?? []) {
-      const item = env.items.find(t => t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
+    for (const [key,{draftRevision,target,version,content,before}] of d.sent ?? []) {
+      const item = env.items.find(t => !before.has(edition(t)) && t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
       if (!item) continue;
       // 同名同版式的也可能是以前存的，或别的窗口刚升级的。取回来逐项对过，全都一样才算是这一份。
       const detail = await env.client.detail(item.id,version);
@@ -793,7 +794,9 @@ export function createStore(ctx, options = {}) {
         const clientRequestId = requestId(d,cleanHash);
         validate(d,env,sessionId);
         const content = {name,docType,summary:description,manifest,bindings,prototypes,cleanHash};
-        d.sent.set(clientRequestId,{draftRevision:d.draftRevision,target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))});
+        // 第一次发出去之前库里就有的，不会是这次存的。
+        const before = d.sent.get(clientRequestId)?.before ?? new Set(env.items.map(edition));
+        d.sent.set(clientRequestId,{before,draftRevision:d.draftRevision,target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))});
         let saved;
         try {
           saved = await env.client.save(overwriteTemplateId,{clientRequestId,expectedVersion,...content},cleanDocx);
