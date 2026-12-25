@@ -93,18 +93,24 @@ const ownWords = /[\d〇○零一二三四五六七八九十](?:年|月|日|期|
 // opening 表示还在版头位置，short 表示字号不大的机关名称也算。
 // 页眉里的大红字也可能是这一次活动的名称，写着单位、文件种类的才是红头。
 const headerMast = /(?:局|厅|委|府|院|校|会|大学|办公室|公司|中心|党).*(?:文件|材料|纪要|简报|专报|通报|信息)$/;
+// 等着换成单位名称的字：「XX单位」「发文机关二」「【此处填写发文机关名称】」。留着不动会印进每一份成品。
+const unitBlank = /[X×_]{2,}|[○〇]{2,}|某某|发文(?:机关|单位)|(?:机关|单位)(?:名称|[一二三四五六七八九])|此处|【/;
+/** 从字面上看不会是红头的：带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。 */
+function notMasthead(t) {
+  const name = t.replace(/\s/g,''), person = name.length <= 3 && startsWithSurname(name) && !/[报要刊讯告函令电件]$/.test(name);
+  return person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || ownWords.test(name);
+}
 function bindMasthead(b, {align,red,size}, opening, short = opening) {
   const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
-  // 带数字的多半是日期或期号，两三个字又以姓氏开头的可能是人名。打印稿里红头常是黑字，写着「某某文件」的照样算。
-  const name = t.replace(/\s/g,''), person = name.length <= 3 && startsWithSurname(name) && !/[报要刊讯告函令电件]$/.test(name);
-  if (person || /[\d，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)|盖章|公章|签字|签名|签章/.test(t) || ownWords.test(name) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
+  // 打印稿里红头常是黑字，写着「某某文件」的照样算。
+  if (notMasthead(t) || b.box && !(red && (size >= 18 || align === 'center' || align === 'distribute'))) return false;
   const masthead = opening && t.length <= 40 && red && size >= 28 && (align === 'center' || align === 'distribute');
   // 「某某工程招标文件」是标题，不是机关文件的红头。
   const titleLine = align === 'center' && size >= 20 && !red && !/(?<!招标|投标|采购|磋商|谈判|询价|比选|竞价|申报|征集|征询|征求|合同)文件$/.test(t);
   const small = short && t.length <= (b.box ? 30 : 40) && !titleLine &&
     (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
   if (!masthead && !small) return false;
-  if (placeholder.test(t) || (b.box && /[X×_]/.test(t))) bind(b,'red_head');
+  if (placeholder.test(t) || unitBlank.test(t) || (b.box && /[X×_]/.test(t))) bind(b,'red_head');
   else Object.assign(b,{disposition:'KEEP',role:'red_head'});
   return true;
 }
@@ -207,6 +213,25 @@ function bindHead(blocks, formatter) {
     else if (number) bind(b,'doc_no');
     // 几家联合发文的，单位名称排在左边一格，「文件」两个字单独占右边一格。
     else bindMasthead(b,formatter.paragraph(b.node),true,b.box || normal(b.text) === '文件');
+  }
+}
+/** 红头常写成几行，字有大有小。上下挨着红头、同样是红字、对齐也一样的一行，也是红头，漏了成品就少一行。 */
+function joinMasthead(blocks, formatter) {
+  const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), head = blocks.slice(0,title < 0 ? undefined : title).filter(b => b.part === MAIN && !b.cell && b.text.trim()).slice(0,12);
+  const look = new Map(head.map(b => [b,formatter.paragraph(b.node)]));
+  const beside = (b, near) => {
+    if (!near || near.role !== 'red_head' || b.disposition !== 'REVIEW' || b.slots.length || !b.box !== !near.box) return;
+    const x = look.get(b), y = look.get(near);
+    if (!x.red || !y.red || x.align !== y.align || x.size < 18 || x.align !== 'center' && x.align !== 'distribute' && x.size !== y.size || b.text.trim().length > 40 || notMasthead(b.text.trim())) return;
+    if (unitBlank.test(b.text)) bind(b,'red_head'); else Object.assign(b,{disposition:'KEEP',role:'red_head'});
+  };
+  head.forEach((b,i) => beside(b,head[i-1]));
+  head.reverse().forEach((b,i) => beside(b,head[i-1]));
+  // 几家联合发文的，各家的名称各填各的，用不着的一家可以空着。
+  const names = [];
+  for (const b of head.reverse()) if (b.role === 'red_head' && b.disposition === 'FIELD' && !b.given && b.slots[0].key === 'red_head') {
+    const name = normal(b.text), at = names.includes(name) ? names.indexOf(name) : names.push(name)-1;
+    if (at) bindOptional(b,'发文机关标志'+(at+1),'red_head');
   }
 }
 // 已经定下来的段落告诉识别核心，不再重新判断。
@@ -869,6 +894,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) byId.get(line.id).disposition = 'REMOVE';
   apply(blocks,lines,result,itemised,picked,picking,manual);
   bindHead(blocks,formatter);
+  joinMasthead(blocks,formatter);
   release(blocks,picks);
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:slots.map(s => ({...s}))}); }
   single(blocks,manual);

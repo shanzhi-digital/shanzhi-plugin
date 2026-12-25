@@ -378,6 +378,19 @@ test('a signature and its signing date left blank on one line keep their labels'
   // 写着具体单位、具体姓名的不能留在母版里。
   for(const t of ['示例市示例医院签字：　　　　日期：','王小明签名：　　　　签署时间：　　年　　月　　日']) assert.notEqual(state(parse(title('示例委托书'),blank,body(long),body(more),para(t)),t),'KEEP signer',t);
 });
+test('a masthead written on several lines is kept whole and its stand-in names are filled in',()=>{
+  const red=(t,size=48,align='center')=>para(t,align,size).replace('<w:rPr>','<w:rPr><w:color w:val="FF0000"/>'), rest=[title('示委发〔2026〕5号',16),...notice,closing];
+  // 单位名称太长折成两行，上面一行字小一些。刊名下面另起一行写着「会议纪要」。
+  for(const [t,...rows] of [['示例山东麓葡萄酒产业',red('示例山东麓葡萄酒产业',24),red('园区管理委员会文件')],['会 议 纪 要',red('示 例 大 学',32),red('会 议 纪 要',26)]]) assert.equal(state(parse(rows,rest),t),'KEEP red_head',t);
+  // 不挨着的、不是红字的、写着期数和人名的不跟着留下。
+  for(const [t,...rows] of [['示例说明文字',red('示例市教育局文件'),title('示委发〔2026〕5号',16),red('示例说明文字',24)],['示例说明文字',title('示例说明文字',24),red('示例市教育局文件')],['第（1）期',red('示例简报'),red('第（1）期',18)],['王小明',red('示例市教育局文件'),red('王小明',24)]]) assert.notEqual(state(parse(rows,...notice,closing),t),'KEEP red_head',t);
+  // 等着换成单位名称的字不能印进成品。几家联合发文的，各填各的。
+  for(const t of ['XX单位办公室文件','××政务信息','【此处填写发文机关名称】文件']) assert.equal(state(parse(red(t),rest),t),'FIELD red_head',t);
+  const joint=parse(red('XXXX人民政府'),red('发文机关二'),red('发文机关三'),rest), heads=joint.blocks.filter(b=>b.role==='red_head');
+  assert.deepEqual([heads.map(b=>b.disposition),new Set(heads.map(b=>b.slots[0].key)).size,heads.map(b=>b.slots[0].required)],[Array(3).fill('FIELD'),3,[true,false,false]]);
+  const master=compileTemplate(joint), made=renderDocument({...master,fields:Object.fromEntries(master.manifest.fields.map(f=>[f.key,f.key==='date'?'2027年1月15日':f.required?'示例内容':''])),bodyMarkdown:'示例正文。'});
+  assert.doesNotMatch(readZip(made.docx).get('word/document.xml').toString(),/发文机关[二三]|XXXX/);
+});
 test('small things found while checking real files that raised no reminder',()=>{
   // 讲话稿标题下写着在哪里讲的，不是落款机关。
   const speech=parse(title('凝心聚力谱写示例新篇章'),title('——2026年1月20日在示例市第十届人民代表大会',14),title('第二次会议上',14),para('各位代表：'),body(long),body(more),body(long));
