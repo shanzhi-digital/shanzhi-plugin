@@ -18,13 +18,13 @@ export function createFormatter(stylesDoc) {
   const styles = new Map(all(root,'w:style').map(n => [n.attrs['w:styleId'],n]));
   const normal = [...styles].find(([,n]) => n.attrs['w:type'] === 'paragraph' && ['1','true'].includes(n.attrs['w:default']))?.[0];
   // 从自身到最上层的样式链里这一类设置，循环继承时到此为止。被下层完全盖住的不起作用，去掉，几千层的继承链也只剩几层。
-  // 每个文字块都要查一遍，算过的记下来。
+  // 每个文字块都要查一遍，算过的记下来。Word 自己也不支持很深的继承，真实文件最多六层，查到五十层为止。
   const chains = {};
   function chain(id, key) {
     const known = chains[key] ??= new Map();
     if (known.has(id)) return known.get(id);
     const found = [], seen = new Set(), written = new Set();
-    for (let n = styles.get(id); n && !seen.has(n); n = styles.get(val(child(n,'w:basedOn')))) {
+    for (let n = styles.get(id); n && !seen.has(n) && seen.size < 50; n = styles.get(val(child(n,'w:basedOn')))) {
       seen.add(n);
       const props = child(n,key), size = written.size;
       for (const c of props?.children || []) if (c.attrs) {

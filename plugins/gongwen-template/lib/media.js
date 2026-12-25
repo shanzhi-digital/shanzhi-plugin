@@ -1,8 +1,29 @@
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 // 图片文件里除了画面，还常带着作者、拍摄时间和地点、修改记录、缩略图。勾选保留的只是画面，其余的不能跟着模板上传。
 // 只抄画面用得到的部分，不认识的一律不带。像素数据原样抄，不重新压缩。结构读不通时返回 null。
 
+// 颜色配置里真正管颜色的标签，其余的是版权、描述、设备和各家软件自己写的内容。
+const colour = /^(?:[rgbk]TRC|[rgb]XYZ|wtpt|bkpt|chad|A2B[0-3]|B2A[0-3]|D2B[0-3]|B2D[0-3]|gamt|lumi|chrm|cicp)$/;
+/** 清空颜色配置里的文字，颜色数据和总长度不变。读不通的返回 null，由调用的地方整块不带。 */
+function cleanProfile(b) {
+  const count = b.length > 132 ? b.readUInt32BE(128) : 0, table = 132+count*12;
+  if (!count || count > 100 || table > b.length || b.toString('latin1',36,40) !== 'acsp') return null;
+  // 先全部清零，再把认得的抄回来，标签之间的空当也就不会藏东西。
+  const out = Buffer.alloc(b.length);
+  b.copy(out,0,0,table);
+  // 设备厂商、型号、制作者和校验码。
+  for (const [from,to] of [[48,56],[80,128]]) out.fill(0,from,to);
+  const tags = Array.from({length:count},(_,i) => ({name:b.toString('latin1',132+i*12,136+i*12),from:b.readUInt32BE(136+i*12),size:b.readUInt32BE(140+i*12)}));
+  if (tags.some(t => t.from < table || t.size < 8 || t.from+t.size > b.length)) return null;
+  for (const {name,from,size} of tags) if (!colour.test(name)) {
+    // 留下类型，内容是空的。多语言文字还要写明每条的长度，不然整份配置会被当成坏的。
+    b.copy(out,from,from,from+4);
+    if (b.toString('latin1',from,from+4) === 'mluc' && size >= 16) out.writeUInt32BE(12,from+12);
+  }
+  for (const {name,from,size} of tags) if (colour.test(name)) b.copy(out,from,from,from+size);
+  return out;
+}
 // 画面、透明、颜色和动画。文字、时间、EXIF 和各家软件自己加的数据块不在其中。
 const pngKept = new Set(['IHDR','PLTE','IDAT','IEND','tRNS','gAMA','cHRM','sRGB','iCCP','sBIT','bKGD','pHYs','hIST','cICP','mDCV','cLLI','acTL','fcTL','fdAT']);
 function pngChunk(type, data) {
@@ -21,8 +42,9 @@ function png(b) {
     if (type === 'iCCP') {
       // 颜色配置的名称可以随便写，换成固定的。
       const data = b.subarray(at+8,end-4), zero = data.indexOf(0);
-      if (zero < 0) return null;
-      out.push(pngChunk(type,Buffer.concat([Buffer.from('icc'),data.subarray(zero)])));
+      let profile = null;
+      try { profile = zero >= 0 && cleanProfile(inflateSync(data.subarray(zero+2),{maxOutputLength:2**24})); } catch { /* 读不通的不带 */ }
+      if (profile) out.push(pngChunk(type,Buffer.concat([Buffer.from('icc\0\0'),deflateSync(profile)])));
     } else if (pngKept.has(type)) out.push(b.subarray(at,end));
     if (type === 'IEND') return seen.has('IDAT') ? Buffer.concat(out) : null;
     at = end;
@@ -47,13 +69,13 @@ function upright(value) {
 }
 function jpeg(b) {
   if (b[0] !== 0xff || b[1] !== 0xd8) return null;
-  const out = [b.subarray(0,2)];
+  const out = [b.subarray(0,2)], profile = [];
   let at = 2, framed = false, scanned = false;
   while (at < b.length) {
     if (b[at] !== 0xff) return null;
     while (b[at+1] === 0xff) at++;
     const mark = b[at+1];
-    if (mark === 0xd9) { out.push(b.subarray(at,at+2)); return framed && scanned ? Buffer.concat(out) : null; }
+    if (mark === 0xd9) break;
     if (at+4 > b.length) return null;
     const end = at+2+b.readUInt16BE(at+2), data = b.subarray(at+4,end);
     if (end < at+4 || end > b.length) return null;
@@ -66,7 +88,10 @@ function jpeg(b) {
     } else if (mark === 0xe1) {
       const turn = orientation(data);
       if (turn > 1 && turn < 9) out.push(upright(turn));
-    } else if (mark === 0xe2 && name === 'ICC_PROFILE\0' || mark === 0xee && name.startsWith('Adobe') || !app && mark !== 0xfe) out.push(b.subarray(at,end));
+    } else if (mark === 0xe2 && name === 'ICC_PROFILE\0' && data.length > 14) {
+      // 颜色配置可能分成几段，先占住位置，凑齐以后一起清理。
+      profile.push({place:out.push(null)-1,order:data[12],head:b.subarray(at,at+18),data:data.subarray(14)});
+    } else if (mark === 0xee && name.startsWith('Adobe') || !app && mark !== 0xfe) out.push(b.subarray(at,end));
     if (mark >= 0xc0 && mark <= 0xcf && ![0xc4,0xc8,0xcc].includes(mark)) framed = true;
     at = end;
     if (mark !== 0xda) continue;
@@ -82,8 +107,12 @@ function jpeg(b) {
     out.push(b.subarray(at,next));
     at = next;
   }
+  if (!framed || !scanned) return null;
+  const parts = profile.sort((a,b) => a.order-b.order), clean = parts.length > 0 && cleanProfile(Buffer.concat(parts.map(p => p.data)));
+  let from = 0;
+  for (const {place,head,data} of parts) if (clean) out[place] = Buffer.concat([head,clean.subarray(from,from += data.length)]);
   // 末尾少了结束标记的照样能显示，补上。
-  return framed && scanned ? Buffer.concat([...out,Buffer.from([0xff,0xd9])]) : null;
+  return Buffer.concat([...out.filter(Boolean),Buffer.from([0xff,0xd9])]);
 }
 
 function gif(b) {
@@ -112,7 +141,7 @@ function bmp(b) {
   if (b.toString('latin1',0,2) !== 'BM' || b.length < 30) return null;
   const from = b.readUInt32LE(10), head = b.readUInt32LE(14), old = head === 12;
   if (!old && (head < 40 || head > 124) || 14+head > from || from >= b.length) return null;
-  const width = old ? b.readUInt16LE(18) : b.readInt32LE(18), height = Math.abs(old ? b.readInt16LE(20) : b.readInt32LE(22));
+  const width = old ? b.readUInt16LE(18) : b.readInt32LE(18), height = old ? b.readUInt16LE(20) : Math.abs(b.readInt32LE(22));
   const bits = b.readUInt16LE(old ? 24 : 28), method = old ? 0 : b.readUInt32LE(30), packed = method === 1 || method === 2;
   if (!(width > 0 && height > 0) || ![1,4,8,16,24,32].includes(bits) || !packed && ![0,3,6].includes(method)) return null;
   const size = packed ? b.readUInt32LE(34) : Math.floor((width*bits+31)/32)*4*height;

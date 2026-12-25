@@ -117,12 +117,12 @@ export function handOver(sections, section, numbered) {
   const start = startOf(section);
   if (start !== undefined && startOf(next) === undefined && paged(section,numbered) && paged(next,numbered)) put(next,el('w:pgNumType',{...child(next,'w:pgNumType')?.attrs,'w:start':String(Math.max(1,Number(start) || 0))}));
 }
-/** 每一节真正会显示的页眉页脚。首页的要开着「首页不同」，偶数页的要开着「奇偶页不同」，没写的沿用上一节。 */
-export function shownRefs(sections, even) {
+/** 每一节真正会显示的页眉页脚。首页的要开着「首页不同」，偶数页的要开着「奇偶页不同」，没写的沿用上一节。opening 只要这一节第一页上一定有的。 */
+export function shownRefs(sections, even, opening) {
   const seen = new Map();
   return new Map(sections.map(s => {
     for (const n of s.children.filter(isRef)) seen.set(refKey(n),n.attrs['r:id']);
-    const usable = { default:true, first:on(child(s,'w:titlePg')), even };
+    const titled = on(child(s,'w:titlePg')), usable = { default:!opening || !titled, first:titled, even:even && !opening };
     return [s,[...seen].filter(([key]) => usable[key.split(' ')[1]]).map(([,id]) => id)];
   }));
 }
@@ -134,6 +134,8 @@ export function shownParts(files, doc, without) {
   const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
   return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
+/** 这一节引用哪些页眉页脚、首页是否不同。前后两节一样时，合起来不会丢东西。 */
+export const refsOf = section => section?.children.filter(n => isRef(n) || n.name === 'w:titlePg').map(n => refKey(n)+' '+(n.attrs['r:id'] ?? n.attrs['w:val'])).sort().join('|');
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
 /** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
 export function carryRefs(sections) {

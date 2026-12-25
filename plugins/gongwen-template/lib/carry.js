@@ -31,24 +31,18 @@ export function keptMedia(parsed) {
   }
   return media;
 }
-/**
- * 一处图形可以同时引用好几张图，核对卡上各列一张。逐个引用核对，没勾选、没列出来的去掉，编号改记留下的那张。
- * 解析时按 r:embed、r:id、o:relid 的先后编号，图形上只记着最后一个，往前倒推就是各自的编号。
- */
+/** 一处图形可以同时引用好几张图，核对卡上各列一张。逐个引用核对，没勾选、没列出来的去掉，编号改记留下的那张。 */
 export function grantImages(docs, parsed, approved) {
   for (const [part,doc] of docs) {
     const links = parsed.rels.get(part), image = value => links?.get(value)?.type === 'image';
     if (links) walk(doc,n => {
       const refs = Object.keys(n.attrs || {}).filter(key => /^r:|^o:relid$/.test(key) && image(n.attrs[key]));
       if (!refs.length) return;
-      const listed = ['r:embed','r:id','o:relid'].filter(key => refs.includes(key)), last = Number(/^img(\d+)$/.exec(n.imageId)?.[1]), kept = new Map();
-      for (const [i,key] of listed.entries()) {
-        const found = parsed.images[last-listed.length+i];
-        if (found && found.part === part && found.rid === n.attrs[key] && approved.has(found.id)) kept.set(key,found.id);
-      }
-      if (!kept.size) { if (approved.has(n.imageId)) delete n.imageId; return; }
-      for (const key of refs) if (!kept.has(key)) delete n.attrs[key];
-      n.imageId = [...kept.values()].at(-1);
+      const kept = Object.entries(n.imageIds || {}).filter(([,id]) => approved.has(id));
+      if (!kept.length) return;
+      n.imageIds = Object.fromEntries(kept);
+      n.imageId = kept.at(-1)[1];
+      for (const key of refs) if (!n.imageIds[key]) delete n.attrs[key];
     });
   }
 }
@@ -67,20 +61,28 @@ const suspicious = name => {
   const parts = name.match(/[\u3400-\u9fff]+/g) || [];
   return parts.some(t => !spelled(t,vocabulary)) || /\d{7}|@/.test(name) || fingerprints(name).length > 0;
 };
-const styleRef = /^w:(?:pStyle|rStyle|tblStyle|basedOn|next|link|numStyleLink|styleLink)$/;
-/** 自己建的样式，名字和编号里夹着单位、人名、号码，或者用了来样原文里的英文词的，换成没有含义的名字，引用它的地方一起改。别名没有用处，一律去掉。 */
-export function plainStyles(docs, source = '') {
-  const styles = docs.get('word/styles.xml'), list = all(styles,'w:style'), ids = new Set(list.map(n => n.attrs['w:styleId'])), names = new Set(list.map(n => val(child(n,'w:name')))), renamed = new Map();
-  // 样式名里的英文常连着写，逐段取出来看来样里有没有这个词。
-  const said = new Set(source.toLowerCase().match(/[a-z]{4,}/g)), quoted = text => said.size > 0 && (text.toLowerCase().match(/[a-z]{4,}/g) || []).some(run => {
+// 软件自带的样式名都由这些词组成。没有用到的自带样式也列在样式表里，名字对不上的去掉。
+const builtIn = new Set(('accent accronym acronym address annotation authorities balloon bibliography block body book bottom bullet caption cite classic closing code colorful columns contemporary continue d dark date default definition document e effects elegant emphasis endnote envelope error figures ' +
+  'first followedhyperlink font footer footnote form grid hashtag header heading html hyperlink indent index intense keyboard light line link list macro mail map medium mention message no normal note number of outline page paragraph placeholder plain preformatted professional quote reference return revision ' +
+  'salutation sample shading signature simple smart spacing strong subject subtitle subtle table text theme title toa toc top typewriter unresolved variable web').split(' '));
+const usualName = name => (name.toLowerCase().match(/[a-z]+|\d+|[^\x00-\x7f]+/g) || []).every(word => builtIn.has(word) || /^\d\d?$/.test(word));
+/** 来样正文里用过哪些英文词。名字里的英文常连着写，逐段取出来看有没有这些词。 */
+export function quoter(source) {
+  const said = new Set(source.toLowerCase().match(/[a-z]{4,}/g));
+  return text => said.size > 0 && (text.toLowerCase().match(/[a-z]{4,}/g) || []).some(run => {
     for (let i = 0; i+4 <= run.length; i++) for (let n = 4; n <= 30 && i+n <= run.length; n++) if (said.has(run.slice(i,i+n))) return true;
     return false;
   });
+}
+const styleRef = /^w:(?:pStyle|rStyle|tblStyle|basedOn|next|link|numStyleLink|styleLink)$/;
+/** 自己建的样式，名字和编号里夹着单位、人名、号码，或者用了来样原文里的英文词的，换成没有含义的名字，引用它的地方一起改。别名没有用处，一律去掉。 */
+export function plainStyles(docs, quoted) {
+  const styles = docs.get('word/styles.xml'), list = all(styles,'w:style'), ids = new Set(list.map(n => n.attrs['w:styleId'])), names = new Set(list.map(n => val(child(n,'w:name')))), renamed = new Map();
   let count = 0;
   const fresh = (taken, make) => { let name; do name = make(++count); while (taken.has(name)); taken.add(name); return name; };
-  drop(styles,n => n.name === 'w:aliases' || n.name === 'w:lsdException' && han.test(n.attrs['w:name'] || ''));
+  drop(styles,n => n.name === 'w:aliases' || n.name === 'w:lsdException' && !usualName(n.attrs['w:name'] || ''));
   for (const n of list) {
-    const id = n.attrs['w:styleId'], name = child(n,'w:name'), own = n.attrs['w:customStyle'] === '1', odd = text => suspicious(text) || own && quoted(text);
+    const id = n.attrs['w:styleId'], name = child(n,'w:name'), own = /^(?:1|true|on)$/.test(n.attrs['w:customStyle']), odd = text => suspicious(text) || own && quoted(text);
     if (id && odd(id)) renamed.set(id,fresh(ids,i => 'GwtStyle'+i));
     if (name && odd(val(name) || '')) name.attrs['w:val'] = fresh(names,i => '模板样式 '+i);
   }
@@ -90,10 +92,11 @@ export function plainStyles(docs, source = '') {
 
 // 自动编号里除了数字，只该有这些字。
 const counting = new Set([...'第章节条款项目编篇卷回讲课步附件录则表图注例问题答号之其〇零一二三四五六七八九十百甲乙丙丁戊己庚辛壬癸','单元','部分','阶段','步骤','示例','案例','任务','措施','目标','专题','专栏','方案','序号']);
+const plainEnglish = /\b(?:table|figure|chapter|section|part|annex|appendix|article|step|note|example|item|question|unit)\b/gi;
 const ahead = /(?:第|附件|附录|附表|附图|步骤|示例|[表图注例])$/, behind = /^(?:部分|单元|阶段|[章节条款项目编篇卷步级])/;
 /** 去掉编号里夹着的旧文字，只留编号本身、标点和紧挨着编号的「第」「条」这类字。没有旧文字时原样返回。 */
-function plainLevel(text) {
-  const bare = text.replace(/%\d/g,' '), old = (bare.match(/[\u3400-\u9fff]+/g) || []).some(t => !spelled(t,counting)) || /\d{5}|@/.test(bare) || fingerprints(bare).length > 0;
+function plainLevel(text, quoted) {
+  const bare = text.replace(/%\d/g,' '), old = (bare.match(/[\u3400-\u9fff]+/g) || []).some(t => !spelled(t,counting)) || /\d{5}|@/.test(bare) || fingerprints(bare).length > 0 || quoted(bare.replace(plainEnglish,''));
   if (!old) return text;
   return text.replace(/%\d|[\u3400-\u9fff]+|[\w@][\w@.-]*/g,(t,at) => {
     if (/^%\d$/.test(t)) return t;
@@ -101,24 +104,25 @@ function plainLevel(text) {
   }).replace(/[（(【《「〔\[]\s*[）)】》」〕\]]/g,'').trim();
 }
 /** 只留用得到的编号定义，编号里夹着的旧文字去掉。返回去掉了哪些文字。protos 是正文样板，里面也会用到编号。 */
-export function plainNumbering(docs, protos) {
+export function plainNumbering(docs, protos, quoted) {
   const root = child(docs.get('word/numbering.xml'),'w:numbering'), found = new Set();
   if (!root) return [];
-  const used = new Set([...docs.values()].flatMap(doc => all(doc,'w:numPr')).map(n => val(child(n,'w:numId'))).concat([...protos.matchAll(/<w:numId w:val="(\d+)"/g)].map(m => m[1])));
+  const used = new Set([...docs.values()].flatMap(doc => all(doc,'w:numPr')).map(n => val(child(n,'w:numId'))).concat([...protos.matchAll(/<w:numId\b[^>]* w:val="(\d+)"/g)].map(m => m[1])));
   const nums = root.children.filter(n => n.name === 'w:num' && used.has(n.attrs['w:numId'])), kinds = new Set(nums.map(n => val(child(n,'w:abstractNumId'))));
   root.children = root.children.filter(n => n.name === 'w:num' ? nums.includes(n) : n.name === 'w:abstractNum' ? kinds.has(n.attrs['w:abstractNumId']) : true);
   const dots = new Set(all(root,'w:lvlPicBulletId').map(val));
   root.children = root.children.filter(n => n.name !== 'w:numPicBullet' || dots.has(n.attrs['w:numPicBulletId']));
   for (const n of root.children) if (n.name === 'w:abstractNum') n.children = n.children.filter(c => c.name !== 'w:name');
   for (const n of all(root,'w:lvlText')) {
-    const text = val(n) || '', kept = plainLevel(text);
+    const text = val(n) || '', kept = plainLevel(text,quoted);
     if (kept === text) continue;
     found.add(text.replace(/%\d/g,'').trim().slice(0,30));
     n.attrs['w:val'] = kept;
   }
   return [...found];
 }
-/** 字体表只留用得到的字体。来样里各种字体的名字，有的是单位自己起的。 */
+/** 字体表只留用得到的字体。来样里各种字体的名字，有的是单位自己起的。别名用来在缺字体时找替代，不像字体名的去掉。 */
+const fontName = name => !/\d{6}|@/.test(name) && (!han.test(name) || /[宋黑楷仿隶圆体體线雅魏方明书笔]/.test(name));
 export function plainFonts(docs, protos) {
   const root = child(docs.get('word/fontTable.xml'),'w:fonts'), used = new Set();
   if (!root) return;
@@ -129,6 +133,7 @@ export function plainFonts(docs, protos) {
   });
   for (const m of protos.matchAll(/<w:rFonts ([^>]*)>/g)) for (const [,value] of m[1].matchAll(/="([^"]*)"/g)) used.add(value);
   root.children = root.children.filter(n => n.name !== 'w:font' || used.has(n.attrs['w:name']));
+  drop(root,n => n.name === 'w:altName' && !fontName(val(n) || ''));
 }
 const themeName = /^(?:Office|WPS|Default|Office Theme|Office 主题|Default Theme|)$/;
 /** 主题和配色方案的名字也能随便起。 */
