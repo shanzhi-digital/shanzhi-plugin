@@ -54,7 +54,14 @@ function replaceSpans(p, spans) {
     if (!hits.length && s.start === s.end && s.start === offset && nodes.length) hits.push({n:nodes.at(-1),before:textOf(nodes.at(-1)),after:'',length:0,han:0});
     check(hits.length, 'BAD_SLOT', '字段定位失败，请重新检查段落。');
     // 夹在中间的年份常用另一种字体，汉字够多时按汉字挑，别让几个数字定了整个标题的样子。
-    const count = hits.some(h => h.han > 3) ? 'han' : 'length', longest = Math.max(...hits.map(h => h[count])), main = hits.find(h => h[count]*3 >= longest);
+    // 版记里机关和日期的字号有时不一样，照字数多的那种。
+    let list = hits;
+    if (s.key === 'print_info') {
+      const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r]))), size = h => child(child(owner.get(h.n),'w:rPr'),'w:sz')?.attrs['w:val'], total = h => hits.filter(x => size(x) === size(h)).reduce((n,x) => n+x.length,0);
+      const most = hits.reduce((a,b) => total(b) > total(a) ? b : a);
+      list = hits.filter(h => size(h) === size(most));
+    }
+    const count = list.some(h => h.han > 3) ? 'han' : 'length', longest = Math.max(...list.map(h => h[count])), main = list.find(h => h[count]*3 >= longest);
     for (const h of hits) setText(h.n,h.before+(h === main ? token(s.key) : '')+h.after);
   }
   dropHollow(p);
@@ -370,18 +377,19 @@ function dropTicks(blocks) {
   };
   for (const b of blocks) if (b.disposition === 'FLOW' && !b.cell && !b.box && b.text.trim()) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !tick(c)); });
 }
-/** 版记的文字全部清除、后面也没有别的内容时，画的线没有了用处。 */
+const imprinted = b => b.disposition === 'FIELD' ? b.slots.some(s => /^(?:cc|print_info)$/.test(s.key)) : /^(?:cc|print_info)$/.test(b.role);
+/** 版记、回执这些收尾内容的文字全部清除、后面也没有别的内容时，画的线没有了用处，留着会单独占一页。版记还在的，紧跟着它的那条线是版记的下边线，留着。 */
 function dropBareLines(main, blocks) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE');
   if (!own.some(b => b.disposition === 'FLOW')) return;
   const body = child(child(main,'w:document'),'w:body');
-  for (const b of own.slice(last+1)) if (!b.cell && b.text.trim() && !b.readOnly) {
+  const rest = own.slice(last+1), end = rest.findLastIndex(b => b.text.trim()), gone = new Set();
+  const under = last >= 0 && imprinted(own[last]) && rest.slice(0,rest[0]?.text.trim() ? 1 : 2).find(b => isPlainLine(b.node) || separator(b.node));
+  for (const b of rest.slice(0,end+1)) if (b !== under && !b.cell && !b.readOnly) {
     if (isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
-    const at = body.children.indexOf(b.node);
-    let from = at;
-    while (from > 0 && separator(body.children[from-1])) from--;
-    if (from < at) body.children.splice(from,at-from);
+    else if (separator(b.node)) gone.add(b.node);
   }
+  body.children = body.children.filter(n => !gone.has(n));
 }
 /** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
 function dropCleared(parsed, blocks) {

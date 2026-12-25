@@ -1,0 +1,91 @@
+// 换上新内容以后，来样靠空格、缩进、线条摆出来的位置还在。每条都来自没见过的来样里真实出过的毛病。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,ns,run} from './fixtures.js';
+import {parseDocx,MAIN} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument} from './lib/ooxml-renderer.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {all,child,parseXml,textOf} from './lib/xml.js';
+
+const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', under = '<w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr>';
+const para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
+const spaces = (n,fmt=size(32)) => '<w:r>'+fmt+'<w:t xml:space="preserve">'+' '.repeat(n)+'</w:t></w:r>';
+const center = '<w:jc w:val="center"/>', right = '<w:jc w:val="right"/>', page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>', area = 11906-2880;
+const title = para('关于历史事项的通知',{props:center,fmt:size(44)}), text = para('各有关单位：')+para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',{props:'<w:ind w:firstLine="640"/>'})+para('各单位要对照任务清单逐项推进，确保按期完成。',{props:'<w:ind w:firstLine="640"/>'});
+const closing = para('示例市教育局',{props:right})+para('2026年10月7日',{props:right});
+const fields = {title:'关于开展冬季安全检查的通知',addressee:'各镇人民政府：',signer:'云溪区应急管理局',date:'2027年1月15日',doc_no:'云应急发〔2027〕8号',print_info:'云溪区应急管理局办公室　2027年1月15日印发'};
+function write(body, { styles, decide = () => undefined, values = {} } = {}) {
+  const zip = readZip(fixture(body,styles ? {'word/styles.xml':'<w:styles '+ns+'>'+styles+'</w:styles>'} : {}));
+  zip.set(MAIN,zip.get(MAIN).toString().replace('<w:pgMar w:top="2222"/>',page));
+  const parsed = parseDocx(writeZip(zip)), blocks = parsed.blocks.map(b => ({...b,...(decide(b) || (b.disposition === 'REVIEW' ? {disposition:'REMOVE',slots:[]} : {}))}));
+  const compiled = compileTemplate({...parsed,blocks}), docx = renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown:'新正文第一段。\n新正文第二段。'}).docx, xml = readZip(docx).get(MAIN).toString();
+  const list = child(child(parseXml(xml),'w:document'),'w:body').children.filter(n => n.attrs);
+  return { xml, list, find:words => list.flatMap(n => all(n,'w:p').length ? all(n,'w:p') : [n]).find(p => textOf(p).includes(words)) };
+}
+const indent = p => child(child(p,'w:pPr'),'w:ind')?.attrs || {}, align = p => child(child(p,'w:pPr'),'w:jc')?.attrs['w:val'];
+
+test('和红线组合在一起的艺术字红头，挪到组合外面，大小和位置照原来的；红线还在组合里',()=>{
+  // 组合宽 442.2 磅，刻度 8844，一格 0.05 磅。
+  const group = (style,inner) => '<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:group style="'+style+'width:442.2pt;height:139.5pt" coordorigin="1531,4053" coordsize="8844,2790">'+inner+'</v:group></w:pict></w:r></w:p>';
+  const art = '<v:shape id="a" type="#_x0000_t136" style="position:absolute;left:1843;top:4253;height:1077;width:8220" fillcolor="#FF0000"><v:textpath on="t" fitshape="t" style="font-family:宋体" string="示例市人民政府文件"/></v:shape>', line = '<v:line id="b" style="position:absolute;left:1531;top:6843;height:0;width:8844" strokecolor="#FF0000"/>';
+  const made = (style,inner) => parseXml(write(group(style,inner)+title+text+closing,{decide:b => b.box ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined}).xml);
+  const doc = made('position:absolute;left:0pt;margin-left:5pt;margin-top:70pt;z-index:9;',art+line), shape = all(doc,'v:shape')[0], style = Object.fromEntries(shape.attrs.style.split(';').map(x => x.split(':')));
+  assert.equal(all(all(doc,'v:group')[0],'v:shape').length,0);
+  assert.equal(all(all(doc,'v:group')[0],'v:line').length,1);
+  assert.deepEqual(['width','height','margin-left','margin-top'].map(key => parseFloat(style[key]).toFixed(1)),['411.0','53.9','20.6','80.0']);
+  assert.equal(style['z-index'],'9');
+  assert.ok(Number(all(shape,'w:sz')[0].attrs['w:val']) > 90);
+  // 组合里只有艺术字时，不留空壳；跟着文字走的组合没有固定位置，不动。
+  assert.equal(all(made('position:absolute;margin-left:5pt;margin-top:70pt;',art),'v:group').length,0);
+  assert.equal(all(all(made('',art+line),'v:group')[0],'v:shape').length,1);
+});
+test('样式的字比实际的大时，挪到右边的落款只写宽度，不会被顶出版心',()=>{
+  const styles = '<w:style w:type="paragraph" w:styleId="big"><w:name w:val="big"/><w:rPr><w:sz w:val="70"/></w:rPr></w:style>', made = style => indent(write(title+text+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{props:style+'<w:ind w:firstLineChars="100" w:firstLine="320"/>'})+para('2026年10月7日',{props:right}),{styles}).find(fields.signer));
+  const big = made('<w:pStyle w:val="big"/>');
+  assert.equal(big['w:firstLineChars'],'0');
+  assert.ok(Number(big['w:firstLine']) > 5000 && Number(big['w:firstLine'])+8*320 <= area,JSON.stringify(big));
+  assert.ok(Number(made('')['w:firstLineChars']) > 1500);
+});
+test('版记居中写、中间一长串空格的，机关和日期还在原来的两头，换长名称也不挤到一起',()=>{
+  const line = '示例市教育局办公室'+' '.repeat(20)+'2026年10月7日印发', made = props => write(title+text+closing+para(line,{props,fmt:size(28)})).find('印发');
+  // 一共 28.5 个 14 磅的字，居中时两边各空 (9026-7980)/2。
+  const p = made(center), stop = all(child(p,'w:pPr'),'w:tab')[0]?.attrs;
+  assert.equal(align(p),'left');
+  assert.equal(all(p,'w:r').flatMap(r => r.children.filter(n => n.name === 'w:tab')).length,1);
+  assert.ok(Math.abs(Number(indent(p)['w:firstLine'])+Number(stop['w:pos'])-area) <= 1,JSON.stringify([indent(p),stop]));
+  assert.ok(Number(indent(p)['w:firstLine']) > 300 && Number(indent(p)['w:firstLine']) < 800);
+  assert.equal(all(child(made(right),'w:pPr'),'w:tab')[0].attrs['w:pos'],String(area));
+  // 中间只隔一两个空格的，就是要居中。
+  const close = write(title+text+closing+para('示例市教育局办公室 2026年10月7日印发',{props:center})).find('印发');
+  assert.equal(align(close),'center');
+});
+test('版记里机关和日期的字号不同，照字数多的那种',()=>{
+  const made = write(title+text+closing+'<w:p>'+run('示例市教育局　　　　　　',size(32))+['2026','年','10','月','7','日','印发'].map(t => run(t,size(28))).join('')+'</w:p>').find('印发');
+  assert.equal(all(made,'w:sz').at(-1).attrs['w:val'],'28');
+});
+test('文号两边都是带下划线的空白时，前面的空白留着，文号不贴到最左边；只有前面空着的是让人填的，照旧换掉',()=>{
+  const line = after => '<w:p>'+spaces(16,under)+run('〔2022〕9号',under)+(after ? spaces(15,under) : '')+'</w:p>', pick = b => /〔2022〕/.test(b.text) ? {disposition:'FIELD',role:'doc_no',slots:[{key:'doc_no',label:'发文字号',start:b.text.indexOf('〔'),end:b.text.indexOf('号')+1,kind:'single',required:false,policy:'user_only'}]} : undefined;
+  const made = after => textOf(write(line(after)+title+text+closing,{decide:pick}).find('云应急发'));
+  assert.match(made(true),/^ {6,}云应急发〔2027〕8号 {15}$/);
+  assert.match(made(false),/^云应急发/);
+});
+test('空白模板的标题写着一串 ×，按一个字宽量，摆在中间的换成真正的居中',()=>{
+  const p = write(para('关于××××××（事由）的请示',{props:'<w:ind w:left="3400" w:hanging="2200"/>',fmt:size(44)})+text+closing).find(fields.title);
+  assert.equal(align(p),'center');
+  assert.equal(indent(p)['w:left'],'0');
+});
+const rule = '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:line id="x" from="0,2pt" to="440pt,2pt" style="position:absolute" strokecolor="black"/></w:pict></w:r>', edge = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6"/></w:pBdr></w:pPr></w:p>';
+const gone = {disposition:'REMOVE',drop:true,slots:[]}, lines = made => made.list.flatMap(n => all(n,'v:line')).length+made.list.flatMap(n => all(n,'w:pBdr')).length;
+test('回执、旧附件清掉以后，它上面的横线一起去掉，不单独占一页',()=>{
+  const receipt = para('')+para('回　执',{props:center})+para('是否接受邀请：□是　□否');
+  for (const line of [para('',{inner:rule}),edge]) assert.equal(lines(write(title+text+closing+line+receipt,{decide:b => /回　执|是否接受/.test(b.text) ? gone : undefined})),0);
+  // 线下面本来就没有别的内容的，照来样留着。
+  assert.equal(lines(write(title+text+closing+para('',{inner:rule}))),1);
+});
+test('清掉「共印几份」时，版记下面那条线留着；再往下的旧文字和线照旧去掉',()=>{
+  const imprint = para('示例市教育局办公室　　　2026年10月7日印发'), copies = inner => para('（共印2份）',{inner}), decide = b => /共印|旧说明/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
+  assert.equal(lines(write(title+text+closing+imprint+copies(rule),{decide})),1);
+  assert.equal(lines(write(title+text+closing+imprint+edge+copies(''),{decide})),1);
+  assert.equal(lines(write(title+text+closing+imprint+copies(rule)+para('旧说明文字',{inner:rule}),{decide})),1);
+});
