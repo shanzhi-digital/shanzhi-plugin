@@ -407,6 +407,11 @@ function dropTicks(blocks) {
   };
   for (const b of blocks) if (b.disposition === 'FLOW' && !b.cell && !b.box && b.text.trim()) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !tick(c)); });
 }
+/** 清掉一段文字。跟着文字的勾选框有的是用符号字体写的，一起清；本来就只有勾选框的格子不动。 */
+function clear(p, b) {
+  for (const t of runs(p)) setText(t,'');
+  if (b.text.trim()) walk(p,n => { if (n.name === 'w:txbxContent') return false; if (n.name === 'w:r') n.children = n.children.filter(c => c.name !== 'w:sym'); });
+}
 const imprinted = b => b.disposition === 'FIELD' ? b.slots.some(s => /^(?:cc|print_info)$/.test(s.key)) : /^(?:cc|print_info)$/.test(b.role);
 /** 版记、回执这些收尾内容的文字全部清除、后面也没有别的内容时，画的线没有了用处，留着会单独占一页。版记还在的，紧跟着它的那条线是版记的下边线，留着。 */
 function dropBareLines(main, blocks) {
@@ -752,10 +757,10 @@ export function compileTemplate(parsed) {
     // 文字清掉、段落留着的，自动编号不跟着留下。
     if (b.text.trim() && (b.cell || hasContainer || b.box || upper.has(b)) && Number(child(setting(p,'w:numPr'),'w:numId')?.attrs['w:val']) > 0) setProp(p,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
     if (b.cell || hasContainer || b.box) {
-      for (const t of runs(p)) setText(t,'');
+      clear(p,b);
       if (b.readOnly) p.children = p.children.filter(n => n.name === 'w:pPr');
     } else if (upper.has(b) && b.part === MAIN && !b.drop) {
-      for (const t of runs(p)) setText(t,'');
+      clear(p,b);
     } else deleted.add(p);
   }
   if (!flow && parsed.structure?.kind !== 'form' && blocks.filter(b => b.part === MAIN && !b.cell && b.text.trim().length >= 25).length > 1) {

@@ -110,11 +110,15 @@ export function centerTitle(lines, format, width) {
   const spots = looks.map(({b,f}) => {
     // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
     const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
-    const own = textWidth(b.text.trim().replace(/×/g,'一'),f.size), offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420;
-    // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
-    const u = f.size*20, rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
-    if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
-    return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
+    const offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420, u = f.size*20;
+    // 占位的 × 有的软件按一个字宽排，有的按半个，两种都量，取更像居中的那种。
+    return [b.text.trim(),b.text.trim().replace(/×/g,'一')].map(text => {
+      const own = textWidth(text,f.size);
+      // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
+      const rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
+      if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
+      return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
+    }).reduce((a,b) => b.off < a.off ? b : a);
   });
   // 顶格写、最后一行也写满了的，看不出是不是居中，按公文的规矩居中。
   const u = looks[0].f.size*20, line = Math.floor(width/u)*u, full = lines.length === 1 && looks[0].f.align === 'left' && !spots[0].offset && spots[0].own-Math.floor((spots[0].own-1)/line)*line > width*0.88;

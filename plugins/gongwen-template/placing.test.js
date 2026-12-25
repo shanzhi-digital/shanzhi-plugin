@@ -70,10 +70,12 @@ test('文号两边都是带下划线的空白时，前面的空白留着，文�
   assert.match(made(true),/^ {6,}云应急发〔2027〕8号 {15}$/);
   assert.match(made(false),/^云应急发/);
 });
-test('空白模板的标题写着一串 ×，按一个字宽量，摆在中间的换成真正的居中',()=>{
+test('空白模板的标题写着一串 ×，按一个字宽或半个字宽量，摆在中间的换成真正的居中',()=>{
   const p = write(para('关于××××××（事由）的请示',{props:'<w:ind w:left="3400" w:hanging="2200"/>',fmt:size(44)})+text+closing).find(fields.title);
   assert.equal(align(p),'center');
   assert.equal(indent(p)['w:left'],'0');
+  // 有的软件把 × 排成半个字宽，按半个字宽摆在中间的也认。
+  assert.equal(align(write(para('关于××××××有关意见的复函',{props:'<w:ind w:left="1777"/>',fmt:size(44)})+text+closing).find(fields.title)),'center');
 });
 const rule = '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:line id="x" from="0,2pt" to="440pt,2pt" style="position:absolute" strokecolor="black"/></w:pict></w:r>', edge = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6"/></w:pBdr></w:pPr></w:p>';
 const gone = {disposition:'REMOVE',drop:true,slots:[]}, lines = made => made.list.flatMap(n => all(n,'v:line')).length+made.list.flatMap(n => all(n,'w:pBdr')).length;
@@ -147,4 +149,10 @@ test('正文前面的大表格内容全部清掉时，不留一页空格子，�
   assert.deepEqual([tables(made(5,clear)),tables(made(2,clear))],[0,1]);
   assert.ok(made(5,clear).compiled.notes.some(n => /1 张表格的内容全部清除/.test(n)));
   assert.equal(tables(made(5,b => b.cell ? /名称0/.test(b.text) ? {disposition:'KEEP',role:'label',slots:[]} : {disposition:'REMOVE',slots:[]} : undefined)),1);
+});
+test('清掉「□初次申请」这类选项时，符号字体写的勾选框一起清掉；本来只有勾选框的格子不动',()=>{
+  const sym = '<w:r><w:sym w:font="Wingdings" w:char="00A8"/></w:r>', option = '<w:p>'+sym+run('首次申请旧选项')+sym+run('再次申请旧选项')+'</w:p>';
+  const made = write(title+text+closing+table([[para('申请类别'),option],[para('是否同意'),'<w:p>'+sym+'</w:p>']]),{decide:b => b.cell && b.text.trim() ? /旧选项/.test(b.text) ? {disposition:'REMOVE',slots:[]} : {disposition:'KEEP',role:'label',slots:[]} : undefined});
+  const cells = all(made.list.find(n => n.name === 'w:tbl'),'w:tc').map(c => all(c,'w:sym').length);
+  assert.deepEqual(cells,[0,0,0,1]);
 });
