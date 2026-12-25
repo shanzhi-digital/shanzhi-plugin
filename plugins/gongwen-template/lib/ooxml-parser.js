@@ -77,6 +77,43 @@ function scrubShape(n, index) {
 }
 const pageField = /(?<![A-Z])(?:PAGE|NUMPAGES|SECTIONPAGES)(?![A-Z])/i;
 const countsPages = content => all(content,'w:instrText').some(n => pageField.test(textOf(n))) || all(content,'w:fldSimple').some(n => pageField.test(n.attrs['w:instr'] || ''));
+const gone = n => n.name === 'w:del' || n.name === 'w:moveFrom';
+/** 除了修订里删掉的，这里面还有没有别的内容。 */
+function remains(n) {
+  if (n.name === '#text') return !!n.value.trim();
+  if (gone(n) || ['w:pPr','w:rPr','w:lastRenderedPageBreak'].includes(n.name)) return false;
+  // 图形、换页、域这些直接写在 w:r 里，没有文字也算内容。
+  return !!n.children?.some(remains) || inRun.has(n.name);
+}
+const inRun = new Set(['w:tab','w:br','w:cr','w:ptab','w:sym','w:drawing','w:pict','w:object','mc:AlternateContent','w:fldChar','w:instrText','w:fldSimple','w:pgNum','w:noBreakHyphen','w:footnoteReference','w:endnoteReference','w:ruby']);
+/** 整段、整行删除的，和接受修订一样连段落、表格行一起去掉，否则留下的空段会把标题顶到后面，还带着自动编号。段落标记删了但还有别的字的不处理。 */
+function dropDeleted(n) {
+  if (!n.children) return;
+  n.children.forEach(dropDeleted);
+  const erased = c => c.name === 'w:p' ? !!child(child(c,'w:pPr'),'w:rPr')?.children.some(gone) && !remains(c)
+    : c.name === 'w:tr' ? !!child(c,'w:trPr')?.children.some(gone) && !remains(c) : c.emptied;
+  if (!n.children.some(erased)) return;
+  const blocks = n.children.filter(c => ['w:p','w:tbl','w:sdt'].includes(c.name)), out = new Set();
+  let last, filled = false;
+  for (const [i,c] of blocks.entries()) {
+    if (!erased(c)) { last = c; filled = !child(child(c,'w:pPr'),'w:sectPr'); continue; }
+    const props = child(c,'w:pPr'), section = child(props,'w:sectPr'), next = blocks.slice(i+1).find(x => !erased(x));
+    if (c.name === 'w:p' && (section ? filled : next ? last?.name === 'w:tbl' && next.name === 'w:tbl' : last?.name !== 'w:p')) {
+      // 单元格和文本框里至少要有一段，两张表格之间也要隔一段。这一节还有内容的，分节也要留。
+      props.children = props.children.filter(x => x.name !== 'w:numPr');
+      last = c; filled = !section;
+      continue;
+    }
+    // 整节都删掉的，分节跟着去掉。下一节没有自己的页眉页脚时用的是这一节的，交给它。
+    if (section) {
+      const heir = blocks.slice(i+1).map(x => child(child(x,'w:pPr'),'w:sectPr')).find(Boolean) || child(n,'w:sectPr'), key = x => x.name+x.attrs['w:type'];
+      if (heir) heir.children.unshift(...section.children.filter(x => /^w:(?:header|footer)Reference$/.test(x.name) && !heir.children.some(y => key(y) === key(x))));
+    }
+    out.add(c);
+  }
+  n.children = n.children.filter(c => !out.has(c) && !(c.name === 'w:tr' && erased(c)));
+  if (n.name === 'w:tbl' && !child(n,'w:tr')) n.emptied = true;
+}
 function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
   let shapeCount = 0;
   function visit(parent, control, hiddenParagraph = false) {
@@ -150,6 +187,7 @@ function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
   }
   if (all(doc, 'w:dataBinding').length) warnings.add('已移除数据绑定，请核对内容控件。');
   if (all(doc, 'w:object').length || all(doc,'w:altChunk').length) warnings.add('已移除不支持的嵌入对象。');
+  if (all(doc,'w:del').length || all(doc,'w:moveFrom').length) dropDeleted(doc);
   visit(doc, null);
 }
 function explicit(p, text, cell, warnings) {

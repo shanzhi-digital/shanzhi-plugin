@@ -8,6 +8,7 @@ import {answer,hints,openDoubts} from './lib/review.js';
 import {recheck} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
+import {readZip} from './lib/zip.js';
 const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', more='坚持问题导向，明确责任分工，按月报送进展情况，确保各项任务按期完成并取得实际成效。';
@@ -366,6 +367,16 @@ test('common spellings around the signature, the head and the imprint are all re
   assert.deepEqual([warrant.structure.kind,told(warrant).includes('kind')],['single',false]);
   // 并排两个日期用「Х」占位的，也是两处。
   assert.equal(parse(title('示例协议书'),blank,body(long),body(more),para('日期：ХХ年Х月Х日　　　　　　日期：ХХ年Х月Х日')).blocks.at(-1).slots.length,2);
+});
+test('a signature and its signing date left blank on one line keep their labels',()=>{
+  // 都空着等人手写的，整行留着，栏目名不丢。
+  for(const t of ['委托公司名称（鲜章）：　　　　签署时间：　　年　　月　　日','项目（课题）负责人签字：　　　　日期：','校工会主席签字：　　　日期：','被授权人签名：　　　联系电话：','主要研究者签名：________　日期：________']){
+    const q=parse(title('示例委托书'),blank,body(long),body(more),para(t));
+    assert.equal(state(q,t),'KEEP signer',t);
+    assert.ok(readZip(compileTemplate(q).cleanDocx).get('word/document.xml').toString().includes(t),t);
+  }
+  // 写着具体单位、具体姓名的不能留在母版里。
+  for(const t of ['示例市示例医院签字：　　　　日期：','王小明签名：　　　　签署时间：　　年　　月　　日']) assert.notEqual(state(parse(title('示例委托书'),blank,body(long),body(more),para(t)),t),'KEEP signer',t);
 });
 test('small things found while checking real files that raised no reminder',()=>{
   // 讲话稿标题下写着在哪里讲的，不是落款机关。
