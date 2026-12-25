@@ -183,7 +183,7 @@ function bindClosing(b, line, role) {
 // 栏目名会留在母版里，只认通用的词。「王五联系电话：」带着姓名，交给用户决定。
 const columnWords = [
   '单位','部门','科室','处室','院系','机构','办公室','项目','办公','值班','业务','技术','服务','咨询','监督','举报','会议',
-  '承办','经办','主办','协办','会签','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
+  '承办','经办','解读','主办','协办','会签','负责','联系','报送','报告','填报','填表','审核','审批','签发','校对','拟稿','编辑','主编','编印','编发','承诺','申请','申报','报考','报名','推荐','确认',
   '法定','代表','紧急','直系亲属','主要','主管','分管','本人','人员','人','姓名','名称','全称','职务','职称','身份','证件',
   '电话','手机','固话','传真','邮箱','电子邮件','电子邮箱','电子信箱','邮件','邮编','邮政编码','编码','地址','地点','时间','日期','方式','号码','号','证','账号','账户','户名','开户','银行',
   '类别','类型','密级','份号','编号','序号','文号','期号','出席','列席','请假','缺席','参会','参加','主持','记录','发送','主送','抄送','备注','页数','份数','性别','岗位','专业','学号',
@@ -223,7 +223,7 @@ function bindOptional(b, label, role) {
 // 标题前单独一行的「附件3」和规范性文件登记号。
 function bindMark(b) {
   const t = b.text.trim();
-  if (/^附件\s*[\d一二三四五六七八九十]*[:：]?$/.test(t)) bindOptional(b,'附件序号','pre');
+  if (/^附件\s*[\d一二三四五六七八九十]*[:：.、]?$/.test(t)) bindOptional(b,'附件序号','pre');
   else if (/^[A-Z]{2,6}-?\d{4}-?\d{5,}$/.test(t)) bindOptional(b,'文件登记号','pre');
   else bindColumn(b,'pre');
 }
@@ -255,7 +255,8 @@ export function onlyLabels(text) {
 }
 /** 整段只有栏目名和空白，等人手写。 */
 const blankColumns = text => {
-  const names = text.split(/[:：]/);
+  // 「日期：＿＿年＿＿月＿＿日」也是空着的。
+  const names = text.replace(/([:：])[\s_]*年[\s_]*月[\s_]*日[\s_]*$/,'$1').split(/[:：]/);
   return signLine.test(normal(text)) || names.length > 1 && !normal(names.at(-1)).replace(/_/g,'') && names.slice(0,-1).every(x => isLabel(x.replace(/^[\s_]+/,'')));
 };
 // 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
@@ -507,7 +508,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     const optional = i < head && optionalHeadKey(t);
     // 「承诺单位（盖章）____」「承诺人：」只有栏目名和空白，是签名栏，原样留着。
-    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && emptySpot(b.text))) {
+    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && (emptySpot(b.text) || blankColumns(b.text)))) {
       Object.assign(b,{disposition:'KEEP',role:'signer'});
       continue;
     }
@@ -579,6 +580,8 @@ function markOld(blocks, lines, roles, given, itemised, chosen) {
   let end = flow;
   for (let i = flow+1; flow >= 0 && !given && i < main.length; i++) {
     const b = main[i];
+    // 文本框里的字不属于正文，也不隔断正文。
+    if (b.box) continue;
     if (b.text.trim() && (b.cell ? imprint(b) || approvals.has(b.table) || seated.has(b.id) : role.get(b.id) !== 'body')) break;
     if (b.text.trim()) end = i;
   }
@@ -778,6 +781,8 @@ function allowed(lines, picks) {
   // body_start 是空列表时，来样里没有正文。
   const from = picks.body_start ? Math.min(...rows('body_start')) : 0, to = picks.body_end ? Math.max(...rows('body_end')) : Infinity;
   if (picks.body_start || picks.body_end) only.body = { has:i => i >= from && i <= to };
+  // 附件在正文后面，不会排到指定的正文开头之前。
+  if (picks.body_start?.length && !picks.appendix) only.appendix = { has:i => i > from };
   return only;
 }
 const quote = text => { const t = text.replace(/\s+/g,' ').trim(); return '「'+(t.length > 18 ? t.slice(0,18)+'…' : t)+'」'; };

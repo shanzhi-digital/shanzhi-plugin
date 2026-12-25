@@ -246,7 +246,7 @@ export function checkStructure(blocks, lines) {
     if (left) remind('signer',[left],'落款'+name(left)+'靠左排，看看对不对',has('date').some(x => x.align === 'left') ? 2 : 4);
     // 正文不会停在一个空着的栏目上，多半是签名栏或联系人。
     if (end !== start && /^[^,。;]{2,20}:$/.test(last)) remind('body_end',[end],'正文最后一行'+name(end)+'是空着的栏目，看看是不是正文');
-    else if (/^[^:,。;]{2,14}:/.test(last) && last.length < 60) remind('body_end',[end],'正文最后一行'+name(end)+'像一个栏目，看看是不是正文',4);
+    else if (/^[^(:,。;][^:,。;]{1,13}:/.test(last) && last.length < 60) remind('body_end',[end],'正文最后一行'+name(end)+'像一个栏目，看看是不是正文',4);
     const stub = flow.slice(-4,-1).find(x => x.t.length < 16 && !/[。;:]$/.test(text(x)) && !/^[一二三四五六七八九十(\d第]/.test(text(x)));
     const place = flow.slice(1).slice(-4).find(x => x.t.length <= 60 && !/[。;]$|^附/.test(text(x)) && !headingShape.test(x.t) && /签字|签名|签章|盖章|公章|_{4,}$/.test(text(x)));
     if (place) remind('body_end',[place],name(place)+'像签字的位置，看看是不是正文');

@@ -15,6 +15,7 @@ const order = ['kind','title','doc_no','addressee','body_start','body_end','appe
 // 用户能直接指定位置的各项，最多选几段。
 const limits = { title:4, doc_no:2, addressee:4, body_start:1, body_end:1, appendix:1, signer:8, date:4 };
 const natures = { standard:'这份文件是团体标准、行业标准一类的技术文件，不是公文。它的封面和章条编号有自己的格式，按公文做模板会错位。只想用其中一部分的话，请在 Word 里把那部分另存成一份再导入',
+  tender:'这份文件是一整套比选、采购文件，由公告、须知、评审办法和响应文件格式等好几部分合成，不是一份公文。只想用其中一部分（如比选公告）的话，请在 Word 里把那部分另存成一份再导入',
   criteria:'这份文件是一套评审标准，内容大半是逐条打分的表格，不是一份能填写的公文。只想用前面的通知或说明的话，请在 Word 里把那部分另存成一份再导入' };
 const kinds = { multiple:'这份文件里好像有不止一份公文，目前只识别了第一份。如果确实是几份，请拆开后再导入', other:'这份文件看起来不像一份公文，暂时没有识别', unsure:'不确定这份文件是不是一份完整的公文' };
 const clip = (text,size = 24) => { const t = text.replace(/\s+/g,' ').trim(); return t.length > size ? t.slice(0,size)+'…' : t; };
@@ -63,7 +64,7 @@ export function reconcile(parsed) {
     if (now.length && !/^body_|^appendix$/.test(item)) picks[item] = left;
     else delete picks[item];
   }
-  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare(parsed.warnings || [],parsed.blocks) };
+  return { ...parsed, picks, accepted:forget(parsed.accepted,changed), warnings:noteSpare((parsed.warnings || []).filter(w => !w.endsWith(yieldNote)),parsed.blocks) };
 }
 /** 用户先前亲手定的段落里，哪些要给这一次指定的位置让位。 */
 function displaced({ blocks }, manual, wanted) {
@@ -295,9 +296,29 @@ function outcome(parsed) {
   const { picks, whole, blocks, docType, historical, structure, manual, warnings } = parsed;
   return { picks, whole, blocks, docType, historical, structure, manual, warnings, accepted:settle(parsed) };
 }
+/** 先前指定的位置里，和这一次说的先后对不上的。正文在标题、主送后面，在落款、附件前面。 */
+function clashing(parsed, wanted) {
+  const at = new Map(parsed.blocks.map((b,i) => [b.id,i])), rows = ids => (ids || []).map(id => at.get(id)), later = {...parsed.picks,...wanted};
+  const from = Math.min(...rows(later.body_start?.length ? later.body_start : current(parsed,'body_start'))), to = Math.max(...rows(later.body_end)), tail = Math.min(...rows(later.appendix));
+  const inside = i => i > from && i <= to, wrong = {
+    body_start:() => from >= tail || from > to || ['title','addressee'].some(k => wanted[k] && rows(wanted[k]).some(i => i >= from)),
+    body_end:() => to >= tail || from > to || ['signer','date'].some(k => wanted[k] && rows(wanted[k]).some(i => i <= to && i > from)),
+    appendix:() => tail <= from || tail <= to,
+  };
+  return Object.keys(parsed.picks || {}).filter(item => !Object.hasOwn(wanted,item) && (wrong[item] ? wrong[item]() : rows(parsed.picks[item]).some(i => inside(i) || !['signer','date'].includes(item) && i >= from || i >= tail)));
+}
+const spots = { title:'标题', doc_no:'文号', addressee:'主送', body_start:'正文开头', body_end:'正文结尾', appendix:'附件位置', signer:'落款', date:'日期' };
+const yieldNote = '和这一次指定的位置冲突，已经作废并重新认过，请再看一眼。';
 function place(parsed, wanted) {
-  const next = attempt(parsed,wanted);
-  return next ? outcome(reconcile(next)) : { failed:true };
+  let next = attempt(parsed,wanted), dropped = [];
+  // 和先前指定、确认过的位置冲突时，以这一次为准，只放开真正冲突的那几项，并且告诉用户。
+  if (!next) {
+    dropped = clashing(parsed,wanted);
+    if (dropped.length) next = attempt({...parsed,picks:Object.fromEntries(Object.entries(parsed.picks).filter(([item]) => !dropped.includes(item))),accepted:forget(parsed.accepted,dropped)},wanted);
+  }
+  if (!next) return { failed:true };
+  const made = outcome(reconcile(next)), told = dropped.filter(item => parsed.picks[item].length && questions[item]).map(item => spots[item]);
+  return told.length ? {...made,warnings:[...made.warnings,'先前指定的'+told.join('、')+yieldNote]} : made;
 }
 /** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。
  *  id 也可以是默认清除的那一批旧内容，null 表示改为逐段处理，0 表示仍旧一起清除。 */
