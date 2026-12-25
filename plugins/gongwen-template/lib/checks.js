@@ -32,7 +32,7 @@ export function checkStructure(blocks, lines) {
   const byId = new Map(blocks.map(b => [b.id,b])), doubts = [];
   const items = lines.map((line,index) => {
     const b = byId.get(line.id), text = normal(line.text);
-    return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.key) : [],
+    return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.family === 'day' ? 'date' : s.key) : [],
       cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly };
   });
   const free = items.filter(x => !x.cell), has = key => items.filter(x => x.keys.includes(key));

@@ -8,7 +8,7 @@ const para=(t,align='left',size=16,indent=0,extra='')=>'<w:p><w:pPr>'+(indent?'<
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), right=t=>para(t,'right'), blank='<w:p/>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', more='坚持问题导向，明确责任分工，按月报送进展情况，确保各项任务按期完成并取得实效。';
 const closing=[blank,right('示例市教育局'),right('2026年11月8日')], parse=(...rows)=>parseDocx(fixture(rows.flat().join('')));
-const at=(q,t)=>q.blocks.find(b=>b.text===t), key=(q,t)=>at(q,t).slots[0]?.key, field=(q,k)=>q.blocks.filter(b=>b.slots.some(s=>s.key===k)).map(b=>b.text), flow=q=>q.blocks.filter(b=>b.disposition==='FLOW'&&b.text.trim()).map(b=>b.text);
+const at=(q,t)=>q.blocks.find(b=>b.text===t), key=(q,t)=>at(q,t).slots[0]?.key, field=(q,k)=>q.blocks.filter(b=>b.slots.some(s=>s.key===k||k==='date'&&s.family==='day')).map(b=>b.text), flow=q=>q.blocks.filter(b=>b.disposition==='FLOW'&&b.text.trim()).map(b=>b.text);
 const told=q=>[...openDoubts(q).flatMap(d=>d.items),...hints(q).map(h=>h.item)];
 const blankDay='　　年　　月　　日';
 
@@ -136,12 +136,12 @@ test('a time after the applicant or buyer in the text is not the date of signing
   assert.ok(field(form,'date').some(t=>t.startsWith('申请日期')));
 });
 test('a blank signature keeps its date even when a unit signs below',()=>{
-  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date')).length;
+  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date'||s.family==='day')).length;
   for(const lines of [['申请人：','申请日期：'+blankDay,...seal],['申请人：','联系电话：','申请日期：'+blankDay,...seal],['承诺人：','身份证号：','时间：'+blankDay,'担保人：','身份证号：','日期：'+blankDay],
     ['甲方：示例局','代表：张三','时间：2026年5月1日','乙方：示例公司','代表：李四','日期：2026年5月2日']]) assert.equal(dates(parse(title('示例申请书'),blank,body(long),body(more),lines.map(t=>para(t)))),2,lines.join('/'));
 });
 test('dates written under signatures stay dates whatever the parties are called',()=>{
-  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date')).length, d1='2026年5月1日', d2='2026年5月2日';
+  const seal=['示例单位（盖章）：',blankDay], dates=q=>q.blocks.filter(b=>b.slots.some(s=>s.key==='date'||s.family==='day')).length, d1='2026年5月1日', d2='2026年5月2日';
   const review='审核意见：情况属实，同意推荐，请上级部门按照规定审核办理。';
   for(const [n,...lines] of [[2,'申请单位：','申请日期：'+blankDay,...seal],[2,'申请单位：','联系电话：','申请日期：'+blankDay,...seal],[2,'申请人（单位）：','申请日期：'+blankDay,...seal],[2,'申请人：','申报日期：'+blankDay,...seal],
     [2,'申请人：　　　联系电话：','申请日期：'+blankDay,...seal],[3,'委托人：','委托日期：'+blankDay,'受托人：','委托日期：'+blankDay,...seal],[3,'甲方：示例局','时间：'+d1,'乙方：示例公司','时间：'+d2,'见证单位（盖章）：','日期：'+d2],

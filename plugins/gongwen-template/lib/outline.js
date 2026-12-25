@@ -339,7 +339,9 @@ const standardSigns = [/^ICS[\d.]*(?:CCS[A-Z]?\d*)?$/i, /^(?:ICS[\d.]*)?CCS[A-Z]
   /按照GB\/T1\.1/, /^\d*规范性引用文件$/, /^\d*术语和定义$/, /^本(?:文件|标准)由.{2,40}(?:归口|提出)/];
 const isStandard = lines => {
   const top = lines.slice(0,15), cover = standardSigns.slice(0,4).filter(r => top.some(f => r.test(f.t))), first = lines.findIndex(f => cover.some(r => r.test(f.t)));
-  return cover.length >= 2 && first <= 3 && !top.some(f => /编制说明(?:\([^()]*\))?$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
+  // 封面前面已经有通知、公告的标题或者一句正文的，标准是它的附件。
+  const led = lines.slice(0,first).some(f => /^关于|关于.*的|(?:通知|公告|通告|公示|函|批复|决定)$/.test(f.t) || f.punct && f.t.length >= 10);
+  return cover.length >= 2 && first <= 3 && !led && !top.some(f => /编制说明(?:\([^()]*\))?$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
 };
 // 比选文件、采购文件由公告、须知、评审办法、响应文件格式等好几部分合成，后面还附着各种表格的格式。单独一份公告只会提到其中几样。
 const numbering = /^(?:附件[一二三四五六七八九十\d]{0,3}:?|第[一二三四五六七八九十\d]{1,3}(?:章|部分|节))?(?:\(?[一二三四五六七八九十\d]{1,3}\)?[、.]?)?/;
@@ -691,7 +693,8 @@ function timetable(lines) {
     if (open && (!text && !dated || seen && (kept === name || own && (!dated || other) || blank && !/^(?:公[示告]|报名|会议|活动|开标|截止|听证|考试|面试|培训)/.test(name)))) { kept = name; continue; }
     // 紧挨在标题下面的「发布时间：」是公文自己的日期。
     if (!seen && above?.center && /\d/.test(f.t) && /^(?:发布|公布|印发)/.test(name)) continue;
-    if (above && (above.right || above.alone && !dated || !above.party && (names.test(above.t) || issuing.test(above.t)))) continue;
+    // 上一行写着单位的，这一行多半是落款的日期。下面另有成文日期时，「拟录用单位：」「实施机构：」说的是公示的事。
+    if (above && (above.right || above.alone && !dated || !above.party && (dated ? !text && names.test(above.t) : names.test(above.t) || issuing.test(above.t)))) continue;
     f.alone = false; f.event = true;
   }
 }

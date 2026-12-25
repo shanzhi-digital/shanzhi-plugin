@@ -91,12 +91,21 @@ const sameEachTime = text => { const parts = text.trim().split(/\s+/); return !o
 // 简报、纪要的刊头，下面跟着期号。
 const mastTitle = /^[^\d,。;:]{2,30}(?:纪要|简报|快报|专报|通讯|动态|信息|参考)$/;
 const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
+// 「某某局用印审批表」是单位自己的表，和红头一样每份相同。「某某项目用地登记表」可能写着这一次的事情，留下时要请用户核对。
+// 开头像人名的不自动留，后面跟着机构名称的不算人名。
+const formUse = new RegExp('^(?:[^\\d]{2,24}(?:[局厅部委会院校处科室所站]|中心|公司|政府|机关|大学|集团))?(?:发文|收文|公文|文件|用印|用章|印章|盖章|请假|休假|出差|外出|因公|因私|公务|接待|车辆|用车|会议|会签|经费|费用|报销|采购|合同|报名|资格|信息|人员|来访|来电|值班|档案|物资|设备|固定资产|申请|审核|备案|登记|保密|信访|党委|党组|党支部|校长|院长|办公会|议题|国内|对外|职工|学生|教师|干部|领导|委员|推荐|变更|重要|事项|工作|项目|及|和|与|、|基本)*$');
+function bindForm(b, t) {
+  const use = t.replace(formTitle,''), own = formUse.test(use);
+  // 编了号的是正文里的小标题。
+  if (/^(?:\d+[.、．]|[一二三四五六七八九十]+、|[（(])|关于/.test(use) || !own && startsWithSurname(use) && !/[局厅委院校]|大学|中心|公司|政府|机关|集团/.test(use)) return;
+  Object.assign(b,{disposition:'KEEP',role:own ? 'red_head' : 'form_name'});
+}
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
 const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
 // 有固定写法、一看便知的段落。其余交给整篇识别。
 function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
-  let afterCc = false, opening = true, position = 0;
+  let afterCc = false, opening = true, position = 0, told = false;
   const below = b => blocks.slice(blocks.indexOf(b)+1).find(x => x.text.trim())?.text.trim() || '';
   for (const b of blocks) {
     const t = b.text.trim();
@@ -141,9 +150,9 @@ function bindKnown(blocks, styles, formatter) {
       if (!b.cell || afterCc || hasPlaceholders || /(?:日|[】\]])\s*印发$/.test(t)) bind(b,'print_info',false);
     } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
     else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
-    else if (open && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
-      Object.assign(b,{disposition:'KEEP',role:'red_head'});
-    }
+    else if (open && !told && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) bindForm(b,t.replace(/\s/g,''));
+    // 写过一段正文以后再出现的表名，是随文附上的那张表，和正文一起认。
+    if (!b.cell && t.length >= 25 && /[。；;：:！!？?]$/.test(t)) told = true;
     afterCc = false;
   }
 }
@@ -169,7 +178,7 @@ function settledRole(b) {
   if (continued(b)) return continued(b);
   if (b.disposition === 'FIELD') return known[b.role === 'cc' ? 'cc' : b.slots[0].key] || 'unknown';
   if (b.disposition === 'REVIEW') return null;
-  return b.role === 'red_head' ? 'red_head' : b.role === 'banji' ? 'imprint' : 'unknown';
+  return ['red_head','form_name'].includes(b.role) ? 'red_head' : b.role === 'banji' ? 'imprint' : 'unknown';
 }
 const lead = b => /^\s*/.exec(b.text)[0].length;
 /** 落款和日期：靠右、用空格推到右边或本来就是占位符的，允许用户留空。 */
@@ -274,6 +283,13 @@ function bindSigner(b, line, dated) {
   // 联合发文把几家单位写在一段里的，一格里要能换行。只有一家的仍填一行。
   if (!b.cell && b.text.trim().split(/\s{2,}|\n/).length > 1) b.slots[0].kind = 'multi';
 }
+/** 这一行是不是同时写着落款和日期：日期前面另有单位或签名栏。前面只有空格、只写着「成文日期：」的，整行都是日期。 */
+export function signedDay(text) {
+  const day = dateIndex(text), front = day < 0 ? '' : text.slice(0,day);
+  if (day >= 0 && front.trim()) return !dayLabel(front);
+  // 「承诺人（签字）：　　日期：」两栏都空着。
+  return day < 0 && onlyLabels(text) && /日期|时间/.test(text) && !dayLabel(text) && text.split(/[:：]/).filter(x => normal(x)).length > 1;
+}
 const beforeDay = '日期前的内容';
 // 日期和前面的文字写在同一行，各填各的。
 function splitDay(b, first, from, at) {
@@ -376,8 +392,10 @@ function separate(blocks, edits) {
     const single = trait.test(normal(origin));
     // 用户单独改过名称的那一格，不并到别处的同名字段里。
     const renamed = x => { const own = edits.get('cell@'+x.b.id); return !!own && JSON.stringify(own) !== JSON.stringify(edits.get(key)); };
+    // 分别设置过的几格也不再并到一起，清掉其中一格以后还是各填各的。
+    for (const x of cells) x.own = JSON.stringify(edits.get('cell@'+x.b.id));
     const alike = (x,k) => {
-      if (k === fixed && renamed(x)) return false;
+      if (k === fixed ? renamed(x) : k[0].auto && k[0].own !== x.own) return false;
       if (whole) return true;
       // 并排签字的两栏是同一天签的。
       if (key === 'date' && x.b.spot && k.some(y => y.b.table === x.b.table && y.b.spot?.row === x.b.spot.row && (y.text === x.text || y.blank && x.blank))) return true;
@@ -423,18 +441,47 @@ function namesFor(list, tables, label) {
     return {name:row+'第 '+seen.get(row)+' 处',vague:true};
   });
 }
+// 「乙方（盖章）：」「受托单位：」写明是哪一方签的。
+const signingParty = /^([甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收|承诺|申请|推荐|担保|见证)(?:人|方|单位))(?:\([^()]*\))*(?::|$)/;
+const dayText = (b,s) => { const t = normal(b.text.slice(s.start,s.end)); return /[\d〇○零一二三四五六七八九十]/.test(t) ? t : ''; };
+/** 表格外的几处日期，写的不是同一天，或者各在不同的签字方下面，就各填各的。来样里自己写的标记照来样的意思填一样的。 */
+function splitDays(blocks, edits) {
+  const main = blocks.filter(b => b.part === MAIN && !b.box && b.text.trim()), keys = new Set(blocks.flatMap(b => b.disposition === 'FIELD' ? b.slots.map(s => s.key) : [])), days = [];
+  let who = '';
+  for (const b of main) {
+    who = signingParty.exec(normal(b.text))?.[1] || who;
+    const s = !b.cell && !b.given && b.disposition === 'FIELD' && b.slots.find(s => s.key === 'date' || s.family === 'day');
+    if (!s) continue;
+    if (s.family) { keys.delete(s.key); keys.add('date'); Object.assign(s,{key:'date',label:'成文日期'}); delete s.family; }
+    days.push({b,s,who,day:dayText(b,s)});
+    who = '';
+  }
+  const [home] = days, own = x => edits.has('day@'+x.b.id);
+  if (home && own(home)) home.s.family = 'day';
+  let n = 1;
+  for (const x of days.slice(1)) {
+    const joined = !own(x) && !own(home) && (x.who && home.who ? x.who === home.who && (!x.day || !home.day || x.day === home.day) : !x.day || !home.day || x.day === home.day);
+    // 空着的几处分开以后超过能填的项数时，仍合在一起。
+    if (joined || !own(x) && !x.day && keys.size >= 12) continue;
+    n++;
+    const label = x.who && !days.some(y => y !== x && y.who === x.who) ? '成文日期（'+x.who+'）' : '成文日期'+n;
+    Object.assign(x.s,{key:slot(label,0,0).key,label,family:'day',policy:'user_only',policyLocked:true});
+    keys.add(x.s.key);
+  }
+}
 /**
  * 归属都定下来以后，统一给联合落款编号，再把用户改过的名称、必填、填写人和行数放到同名字段上。
  * 识别完和每次手动修改后都要走这一步，后面不再单独改字段。
  */
 export function harmonize(blocks, edits = new Map()) {
   const main = blocks.filter(b => b.part === MAIN && b.disposition === 'FIELD'), counts = {};
+  splitDays(blocks,edits);
   separate(blocks,edits);
   // 来样里自己写了几处同名标记的，照来样的意思填同样的内容，编号时让开。
   const taken = new Set(main.filter(b => b.given).flatMap(b => b.slots.map(s => s.key)));
   for (const b of main) if (!b.given) for (const s of b.slots) {
     s.family ||= s.key === 'signer' ? 'signer' : s.label === beforeDay ? 'front' : undefined;
-    if (!s.family) continue;
+    if (!s.family || s.family === 'day') continue;
     let named;
     do {
       const n = counts[s.family] = (counts[s.family] || 0)+1;
@@ -672,7 +719,7 @@ function historicalOf(blocks) {
     for (const item of fingerprints(text)) historical.add(item);
     if (datePattern.test(normalized) || headPattern.test(normalized)) historical.add(normalized);
     // 红头是机关名称，签名栏和经办栏留下的只有栏目名。
-    if (['red_head','aux'].includes(b.role) || b.role === 'signer' && b.disposition === 'KEEP') continue;
+    if (['red_head','form_name','aux'].includes(b.role) || b.role === 'signer' && b.disposition === 'KEEP') continue;
     let offset = 0;
     for (const span of [...b.slots,{start:text.length,end:text.length}]) {
       const fixed = onlyLabels(text.slice(offset,span.start)) ? '' : normal(text.slice(offset,span.start));
@@ -681,7 +728,7 @@ function historicalOf(blocks) {
     }
   }
   // 红头本来就要留在母版里，别处再写一遍同样的机关名称不算残留。日期、文号等仍然不放过。
-  const kept = blocks.filter(b => b.role === 'red_head' && b.disposition === 'KEEP').map(b => normal(b.text));
+  const kept = blocks.filter(b => ['red_head','form_name'].includes(b.role) && b.disposition === 'KEEP').map(b => normal(b.text));
   for (const item of historical) if (!fingerprints(item).length && !datePattern.test(item) && kept.some(t => t.includes(item))) historical.delete(item);
   return historical;
 }
@@ -754,7 +801,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const titled = blocks.find(b => b.part === MAIN && isTitle(b)) || blocks.find(isTitle);
   const title = blocks.filter(b => b === titled || continued(b) === 'title').map(b => b.text.trim()).join('');
   const content = blocks.filter(b => b.part === MAIN && b.text.trim());
-  const docType = inferType(title,content.filter(b => !b.cell && !b.box),content.findLast(b => b.role === 'red_head')?.text || '');
+  const docType = inferType(title,content.filter(b => !b.cell && !b.box),content.findLast(b => ['red_head','form_name'].includes(b.role))?.text || '');
   const outside = !!titled && (titled === place || !lines.some(x => x.id === titled.id));
   const doubts = result.doubts.filter(d => !(outside && d.item === 'title') && !(tagged && !d.lines.length))
     // 用户看不到行号，改成引用原文。

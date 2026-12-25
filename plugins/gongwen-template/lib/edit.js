@@ -10,8 +10,10 @@ export function change(parsed, changes) {
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
   for (const given of changes) {
     const i = at.get(given.id), before = blocks[i];
-    // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称和限制。
-    const patch = before?.spare && !before.slots.length && /^字段\d+$/.test(given.label ?? given.slots?.[0]?.label ?? '') ? {id:given.id,disposition:given.disposition} : given;
+    // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称。
+    // 选过由谁填写的，权限和必填照卡上显示的来，只带着默认名称的仍用原来的限制。
+    const chosen = {...given.slots?.[0],...given}, named = before?.spare && !before.slots.length && /^字段\d+$/.test(chosen.label ?? '');
+    const patch = !named ? given : {id:given.id,disposition:given.disposition,...(['user_only','model'].includes(chosen.policy) ? {policy:chosen.policy,required:chosen.required,kind:chosen.kind} : {})};
     check(before && !before.readOnly,'READ_ONLY','审核签字栏不可修改。');
     const disposition = patch.disposition || before.disposition;
     check(['KEEP','REMOVE','FIELD','FLOW'].includes(disposition));
