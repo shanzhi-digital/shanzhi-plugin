@@ -1,4 +1,4 @@
-import { all, child, el, parseXml, serializeXml } from './xml.js';
+import { all, child, el, serializeXml } from './xml.js';
 import { MAIN } from './blocks.js';
 import { linksOf } from './package.js';
 
@@ -130,7 +130,7 @@ export function shownRefs(sections, even) {
 export const sectionsOf = doc => (child(child(doc,'w:document'),'w:body')?.children || []).flatMap(n => n.name === 'w:sectPr' ? [n] : n.name === 'w:p' ? child(child(n,'w:pPr'),'w:sectPr') || [] : n.children ? all(n,'w:sectPr') : []);
 export const oddEven = settings => /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(settings || '');
 /** 整个文档包里真正会显示的页眉页脚部件。without 是打算去掉的一节。 */
-export function shownParts(files, doc = parseXml(files.get(MAIN)), without) {
+export function shownParts(files, doc, without) {
   const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
   return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }

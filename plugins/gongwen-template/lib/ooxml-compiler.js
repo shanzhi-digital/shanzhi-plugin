@@ -189,28 +189,30 @@ export function packageGraphics(bytes) {
 function auditAttribute(value) {
   check(!fingerprints(value).length, 'RESIDUE', '文档属性中仍有历史日期、文号、联系方式或金额，请清理后重试。');
 }
-/** 打包以后再查一遍：图片只有勾选的那几张，没有留下编辑者，没有丢了关系编号的空壳，每个字段都显示得出来。 */
-function auditCarried(bytes, media, anchors) {
-  const allowed = new Map([...media.values()].map(file => [file.path,file.bytes])), files = readZip(bytes), shown = shownParts(files);
-  check(anchors.every(a => a.part === MAIN || shown.has(a.part)),'BAD_BINDINGS','有字段写在不会显示的页眉页脚里。');
-  for (const [part,data] of files) {
-    if (part.startsWith('word/media/')) check(allowed.get(part)?.equals(data),'INTEGRITY','文档里有没勾选的图片。');
-    else if (story.test(part)) walk(parseXml(data),n => check(!n.attrs || !personal(n) && (!linked.test(n.name) || Object.keys(n.attrs).some(key => key.startsWith('r:'))),'INTEGRITY','文档里还留着编辑者信息，或者有失效的引用。'));
-  }
-}
-export function auditPackage(bytes, compiling = false) {
+/**
+ * carried 只在保存模板时给：media 是可以带走的图片，anchors 是各字段的位置。
+ * 多查三样：图片只有勾选的那几张；没有留下编辑者，也没有丢了关系编号的空壳；每个字段都显示得出来。
+ */
+export function auditPackage(bytes, compiling = false, carried) {
   const files = readZip(bytes);
   check([MAIN,TYPES,'_rels/.rels'].every(k => files.has(k)), 'INTEGRITY', '文档必要部件缺失。');
-  const texts = [], anchors = new Map();
+  const texts = [], anchors = new Map(), allowed = new Map([...carried?.media.values() || []].map(file => [file.path,file.bytes]));
   for (const [part, data] of files) {
-    if (/^word\/media\/[^/]+\.(png|jpe?g|gif|bmp)$/i.test(part)) continue;
+    if (/^word\/media\/[^/]+\.(png|jpe?g|gif|bmp)$/i.test(part)) {
+      check(!carried || allowed.get(part)?.equals(data),'INTEGRITY','文档里有没勾选的图片。');
+      continue;
+    }
     if (part === SETTINGS) {
       check(layoutSettings(parseXml(data)) === data.toString('utf8'),'INTEGRITY','文档设置含未许可内容。');
       continue;
     }
     check(supported.test(part) || part === TYPES || /^(?:word\/)?_rels\/[^/]*\.rels$/.test(part), 'INTEGRITY', '文档含未许可部件。');
     const doc = parseXml(data);
-    if (part === MAIN) check(child(child(doc,'w:document'),'w:body'), 'INTEGRITY','缺少正文结构。');
+    if (part === MAIN) {
+      check(child(child(doc,'w:document'),'w:body'), 'INTEGRITY','缺少正文结构。');
+      const shown = carried && shownParts(files,doc);
+      check(!carried || carried.anchors.every(a => a.part === MAIN || shown.has(a.part)),'BAD_BINDINGS','有字段写在不会显示的页眉页脚里。');
+    }
     if (part === TYPES) check(all(doc,'Override').some(n => n.attrs.PartName === '/'+MAIN), 'INTEGRITY','主文档内容类型缺失。');
     if (part === '_rels/.rels') check(all(doc,'Relationship').some(n => n.attrs.Target === MAIN && n.attrs.Type === word+'officeDocument'),'INTEGRITY','主文档关系缺失。');
     const isStory = story.test(part), described = isStory || part === 'word/numbering.xml';
@@ -220,6 +222,7 @@ export function auditPackage(bytes, compiling = false) {
     const ids = new Set(links ? all(parseXml(links),'Relationship').map(n=>n.attrs.Id) : []);
     walk(doc, (n, parents) => {
       check(!unsafeMarkup(n.name) && n.name !== '#comment', 'INTEGRITY', '仍有批注、修订或隐藏内容。');
+      if (carried && isStory && n.attrs) check(!personal(n) && (!linked.test(n.name) || Object.keys(n.attrs).some(key => key.startsWith('r:'))),'INTEGRITY','文档里还留着编辑者信息，或者有失效的引用。');
       if (described && n.attrs) {
         for (const [key,id] of Object.entries(n.attrs)) {
           check(!/^\s*data:/i.test(id),'INTEGRITY','文档图形中仍有内嵌数据。');
@@ -822,14 +825,13 @@ export function compileTemplate(parsed) {
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);
-  auditCarried(cleanDocx,media,anchors);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
   for (const [part,items] of placed) {
     for (const {item,owners} of items) if (!owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
   }
   const lost = [...parsed.lostGraphics,...lostGraphics(expected,packageGraphics(cleanDocx))];
   check(!lost.length,'LAYOUT','有 '+lost.length+' 处线条或文本框在整理后丢失或移位，模板未保存。请在 Word 中把它移到单独的空段落后重新导入。');
-  const { texts, anchors:found } = auditPackage(cleanDocx,true);
+  const { texts, anchors:found } = auditPackage(cleanDocx,true,{media,anchors});
   verifyBindings(found,bindings);
   const contents = normal(texts.join('\n') + JSON.stringify(manifest));
   for (const fingerprint of parsed.historical) {

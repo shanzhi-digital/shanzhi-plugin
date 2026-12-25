@@ -351,9 +351,11 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     check(count <= 500,'BAD_VALUE','字段「'+label+'」有 '+count+' 行，超过上限 500 行，请合并精简后重试。');
   }
   const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
+  let main;
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
+    if (part === 'word/document.xml') main = doc;
     // 以前保存的模板里可能还带着。
     dropMarks(doc);
     if (preview) preparePreview(doc);
@@ -395,7 +397,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   const docx = writeZip(files);
   auditPackage(docx);
   // 以前保存的模板里，字段可能写在不再显示的页眉页脚里。
-  const shown = shownParts(files), covered = new Set(bindings.anchors.filter(a => a.part === 'word/document.xml' || shown.has(a.part)).map(a => a.key));
+  const shown = shownParts(files,main), covered = new Set(bindings.anchors.filter(a => a.part === 'word/document.xml' || shown.has(a.part)).map(a => a.key));
   return { docx, audit:{ xmlValid:true, requiredSlotsCovered:slots.every(s => !s.required || covered.has(s.key)), unresolvedAnchors:0, comments:0, revisions:0, visualPagination:'pending_preview' } };
 }
 export const previewDocument = (compiled,mode = 'annotated') => renderDocument(compiled,true,mode).docx;

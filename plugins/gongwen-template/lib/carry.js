@@ -13,8 +13,10 @@ const permission = /^w:perm(?:Start|End)$/, person = /^w:(?:author|initials|ed|e
 export const linked = /^(?:w:(?:printerSettings|altChunk|subDoc|control|movie|embed(?:Regular|Bold|Italic|BoldItalic)|(?:header|footer)Reference)|a:hlink\w+|c:chart|dgm:relIds|o:OLEObject|w14:contentPart)$/;
 /** 编辑权限记着谁能改哪一段，修订编号能看出改过几次，都和版式无关。打印机设置、图片的修图记录所指的部件不带走，元素也去掉。 */
 export function dropMarks(doc) {
-  drop(doc,n => permission.test(n.name) || ['w:printerSettings','a14:imgProps'].includes(n.name));
-  walk(doc,n => { for (const key of Object.keys(n.attrs || {})) if (/^w:rsid|^w14:(?:paraId|textId)$/.test(key) || person.test(key) || n.name.startsWith('v:') && /^(?:class|target)$/.test(key)) delete n.attrs[key]; });
+  walk(doc,n => {
+    if (n.children) n.children = n.children.filter(c => !permission.test(c.name) && c.name !== 'w:printerSettings' && c.name !== 'a14:imgProps');
+    for (const key of Object.keys(n.attrs || {})) if (/^w:rsid|^w14:(?:paraId|textId)$/.test(key) || person.test(key) || n.name.startsWith('v:') && /^(?:class|target)$/.test(key)) delete n.attrs[key];
+  });
 }
 export const personal = n => permission.test(n.name) || Object.keys(n.attrs || {}).some(key => person.test(key));
 
