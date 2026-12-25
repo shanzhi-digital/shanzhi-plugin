@@ -410,6 +410,21 @@ test('先收进任务再联网，修订号只加一次；不合格的、对不�
   assert.equal((await submit(2,values)).jobRevision,3);
   assert.equal((await submit(3,{})).jobRevision,4);
 });
+test('任务快过期时本人点了提交，联网慢也不会过期；对不上对话的提交不续期',async t=>{
+  t.mock.timers.enable({apis:['setInterval','Date']});
+  const w=await world(t), minutes=n=>t.mock.timers.tick(n*60*1000), slow=()=>w.capture(LIST,()=>{t.mock.timers.tick(2000);});
+  const id=await job(w);
+  minutes(30-1/60);
+  const undo=slow();
+  assert.equal((await w.rpc.submitSupplementAndRender(id,1,values,'','s')).status,'GENERATED');
+  undo();
+  assert.equal((await w.rpc.getWritingJob(id)).fields.signer,'落款');
+  const other=await job(w);
+  minutes(30-1/60);
+  await assert.rejects(w.rpc.submitSupplementAndRender(other,1,values,'','other'),{code:'NOT_FOUND'});
+  t.mock.timers.tick(2000);
+  await assert.rejects(w.rpc.getWritingJob(other),{code:'NOT_FOUND'});
+});
 test('行数超过上限时整份都不收，不加修订号，也不锁住字段',async t=>{
   const w=await world(t);
   for(const field of w.lib.rows.get(w.server.item.id).manifest.fields) if(field.key==='addressee') field.kind='multi';

@@ -465,6 +465,8 @@ export function createStore(ctx, options = {}) {
       validateSession(own,sessionId);
       idle(own);
       reserved = hold(own,merge(own,args,true));
+      // 收下就算操作过一次，等联网的工夫不会过期。
+      own.expires = Date.now()+ttl;
     }
     let env;
     try { env = await online(exec.signal); } catch (e) { throw keep(jobs.get(args.jobId),e,human ? '填好的内容都还在，稍后再点一次即可。' : ''); }
