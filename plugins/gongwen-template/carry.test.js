@@ -99,11 +99,11 @@ test('自动编号里夹着的旧文字去掉，只留编号用字；用不到�
   assert.ok(c.notes.some(n => /自动编号里/.test(n)));
 });
 test('编辑权限、作者、修订编号和打印机设置都不带走，不留没有编号的空壳',()=>{
-  const body = '<w:p w:rsidR="00AB12CD" w14:paraId="0ABCDEF1" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'+run('{{标题}}')+'</w:p><w:permStart w:id="1" w:ed="owner.chen@example.org"/><w:p>'+'<w:permStart w:id="2" w:edGrp="everyone"/>'+run('{{正文}}')+'<w:permEnd w:id="2"/></w:p><w:permEnd w:id="1"/>';
+  const body = '<w:p w:rsidR="00AB12CD" w14:paraId="0ABCDEF1" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'+run('{{标题}}')+'</w:p><w:permStart w:id="1" w:ed="owner.chen@example.org"/><w:p>'+'<w:permStart w:id="2" w:edGrp="everyone"/>'+run('{{正文}}')+'<w:permEnd w:id="2"/></w:p><w:permEnd w:id="1"/><w:p><w:r><w:pict><v:line from="0,0" to="440pt,0" class="OLDclass" target="OLDtarget" style="position:absolute"/></w:pict></w:r></w:p>';
   const zip = readZip(fixture(body,{'word/printerSettings/printerSettings1.bin':'abc'},link('ps','printerSettings','printerSettings/printerSettings1.bin')));
   zip.set(MAIN,Buffer.from(zip.get(MAIN).toString().replace('</w:sectPr>','<w:printerSettings r:id="ps"/></w:sectPr>')));
   const {master,product,says} = carried(parseDocx(writeZip(zip)));
-  for (const word of ['owner.chen','w:perm','w:rsid','paraId','printerSettings']) assert.ok(!says(word),word);
+  for (const word of ['owner.chen','w:perm','w:rsid','paraId','printerSettings','OLD']) assert.ok(!says(word),word);
   // 以前保存的模板里已经带着的，写成品时去掉。
   const old = compileTemplate(parseDocx(fixture(p('{{标题}}')+p('{{正文}}')))), files = readZip(old.cleanDocx);
   files.set(MAIN,Buffer.from(files.get(MAIN).toString().replace('<w:body>','<w:body><w:permStart w:id="1" w:ed="owner.chen@example.org"/>').replace('</w:sectPr>','<w:printerSettings/></w:sectPr>').replace(/(<w:sectPr>)/,'<w:permEnd w:id="1"/>$1')));
