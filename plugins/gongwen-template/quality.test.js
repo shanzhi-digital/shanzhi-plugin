@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {fixture,ns,run} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
-import {renderDocument} from './lib/ooxml-renderer.js';
+import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
 
@@ -991,4 +991,23 @@ test('空白的落款、日期控件挨着旧附件时，不当成空段落删�
     for (const text of [fields.signer,fields.date]) assert.ok(texts.includes(text),turn+tail);
     assert.ok(!texts.some(t => /旧附件/.test(t)));
   }
+});
+test('抄报、抄送、分送、报送各用自己的抬头，只写了抬头的不算填过',()=>{
+  const product = (name,value,before = '') => {
+    const parsed = settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para(before+'{{'+name+'}}')))), compiled = compileTemplate(parsed), {key} = compiled.manifest.fields.find(f => f.label.includes(name));
+    if (missingFields(compiled.manifest,{...fields,[key]:value},'新正文。').some(f => f.key === key)) return {missing:true};
+    const docx = renderDocument({...compiled,fields:{...fields,[key]:value},bodyMarkdown:'新正文。'}).docx;
+    return {missing:false,last:all(parseXml(readZip(docx).get(MAIN)),'w:p').map(textOf).at(-1)};
+  };
+  for (const name of ['抄报','抄送','分送','报送']) {
+    assert.deepEqual(product(name,'市政府'),{missing:false,last:name+'：市政府。'});
+    assert.equal(product(name,name+'：市政府。').last,name+'：市政府。');
+    assert.equal(product(name,'市政府',name+'：').last,name+'：市政府');
+    for (const empty of [name+'：',name+'：。',name+':',' 。']) assert.ok(product(name,empty).missing,name+empty);
+  }
+  // 抬头写错的，以模板的栏目为准。抄送栏里本人写的「抄报：」照留。
+  assert.equal(product('抄报','抄送：市政府。').last,'抄报：市政府。');
+  assert.equal(product('抄送','抄报：市政府。').last,'抄报：市政府。');
+  // 「报送单位」是填表的单位，不是抬头。
+  assert.equal(product('报送单位','市教育局').last,'市教育局');
 });

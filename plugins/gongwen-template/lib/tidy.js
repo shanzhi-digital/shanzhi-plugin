@@ -32,14 +32,15 @@ const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].inclu
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
-/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。 */
-export function trimTail(doc, blank, merge) {
+/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
+export function trimTail(doc, blank, merge, stay) {
   const list = bodyOf(doc)?.children;
   if (list?.at(-1)?.name !== 'w:sectPr') return;
   for (;;) {
     const at = list.findLastIndex(solid), p = list[at], section = p && sectionOf(p);
     if (!p) return;
     if (section) {
+      if (stay?.(list.at(-1))) return;
       // 最后一节是空的，改由前一节收尾。
       const merged = merge?.(section);
       without(p,section);

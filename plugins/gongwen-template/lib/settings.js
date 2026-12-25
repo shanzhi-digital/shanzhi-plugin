@@ -1,4 +1,6 @@
-import { all, child, el, serializeXml } from './xml.js';
+import { all, child, el, parseXml, serializeXml } from './xml.js';
+import { MAIN } from './blocks.js';
+import { linksOf } from './package.js';
 
 // 文档设置里既有变量、修订标识等历史信息，也有决定排版的开关。
 // 丢掉兼容模式会让表格、红头整体偏移，所以逐项按白名单重建排版开关，其余一律不带。
@@ -123,6 +125,12 @@ export function shownRefs(sections, even) {
     const usable = { default:true, first:on(child(s,'w:titlePg')), even };
     return [s,[...seen].filter(([key]) => usable[key.split(' ')[1]]).map(([,id]) => id)];
   }));
+}
+export const oddEven = settings => /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(settings || '');
+/** 整个文档包里真正会显示的页眉页脚部件。without 是打算去掉的一节。 */
+export function shownParts(files, doc = parseXml(files.get(MAIN)), without) {
+  const links = linksOf(files,MAIN), sections = all(doc,'w:sectPr').filter(s => s !== without);
+  return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
 /** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */

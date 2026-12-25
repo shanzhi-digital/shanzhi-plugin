@@ -151,3 +151,14 @@ test('哪一节都显示不出来的页眉页脚不带走，只在那里出现�
     assert.equal(c.notes.some(n => /「收件单位」/.test(n)),!shown);
   }
 });
+test('字段写在不会显示的页眉里时，成品如实说明没有覆盖；空出来的最后一节带着填好的页眉字段时留下',()=>{
+  // 旧版保存的模板：页眉还在包里，没有哪一节引用它。
+  const made = compileTemplate(twoSections(['',headed(1)],{1:p('{{收件单位}}')})), files = readZip(made.cleanDocx), values = Object.fromEntries(made.manifest.fields.map(f => [f.key,'新填的内容']));
+  files.set(MAIN,Buffer.from(files.get(MAIN).toString().replace(/<w:headerReference[^>]*>/,'')));
+  const cleanDocx = writeZip(files), render = more => renderDocument({...made,fields:values,bodyMarkdown:'新正文。',...more}).audit.requiredSlotsCovered;
+  assert.deepEqual([render({}),render({cleanDocx,cleanHash:sha(cleanDocx)})],[true,false]);
+  // 最后一节只有可以不填的附注。没填时这一节空着，页眉里的字段填了就要留下。
+  const q = settle(twoSections(['',headed(1)],{1:p('{{收件单位}}')},{tail:p('{{附注}}')})), c = compileTemplate({...q,blocks:q.blocks.map(b => ({...b,slots:b.slots.map(s => s.key === 'note' ? {...s,required:false} : s)}))}), key = c.manifest.fields.find(f => f.label === '收件单位').key;
+  const {docx,audit} = renderDocument({...c,fields:{title:'新标题',[key]:'市教研室'},bodyMarkdown:'新正文。'});
+  assert.ok(audit.requiredSlotsCovered && sections(readZip(docx)) === 2);
+});

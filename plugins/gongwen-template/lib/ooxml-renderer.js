@@ -9,6 +9,7 @@ import { areaWidths, charSize, fitLine, follow, keepCenter, setHanging, setProp 
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { dropMarks } from './carry.js';
+import { shownParts } from './settings.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -21,7 +22,8 @@ export function schema(manifest) {
   });
 }
 export function missingFields(manifest, fields, body) {
-  const missing = schema(manifest).filter(s => s.required && !fields[s.key]?.trim());
+  // 只写了「抄送：」、后面没有机关名称的，不算填过。
+  const missing = schema(manifest).filter(s => s.required && !(copyName(s) ? copied(fields[s.key] || '') : fields[s.key]?.trim()));
   if (manifest.flow && !body.trim()) missing.push({ key:'bodyMarkdown',label:'正文',required:true,policy:'model' });
   return missing;
 }
@@ -143,14 +145,16 @@ function shade(run, fill) {
   }
   props.children.push(el('w:shd',{'w:val':'clear','w:color':'auto','w:fill':fill}));
 }
-// 抄送和抄报的写法相同，只是抬头不一样。
-const isCopy = slot => slot?.key === 'cc' || slot?.label === '抄报';
+// 抄送、抄报、分送、报送的写法相同，只是抬头不一样。返回这一栏的抬头，别的字段返回空串。「报送单位」一类是填表的单位，不算。
+const copyName = slot => /^(抄送|抄报|分送|报送)(?:机关)?$/.exec(slot?.label?.replace(/[\s:：]/g,'') ?? '')?.[1] ?? (slot?.key === 'cc' ? '抄送' : '');
+const ccPrefix = /^\s*(抄\s*送|抄\s*报|分\s*送|报\s*送|送)\s*[:：]\s*/;
+/** 去掉抬头和句号以后剩下的机关名称。 */
+const copied = value => value.replace(ccPrefix,'').replace(/[。.\s]+$/,'').trim();
 function dedicatedCc(before, after) {
-  return /^\s*[（(]?\s*(?:(?:抄送|抄报|送|分送)[:：]\s*)?$/.test(before) && /^\s*[。.]?\s*[）)]?\s*$/.test(after);
+  return /^\s*[（(]?\s*(?:(?:抄送|抄报|送|分送|报送)[:：]\s*)?$/.test(before) && /^\s*[。.]?\s*[）)]?\s*$/.test(after);
 }
 function inContext(value, before, after, slot, inCell) {
   const ccBefore = /(?:抄送|抄报|送|分送)[:：]\s*$/.test(before);
-  const ccPrefix = /^(?:抄送|抄报|送|分送)[:：]\s*/;
   const colonAfter = /^[:：]/.test(after), periodAfter = /^[。.]/.test(after);
   if (ccBefore) value = value.replace(ccPrefix,'');
   if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/[。.]+$/,'');
@@ -164,11 +168,13 @@ function inContext(value, before, after, slot, inCell) {
       !before.trim() && !after.trim() && !/[:：]\s*$/.test(value)) {
     value = value.trimEnd() + '：';
   }
-  if (isCopy(slot)) {
-    const trimmed = value.trim();
-    if (!trimmed.replace(ccPrefix,'').replace(/[。.]+$/,'').trim()) return '';
+  const name = copyName(slot);
+  if (name) {
+    const trimmed = value.trim(), written = ccPrefix.exec(trimmed)?.[1].replace(/\s/g,'');
+    if (!copied(trimmed)) return '';
     if (!before.trim() && !after.trim()) {
-      if (!ccPrefix.test(trimmed)) value = '抄送：' + trimmed;
+      // 抬头照模板的栏目。通用的「抄送」栏里另写了抬头的，照填写的来。
+      if (!written || name !== '抄送' && written !== name) value = name + '：' + trimmed.replace(ccPrefix,'');
       if (!/[。.]$/.test(value.trimEnd())) value = value.trimEnd() + '。';
     }
   }
@@ -235,7 +241,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
       const whole = inContext(slot.value,before,after,slot,inCell);
       const line = p.line === undefined ? whole : whole.trim().split(/\r?\n/)[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
-      if (!annotated && isCopy(slot) && !value && dedicatedCc(before,after)) {
+      if (!annotated && copyName(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
       }
@@ -359,7 +365,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       // 并排写几家单位的落款分成几行时，后面几行也对着日期。
       if (aim && date) for (const p of closing) if (!/^(?:signer|date)$/.test(p.keys[0])) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
-      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return isCopy(slot) || slot?.key === 'print_info'; },flow);
+      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; },flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
       if (body) {
         trimCover(doc,blank,flow);
@@ -367,12 +373,19 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       }
       keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));
       // 可选字段留空后，文末可能只剩空段落。
-      trimTail(doc,blank);
+      // 空出来的最后一节，页眉页脚里还填着别处没有的字段时留下。
+      const filled = new Set(bindings.anchors.filter(a => values.get(a.key)?.value.trim()).map(a => a.part));
+      trimTail(doc,blank,undefined,section => {
+        const all = shownParts(files,doc), rest = shownParts(files,doc,section);
+        return [...all].some(name => filled.has(name) && !rest.has(name));
+      });
     }
     files.set(part, serializeXml(doc));
   }
   const docx = writeZip(files);
   auditPackage(docx);
-  return { docx, audit:{ xmlValid:true, requiredSlotsCovered:true, unresolvedAnchors:0, comments:0, revisions:0, visualPagination:'pending_preview' } };
+  // 以前保存的模板里，字段可能写在不再显示的页眉页脚里。
+  const shown = shownParts(files), covered = new Set(bindings.anchors.filter(a => a.part === 'word/document.xml' || shown.has(a.part)).map(a => a.key));
+  return { docx, audit:{ xmlValid:true, requiredSlotsCovered:slots.every(s => !s.required || covered.has(s.key)), unresolvedAnchors:0, comments:0, revisions:0, visualPagination:'pending_preview' } };
 }
 export const previewDocument = (compiled,mode = 'annotated') => renderDocument(compiled,true,mode).docx;

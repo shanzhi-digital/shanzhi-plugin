@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, settleRefs, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
 import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
@@ -186,10 +186,11 @@ export function packageGraphics(bytes) {
 function auditAttribute(value) {
   check(!fingerprints(value).length, 'RESIDUE', '文档属性中仍有历史日期、文号、联系方式或金额，请清理后重试。');
 }
-/** 打包以后再查一遍：图片只有勾选的那几张，没有留下编辑者，也没有丢了关系编号的空壳。 */
-function auditCarried(bytes, media) {
-  const allowed = new Map([...media.values()].map(file => [file.path,file.bytes]));
-  for (const [part,data] of readZip(bytes)) {
+/** 打包以后再查一遍：图片只有勾选的那几张，没有留下编辑者，没有丢了关系编号的空壳，每个字段都显示得出来。 */
+function auditCarried(bytes, media, anchors) {
+  const allowed = new Map([...media.values()].map(file => [file.path,file.bytes])), files = readZip(bytes), shown = shownParts(files);
+  check(anchors.every(a => a.part === MAIN || shown.has(a.part)),'BAD_BINDINGS','有字段写在不会显示的页眉页脚里。');
+  for (const [part,data] of files) {
     if (part.startsWith('word/media/')) check(allowed.get(part)?.equals(data),'INTEGRITY','文档里有没勾选的图片。');
     else if (story.test(part)) walk(parseXml(data),n => check(!n.attrs || !personal(n) && (!linked.test(n.name) || Object.keys(n.attrs).some(key => key.startsWith('r:'))),'INTEGRITY','文档里还留着编辑者信息，或者有失效的引用。'));
   }
@@ -547,7 +548,7 @@ export function compileTemplate(parsed) {
     walk(main,n => { if (n === titles[0]?.node && place === at) found = true; if (n.name === 'w:sectPr') place++; });
     return found;
   };
-  const even = /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(parsed.settings || ''), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
+  const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
   // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
   const matter = id => {
     const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
@@ -813,7 +814,7 @@ export function compileTemplate(parsed) {
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);
-  auditCarried(cleanDocx,media);
+  auditCarried(cleanDocx,media,anchors);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
   for (const [part,items] of placed) {
     for (const {item,owners} of items) if (!owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
