@@ -169,3 +169,10 @@ test('ordinary words are not taken for somebody, and names before a department w
   for(const t of ['王小明科室请假审批表','王小明学院请假审批表','欧阳小明办公室用车审批表']){const [kind,notes]=form(t); assert.ok(kind==='REVIEW'||notes.includes(t),t);}
   for(const t of ['示例市教育局用印审批表','安徽大学公务接待审批表']) assert.deepEqual(form(t),['KEEP',''],t);
 });
+test('a form name that carries a matter can be saved, and is listed for the person',()=>{
+  for(const t of ['示例科技学院产学研合作项目经费使用情况登记表','示例省“甲乙贷”金融扶持项目申请审批表','示例科技学院合作项目协议会签、审批表']){
+    const q=parse(title(t),table(['姓名',''],['单位',''])); assert.equal(q.blocks[0].disposition,'KEEP',t); assert.match(compileTemplate(q).notes.join(),new RegExp(t));
+  }
+  // 固定保留一句完整的原话仍然不能保存。
+  const q=parse(notice(),closing), old=at(q,long); assert.throws(()=>compileTemplate(change(q,[{id:old.id,disposition:'KEEP'}])),{code:'RESIDUE'});
+});
