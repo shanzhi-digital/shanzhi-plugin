@@ -1075,3 +1075,23 @@ test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
   write(parsed);
   assert.ok(performance.now()-began < 1500);
 });
+test('抬头中间带空格、写着「机关」的，不重复抬头，留空时整行去掉，只写抬头的不算填过',()=>{
+  const compiled = text => compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para('示例局',right)+para('2026年5月1日',right)+para(text)))));
+  const last = (text,value) => { const c = compiled(text), slot = c.manifest.fields.at(-1); return all(parseXml(readZip(renderDocument({...c,fields:{...fields,[slot.key]:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)),'w:p').map(textOf).at(-1); };
+  for (const value of ['抄报：新单位。','新单位','抄 报 ：新单位','抄报机关：新单位。']) assert.equal(last('抄 报：旧处室。',value),'抄 报：新单位。',value);
+  assert.equal(last('抄 报：旧处室。',''),fields.date);
+  const slot = label => ({fields:[{key:'f1',label,required:true,policy:'model',kind:'single'}],flow:false});
+  for (const label of ['报送机关','抄送机关','抄 报 机 关','分送']) for (const value of [label+'：',label+'：。',label.replace('机关','')+' ：']) assert.equal(missingFields(slot(label),{f1:value},'').length,1,label+value);
+  assert.equal(missingFields(slot('报送机关'),{f1:'报送机关：市政府'},'').length,0);
+});
+test('同一段里重复很多标记、后面跟一长串空格，生成时不卡；很深的样式继承、碎页眉配很多分节也不卡',()=>{
+  const quick = (name,limit,run) => { const start = performance.now(), value = run(), took = performance.now()-start; assert.ok(took < limit,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
+  const marks = compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+'<w:p>'+run('{{说明}}').repeat(120)+'<w:r><w:t xml:space="preserve">'+' '.repeat(120000)+'</w:t></w:r></w:p>')))), slot = marks.manifest.fields.at(-1);
+  quick('重复标记',1500,() => renderDocument({...marks,fields:{...fields,[slot.key]:'甲'},bodyMarkdown:'新正文。'}));
+  const deep = Array.from({length:3000},(_,i) => '<w:style w:type="paragraph" w:styleId="S'+i+'"><w:name w:val="S'+i+'"/>'+(i ? '<w:basedOn w:val="S'+(i-1)+'"/>' : '')+'<w:rPr><w:sz w:val="32"/></w:rPr></w:style>').join('');
+  const formatter = createFormatter(parseXml('<w:styles '+ns+'>'+deep+'</w:styles>')), at = i => el('w:p',{},[el('w:pPr',{},[el('w:pStyle',{'w:val':'S'+i})]),el('w:r',{},[el('w:t',{},[{name:'#text',value:'字'}])])]);
+  quick('每层都用',1000,() => { for (let i = 0; i < 3000; i++) formatter.paragraph(at(i)); });
+  const zip = readZip(sample(para('{{标题}}')+('<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="hd"/>'+portrait+'</w:sectPr></w:pPr>'+run('{{正文}}')+'</w:p>').repeat(400)+para('{{落款}}')+para('{{日期}}'),portrait,{'word/header1.xml':'<w:hdr '+ns+'><w:p>'+run('{{登').concat(run('记机关}}'))+run('字').repeat(3000)+'</w:p></w:hdr>'}));
+  const parsed = settled(parseDocx(writeZip(zip)));
+  quick('碎页眉',1500,() => { try { compileTemplate(parsed); } catch (e) { assert.equal(e.code,'RESIDUE'); } });
+});

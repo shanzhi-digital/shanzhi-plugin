@@ -1,7 +1,7 @@
 // 模板会带出去什么：正文以外的地方也不能留着旧内容。这些地方在核对卡上看不到，要逐个部件查。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {crc32,deflateSync} from 'node:zlib';
+import {crc32,deflateSync,inflateSync} from 'node:zlib';
 import {fixture,ns,p,run} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
@@ -193,4 +193,100 @@ test('扩展名和实际格式对不上的图片照样保留；只在不显示�
   const {c,product} = carried(hidden);
   assert.equal(mediaOf(product).length,0);
   assert.ok(c.notes.some(n => /1 张图片只在不会显示的页眉页脚里/.test(n)),c.notes.join());
+});
+// 下面几条来自最后一轮复审。
+const colours = (more = []) => {
+  // 一份最小的颜色配置：128 字节的头、标签表，后面是各标签的内容。
+  const tags = [['cprt','text\0\0\0\0OLDcopyright 13800001111\0'],['desc','desc\0\0\0\0\0\0\0\x05OLDd\0'],['rXYZ','XYZ \0\0\0\0'+'\x01\x02\x03\x04'.repeat(3)],['dmnd','mluc\0\0\0\0\0\0\0\x01\0\0\0\x0cenUSOLDmaker'],['priv','zzzz\0\0\0\0OLDprivate'],...more];
+  let at = 132+tags.length*12;
+  const table = Buffer.alloc(4+tags.length*12), bodies = [];
+  table.writeUInt32BE(tags.length);
+  tags.forEach(([name,body],i) => {
+    const data = Buffer.from(body,'latin1'), padded = Buffer.concat([data,Buffer.alloc((4-data.length%4)%4)]);
+    table.write(name,4+i*12,'latin1'); table.writeUInt32BE(at,8+i*12); table.writeUInt32BE(data.length,12+i*12);
+    bodies.push(padded); at += padded.length;
+  });
+  const out = Buffer.concat([Buffer.alloc(128),table,...bodies]);
+  out.writeUInt32BE(out.length,0); out.write('acsp',36);
+  return out;
+};
+const app2 = (icc,seq = 1,total = 1) => { const body = Buffer.concat([Buffer.from('ICC_PROFILE\0'),Buffer.from([seq,total]),icc]), h = Buffer.from([0xff,0xe2,0,0]); h.writeUInt16BE(body.length+2,2); return Buffer.concat([h,body]); };
+const smallJpeg = (...more) => Buffer.concat([Buffer.from([0xff,0xd8]),...more,Buffer.from([0xff,0xc0,0,11,8,0,1,0,1,1,1,17,0,0xff,0xda,0,8,1,1,0,0,63,0,1,2,0xff,0xd9])]);
+test('图片颜色配置里的版权、描述、设备文字清掉，颜色数据不动；读不通的颜色配置不带',()=>{
+  const icc = colours(), kept = Buffer.from('XYZ \0\0\0\0'+'\x01\x02\x03\x04'.repeat(3),'latin1'), ok = data => { assert.ok(!text(data).includes('OLD') && !text(data).includes('13800001111')); return data; };
+  const jpeg = ok(cleanImage(smallJpeg(app2(icc)),'jpeg'));
+  assert.ok(jpeg.includes(kept) && jpeg.includes('ICC_PROFILE'));
+  // 颜色配置太大时分成几段存。
+  assert.ok(ok(cleanImage(smallJpeg(app2(icc.subarray(0,200),1,2),app2(icc.subarray(200),2,2)),'jpeg')).includes(kept));
+  const withIcc = data => png([255,0,0],chunk('iCCP',Buffer.concat([Buffer.from('OLDname\0\0'),deflateSync(data)])));
+  const clean = cleanImage(withIcc(icc),'png'), at = clean.indexOf('iCCP');
+  const inner = ok(inflateSync(clean.subarray(at+4+5,at+4+clean.readUInt32BE(at-4))));
+  assert.ok(inner.includes(kept) && inner.length === icc.length);
+  assert.equal(pixels(clean),pixels(withIcc(icc)));
+  for (const broken of [Buffer.from('OLDbroken'),Buffer.concat([Buffer.alloc(128),Buffer.from('cprtOLDtel 13800001111')])]) for (const data of [cleanImage(withIcc(broken),'png'),cleanImage(smallJpeg(app2(broken)),'jpeg')]) assert.ok(!ok(data).includes('ICC_PROFILE') && !data.includes('iCCP'));
+});
+test('老式 BMP 的高度没有负数，又高又窄的图不会被截短',()=>{
+  const b = Buffer.alloc(26+768+50000*4,7);
+  b.write('BM'); b.writeUInt32LE(b.length,2); b.writeUInt32LE(794,10); b.writeUInt32LE(12,14); b.writeUInt16LE(1,18); b.writeUInt16LE(50000,20); b.writeUInt16LE(1,22); b.writeUInt16LE(8,24);
+  assert.equal(cleanImage(b,'bmp').length,b.length);
+});
+test('图片的关系编号、样式开关的各种写法、潜在样式名、字体别名、编号里的英文都不带出旧内容',()=>{
+  const id = 'OldName_13800003123.png', picture = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="'+id+'"/></v:shape></w:pict></w:r></w:p>';
+  const styles = on => '<w:styles '+ns+'><w:latentStyles w:count="2"><w:lsdException w:name="owner_13800007777"/><w:lsdException w:name="Old Name"/><w:lsdException w:name="Medium Shading 1 Accent 6"/></w:latentStyles>'+styled('OldNameBody','OldName Body').replace('w:customStyle="1"','w:customStyle="'+on+'"').replace('<w:rPr>','<w:rPr><w:rFonts w:ascii="黑体" w:hAnsi="楷体" w:eastAsia="仿宋"/>')+'</w:styles>';
+  const fonts = '<w:fonts '+ns+'><w:font w:name="仿宋"><w:altName w:val="王小星专用13800008888"/></w:font><w:font w:name="楷体"><w:altName w:val="华文楷体"/></w:font><w:font w:name="黑体"><w:altName w:val="王小星"/></w:font></w:fonts>';
+  // 编号引用里另写了一遍命名空间的，也要认得出来。
+  const listed = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:val="4"/></w:numPr></w:pPr>';
+  const numbering = '<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="OldName-%1."/></w:lvl></w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
+  for (const on of ['1','true','on']) {
+    const look = '<w:pPr><w:pStyle w:val="OldNameBody"/></w:pPr>';
+    const parsed = parseDocx(fixture(p('关于开展示例检查的通知',look.replace('</w:pPr>','<w:jc w:val="center"/></w:pPr>'))+p('各单位：')+picture+p('为做好有关工作，现将有关事项通知如下，请认真抓好落实。')+p('一、加强组织领导',listed)+p('由 OldName 负责的具体事项另行通知。'),{'word/styles.xml':styles(on),'word/fontTable.xml':fonts,'word/numbering.xml':numbering,['word/media/'+id]:red},link(id,'image','media/'+id)+link('f','fontTable','fontTable.xml')+link('n','numbering','numbering.xml')));
+    parsed.images.forEach(image => { image.keep = true; });
+    const {c,master,product,says} = carried({...parsed,blocks:parsed.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b)});
+    for (const word of ['OldName','Old Name','13800003123','13800007777','13800008888','王小星']) assert.ok(!says(word),on+word);
+    assert.equal(mediaOf(product).length,1);
+    assert.ok(master.get('word/styles.xml').toString().includes('Medium Shading 1 Accent 6') && master.get('word/fontTable.xml').toString().includes('华文楷体'));
+    assert.match(master.get('word/numbering.xml').toString(),/<w:num w:numId="4">/);
+    assert.match(master.get('word/numbering.xml').toString(),/w:lvlText w:val="%1\."/);
+    assert.ok(c.notes.some(n => /自动编号里.*OldName/.test(n)));
+  }
+});
+test('一处图形引用几张图时，每个引用各记各的：页眉不会因为备用图相同就当成一样，第五百张也不会漏',()=>{
+  const o = ' xmlns:o="urn:schemas-microsoft-com:office:office"', two = (a,b) => '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="'+a+'" o:relid="'+b+'"'+o+'/></v:shape></w:pict></w:r></w:p>';
+  const rels = (...xs) => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+xs.map(([id,file]) => link(id,'image','media/'+file)).join('')+'</Relationships>', green = png([0,255,0]);
+  const q = twoSections([headed(1),headed(2)],{1:two('a','s'),2:two('a','s')},{images:{'word/media/a1.png':red,'word/media/a2.png':blue,'word/media/a0.png':green,'word/_rels/header1.xml.rels':rels(['a','a1.png'],['s','a0.png']),'word/_rels/header2.xml.rels':rels(['a','a2.png'],['s','a0.png'])}});
+  q.images.forEach(image => { image.keep = true; });
+  const {product} = carried(q);
+  assert.equal(sections(product),2);
+  assert.deepEqual(mediaOf(product).map(([,data]) => pixels(data)).sort(),[red,blue,green].map(pixels).sort());
+  const one = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="x"/></v:shape></w:pict></w:r></w:p>';
+  const many = parseDocx(fixture(p('{{标题}}')+one.repeat(499)+two('b','c')+p('{{正文}}'),{'word/media/x.png':green,'word/media/b.png':red,'word/media/c.png':blue},link('x','image','media/x.png')+link('b','image','media/b.png')+link('c','image','media/c.png')));
+  many.images.forEach(image => { image.keep = image.id === 'img500'; });
+  assert.deepEqual(mediaOf(carried(many).product).map(([,data]) => pixels(data)),[pixels(red)]);
+});
+test('合节以后只在第二页起才显示的字段、被后一节沿用的页眉，都不会丢',()=>{
+  const at = left => '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="'+left+'"/>', end = (x,more = '') => '<w:p><w:pPr><w:sectPr>'+more+x+'</w:sectPr></w:pPr></w:p>';
+  const doc = (body,last) => { const zip = readZip(fixture(body,{'word/header1.xml':'<w:hdr '+ns+'>'+p('{{登记机关}}')+'</w:hdr>'},link('h1','header','header1.xml'))); zip.set(MAIN,Buffer.from(zip.get(MAIN).toString().replace(/<w:sectPr>(?:<w:headerReference[^>]*>)?<w:pgMar w:top="2222"\/>/,'<w:sectPr>'+last))); return parseDocx(writeZip(zip)); };
+  const front = p('{{标题}}')+p('{{正文}}'), close = p('{{落款}}')+p('{{日期}}');
+  // 两节版面一样，页眉只在落款那一节：合起来第一页就看不到这一栏了。
+  const same = carried(doc(front+end(at(1440))+close,headed(1)+at(1440)));
+  assert.equal(sections(same.product),2);
+  assert.doesNotMatch(same.product.get(MAIN).toString(),/w:titlePg/);
+  // 第三节沿用第二节的页眉。
+  const third = carried(doc(front+end(at(1200))+close+end(at(1800),headed(1))+p('{{附送单位}}'),at(2000)));
+  assert.ok(labels(third.c).includes('登记机关') && third.product.has('word/header1.xml'));
+  assert.ok(!third.c.notes.some(n => /不会显示/.test(n)));
+});
+test('不显示的页眉去掉以后，它的必填也不留在同名字段上',()=>{
+  const q = twoSections(['',headed(1)+headed(2,'even')],{1:p('内部资料'),2:p('{{抄送机关}}')},{tail:p('{{落款}}')+p('{{日期}}')+p('抄送：区办公室。')});
+  const cc = parsed => compileTemplate(settle(parsed)).manifest.fields.find(f => f.key === 'cc');
+  assert.equal(cc(q).required,false);
+});
+test('落款、日期都留空时，末节页眉里的固定文字和图片照样留着；只有页码的不留',()=>{
+  const image = '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="im"/></v:shape></w:pict></w:r></w:p>', rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+link('im','image','media/a.png')+'</Relationships>';
+  const made = (header,images = {}) => {
+    const q = settle(twoSections(['',headed(1)],{1:header},{images})), blocks = q.blocks.map(b => ({...b,slots:b.slots.map(s => /^(?:signer|date)$/.test(s.key) ? {...s,required:false} : s)})), c = compileTemplate({...q,images:q.images.map(i => ({...i,keep:true})),blocks});
+    return readZip(renderDocument({...c,fields:{title:'新标题'},bodyMarkdown:'新正文。'}).docx);
+  };
+  for (const files of [made(p('内部资料')),made(image,{'word/media/a.png':red,'word/_rels/header1.xml.rels':rels})]) assert.ok(sections(files) === 2 && files.get(MAIN).toString().includes('headerReference'));
+  assert.equal(sections(made('<w:p><w:fldSimple w:instr=" PAGE ">'+run('2')+'</w:fldSimple></w:p>')),1);
 });

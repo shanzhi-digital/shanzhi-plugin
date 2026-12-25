@@ -6,7 +6,7 @@ import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
-import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme } from './carry.js';
+import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { onlyLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
@@ -95,7 +95,7 @@ function unwanted(n, approved) {
   return (refs.length > 0 && !hasShape(n) || isPicture(n)) && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length;
 }
 function cleanPart(doc, approved, links, output, media, docs, part, settings) {
-  const used = new Map();
+  const used = new Map(), named = new Map();
   function prune(n) {
     if (n.imageId && !approved.has(n.imageId)) return false;
     if (['w:drawing','w:pict','mc:AlternateContent','v:shape','pic:pic'].includes(n.name)) {
@@ -111,7 +111,10 @@ function cleanPart(doc, approved, links, output, media, docs, part, settings) {
       if (link?.type === 'image' && approved.has(n.imageId)) {
         const file = media.get(link.path);
         output.set(file.path,file.bytes);
-        used.set(rid,{...link,path:file.path});
+        // 关系编号有时就是原来的文件名，换成没有含义的。
+        for (let i = named.size+1; !named.has(rid); i++) if (!links.has('GwtImage'+i)) named.set(rid,'GwtImage'+i);
+        n.attrs[attr] = named.get(rid);
+        used.set(named.get(rid),{...link,path:file.path});
       } else if (link && docs.has(link.path) && typeOf(link.path) === link.type) used.set(rid, link);
       else {
         if (linked.test(n.name)) return false;
@@ -494,13 +497,14 @@ export function compileTemplate(parsed) {
   for (const doc of docs.values()) dropMarks(doc);
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
-  plainStyles(docs,(parsed.base || []).map(b => b.original ?? b.text).join('\n'));
+  const quoted = quoter((parsed.base || []).map(b => b.original ?? b.text).join('\n'));
+  plainStyles(docs,quoted);
   plainTheme(docs);
   singleNote(blocks);
   if (blocks.some(b => b.disposition === 'FLOW')) dropEmptied(docs,blocks);
   splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
-  const fields = new Map(), anchors = [], styles = {}, was = {}, deleted = new Set();
+  const fields = new Map(), given = [], anchors = [], styles = {}, was = {}, deleted = new Set();
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
   let above = null;
@@ -542,11 +546,13 @@ export function compileTemplate(parsed) {
     if (b && !b.box && (b.toc || b.text.trim())) words = true;
     if (n.name === 'w:sectPr') { if (words) worded.add(n); words = false; }
   });
+  // 几百处分节常共用一个页眉，看过的先记着，页眉页脚的内容变了再重看。
+  const known = new Map(), once = (key, look) => { if (!known.has(key)) known.set(key,look()); return known.get(key); };
   // 页脚里有会变的页码，或者像页码的数字。
-  const numbered = id => {
+  const numbered = id => once('页码 '+id,() => {
     const doc = docs.get(parsed.rels.get(MAIN)?.get(id)?.path);
     return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
-  };
+  });
   // 标题是不是就在这一节里。封面另有一节时，正文第一页照常显示页码。
   let titleHost;
   const heading = section => {
@@ -557,33 +563,41 @@ export function compileTemplate(parsed) {
   };
   const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
   // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
-  const matter = id => {
+  const matter = id => once('内容 '+id,() => {
     const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
-    if (doc) walk(doc,n => { if (approved.has(n.imageId)) images.push(parsed.images.find(i => i.id === n.imageId).path); });
+    if (doc) walk(doc,n => { if (approved.has(n.imageId)) for (const id of Object.values(n.imageIds)) images.push(parsed.images.find(i => i.id === id).path); });
     return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
+  });
+  /** 整理完以后，各节的页眉页脚里会显示哪些不能丢的内容。有字段的另记一条「第一页就看得到」：正文写得短，后面几页不一定有。 */
+  const showing = sections => {
+    const copies = sections.map(s => ({...s})), fielded = id => blocks.some(b => b.part === partOf(id) && b.disposition === 'FIELD');
+    settleRefs(copies,numbered);
+    const shown = shownRefs(copies,even), opening = shownRefs(copies,even,true);
+    return copies.map(s => [...shown.get(s).map(matter),...opening.get(s).map(id => once('首页 '+id,() => fielded(id) ? '首页 '+matter(id) : ''))].filter(Boolean));
   };
-  // 还有内容的几节，各自会显示的页眉页脚里有哪些不能丢的。
-  const mattering = () => {
-    const shown = shownRefs(sectionsOf(main),even), found = new Set();
-    let lively = false;
+  /** 还有内容的几节。 */
+  const lively = () => {
+    const found = new Set();
+    let full = false;
     for (const n of child(child(main,'w:document'),'w:body').children) {
       const section = n.name === 'w:sectPr' ? n : child(child(n,'w:pPr'),'w:sectPr');
-      if (n.name === 'w:tbl' || n.name === 'w:p' && !blank(n)) lively = true;
+      if (n.name === 'w:tbl' || n.name === 'w:p' && !blank(n)) full = true;
       if (!section) continue;
-      if (lively) for (const id of shown.get(section)) found.add(matter(id));
-      lively = false;
+      if (full) found.add(section);
+      full = false;
     }
     return found;
   };
   /** 去掉 section 这处分节。页眉页脚里不能丢的内容会跟着丢时，退回原样，返回 false。 */
   const safely = (section, act) => {
-    const sections = sectionsOf(main), was = sections.map(s => [s,s.children,s.at]), ids = list => [...new Set([...shownRefs(list,even).values()].flat())], before = ids(sections);
+    const sections = sectionsOf(main), was = sections.map(s => [s,s.children,s.at]), before = showing(sections);
     if (!act(sections)) return false;
-    const left = ids(sections.filter(s => s !== section));
-    if (before.every(id => left.includes(id) || !matter(id))) return true;
+    const after = new Set(showing(sections.filter(s => s !== section)).flat()), gone = before.map(list => list.some(x => !after.has(x)));
+    if (!gone.includes(true)) return true;
+    const alive = lively();
+    if (!sections.some((s,i) => gone[i] && alive.has(s))) return true;
     for (const [s,children,at] of was) Object.assign(s,{children,at});
-    const still = new Set(left.map(matter));
-    return [...mattering()].every(x => !x || still.has(x)) && act(sections);
+    return false;
   };
   const merge = (section, borrow) => safely(section,sections => mergeSection(sections,section,numbered,borrow,heading(section)));
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
@@ -604,8 +618,11 @@ export function compileTemplate(parsed) {
   anchorFooterLine(main,blocks);
   dropBareLines(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
+  let touched = false;
   for (const b of blocks) {
     const p = b.node;
+    if (touched) known.clear();
+    touched = b.part !== MAIN;
     if (b.disposition === 'KEEP' || b.disposition === 'FLOW') {
       check(!b.text.includes('⟦GWT:'), 'BAD_BINDINGS','来样含内部标记，请先清理来样。');
     }
@@ -638,11 +655,8 @@ export function compileTemplate(parsed) {
       for (const s of b.slots) {
         check(!personIn(s.label) && !judge(s.label,true).problem,'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
         check(validKey(s.key));
-        const previous = fields.get(s.key);
-        const policy = s.policyLocked || humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
-        const kind = b.cell && previous ? previous.kind : s.kind;
-        fields.set(s.key, { key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind });
         anchors.push({ key:s.key, part:b.part });
+        given.push({ s, part:b.part, cell:b.cell });
       }
       if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
       const imprint = b.part === MAIN && !b.box && spans.length === 1 && spans[0].key === 'print_info' && !rest.replace('_','').trim();
@@ -736,7 +750,7 @@ export function compileTemplate(parsed) {
   const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));
   const leads = p => {
     const seen = new Set();
-    for (let n = p; n && !seen.has(n); n = looks.get(child(p === n ? child(n,'w:pPr') : n,p === n ? 'w:pStyle' : 'w:basedOn')?.attrs['w:val'])) {
+    for (let n = p; n && !seen.has(n) && seen.size < 50; n = looks.get(child(p === n ? child(n,'w:pPr') : n,p === n ? 'w:pStyle' : 'w:basedOn')?.attrs['w:val'])) {
       seen.add(n);
       const own = child(child(n,'w:pPr'),'w:pageBreakBefore');
       if (own) return !/^(?:0|false|off)$/.test(own.attrs['w:val']);
@@ -808,10 +822,14 @@ export function compileTemplate(parsed) {
   const unseen = wanted.filter(i => approved.has(i.id) && hidden.includes(i.part)).length;
   if (unseen) notes.push('有 '+unseen+' 张图片只在不会显示的页眉页脚里，没有放进模板');
   for (const part of hidden) { docs.delete(part); placed.delete(part); }
-  const gone = anchors.filter(a => hidden.includes(a.part)).map(a => a.key).filter(key => !anchors.some(a => a.key === key && !hidden.includes(a.part)));
   anchors.splice(0,anchors.length,...anchors.filter(a => !hidden.includes(a.part)));
-  if (gone.length) notes.push('这些栏目只写在不会显示的页眉页脚里，没有放进模板：'+[...new Set(gone)].map(key => '「'+fields.get(key).label+'」').join(''));
-  for (const key of gone) fields.delete(key);
+  // 同一个字段写在几处时合在一起看，去掉的页眉页脚不算。
+  for (const {s,part,cell} of given) if (!hidden.includes(part)) {
+    const previous = fields.get(s.key), policy = s.policyLocked || humanOnly(s.key,s.label) || s.policy === 'user_only' || previous?.policy === 'user_only' ? 'user_only' : 'model';
+    fields.set(s.key,{ key:s.key, label:s.label, required:s.required || !!previous?.required, policy, kind:cell && previous ? previous.kind : s.kind });
+  }
+  const gone = new Map(given.filter(({s}) => !fields.has(s.key)).map(({s}) => [s.key,s.label]));
+  if (gone.size) notes.push('这些栏目只写在不会显示的页眉页脚里，没有放进模板：'+[...gone.values()].map(label => '「'+label+'」').join(''));
   const apart = turning();
   if (apart && area.children.slice(apart.at+1).flatMap(held).some(closes)) notes.push('正文中间有分节，且前后版面或页眉页脚不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
   check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
@@ -821,9 +839,9 @@ export function compileTemplate(parsed) {
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,...(aim ? {aim} : {})});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
-  const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos);
+  const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
-  plainFonts(docs,protos);
+  plainFonts(docs,protos,quoted);
   const cleanDocx = pack(parsed,docs,media,approved);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
   for (const [part,items] of placed) {

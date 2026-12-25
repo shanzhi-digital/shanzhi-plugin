@@ -229,6 +229,7 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格跟着后面第一个字的字体走。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
+  const end = text.trimEnd().length;
   let at = 0, han = text.trimStart().codePointAt(0) > 255, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size);
   for (const t of nodes) {
     if (!textOf(t)) continue;
@@ -238,7 +239,7 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
       if (ch !== ' ') han = ch.codePointAt(0) > 255;
       // 汉字后面的空格，Word 按西文字体排，预览用的 LibreOffice 按中文字体排，宽一倍。按宽的算，至多少几个空格，不会折行。
       const size = ch === ' ' ? u*(han ? Math.max(own,0.5) : own) : u;
-      if (ch === ' ' && at < text.trimEnd().length) used += size;
+      if (ch === ' ' && at < end) used += size;
       wide.set(at,size);
       at += ch.length;
     }

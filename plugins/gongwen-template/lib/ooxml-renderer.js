@@ -10,6 +10,7 @@ import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { dropMarks } from './carry.js';
 import { shownParts } from './settings.js';
+import { linksOf } from './package.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -147,14 +148,16 @@ function shade(run, fill) {
 }
 // 抄送、抄报、分送、报送的写法相同，只是抬头不一样。返回这一栏的抬头，别的字段返回空串。「报送单位」一类是填表的单位，不算。
 const copyName = slot => /^(抄送|抄报|分送|报送)(?:机关)?$/.exec(slot?.label?.replace(/[\s:：]/g,'') ?? '')?.[1] ?? (slot?.key === 'cc' ? '抄送' : '');
-const ccPrefix = /^\s*(抄\s*送|抄\s*报|分\s*送|报\s*送|送)\s*[:：]\s*/;
+// 版记里常在字间加空格，也有写全「抄送机关」的。填写的内容和模板里的文字都按这一套认。
+const ccPrefix = /^\s*(抄\s*送|抄\s*报|分\s*送|报\s*送|送)(\s*机\s*关)?\s*[:：]\s*/;
+const ccHead = text => /^[（(]?(?:(?:抄送|抄报|分送|报送|送)(?:机关)?[:：])?$/.test(text), ccEnd = text => /(?:抄送|抄报|分送|报送|送)(?:机关)?[:：]$/.test(text);
 /** 去掉抬头和句号以后剩下的机关名称。 */
 const copied = value => value.replace(ccPrefix,'').replace(/(?<![。.\s])[。.\s]+$/,'').trim();
 function dedicatedCc(before, after) {
-  return /^[（(]?\s*(?:(?:抄送|抄报|送|分送|报送)[:：])?$/.test(before.trim()) && /^[。.]?\s*[）)]?$/.test(after.trim());
+  return ccHead(before.replace(/\s+/g,'')) && /^[。.]?[）)]?$/.test(after.replace(/\s+/g,''));
 }
 function inContext(value, before, after, slot, inCell) {
-  const ccBefore = /(?:抄送|抄报|送|分送)[:：]\s*$/.test(before);
+  const ccBefore = ccEnd(before.replace(/\s+/g,''));
   const colonAfter = /^[:：]/.test(after), periodAfter = /^[。.]/.test(after);
   if (ccBefore) value = value.replace(ccPrefix,'');
   if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/(?<![。.])[。.]+$/,'');
@@ -170,11 +173,11 @@ function inContext(value, before, after, slot, inCell) {
   }
   const name = copyName(slot);
   if (name) {
-    const trimmed = value.trim(), written = ccPrefix.exec(trimmed)?.[1].replace(/\s/g,'');
+    const trimmed = value.trim(), head = ccPrefix.exec(trimmed), written = head?.[1].replace(/\s/g,'');
     if (!copied(trimmed)) return '';
     if (!before.trim() && !after.trim()) {
       // 抬头照模板的栏目。通用的「抄送」栏里另写了抬头的，照填写的来。
-      if (!written || name !== '抄送' && written !== name) value = name + '：' + trimmed.replace(ccPrefix,'');
+      if (!written || head[2] || name !== '抄送' && written !== name) value = (name === '抄送' && written || name) + '：' + trimmed.replace(ccPrefix,'');
       if (!/[。.]$/.test(value.trimEnd())) value = value.trimEnd() + '。';
     }
   }
@@ -208,10 +211,11 @@ function splitLines(p, values) {
   let passed = false;
   walk(p,n => { if (n.name === 'w:t' && textOf(n).includes(tokens[0][0])) passed = true; else if (passed && isTurn(n)) after.add(n); });
   // 字段后面的分页跟着最后一行，前面的留在第一行。
-  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n));
+  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n)), shared = {};
   return Array.from({length:count},(_,i) => {
     const copy = structuredClone(p), last = i === count-1;
     copy.line = i;
+    copy.shared = shared;
     if (i) copy.attrs = {};
     // 段前、段后的空只留在头尾两行外侧。
     const gap = child(child(copy,'w:pPr'),'w:spacing')?.attrs || {};
@@ -241,12 +245,13 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
       // 分成几行的，每一行都要用到整个字段，只算一次。
-      const place = JSON.stringify([before,after,inCell]), known = slot.known ??= new Map();
-      if (!known.has(place)) {
-        const whole = inContext(slot.value,before,after,slot,inCell), lines = whole.trim().split(/\r?\n/);
-        known.set(place,{whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)});
+      let known = p.shared?.known;
+      if (!known) {
+        const whole = inContext(slot.value,before,after,slot,inCell), lines = p.shared ? whole.trim().split(/\r?\n/) : [];
+        known = {whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)};
+        if (p.shared) p.shared.known = known;
       }
-      const { whole, lines, most } = known.get(place), line = p.line === undefined ? whole : lines[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
       if (!annotated && copyName(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
@@ -351,6 +356,16 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     check(count <= 500,'BAD_VALUE','字段「'+label+'」有 '+count+' 行，超过上限 500 行，请合并精简后重试。');
   }
   const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
+  // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串。
+  const master = new Map(files), speaks = part => {
+    if (!master.has(part)) return '';
+    const doc = parseXml(master.get(part)), links = linksOf(master,part), found = [];
+    walk(doc,n => {
+      if (n.name === 'w:p') found.push(logical(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value.trim() ?? ''));
+      for (const key of Object.keys(n.attrs || {})) if (links.get(n.attrs[key])?.type === 'image') found.push(links.get(n.attrs[key]).path);
+    });
+    return found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
+  };
   let main;
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
@@ -385,11 +400,10 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       }
       keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));
       // 可选字段留空后，文末可能只剩空段落。
-      // 空出来的最后一节，页眉页脚里还填着别处没有的字段时留下。
-      const filled = new Set(bindings.anchors.filter(a => values.get(a.key)?.value.trim()).map(a => a.part));
+      // 空出来的最后一节，页眉页脚里有别处没有的文字、图片或填好的字段时留下。
       trimTail(doc,blank,undefined,section => {
-        const all = shownParts(files,doc), rest = shownParts(files,doc,section);
-        return [...all].some(name => filled.has(name) && !rest.has(name));
+        const rest = new Set([...shownParts(files,doc,section)].map(speaks));
+        return [...shownParts(files,doc)].map(speaks).some(x => x && !rest.has(x));
       });
     }
     files.set(part, serializeXml(doc));

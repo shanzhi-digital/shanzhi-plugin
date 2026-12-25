@@ -507,6 +507,7 @@ export function parseDocx(bytes) {
           warnings.add('有图片无法预览，默认剥离。');
         }
         n.imageId = image.id;
+        (n.imageIds ??= {})[attr] = image.id;
         images.push(image);
       }
     });
