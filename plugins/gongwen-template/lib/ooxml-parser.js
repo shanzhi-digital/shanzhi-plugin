@@ -51,7 +51,7 @@ function controlLabel(props, inside, unnamed) {
     .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
   // 控件里写着页码的，名称是机器编的。
   if (!names.length || /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
-  const known = names.find(name => aliases.has(name.replace(/\s+/g,'')));
+  const known = names.find(name => aliases.has(name.replace(/\s+/g,'')) || aliases.has(name.replace(/\s+/g,'').toLowerCase()));
   return known || names.find(name => !takenFromText(name,inside)) || '待命名栏目'+(++unnamed.count);
 }
 /** 这一支里有没有直接写着的文字。文本框里的不算。 */

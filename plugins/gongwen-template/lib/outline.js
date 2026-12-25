@@ -442,7 +442,7 @@ function classify(lines,size,{pins = {},whole,marked}) {
   const nature = marked || whole ? undefined : isStandard(lines) ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : isTender(lines,name,cover,cover.filter(f => f.size === head)) ? 'tender' : undefined;
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
-    single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0)+(body && title && /^关于.+的(?:通知|公告|通告|公示|请示|报告|批复|意见|决定|复?函)$/.test(title.t) ? 2 : 0),
+    single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
     multiple:split ? 16 : -5,
     // 标题下先有成段文字再有表格的，是附了表格的公文。标题后直接是表格、说明排在最后的仍是表格。
     form:lead || title && prose > 2 && form < .8 ? -4 : form > .55 ? 20 : 14*form-4,

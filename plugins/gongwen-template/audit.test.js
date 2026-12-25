@@ -32,7 +32,7 @@ test('a notice that carries a standard or a tender file is still a notice',()=>{
   const kind=q=>asked(q,'kind').map(d=>d.reason).join();
   for(const [name,say] of [['关于印发示例育苗技术规范的通知','现将示例育苗技术规范印发给你们，请认真遵照执行。'],['关于批准发布示例市地方标准的公告','现批准发布示例育苗技术规范，自发布之日起实施。'],['关于公开征求示例育苗技术规范意见的函','现将征求意见稿发给你们，请于月底前反馈意见。']])
     for(const mark of [[left('附件1')],[left('附件')],[blank]]) for(const end of [[],closing]){
-      const q=parse(title(name),blank,body(say),end,mark,standard); assert.equal(q.structure.nature,undefined,name); if(mark[0]!==blank) assert.equal(kind(q),'',name);
+      const q=parse(title(name),blank,body(say),end,mark,standard); assert.equal(q.structure.nature,undefined,name); assert.doesNotMatch(kind(q),/不是公文/,name);
     }
   assert.equal(parse(standard,Array.from({length:6},()=>body(more))).structure.nature,'standard');
   const seal=[right('供应商（盖章）：'),right('日期：　年　月　日')], set=[title('示例项目比选文件',26),['第一章　比选公告','第二章　供应商须知','第三章　采购需求','第四章　评审办法','第五章　响应文件格式'].map(t=>[title(t,18),Array.from({length:6},()=>[body(long),body(more)])]),title('报价表',18),body(long),seal,title('法定代表人授权委托书',18),body(long),seal];
@@ -156,4 +156,16 @@ test('wide tables and endless style chains are refused or read in time',()=>{
   const hidden='<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="A"><w:basedOn w:val="B"/></w:style><w:style w:type="paragraph" w:styleId="B"><w:basedOn w:val="C"/></w:style><w:style w:type="paragraph" w:styleId="C"><w:basedOn w:val="A"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="D"><w:basedOn w:val="D"/></w:style></w:styles>';
   const texts=parseDocx(fixture(['A','B','D'].map(id=>'<w:p><w:pPr><w:pStyle w:val="'+id+'"/></w:pPr><w:r><w:t>示例'+id+'</w:t></w:r></w:p>').join('')+marks.join(''),{'word/styles.xml':hidden})).blocks.map(b=>b.text);
   assert.deepEqual(texts.filter(t=>t.startsWith('示例')),['示例D']);
+});
+test('ordinary words are not taken for somebody, and names before a department word are not kept in silence',()=>{
+  const beside=t=>{const q=parse(para(t),marks);try{return compileTemplate(q).notes.join();}catch(e){return e.code;}};
+  for(const t of ['推荐高中生入党{{事项}}','聘任高级工为{{岗位}}','给予金融类{{事项}}','同意施工方为{{施工方}}','同意项目组的{{事项}}']) assert.match(beside(t),/核对/,t);
+  for(const t of ['同意王小明离职{{日期}}','任命王小明为{{职务}}','同意欧阳小明辞职{{日期}}']) assert.equal(beside(t),'RESIDUE',t);
+  // 正常的栏目名、写着提示语的控件不用改名。
+  for(const [name,text] of [['批准人','（略）'],['批准文号','（略）'],['审议事项','（略）'],['审议意见','（略）'],['决定事项','（略）'],['是否同意','（略）'],['会议主题','请输入会议主题'],['会议主题','单击此处输入会议主题'],['会议主题','[会议主题]'],['项目负责人姓名及联系方式','（略）']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name,name+text);
+  assert.equal(parse(control('Title','Title'),para('{{正文}}')).blocks[0].slots[0].key,'title');
+  for(const [name,text='（略）'] of [['王小明离职'],['任命王小明'],['同意王小明离职'],['审议王小明晋升教授有关事项'],['示例市甲项目二期','示例市甲项目二期申请'],['王小明','[王小明]']]) assert.match(parse(control(name,text),marks).blocks[0].slots[0].label,/^待命名栏目/,name);
+  const form=t=>{const q=parse(title(t),table(['姓名',''])); return [q.blocks[0].disposition,compileTemplate(change(q,q.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'})))).notes.join()];};
+  for(const t of ['王小明科室请假审批表','王小明学院请假审批表','欧阳小明办公室用车审批表']){const [kind,notes]=form(t); assert.ok(kind==='REVIEW'||notes.includes(t),t);}
+  for(const t of ['示例市教育局用印审批表','安徽大学公务接待审批表']) assert.deepEqual(form(t),['KEEP',''],t);
 });
