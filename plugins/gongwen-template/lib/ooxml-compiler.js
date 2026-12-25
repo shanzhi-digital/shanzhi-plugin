@@ -542,7 +542,7 @@ export function compileTemplate(parsed) {
   const merge = (section, borrow) => mergeSection(all(main,'w:sectPr'),section,numbered,borrow,heading(section));
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
   const lead = all(main,'w:sectPr')[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
-  const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop));
+  const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop),n => own(n).some(p => byNode.get(p)?.disposition === 'FIELD'));
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
   const titles = titleLines(blocks), placedAt = key => blocks.find(b => b.part === MAIN && !b.cell && !b.box && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === key);

@@ -979,3 +979,12 @@ test('日期那一行前面还有别的栏目，或者带着左缩进居中的�
   const [other] = spot(' '.repeat(14)+'2026年10月7日',{jc:'center',ind:'w:left="2100"'}), left = 2100/320;
   assert.ok(Math.abs(other-(left+(width-left)/2+14*0.5/2)) <= 1,String(other));
 });
+test('空白的落款、日期控件挨着旧附件时，不当成空段落删掉，模板照样能存',()=>{
+  const control = (name,inner = para('')) => '<w:sdt><w:sdtPr><w:alias w:val="'+name+'"/><w:tag w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+inner+'</w:sdtContent></w:sdt>', old = para('附件')+para('旧附件内容若干，应当清除。');
+  const turns = ['<w:p><w:r><w:br w:type="page"/></w:r></w:p>',sectionEnd(portrait),'<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>',para('').repeat(3),''];
+  for (const turn of turns) for (const tail of [control('落款')+control('日期')+old,control('落款')+old+control('日期'),control('落款',para('  '))+control('日期')+turn+old,old+turn+control('落款')+control('日期')]) {
+    const {texts} = write(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+turn+tail))));
+    for (const text of [fields.signer,fields.date]) assert.ok(texts.includes(text),turn+tail);
+    assert.ok(!texts.some(t => /旧附件/.test(t)));
+  }
+});

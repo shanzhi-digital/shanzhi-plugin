@@ -128,10 +128,10 @@ const closes = p => {
   return !!last && pageBreak(last);
 };
 const withoutBreaks = p => ({...p,children:p.children.map(function strip(n) { return n.children ? {...n,children:n.children.filter(c => !pageBreak(c)).map(strip)} : n; })});
-/** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件。 */
-export function markTail(doc, blank, isFlow, old) {
+/** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件，slotted 判断里面有没有要填的字段：空着的控件看上去和空段落一样。 */
+export function markTail(doc, blank, isFlow, old, slotted) {
   const list = bodyOf(doc).children.filter(solid), start = list.findLastIndex(isFlow);
-  return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node), old:old(node) }));
+  return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node) || slotted(node), old:old(node) }));
 }
 /** 旧附件拿掉以后，它前后的分节、分页和空段落一起收走，后面的版记接在落款之后。apart 判断后面的内容是不是要另起一页，如保留下来的另一个附件。merge 把一节并进后一节。 */
 export function closeGaps(doc, tail, blank, apart, merge) {
