@@ -207,6 +207,15 @@ test('版记表格里「分送」一行清掉以后不留空行，线不跟着�
   const made = top => write(title+text+closing+'<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders>'+side('top',top)+side('bottom','single')+side('insideH','single')+'</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+row('分送：相关旧单位')+row('示例市教育局办公室　　　2026年10月7日印发')+'</w:tbl>'+para(''),{decide:b => /^分送/.test(b.text) ? {disposition:'REMOVE',slots:[]} : /印发$/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).list.find(n => n.name === 'w:tbl');
   for (const top of ['none','single']) assert.deepEqual([all(made(top),'w:tr').length,all(made(top),'w:tcBorders').map(n => child(n,'w:top').attrs['w:val'])],[1,['single']],top);
 });
+test('整行旧字都清掉、旁边还有空格子等着填的，这一行留着，填的内容写得进去',()=>{
+  const slot = (key,label) => ({disposition:'FIELD',role:key,slots:[{key,label,start:0,end:0,kind:'single',required:false,policy:'user_only'}]}), gone = {disposition:'REMOVE',slots:[]};
+  const row = (a,b) => [para(a),para(b)], values = {field_day:'2027年1月20日'};
+  const imprint = write(title+text+closing+table([row('旧日期',''),row('抄送：市财政局。','旧主管部门')])+para('示例市教育局办公室印发'),{values,decide:b => /^旧/.test(b.text) ? gone : b.cell && !b.text ? slot('field_day','办理日期') : undefined});
+  assert.ok(imprint.find(values.field_day),'版记表格');
+  const above = write(title+table([row('旧名称',''),row('旧参数','旧说明'),row('旧数量','旧备注')])+text+closing,{values,decide:b => b.cell ? b.text ? gone : slot('field_day','办理日期') : b.text === '关于历史事项的通知' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'公文标题',start:0,end:9,kind:'single',required:true,policy:'model'}]} : /为做好|各单位要/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined});
+  assert.ok(above.find(values.field_day),'正文前面的表格');
+  assert.ok(!above.compiled.notes.some(n => /空表格没有放进模板/.test(n)),'表格还在，不能说没有放进模板');
+});
 test('正文样板单独画着红字提示、多数文字不是红的，新正文不带红色；整篇都是红字的照来样',()=>{
   const look = (font,color) => '<w:rPr><w:rFonts w:eastAsia="'+font+'"/>'+(color ? '<w:color w:val="'+color+'"/>' : '')+'<w:sz w:val="32"/></w:rPr>';
   const drawn = rest => all(write(title+'<w:p>'+run('本人自愿参加本次活动并',look('仿宋',rest))+run('（填写活动名称和报名编号）',look('楷体','FF0000'))+run('承诺遵守各项规定所报',look('宋体',rest))+'</w:p>'+closing).find('新正文第一段'),'w:r').some(r => all(r,'w:color').some(n => n.attrs['w:val'] === 'FF0000'));

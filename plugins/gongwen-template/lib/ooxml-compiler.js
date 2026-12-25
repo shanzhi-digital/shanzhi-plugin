@@ -308,13 +308,14 @@ function dropEmptied(docs, blocks) {
     const own = all(table,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
     if (!own.length || !own.every(b => b.disposition === 'REMOVE' && !b.readOnly) || all(table,'w:p').some(isPlainLine)) continue;
     for (const b of own) b.drop = true;
-    if (i < after) count++;
+    // 里面还有空着等填的格子时，表格会留下，不提示。
+    if (i < after && !all(table,'w:p').some(p => byNode.get(p)?.disposition === 'FIELD')) count++;
   }
   return count;
 }
 /** 版记排成表格的，「分送」「公开属性」这样整行清掉的不留空行。隔开它和下一行的线、它上面的线，交给下一行画。 */
 function dropImprintRows(main, blocks) {
-  const byNode = new Map(blocks.map(b => [b.node,b])), written = row => all(row,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
+  const byNode = new Map(blocks.map(b => [b.node,b])), written = row => all(row,'w:p').map(p => byNode.get(p)).filter(b => b && (b.text.trim() || b.disposition === 'FIELD'));
   const drawn = (borders, name) => { const n = child(borders,name); return n && !['none','nil'].includes(n.attrs['w:val']) && n; }, cells = row => row.children.filter(n => n.name === 'w:tc');
   for (const table of all(main,'w:tbl')) if (all(table,'w:p').some(p => byNode.has(p) && byNode.get(p).disposition === 'FIELD' && imprinted(byNode.get(p)))) {
     const rows = table.children.filter(n => n.name === 'w:tr'), sides = child(child(table,'w:tblPr'),'w:tblBorders');
