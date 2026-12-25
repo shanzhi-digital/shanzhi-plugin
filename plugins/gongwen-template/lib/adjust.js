@@ -116,7 +116,9 @@ export function centerTitle(lines, format, width) {
     if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
     return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
   });
-  const placed = looks[0].f.align === 'left' && looks.every(({f}) => ['left','center'].includes(f.align)) && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
+  // 顶格写、最后一行也写满了的，看不出是不是居中，按公文的规矩居中。
+  const u = looks[0].f.size*20, line = Math.floor(width/u)*u, full = lines.length === 1 && looks[0].f.align === 'left' && !spots[0].offset && spots[0].own-Math.floor((spots[0].own-1)/line)*line > width*0.88;
+  const placed = full || looks[0].f.align === 'left' && looks.every(({f}) => ['left','center'].includes(f.align)) && spots.some(s => s.offset > width*0.04) && spots.every(s => s.own < width && s.off < width*0.06);
   if (!placed && looks[0].f.align !== 'center') return;
   // 居中又带悬挂缩进的，标题一折行，后面几行就偏到右边。
   if (placed || looks[0].f.first < 0) {

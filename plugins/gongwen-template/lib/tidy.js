@@ -48,6 +48,13 @@ const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].inclu
 const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
 const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
+/** 表格后面按规定要留一个段落。表格正好排满一页时，它会被挤到下一页，多出一张空白页，所以压到最小。 */
+function flatten(p) {
+  if (child(child(p,'w:pPr'),'w:numPr')) return;
+  setProp(p,el('w:snapToGrid',{'w:val':'0'}));
+  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'20','w:lineRule':'exact'}));
+  setProp(p,el('w:rPr',{},[el('w:sz',{'w:val':'2'})]));
+}
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
 export function trimTail(doc, blank, merge, stay) {
   const list = bodyOf(doc)?.children;
@@ -64,7 +71,8 @@ export function trimTail(doc, blank, merge, stay) {
       continue;
     }
     const previous = list.slice(0,at).findLast(solid);
-    if (!blank(p) || ruled(p) || !previous || previous.name === 'w:tbl') return;
+    if (!blank(p) || ruled(p) || !previous) return;
+    if (previous.name === 'w:tbl') return flatten(p);
     list.splice(at,1);
   }
 }
@@ -270,6 +278,8 @@ export function keepClosing(doc, blank, flow, join) {
   let last = list.findLastIndex(n => n.filled === 'closing');
   // 落款排成表格的，只认紧跟在正文后面的那一张。附件里的回执、申请表也有日期栏，不算。
   if (last < 0 && body >= 0) last = list.findIndex((n,i) => i > body && solid(n) && !blank(n));
+  // 封面上的日期在正文前面，不和标题排在一起。
+  if (last >= 0 && last < list.findIndex(n => flow.has(n))) return;
   if (last < 0 || list[last].filled !== 'closing' && !(list[last].name === 'w:tbl' && all(list[last],'w:p').some(p => p.filled === 'closing'))) return;
   // 各行也不分开。
   if (list[last].name === 'w:tbl') for (const row of all(list[last],'w:tr').slice(0,-1)) for (const p of all(row,'w:p')) join(p);

@@ -199,11 +199,13 @@ function pieces(value, attrs) {
 const isTurn = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /**
  * 联合落款、几个主送分行写时，每行单独成段，和第一行一样的缩进和前导空格。用换行符的话第二行会掉到最左边。
- * 标题居中，仍用换行。段落里另有固定文字的也不拆。
+ * 前面写着「单位名称：」一类栏目名的，后面几行对着栏目名后面排。标题居中，仍用换行。段落里另有固定文字的也不拆。
  */
-function splitLines(p, values) {
+function splitLines(p, values, { paragraph }) {
   const text = logical(p), tokens = [...text.matchAll(/⟦GWT:(\w+)⟧/g)], slot = tokens.length === 1 && values.get(tokens[0][1]);
-  if (!slot || slot.kind === 'cell' || slot.key === 'title' || text.replace(tokens[0][0],'').trim()) return [p];
+  if (!slot || slot.kind === 'cell' || slot.key === 'title') return [p];
+  const label = text.slice(0,tokens[0].index), named = !!label.trim();
+  if (text.slice(label.length+tokens[0][0].length).trim() || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
   if (count < 2) return [p];
   dropHollow(p);
@@ -217,6 +219,15 @@ function splitLines(p, values) {
     copy.line = i;
     copy.shared = shared;
     if (i) copy.attrs = {};
+    // 栏目名换成一样宽的空格，不另算缩进：有的软件按字数、有的按宽度算，两种写法混着就对不齐。
+    if (i && named) {
+      copy.under = true;
+      for (const t of runs(copy)) {
+        const text = textOf(t), at = text.indexOf(tokens[0][0]);
+        setText(t,text.slice(0,at < 0 ? text.length : at).replace(/\S/gu,ch => ch.codePointAt(0) > 255 ? '\u3000' : ' ')+(at < 0 ? '' : text.slice(at)));
+        if (at >= 0) break;
+      }
+    }
     // 段前、段后的空只留在头尾两行外侧。
     const gap = child(child(copy,'w:pPr'),'w:spacing')?.attrs || {};
     for (const key of Object.keys(gap)) if (i && key.startsWith('w:before') || !last && key.startsWith('w:after')) gap[key] = '0';
@@ -233,7 +244,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   if (!text.includes('⟦GWT:')) return;
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
-  p.alone = !text.replace(/⟦GWT:\w+⟧/g,'').trim();
+  p.alone = !p.under && !text.replace(/⟦GWT:\w+⟧/g,'').trim();
   let offset = 0;
   for (const node of nodes) {
     const raw = textOf(node), parts = [];
@@ -288,7 +299,7 @@ function annotatedRuns(run, replacements) {
   }
   return result;
 }
-function fill(doc, values, body, annotated) {
+function fill(doc, values, body, annotated, formatter) {
   const replacements = new WeakMap();
   walk(doc, (n,parents) => {
     if (!n.children) return;
@@ -302,7 +313,7 @@ function fill(doc, values, body, annotated) {
     }
     const inCell = n.name === 'w:tc' || parents.some(a => a.name === 'w:tc');
     n.children = n.children.flatMap(c => {
-      if (!annotated && !inCell && c.name === 'w:p' && c.line === undefined && logical(c).includes('⟦GWT:') && !(body && logical(c) === token('BODY_FLOW'))) return splitLines(c,values);
+      if (!annotated && !inCell && c.name === 'w:p' && c.line === undefined && logical(c).includes('⟦GWT:') && !(body && logical(c) === token('BODY_FLOW'))) return splitLines(c,values,formatter);
       if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) {
         const fixed = c.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
         // 来样正文另起一页的，新正文的第一段也另起一页。
@@ -386,7 +397,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
         if (annotated) for (const run of all(p,'w:r')) shade(run,'E8F1FE');
       }
     }
-    if (story.test(part)) fill(doc,values,body,annotated);
+    if (story.test(part)) fill(doc,values,body,annotated,formatter);
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;

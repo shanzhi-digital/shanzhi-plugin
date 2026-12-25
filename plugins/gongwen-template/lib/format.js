@@ -83,7 +83,9 @@ export function createFormatter(stylesDoc) {
   }
   /** 段落样式里写的字号。预览按它换算缩进的字数。 */
   const styleSize = p => runFormat(undefined,val(child(child(p,'w:pPr'),'w:pStyle')) || normal).size;
-  return { paragraph, spaceWidth, styleSize };
+  /** 段落上实际起作用的一项设置，自己没写的看样式。 */
+  const setting = (p, name) => { const props = child(p,'w:pPr'); return pick(layers(props,[val(child(props,'w:pStyle')) || normal],'w:pPr',basePara),name); };
+  return { paragraph, spaceWidth, styleSize, setting };
 }
 /** 版心宽度，单位为二十分之一磅。读不到时按 A4 常用边距。 */
 export const textAreaWidth = mainDoc => sectionWidth(all(mainDoc,'w:sectPr').at(-1));

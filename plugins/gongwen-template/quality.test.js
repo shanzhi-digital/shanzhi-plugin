@@ -519,6 +519,10 @@ test('前一节有页码、只放版记的后一节没有时，合并后每页�
 test('只有附件那一节有页码时，拿掉附件后页码留给正文，从头数',()=>{
   const start = '<w:pgNumType w:start="2"/>', {sections} = write(drop(parseDocx(writeZip(footers(head+closing+sectionEnd(portrait+start)+oldAppendix,{foot:pageField}))),'附件'));
   assert.deepEqual([sections.length,refsOf(sections[0]),!!child(sections[0],'w:titlePg'),child(sections[0],'w:pgNumType')?.attrs['w:start']],[1,[['default','foot']],true,undefined]);
+  // 版面不同并不成一节、纸宽只差一点取整误差的，页码照样留给正文。
+  const apart = portrait.replace('w:w="11906"','w:w="11907"').replace('w:left="1440"','w:left="1800"'), zip = footers(head+closing+sectionEnd(portrait)+oldAppendix,{foot:pageField});
+  zip.set(MAIN,zip.get(MAIN).toString().replace(new RegExp(portrait+'(?=</w:sectPr></w:body>)'),apart));
+  assert.deepEqual(write(drop(parseDocx(writeZip(zip)),'附件')).sections.map(refsOf),[[['default','foot']]]);
 });
 test('落款排成表格时，也不会单独占一页',()=>{
   const names = ['示例市教育局','示例市公安局'], parsed = settled(parseDocx(sample(head+grid(names.map(x => [x]))+para(''))),b => names.includes(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:['signer','field_2'][names.indexOf(b.text)],label:['落款机关','落款机关2'][names.indexOf(b.text)],start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : undefined);
