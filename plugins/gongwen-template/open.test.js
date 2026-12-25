@@ -51,6 +51,35 @@ test('页码以外的域都展开成当前显示的文字，指令一律去掉',
     for(const out of [master,made]) assert.doesNotMatch(out,secret,name);
   }
 });
+test('页码旁边画着竖线的照样是页码，用竖线拆开的号码不是',()=>{
+  const role=inner=>parseDocx(paper(letter(),'',para(inner))).blocks.find(b=>b.part.includes('footer')).role, page=field(' PAGE ','17');
+  for(const inner of [page+run(' |'),run('｜ ')+page+run(' ｜'),run('| ')+simple(' PAGE ','3')+run(' |'),field(' PAGE ','| 5 |')]) assert.equal(role(inner),'page',inner);
+  for(const inner of [page+run(' | 138|0000|1111'),field(' PAGE ','138|0000|1111')]) assert.notEqual(role(inner),'page',inner);
+});
+test('修订里整段、整行删除的和接受修订一样去掉，不留空段、编号和空白页',()=>{
+  const cut='<w:rPr><w:del w:id="1" w:author="王五" w:date="2026-01-01T00:00:00Z"/></w:rPr>', gone=(t,props='')=>'<w:p><w:pPr>'+props+cut+'</w:pPr><w:del w:id="2" w:author="王五"><w:r><w:delText>'+t+'</w:delText></w:r></w:del></w:p>';
+  const num='<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', row=(...cells)=>'<w:tr><w:trPr><w:del w:id="3" w:author="王五"/></w:trPr>'+cells.map(t=>'<w:tc>'+gone(t)+'</w:tc>').join('')+'</w:tr>';
+  const body=parsed=>child(parsed.docs.get(MAIN).children[0],'w:body').children, kept=bytes=>body(parseDocx(bytes)).map(n=>n.name==='w:p'?textOf(n)||'空':n.name.slice(2));
+  const plain=kept(fixture(letter()));
+  // 开头整整一节都删了：段落、表格、分节一起去掉。
+  const section='<w:sectPr><w:footerReference w:type="default" r:id="ft"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>';
+  const front=gone('旧的说明',num)+'<w:tbl>'+row('旧栏目','旧内容')+'</w:tbl>'+gone('')+gone('',section);
+  const old=paper(front+letter(),'',para(field(' PAGE ','1')));
+  assert.deepEqual(kept(old),plain);
+  // 下一节用的是这一节的页脚，引用要接过来。
+  const {made,docx}=whole(paper(front+letter(),'',para(field(' PAGE ','1'))));
+  assert.match(made,/footerReference/);
+  assert.doesNotMatch(made,/旧的说明|旧栏目|王五/);
+  assert.equal((data(docx).match(/<w:sectPr/g)||[]).length,1);
+  // 这一节还有内容的，分节留着，编号去掉。
+  assert.deepEqual(kept(fixture(p('封面')+gone('旧的说明',num+section.replace(/<w:footerReference[^>]*>/,''))+letter())),['封面','空',...plain]);
+  // 单元格里至少留一段，两张表格之间也要隔开。没删干净的段落不动。
+  const cell=t=>'<w:tc>'+t+'</w:tc>', table=t=>'<w:tbl><w:tr>'+cell(t)+'</w:tr></w:tbl>';
+  const parsed=parseDocx(fixture(letter()+table(gone('旧内容',num))+gone('旧的说明')+gone('旧的说明')+table(p('姓名')+gone('旧内容'))+'<w:p><w:pPr>'+cut+'</w:pPr>'+run('还在的字')+'</w:p>'+gone('最后一段')));
+  const [first,,second,last]=body(parsed).slice(-5);
+  assert.deepEqual(body(parsed).slice(-5).map(n=>n.name.slice(2)),['tbl','p','tbl','p','sectPr']);
+  assert.deepEqual([all(first,'w:p').length,all(first,'w:numPr').length,all(second,'w:p').map(textOf),textOf(last)],[1,0,['姓名'],'还在的字']);
+});
 test('没有结果的域按空处理，带圈数字和复选框按看到的样子留下',()=>{
   const shown=inner=>texts(parseDocx(fixture(letter(para(run('前')+inner+run('后'))))))[4];
   for(const code of [' XE "王五" ',' TC "王五" ',' FILENAME ',' MERGEFIELD 张三 ']){
