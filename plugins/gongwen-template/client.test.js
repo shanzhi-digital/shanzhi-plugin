@@ -323,6 +323,57 @@ test('unsaved edits survive when another window changed the draft',async()=>{
   assert.match(card.text(),/还有没保存的修改/);
   assert.equal(card.calls.filter(c=>c.method==='getImportDraft').length,1);
 });
+const failure=(code,message)=>Object.assign(Error(message),{local:true,code});
+/** 接真实宿主。出错时和真的通道一样，带着错误码和说明回来。 */
+const onHost=rpc=>(method,args)=>rpc[method](...structuredClone(Object.values(args))).catch(e=>{throw failure(e.code,e.message);});
+test('清除后恢复表格字段，只改这一格，不碰已经换了编号的别的格子',async t=>{
+  const {rpc,call,filePath,server}=await harness(t);
+  const cells=(...row)=>'<w:tr>'+row.map(x=>'<w:tc>'+p(x)+'</w:tc>').join('')+'</w:tr>';
+  await writeFile(filePath,fixture(p('{{标题}}')+p('{{正文}}')+'<w:tbl>'+cells('文号','示例来〔2026〕1号')+cells('文号','示例复〔2026〕2号')+'</w:tbl>'));
+  const card=await mountCard(await call('gwt_import',{filePath}),{openFile:()=>{},respond:onHost(rpc)});
+  const rename=async(from,to,required)=>{
+    await card.click('查看详情 '+from);
+    card.change(control(card,'字段名称'),{value:to});
+    card.change(control(card,'必填'),{checked:required});
+    await card.click('查看详情 '+to);
+  };
+  const id=text=>Number(card.nodes.find(n=>n.type==='select' && n.props['aria-label']?.startsWith(text+' · ')).props['aria-label'].match(/#(\d+)/)[1]);
+  await rename('发文字号（第 1 行）','来文字号',true);
+  await rename('发文字号（第 2 行）','复文字号',false);
+  const [first,second]=[id('来文字号'),id('复文字号')];
+  await card.click('预览模板效果');
+  card.change(mode(card,first),{value:'REMOVE'});
+  await card.click('预览模板效果');
+  assert.match(card.text(),/字段 2\/12/);
+  await card.click('已自动锁定 3 项固定版式（红头、页码等） ▸');
+  card.change(mode(card,first),{value:'user_only'});
+  // 恢复的这一格自己算一项，别的格子的名称和必填都不变。
+  assert.match(card.text(),/字段 3\/12/);
+  assert.deepEqual([id('来文字号'),id('复文字号')],[first,second]);
+  // 还没交给宿主之前再改哪一格，都不会互相带过去。
+  await rename('复文字号','回文字号',false);
+  assert.equal(id('来文字号'),first);
+  await rename('来文字号','来件字号',true);
+  assert.equal(id('回文字号'),second);
+  await card.click('预览模板效果');
+  await card.click('确认并保存模板');
+  const fields=server.uploads[0].metadata.manifest.fields.filter(f=>/字号/.test(f.label));
+  assert.deepEqual(fields.map(f=>[f.label,f.required]),[['来件字号',true],['回文字号',false]]);
+  assert.equal(new Set(fields.map(f=>f.key)).size,2);
+});
+test('清除后还没提交就恢复，跟着同编号字段现在的名称走，不把别处改回旧名称',async()=>{
+  const blocks=[...draft.blocks,block('b6','FIELD','title','页眉标题',{slots:[title],part:'word/header1.xml'})];
+  const card=await mountCard(review,{openFile:()=>{},respond:(m,a)=>m==='getImportDraft'?{...draft,blocks,total:6,fieldSummary:[...draft.fieldSummary,{...draft.fieldSummary[1],id:'b6'}]}:m==='updateImportDraft'?{draftRevision:2}:preview(a)});
+  card.change(mode(card,6),{value:'REMOVE'});
+  await card.click('查看详情 公文标题');
+  card.change(control(card,'字段名称'),{value:'会议标题'});
+  card.change(control(card,'必填'),{checked:false});
+  await card.click('已自动锁定 1 项固定版式（红头、页码等） ▸');
+  card.change(mode(card,6),{value:'user_only'});
+  await card.click('预览模板效果');
+  const {patch}=picked(card.calls.find(c=>c.method==='updateImportDraft').args);
+  assert.deepEqual(patch.blocks.map(b=>[b.id,b.slots[0].label,b.slots[0].required,b.slots[0].policy]).sort(),[['b2','会议标题',false,'user_only'],['b6','会议标题',false,'user_only']]);
+});
 test('a question about a missing body can be answered with there being none',async()=>{
   const ask={id:'q',item:'body_start',question:'正文从哪一段开始？',reason:'没有找到正文',now:'没有正文',options:[]};
   const card=await mountCard(review,{folded:true,respond:method=>method==='updateImportDraft'?{draftRevision:2}:{...draft,outline:outline([ask])}});

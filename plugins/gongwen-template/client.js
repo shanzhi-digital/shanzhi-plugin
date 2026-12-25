@@ -584,24 +584,26 @@ body[data-ds-dark-theme] .gwt {
     const normalizedLabel = s=>s.label.normalize("NFKC").trim().replace(/[:：]+$/,"").trim();
     // 其他页沿用全局摘要，本页按编辑后的段落顺序重排编号。
     function reviewView(d,changes,stale) {
-      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id],wasPending:!stale && b.disposition==="REVIEW"}));
+      // revived：宿主那里还不是字段，这次才恢复的。它带着清除时的旧键，可能已经归了别的格子，先只当成单独一项。
+      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id],wasPending:!stale && b.disposition==="REVIEW",revived:b.disposition!=="FIELD"}));
+      const revived = new Set(blocks.filter(b=>b.revived).map(b=>b.id));
       const count = (total,match)=>(total || 0)+blocks.filter(match).length-d.blocks.filter(match).length;
       const fixed = b=>b.disposition==="REMOVE" || (b.disposition==="KEEP" && !isBlankSpacer(b));
       const currentIds = new Set(blocks.map(b=>b.id));
       const summary = d.fieldSummary || [];
       const saved = new Map(summary.map(s=>[s.key,s]));
       const shared = new Map();
-      for (const b of blocks) if (b.disposition==="FIELD" && changes.blocks?.[b.id]?.slots) {
+      for (const b of blocks) if (b.disposition==="FIELD" && !b.revived && changes.blocks?.[b.id]?.slots) {
         for (const s of b.slots) if (s.key) shared.set(s.key,{label:s.label,required:s.required,policy:s.policy});
       }
       const fields = summary.filter(s=>!currentIds.has(s.id)).map(s=>({...s,...shared.get(s.key)}));
       for (const b of blocks) if (b.disposition==="FIELD") {
-        for (const s of slotsFor(b)) fields.push({...s,id:b.id});
+        for (const s of slotsFor(b)) fields.push({...s,id:b.id,...(b.revived ? {key:undefined,policyLocked:humanOnly(s)} : {})});
       }
       fields.sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
       const known = new Map(fields.filter(s=>s.key).map(s=>[normalizedLabel(s),s.key]));
       function fieldKey(s,id) {
-        if (s.key) return s.key;
+        if (s.key && !revived.has(id)) return s.key;
         const label = normalizedLabel(s);
         return fieldAliases.get(label.replace(/\s+/g,"")) || known.get(label) || label || id;
       }
@@ -614,7 +616,7 @@ body[data-ds-dark-theme] .gwt {
         const ids = previous?.ids || new Set();
         ids.add(s.id);
         const required = !!previous?.required || s.required===true;
-        byKey.set(key,{index,manual,locked,required,ids,sample:sampleValueForSlot({...s,key})});
+        byKey.set(key,{index,manual,locked,required,ids,label:s.label,sample:sampleValueForSlot({...s,key})});
       }
       const manual = [...byKey.values()].filter(s=>s.manual).length;
       return {blocks,byKey,infoFor:(s,id)=>byKey.get(fieldKey(s,id)),manual,model:byKey.size-manual,
@@ -642,7 +644,9 @@ body[data-ds-dark-theme] .gwt {
         const mode = active ? (info.manual ? "user_only" : "model") : b.disposition;
         function select(value) {
           if (value==="model" || value==="user_only") {
-            if (!locked || value!=="model") editSlot(i,{policy:value});
+            // 清除后还没提交就恢复的，跟着同编号字段现在的名称和必填走，不把别处改回旧的。
+            const peer = !active && !b.revived && s.key ? info : null;
+            if (!locked || value!=="model") editSlot(i,{...(peer ? {label:peer.label,required:peer.required} : {}),policy:value});
           } else change({disposition:value});
         }
         const tint = mode==="user_only" ? {...tones.amber,borderColor:"#dd911680"} :
@@ -801,10 +805,10 @@ body[data-ds-dark-theme] .gwt {
         const updates = {...changes.blocks,[b.id]:{id:b.id,...changes.blocks?.[b.id],...patch}};
         // 退回待确认只撤销本地改动，宿主不接受 REVIEW 补丁。
         if (b.wasPending && patch.disposition==="REVIEW") delete updates[b.id];
-        // 仅提交本页段落，其他页的同键字段由宿主同步。
-        if (key && fieldPatch) for (const other of blocks) {
+        // 仅提交本页段落，其他页的同键字段由宿主同步。刚恢复的段落先单独提交，等宿主重新分组后再一起改。
+        if (key && fieldPatch && !b.revived) for (const other of blocks) {
           const id = other.id;
-          if (id===b.id || other.disposition!=="FIELD" || !other.slots?.some(s=>s.key===key)) continue;
+          if (id===b.id || other.revived || other.disposition!=="FIELD" || !other.slots?.some(s=>s.key===key)) continue;
           const slots = other.slots.map(s=>s.key===key ? {...s,...fieldPatch,...(other.cell ? {kind:"cell"} : {})} : s);
           updates[id] = {id,...updates[id],slots};
         }
