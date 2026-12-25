@@ -105,9 +105,10 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
     setProp(clean,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
     foldIndent(clean,level,format.size);
   }
-  // 正文区只有居中的一两行可照时，整篇正文不能跟着居中，改成两端对齐、空两个字。
-  if (upright) setProp(clean,el('w:jc',{'w:val':'both'}));
-  if (lead || upright) setFirstLine(clean,format.first+(upright ? 2 : lead)*format.size*20,format.size);
+  // 正文区只有居中的一两行、或「时间：」这样第一行顶在外面的栏目可照时，整篇正文不能跟着，改成首行空两个字。
+  if (upright && format.align === 'center') setProp(clean,el('w:jc',{'w:val':'both'}));
+  if (upright && format.first < 0) setProp(clean,el('w:ind',{'w:left':'0','w:leftChars':'0'}));
+  if (lead || upright) setFirstLine(clean,upright ? format.size*40 : format.first+lead*format.size*20,format.size);
   if (props) sortProps(child(clean,'w:pPr'));
   // 样式里写着「和下一段排在一起」的，整篇正文会连成一块，挪到下一页去。
   if (unlink) setProp(clean,el('w:keepNext',{'w:val':'0'}));
@@ -610,7 +611,7 @@ export function compileTemplate(parsed) {
     if (follows) restart(level);
     // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
     const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && format.align === 'center', odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
     const mark = !level && markOf(role,block.text);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };

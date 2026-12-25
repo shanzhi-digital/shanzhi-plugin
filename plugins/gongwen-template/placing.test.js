@@ -218,3 +218,14 @@ test('文号和签发人写在一行、来样正好占满的，把自动间距�
   const old = '示例府〔2026〕111号', n = Math.floor(area/160)-19-14, p = write('<w:p>'+run(old,size(32))+spaces(n)+run('签发人：王小明',size(32))+'</w:p>'+title+text+closing,{values:{doc_no:'示例应发〔2027〕8号',issuer_person:'周明远'},decide:b => b.text.startsWith(old) ? {disposition:'FIELD',role:'doc_no',slots:[{key:'doc_no',label:'发文字号',start:0,end:old.length,kind:'single',required:false,policy:'user_only'},{key:'issuer_person',label:'签发人',start:b.text.length-3,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).find('签发人');
   assert.ok(/ +(?=签发人)/.exec(textOf(p))[0].length < n,textOf(p));
 });
+test('标题和正文带着白底的，写进成品改成没有底；白底上铺灰点的去掉',()=>{
+  const shade = (val,fill) => '<w:rPr><w:sz w:val="44"/><w:shd w:val="'+val+'" w:color="auto" w:fill="'+fill+'"/></w:rPr>';
+  const made = write(para('关于历史事项的通知',{props:center,fmt:shade('clear','FFFFFF')})+para('为做好相关工作，现将有关事项通知如下，请各单位遵照执行。',{props:'<w:ind w:firstLine="640"/>',fmt:shade('pct15','FFFFFF')})+closing);
+  const fills = t => all(made.find(t),'w:shd').map(n => n.attrs['w:fill']);
+  assert.deepEqual([fills(fields.title),fills('新正文第一段')],[['auto'],[]]);
+});
+test('正文只能照「时间：」这样第一行顶在外面的栏目时，新正文首行空两个字；整段都这么排的长段落照来样',()=>{
+  const made = t => indent(write(title+para(t,{props:'<w:ind w:left="1280" w:hanging="1280"/>'})+closing,{decide:b => b.text === t ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段'));
+  const short = made('会议地点：第一会议室和第二会议室'), long = made('第一项工作要求各有关单位按照职责分工抓好落实，建立台账，明确责任人和完成时限，每月月底以前报送进展情况，年底统一组织考核。');
+  assert.deepEqual([short['w:left'],short['w:firstLine'],short['w:hanging'],long['w:left'],long['w:hanging']],['0','640',undefined,'1280','1280']);
+});

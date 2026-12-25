@@ -38,13 +38,17 @@ function moveTo(p, first, f, { styleSize }, chars) {
   const own = child(child(p,'w:pPr'),'w:ind').attrs;
   if (own['w:firstLineChars'] && styleSize(p) > f.size) own['w:firstLineChars'] = '0';
 }
-// 底色是提醒人填写用的，写进成品就成了瑕疵。白色和自动底纹看不出来，不动。
-const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && !/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '');
+// 底色是提醒人填写用的，写进成品就成了瑕疵。底是白的，上面铺着灰点的也算。
+const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && (!/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '') || /^(?:pct|solid|.+(?:Stripe|Cross)$)/.test(val(n)));
 // 白字靠深色底才看得见，底色是版式的一部分，不去。
 const pale = r => { const rgb = val(child(child(r,'w:rPr'),'w:color')); return /^[a-f\d]{6}$/i.test(rgb) && rgb.match(/../g).every(v => parseInt(v,16) > 200); };
 export function removeTint(node) {
   if ([node,...all(node,'w:r')].some(pale)) return;
-  for (const props of [child(node,'w:rPr'),child(node,'w:pPr')]) if (props) props.children = props.children.filter(n => !tinted(n));
+  for (const props of [child(node,'w:rPr'),child(node,'w:pPr')]) if (props) {
+    props.children = props.children.filter(n => !tinted(n));
+    // 白底平时看不出来，折成几行以后，预览会用下一行的白底盖住上一行的下半截。改成没有底，样式里另有底色的也不会露出来。
+    for (const n of props.children) if (n.name === 'w:shd' && /^ffffff$/i.test(n.attrs['w:fill'] || '')) n.attrs = {...n.attrs,'w:fill':'auto'};
+  }
 }
 /** 带下划线的字各在第几个。下划线上的空白是让人手填的，不是排版用的空格。 */
 function underlines(p) {
