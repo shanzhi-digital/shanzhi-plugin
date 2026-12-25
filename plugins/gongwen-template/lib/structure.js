@@ -386,7 +386,17 @@ export function settingKeys(blocks, b, s) {
   if (s.family && s.family !== 'day') return [settingKey(b,s)];
   const same = test => blocks.filter(x => x.disposition === 'FIELD' && x.slots.some(v => v.key === s.key && test(v,x)));
   // 日期只有一处时也按字段记一份，重新指定位置以后还认得。
-  return [...s.apart || s.family ? [] : [s.key],...same((v,x) => !x.cell && (v.family === 'day' || v.key === 'date')).map(x => 'day@'+x.id),...same(v => v.origin).map(x => 'cell@'+x.id)];
+  return [...s.apart || s.family || s.split ? [] : [s.key],...same((v,x) => !x.cell && (v.family === 'day' || v.key === 'date')).map(x => 'day@'+x.id),...same(v => v.origin).map(x => 'cell@'+x.id)];
+}
+/** 只有一处时，设置也按字段编号记着，重新指定位置以后还认得。记过它的几处都不在了就不再用，免得换到别处名下。before 是改动以前的段落。 */
+export function dropStray(before, blocks, edits) {
+  const shared = (list,run) => { for (const b of list) if (b.disposition === 'FIELD') for (const s of b.slots) if (!s.apart && !s.family && !s.split && edits.has(s.key)) run(s.key,s.origin ? 'cell@'+b.id : s.key === 'date' && !b.cell ? 'day@'+b.id : ''); };
+  shared(before,(key,own) => { if (own && !edits.has(own)) edits.set(own,edits.get(key)); });
+  const trial = blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), known = new Map();
+  harmonize(trial,edits);
+  shared(trial,(key,own) => known.set(key,known.get(key) || !own || edits.has(own)));
+  for (const [key,held] of known) if (!held) edits.delete(key);
+  if (trial.some(b => b.disposition === 'FIELD' && b.slots.some(s => s.split))) edits.delete('date');
 }
 // 用来区分同名栏目的话会成为字段名，只认通用的词，免得把来样里的人名和单位带进去。数字只认一两位的序号。
 const whoShape = new RegExp('^(?:'+columnWords+'|校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|副|正|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限|员|[甲乙丙丁]方|第?[一二三四五六七八九十\\d]{1,2}(?![一二三四五六七八九十\\d])|[-—]+)+$');
@@ -491,7 +501,9 @@ function splitDays(blocks, edits) {
     who = signingParty.exec(normal(b.text))?.[1] || who;
     const s = !b.cell && b.disposition === 'FIELD' && b.slots.find(s => s.key === 'date' || s.family === 'day');
     if (!s) continue;
-    if (s.family) { Object.assign(s,{key:'date',label:'成文日期'}); delete s.family; }
+    Object.assign(s,{key:'date',label:'成文日期'});
+    delete s.family;
+    delete s.split;
     days.push({b,s,who,day:dayText(b,s),set:JSON.stringify(edits.get('day@'+b.id))});
     who = '';
   }
@@ -500,7 +512,8 @@ function splitDays(blocks, edits) {
   const alike = (x,h) => x.set === h.set && (!x.who || !h.who || x.who === h.who) && (!x.day || !h.day || x.day === h.day);
   const rest = days.filter(x => !home.includes(x) && !home.some(h => alike(x,h)));
   if (!rest.length) return;
-  for (const x of days) x.s.family = 'day';
+  // family 是另有编号的几处，split 是编号仍为 date 的那一处，设置同样只按段落记。
+  for (const x of days) x.s[rest.includes(x) ? 'family' : 'split'] = 'day';
   const taken = new Set(blocks.flatMap(b => b.slots.filter(s => s.family !== 'day').map(s => s.key)));
   let n = 1;
   for (const x of rest) {
@@ -537,7 +550,7 @@ export function harmonize(blocks, edits = new Map()) {
   const own = new Map(fields.flatMap(b => b.slots.filter(s => settingKey(b,s) !== s.key).map(s => [settingKey(b,s),s.key])));
   for (const [k,v] of edits) if (own.has(k)) latest.set(own.get(k),v);
   for (const b of fields) for (const s of b.slots) {
-    const {kind,turn,...rest} = latest.get(s.key) || !s.apart && !s.family && edits.get(s.key) || {};
+    const {kind,turn,...rest} = latest.get(s.key) || !s.apart && !s.family && !s.split && edits.get(s.key) || {};
     Object.assign(s,rest,b.cell ? {kind:'cell'} : kind ? {kind} : {});
     if (s.policyLocked || humanOnly(s.key,s.label)) locked.add(s.key);
   }

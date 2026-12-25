@@ -240,6 +240,16 @@ test('settings stay with the paragraph they were given to',()=>{
   // 没有另外设置的，恢复以后仍和原来那一处填一样的。
   const plain=change(drop(two,ids[0]),[{id:ids[0],disposition:'FIELD'}]); assert.equal(of(plain,0).key,of(plain,2).key);
 });
+test('bringing one of several like marks back does not undo the name given to the others',()=>{
+  const mark='日期：{{日期}}'; let q=parse(notice(parties(mark,mark))); const ids=q.blocks.filter(b=>b.text===mark).map(b=>b.id);
+  q=change(set(drop(q,ids[1]),ids[0],{label:'签约日期'}),[{id:ids[1],disposition:'FIELD'}]); assert.deepEqual(days(q).map(s=>s.label),['签约日期','签约日期']);
+});
+test('a name given while a field stood alone does not pass to the one brought back after it is cleared',()=>{
+  let q=drop(parse(notice(parties(signed,later))),later); q=drop(set(q,signed,{label:'甲方签约日期',required:true}),signed); q=change(q,[{id:at(q,later).id,disposition:'FIELD'}]);
+  assert.deepEqual(days(q).map(s=>[s.label,s.required]),[['成文日期',false]]);
+  let t=drop(parse(marks,table(['单位','示例甲厂'],['单位','示例乙厂'])),'示例乙厂'); t=drop(set(t,'示例甲厂',{label:'供货单位'}),'示例甲厂'); t=change(t,[{id:at(t,'示例乙厂').id,disposition:'FIELD'}]);
+  assert.doesNotMatch(slot(t,'示例乙厂').label,/供货/);
+});
 test('two parties never share a date, marked or not, full or not',()=>{
   for(const [a,b] of [['日期：{{日期}}',later],[signed,'日期：{{日期}}']]){const q=parse(notice(parties(a,b))), d=days(q); assert.equal(new Set(d.map(s=>s.key)).size,2,a); assert.equal(d[a.includes('{')?0:1].key,'date',a);}
   assert.equal(new Set(days(parse(notice(parties('日期：{{日期}}','日期：{{日期}}')))).map(s=>s.key)).size,1);

@@ -1,6 +1,6 @@
 import { check, humanOnly } from './common.js';
 import { fieldBlock, flowEligible } from './blocks.js';
-import { harmonize, settingKeys } from './structure.js';
+import { dropStray, harmonize, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
 const settable = ['label','required','policy','kind'];
@@ -28,19 +28,20 @@ export function change(parsed, changes) {
       check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
       const next = { label:label.trim(), required:(asked.required ?? s.required) === true, kind:!b.cell && ['multi','single'].includes(asked.kind) ? asked.kind : s.kind,
         policy:s.policyLocked || humanOnly(s.key,label.trim()) || (asked.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model' };
-      // 恢复一格时一起改的设置，先记在这一格名下，编号时才不会和内容一样的别处并成一个字段。
-      const turned = before.disposition !== 'FIELD' && before.slots.length && b.cell ? settable.filter(k => asked[k] != null && next[k] !== s[k]) : [];
-      if (turned.length) edits.set('cell@'+given.id,{...edits.get('cell@'+given.id),...Object.fromEntries(turned.map(k => [k,next[k]]))});
-      if (before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked,known:before.disposition === 'FIELD' && before.slots.length > 0});
+      // 恢复原来的字段时只记一起送来的那几样，没送来的不再写一遍，免得把旧名称带给同名的别处。
+      const turned = before.disposition !== 'FIELD' && before.slots.length ? settable.filter(k => asked[k] != null) : null;
+      // 改过的一格先记在这一格名下，编号时才不会和内容一样的别处并成一个字段。
+      if (b.cell && turned?.some(k => next[k] !== s[k])) edits.set('cell@'+given.id,{...edits.get('cell@'+given.id),...Object.fromEntries(turned.map(k => [k,next[k]]))});
+      if (turned ? turned.length : before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked,turned,known:before.disposition === 'FIELD' && before.slots.length > 0});
     }
   }
   // 同名字段有几处时，以改的这一处为准。一次改了几处的，后面几处只取明确写了的那几样。
   const first = new Set();
   // turn 是第几次改。分开改过的两处，写得一样也不是同一个字段。
   let turn = Math.max(0,...[...edits.values()].map(v => v.turn || 0));
-  const record = list => { for (const {i,index,next,asked} of list) if (blocks[i].disposition === 'FIELD') {
+  const record = list => { for (const {i,index,next,asked,turned} of list) if (blocks[i].disposition === 'FIELD') {
     const keys = settingKeys(blocks,blocks[i],blocks[i].slots[index]), key = keys[0], old = edits.get(key);
-    const taken = settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
+    const taken = turned || settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
     first.add(key);
     turn++;
     for (const k of keys) {
@@ -50,10 +51,9 @@ export function change(parsed, changes) {
   } };
   // 原来就有的字段先记下设置，免得和同一次新设的同名字段混在一起。
   record(edited.filter(x => x.known));
+  dropStray(parsed.blocks,blocks,edits);
   // 新设的要先编号，再按编号后的字段记，免得记到别家单位名下。
   harmonize(blocks,edits);
-  // 日期分成几处以后各记各的，合在一起时记下的不再用，免得清掉一处后跑到另一处。
-  if (blocks.some(b => b.disposition === 'FIELD' && b.slots.some(s => s.family === 'day'))) edits.delete('date');
   record(edited.filter(x => !x.known));
   harmonize(blocks,edits);
   for (const {id} of changes) {
