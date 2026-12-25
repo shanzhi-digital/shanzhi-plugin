@@ -524,6 +524,12 @@ body[data-ds-dark-theme] .gwt {
           onDismiss:()=>{if (!deleting) setPending(null);},onConfirm:confirmDelete}));
     }
     const PAGE_SIZE = 50;
+    // 还没提交的修改，按草稿或任务编号留着：刷新、来了新修订、卡片关掉再打开都不丢，提交成功或点了「放弃修改」才清掉。
+    // base 是改的时候看到的数据，用来分辨哪些内容别处也改过。
+    const unsent = new Map();
+    function clashNote(names) {
+      return names.length>0 && h("p",{role:"alert",style:tones.amber},"「"+names.join("」「")+"」也有新的改动，已先保留您手里的修改。不想要的话，请点「放弃修改」。");
+    }
     const roleLabels = {
       copy_no:"份号",secret_level:"密级和保密期限",urgency:"紧急程度",
       red_head:"版头红头",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
@@ -584,24 +590,26 @@ body[data-ds-dark-theme] .gwt {
     const normalizedLabel = s=>s.label.normalize("NFKC").trim().replace(/[:：]+$/,"").trim();
     // 其他页沿用全局摘要，本页按编辑后的段落顺序重排编号。
     function reviewView(d,changes,stale) {
-      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id],wasPending:!stale && b.disposition==="REVIEW"}));
+      // revived：宿主那里还不是字段，这次才恢复的。它带着清除时的旧键，可能已经归了别的格子，先只当成单独一项。
+      const blocks = d.blocks.map(b=>({...b,...changes.blocks?.[b.id],wasPending:!stale && b.disposition==="REVIEW",revived:b.disposition!=="FIELD"}));
+      const revived = new Set(blocks.filter(b=>b.revived).map(b=>b.id));
       const count = (total,match)=>(total || 0)+blocks.filter(match).length-d.blocks.filter(match).length;
       const fixed = b=>b.disposition==="REMOVE" || (b.disposition==="KEEP" && !isBlankSpacer(b));
       const currentIds = new Set(blocks.map(b=>b.id));
       const summary = d.fieldSummary || [];
       const saved = new Map(summary.map(s=>[s.key,s]));
       const shared = new Map();
-      for (const b of blocks) if (b.disposition==="FIELD" && changes.blocks?.[b.id]?.slots) {
+      for (const b of blocks) if (b.disposition==="FIELD" && !b.revived && changes.blocks?.[b.id]?.slots) {
         for (const s of b.slots) if (s.key) shared.set(s.key,{label:s.label,required:s.required,policy:s.policy});
       }
       const fields = summary.filter(s=>!currentIds.has(s.id)).map(s=>({...s,...shared.get(s.key)}));
       for (const b of blocks) if (b.disposition==="FIELD") {
-        for (const s of slotsFor(b)) fields.push({...s,id:b.id});
+        for (const s of slotsFor(b)) fields.push({...s,id:b.id,...(b.revived ? {key:undefined,policyLocked:humanOnly(s)} : {})});
       }
       fields.sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
       const known = new Map(fields.filter(s=>s.key).map(s=>[normalizedLabel(s),s.key]));
       function fieldKey(s,id) {
-        if (s.key) return s.key;
+        if (s.key && !revived.has(id)) return s.key;
         const label = normalizedLabel(s);
         return fieldAliases.get(label.replace(/\s+/g,"")) || known.get(label) || label || id;
       }
@@ -614,13 +622,62 @@ body[data-ds-dark-theme] .gwt {
         const ids = previous?.ids || new Set();
         ids.add(s.id);
         const required = !!previous?.required || s.required===true;
-        byKey.set(key,{index,manual,locked,required,ids,sample:sampleValueForSlot({...s,key})});
+        byKey.set(key,{index,manual,locked,required,ids,label:s.label,sample:sampleValueForSlot({...s,key})});
       }
       const manual = [...byKey.values()].filter(s=>s.manual).length;
       return {blocks,byKey,infoFor:(s,id)=>byKey.get(fieldKey(s,id)),manual,model:byKey.size-manual,
         review:count(d.reviewCount-(d.askedCount || 0),b=>b.disposition==="REVIEW" && !b.asked), flow:count(d.flowCount,b=>b.disposition==="FLOW"),
         blank:count(d.blankCount,isBlankSpacer), keep:count(d.keepCount,b=>b.disposition==="KEEP" && !isBlankSpacer(b)),
         fixed:count((d.keepCount || 0)+(d.removeCount || 0),fixed)};
+    }
+    // 一段里手里真正改过的几样，放到最新的字段上。没有剩下要提交的就返回空。
+    function mergeBlock(old,now,patch) {
+      const disposition = patch.disposition ?? old.disposition;
+      let changed = disposition!==now.disposition, clash = changed && old.disposition!==now.disposition;
+      if (disposition!=="FIELD" || !patch.slots) return {patch:changed && {id:now.id,disposition},clash};
+      const before = slotsFor(old), slots = slotsFor(now).map((s,i)=>{
+        const next = {...s}, was = before[i] || {};
+        for (const key of ["label","required","policy","kind"]) {
+          const value = patch.slots[i]?.[key];
+          if (value===undefined || value===was[key] || value===s[key]) continue;
+          next[key] = value;
+          changed = true;
+          if (was[key]!==s[key]) clash = true;
+        }
+        return next;
+      });
+      return {patch:changed && {id:now.id,disposition,slots,...(!slots[0].key ? slots[0] : {})},clash};
+    }
+    // 把手里没提交的修改放到最新数据上。两边都改了同一项的留手里的，clash 记下是哪几项。
+    function mergeDraft(base,data,changes) {
+      const next = {}, blocks = {}, images = {}, clash = [];
+      for (const [key,label] of [["name","模板名称"],["docType","文种"],["summary","摘要"]]) {
+        if (changes[key]===undefined || changes[key]===data[key]) continue;
+        next[key] = changes[key];
+        if (base[key]!==data[key]) clash.push(label);
+      }
+      const id = changes.overwriteTemplateId, chosen = data.templates.find(t=>t.id===id), gone = !!id && !chosen;
+      if (id!==undefined && !gone) {
+        // 升级对象换成最新一版，不然提交时总会说版本不对。
+        const expectedVersion = chosen?.currentVersion ?? null;
+        if (id!==(data.overwriteTemplateId ?? null) || expectedVersion!==(data.expectedVersion ?? null)) Object.assign(next,{overwriteTemplateId:id,expectedVersion});
+        if (next.overwriteTemplateId!==undefined && ((base.overwriteTemplateId ?? null)!==(data.overwriteTemplateId ?? null) || expectedVersion!==changes.expectedVersion)) clash.push("保存方式");
+      }
+      for (const change of Object.values(changes.images || {})) {
+        const kept = list=>!!list.find(img=>img.id===change.id)?.keep;
+        if (change.keep===kept(data.images)) continue;
+        images[change.id] = change;
+        if (kept(base.images)!==kept(data.images)) clash.push("图片 "+change.id);
+      }
+      for (const patch of Object.values(changes.blocks || {})) {
+        const old = base.blocks.find(b=>b.id===patch.id), now = data.blocks.find(b=>b.id===patch.id);
+        const merged = old && now ? mergeBlock(old,now,patch) : {patch};
+        if (merged.patch) blocks[patch.id] = merged.patch;
+        if (merged.clash) clash.push(blockLabel(now));
+      }
+      if (Object.keys(blocks).length) next.blocks = blocks;
+      if (Object.keys(images).length) next.images = images;
+      return {changes:next,clash,gone};
     }
     function Block({block:b,infoFor,change,expanded,expand}) {
       const slots = slotsFor(b), active = b.disposition==="FIELD";
@@ -642,7 +699,9 @@ body[data-ds-dark-theme] .gwt {
         const mode = active ? (info.manual ? "user_only" : "model") : b.disposition;
         function select(value) {
           if (value==="model" || value==="user_only") {
-            if (!locked || value!=="model") editSlot(i,{policy:value});
+            // 清除后还没提交就恢复的，跟着同编号字段现在的名称和必填走，不把别处改回旧的。
+            const peer = !active && !b.revived && s.key ? info : null;
+            if (!locked || value!=="model") editSlot(i,{...(peer ? {label:peer.label,required:peer.required} : {}),policy:value});
           } else change({disposition:value});
         }
         const tint = mode==="user_only" ? {...tones.amber,borderColor:"#dd911680"} :
@@ -801,10 +860,10 @@ body[data-ds-dark-theme] .gwt {
         const updates = {...changes.blocks,[b.id]:{id:b.id,...changes.blocks?.[b.id],...patch}};
         // 退回待确认只撤销本地改动，宿主不接受 REVIEW 补丁。
         if (b.wasPending && patch.disposition==="REVIEW") delete updates[b.id];
-        // 仅提交本页段落，其他页的同键字段由宿主同步。
-        if (key && fieldPatch) for (const other of blocks) {
+        // 仅提交本页段落，其他页的同键字段由宿主同步。刚恢复的段落先单独提交，等宿主重新分组后再一起改。
+        if (key && fieldPatch && !b.revived) for (const other of blocks) {
           const id = other.id;
-          if (id===b.id || other.disposition!=="FIELD" || !other.slots?.some(s=>s.key===key)) continue;
+          if (id===b.id || other.revived || other.disposition!=="FIELD" || !other.slots?.some(s=>s.key===key)) continue;
           const slots = other.slots.map(s=>s.key===key ? {...s,...fieldPatch,...(other.cell ? {kind:"cell"} : {})} : s);
           updates[id] = {id,...updates[id],slots};
         }
@@ -866,41 +925,62 @@ body[data-ds-dark-theme] .gwt {
     function Review({connection,item,sessionId,openFile,sidebarRight}) {
       const {draftId} = item;
       const viewer = {openFile,sidebarRight,sessionId};
-      const [d,setDraft] = useState(null), [page,setPage] = useState(1), [preview,setPreview] = useState(null);
-      const [stale,setStale] = useState(false);
+      const [d,setDraft] = useState(null), [page,setPage] = useState(unsent.get(draftId)?.page || 1), [preview,setPreview] = useState(null);
+      const [stale,setStale] = useState(false), [merged,setMerged] = useState({clash:[]});
       const [changes,setChanges] = useState({}), [done,setDone] = useState(null), [details,setDetails] = useState(false);
       const {run,busy,notice} = useAction();
       const dirty = Object.keys(changes).length>0;
+      function keep(next,base,target) {
+        setChanges(next);
+        if (Object.keys(next).length) unsent.set(draftId,{changes:next,base,page:target});
+        else unsent.delete(draftId);
+      }
       async function load(target) {
         const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE});
         if (data.status==="SAVED") return setDone(data);
-        if (data.overwriteTemplateId) setDetails(true);
+        const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes) : {changes:{},clash:[]};
+        if (data.overwriteTemplateId || result.gone || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
         setDraft(data);
         setPage(target);
-        setChanges({});
+        keep(result.changes,data,target);
+        setMerged(result);
         setStale(false);
       }
-      useEffect(()=>{run(()=>load(1));},[draftId]);
+      useEffect(()=>{run(()=>load(page));},[draftId]);
+      // 刚发现上次其实已经存好时，宿主会选好升级对象。先换成最新的核对卡，再把这件事说清楚。
+      function act(action,slow) {
+        return run(async()=>{
+          try { await action(); }
+          catch(e) {
+            if (e.code==="SAVED_EARLIER") await load(page).catch(()=>{});
+            throw e;
+          }
+        },slow);
+      }
       function edit(patch) {
         if (stale) return;
-        setChanges(prev=>{
-          const next = {...prev,...patch};
-          if (next.blocks && !Object.keys(next.blocks).length) delete next.blocks;
-          return next;
-        });
+        const next = {...changes,...patch};
+        if (next.blocks && !Object.keys(next.blocks).length) delete next.blocks;
+        keep(next,d,page);
+      }
+      function discard() {
+        keep({});
+        setMerged({clash:[]});
       }
       async function persist() {
         if (!dirty) return d.draftRevision;
         const patch = {...changes};
         for (const key of ["blocks","images"]) if (patch[key]) patch[key] = Object.values(patch[key]);
         const {draftRevision} = await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision:d.draftRevision,patch});
+        // 已经交上去了。界面照旧显示到重新加载为止。
+        unsent.delete(draftId);
         setStale(true);
         setPreview(null);
         setDraft(prev=>({...prev,draftRevision}));
         return draftRevision;
       }
       function generate(mode) {
-        return run(async()=>{
+        return act(async()=>{
           const expectedRevision = await persist();
           try {
             const p = await rpcCall(connection,"previewImportDraft",{draftId,expectedRevision,mode});
@@ -913,7 +993,7 @@ body[data-ds-dark-theme] .gwt {
         },MEASURING);
       }
       function send(patch) {
-        return run(async()=>{
+        return act(async()=>{
           const expectedRevision = await persist();
           setPreview(null);
           try { await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision,patch}); }
@@ -922,15 +1002,13 @@ body[data-ds-dark-theme] .gwt {
       }
       const reply = (id,choice)=>send({answer:{id,choice}}), pick = (item,ids)=>send({pick:{item,ids}});
       const listLines = (item,from,query)=>rpcCall(connection,"listPickLines",{draftId,item,from,query});
-      // 别的窗口改过这份草稿时换成最新结果。这里还有没保存的修改时不能换，免得悄悄丢掉。
-      function reload() {
-        if (dirty) throw Object.assign(new Error("这份草稿刚在别的窗口改过，而您这里还有没保存的修改。请先记下这些修改，再点「刷新」。"),{local:true});
-        return load(page);
-      }
       function changePage(target) {
-        return run(async()=>{await persist();await load(target);});
+        return act(async()=>{await persist();await load(target);});
       }
-      const cancel = button("取消导入",()=>run(async()=>setDone(await rpcCall(connection,"cancelImportDraft",{draftId}))),busy);
+      const cancel = button("取消导入",()=>run(async()=>{
+        setDone(await rpcCall(connection,"cancelImportDraft",{draftId}));
+        unsent.delete(draftId);
+      }),busy);
       if (done) return h(Result,{item:done,connection,...viewer});
       if (!d) return h("section",{style},h("strong",null,"模板识别核对卡"),notice,
         h("div",{style:row},button("重新加载",()=>run(()=>load(page)),busy),cancel));
@@ -939,7 +1017,7 @@ body[data-ds-dark-theme] .gwt {
       const overLimit = view.byKey.size>12;
       const ready = !stale && !!preview && !dirty && preview.draftRevision===d.draftRevision;
       function confirm() {
-        return run(async()=>{
+        return act(async()=>{
           setDone(await rpcCall(connection,"confirmImportDraft",{
             draftId,expectedRevision:preview.draftRevision,expectedCleanHash:preview.cleanHash,sessionId}));
           await notifyLibraries();
@@ -949,10 +1027,14 @@ body[data-ds-dark-theme] .gwt {
         h("fieldset",{disabled:busy,style:fieldset},
           h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
             waiting ? pill("待确认 "+waiting+" 项","amber") : pill("已自动识别","green"),
+            dirty && !stale && button("放弃修改",discard,busy),
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
+          d.notice && h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8}},d.notice),
+          clashNote(merged.clash),
+          merged.gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。"),
           h("fieldset",{disabled:stale,style:fieldset},
-          d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload,run,cancel}),
+          d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
           disclosure("模板详情与保存方式",details,setDetails),
@@ -991,19 +1073,31 @@ body[data-ds-dark-theme] .gwt {
               button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit,true))));
     }
     function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {
-      const {jobId} = item;
-      const [job,setJob] = useState(null), [userFields,setFields] = useState({}), [outputDir,setDir] = useState("");
-      const [done,setDone] = useState(null);
+      const {jobId} = item, folder = unsent.get(jobId)?.outputDir || "";
+      const [job,setJob] = useState(null), [userFields,setFields] = useState({}), [outputDir,setDir] = useState(folder);
+      const [done,setDone] = useState(null), [clash,setClash] = useState([]);
       const [showOptional,setOptional] = useState(false);
-      const [showFilled,setFilled] = useState(false), [showDir,setShowDir] = useState(false);
+      const [showFilled,setFilled] = useState(false), [showDir,setShowDir] = useState(!!folder);
       const {run,busy,notice} = useAction();
+      const stored = (data,key)=>key==="bodyMarkdown" ? data.bodyMarkdown : data.fields[key];
+      function keep(fields,outputDir,base) {
+        setFields(fields);
+        setDir(outputDir);
+        if (Object.keys(fields).length || outputDir) unsent.set(jobId,{fields,outputDir,base});
+        else unsent.delete(jobId);
+      }
       async function load() {
         const data = await rpcCall(connection,"getWritingJob",{jobId});
+        // 手里填过的留着，已经和任务里一样的不用再交。
+        const mine = unsent.get(jobId), base = mine?.base, changed = key=>(stored(base,key) ?? "")!==(stored(data,key) ?? "");
+        const fields = Object.fromEntries(Object.entries(mine?.fields || {}).filter(([key,text])=>text!==(stored(data,key) ?? "")));
+        const touched = Object.keys(fields).some(key=>!data.missing.some(s=>s.key===key));
         setJob(data);
-        // 落款、日期待本人确认时直接展开，不藏在折叠项里。
-        setOptional(!data.missing.length || !!data.unconfirmed?.length);
-        setFilled(!data.missing.length);
-        setFields({});
+        // 落款、日期待本人确认时直接展开，不藏在折叠项里。改过还没交的也一样。
+        setOptional(touched || !data.missing.length || !!data.unconfirmed?.length);
+        setFilled(touched || !data.missing.length);
+        setClash(Object.keys(fields).filter(changed).map(key=>key==="bodyMarkdown" ? "正文" : data.slots.find(s=>s.key===key)?.label || key));
+        keep(fields,mine?.outputDir || "",data);
       }
       useEffect(()=>{run(load);},[jobId,item.jobRevision]);
       if (done) return h(Result,{item:done,connection,sessionId,openFile,sidebarRight});
@@ -1020,17 +1114,24 @@ body[data-ds-dark-theme] .gwt {
         (optionalManual.length>2 ? "等 "+optionalManual.length+" 项" : "");
       function editor(s) {
         const label = s.label+(s.required?" *":"")+(s.policy==="user_only"?" · 仅人工填写":"");
-        return h("div",{key:s.key},field(label,value(s.key),v=>setFields(prev=>({...prev,[s.key]:v})),s.kind!=="single"));
+        return h("div",{key:s.key},field(label,value(s.key),v=>keep({...userFields,[s.key]:v},outputDir,job),s.kind!=="single"));
       }
       async function submit() {
         const result = await rpcCall(connection,"submitSupplementAndRender",{jobId,expectedRevision:job.jobRevision,userFields,outputDir,sessionId});
-        if (result.status==="GENERATED") (onGenerated || setDone)(result);
-        else await load();
+        if (result.status!=="GENERATED") {
+          // 填的内容已经收下，只有保存目录还要留着。
+          unsent.set(jobId,{fields:{},outputDir,base:job});
+          return load();
+        }
+        unsent.delete(jobId);
+        (onGenerated || setDone)(result);
       }
       return h("section",{style},
         h("div",{style:row},h("strong",{style:{flex:1,fontSize:14}},"写作补充核对卡"),
-          onBack && button("返回结果",onBack,busy),button("刷新核对卡",()=>run(load),busy)),
-        notice,job && h("fieldset",{style:fieldset,disabled:busy},
+          onBack && button("返回结果",onBack,busy),
+          (Object.keys(userFields).length>0 || !!outputDir) && button("放弃修改",()=>{keep({},"");setClash([]);},busy),
+          button("刷新核对卡",()=>run(load),busy)),
+        notice,clashNote(clash),job && h("fieldset",{style:fieldset,disabled:busy},
           h("div",{style:row},job.templateName,pill("v"+job.version+" · 修订 "+job.jobRevision)),
           h("div",{style:muted},"草稿已保留。您手动填写的字段仅限本人修改。"),
           missing.size>0 && h("div",{style:{borderLeft:"3px solid #dd911680",paddingLeft:8,marginTop:8}},
@@ -1045,7 +1146,7 @@ body[data-ds-dark-theme] .gwt {
           filled.length>0 && h("div",{style:group},disclosure("已填写内容（可微调）",showFilled,setFilled),
             showFilled && filled.map(editor)),
           h("div",{style:group},disclosure("自定义保存目录（可选）",showDir,setShowDir),
-            showDir && field("输出目录（可选绝对路径）",outputDir,setDir)),
+            showDir && field("输出目录（可选绝对路径）",outputDir,dir=>keep(userFields,dir,job))),
           h("div",{style:{...group,textAlign:"right"}},button("确认补充并生成",()=>run(submit,MEASURING),busy || incomplete,true))));
     }
     function Result({item,connection,sessionId,openFile,sidebarRight}) {
@@ -1061,9 +1162,10 @@ body[data-ds-dark-theme] .gwt {
       const editable = item.status==="GENERATED" && item.jobId && sessionId;
       if (editable && editing) return h(Supplement,{connection,item,sessionId,openFile,sidebarRight,
         onBack:()=>setEditing(false),onGenerated:result=>{setGenerated(result);setEditing(false);}});
-      if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"));
+      if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"),item.note && h("div",{style:muted},item.note));
       if (item.status==="SAVED") return h("section",{style},
-        h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)));
+        h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)),
+        unsent.has(item.draftId) && h("div",{style:muted},"刚才还没提交的修改没有存进去。需要的话，请重新导入，并选择升级这份模板。"));
       return h("section",{style},
         h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
         h("p",{style:muted},"结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),

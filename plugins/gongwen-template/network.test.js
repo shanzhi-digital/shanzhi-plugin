@@ -63,7 +63,9 @@ async function world(t,options={}){
   let send;
   const h=await harness(t,{...quick,fetchImpl:(...args)=>send(...args),openExternal(){},...options});
   const lib=library(h.server), state={fault:null,times:0,calls:0};
+  let watch=null;
   send=async(url,options)=>{
+    if(watch?.match.test(options.method+' '+new URL(url).pathname.slice(base.length))) await watch.run([url,options]);
     // 只在指定的那一步出错，前面核对账号的请求照常。
     if(state.fault && state.match(options.method+' '+new URL(url).pathname.slice(base.length)) && state.times-->0){
       state.calls++;
@@ -74,7 +76,9 @@ async function world(t,options={}){
   };
   const inject=(match,fault,times=99,reach=false)=>Object.assign(state,{match:s=>match.test(s),fault,times,reach,calls:0});
   const heal=()=>{state.fault=null;};
-  return {...h,lib,state,inject,heal};
+  // 请求发出时先看一眼，用来模拟服务器过一阵才存上。
+  const capture=(match,run)=>{watch={match,run};return ()=>{watch=null;};};
+  return {...h,lib,state,inject,heal,capture};
 }
 const LIST=/^GET $/, DETAIL=/^GET \/[^/]+$/, FILE=/clean-docx$/, SAVE=/^(?:POST|PUT)/, DELETE=/^DELETE/;
 // 每个会联网的操作：先准备好场景，再返回可以重复执行的一次点击。
@@ -174,19 +178,138 @@ test('删除其实已经成功、只是没收到回音时，重试和再点一�
   assert.equal(w.lib.rows.size,0);
   assert.deepEqual(await w.rpc.deleteTemplate(id,1),{deleted:true});
 });
-test('保存其实已经成功时，改名再存不会多出一份，刷新后显示已保存',async t=>{
-  const w=await world(t), id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1);
-  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+test('保存其实已经成功时，没改过内容的刷新后显示已保存，再点一次也不会多出一份',async t=>{
+  const w=await world(t), lose=()=>w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  const id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1);
+  lose();
   const error=await w.rpc.confirmImportDraft(id,1,cleanHash,'s').catch(e=>e);
   assert.equal(error.code,'NETWORK');
   assert.match(error.message,/可能已经存好.*不会存成两份/);
   w.heal();
-  await assert.rejects(w.rpc.updateImportDraft(id,1,{name:'另一个名字'}),{code:'SAVED'});
   const card=await w.rpc.getImportDraft(id,1,20);
   assert.equal(card.status,'SAVED');
   assert.equal(card.version,1);
+  assert.equal((await w.rpc.confirmImportDraft(id,1,cleanHash,'s')).status,'SAVED');
+  await assert.rejects(w.rpc.updateImportDraft(id,1,{name:'另一个名字'}),{code:'SAVED'});
   assert.equal(w.lib.rows.size,2);
   assert.equal(w.lib.log.filter(s=>s==='POST ').length,3);
+});
+test('保存其实已经成功、用户又改了名称时，说明这次的修改还没存，选好升级那一份，不存成两份',async t=>{
+  const w=await world(t), id=await draft(w), first=await w.rpc.previewImportDraft(id,1), {name}=await w.rpc.getImportDraft(id,1,20);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,first.cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  const told=e=>{assert.equal(e.code,'SAVED_EARLIER');assert.ok(e.message.includes('上次已经存好了，名称是「'+name+'」'));assert.match(e.message,/这次的修改还没存.*升级那一份.*替您选好.*重新预览/);return true;};
+  await assert.rejects(w.rpc.updateImportDraft(id,1,{name:'另一个名字',summary:'新的摘要'}),told);
+  // 没刷新的窗口再点多少次都是同样的说明，不会混成别的提示。
+  await assert.rejects(w.rpc.updateImportDraft(id,1,{name:'另一个名字'}),told);
+  const card=await w.rpc.getImportDraft(id,1,20), saved=card.templates.find(t=>t.name===name);
+  assert.equal(card.status,undefined);
+  assert.deepEqual([card.draftRevision,card.overwriteTemplateId,card.expectedVersion],[2,saved.id,1]);
+  assert.match(card.notice,/上次已经存好了.*这次的修改还没存/);
+  await w.rpc.updateImportDraft(id,2,{name:'另一个名字',summary:'新的摘要'});
+  const next=await w.rpc.previewImportDraft(id,3), result=await w.rpc.confirmImportDraft(id,3,next.cleanHash,'s');
+  assert.deepEqual([result.id,result.name,result.summary,result.version],[saved.id,'另一个名字','新的摘要',2]);
+  assert.equal(w.lib.rows.size,2);
+});
+test('改完再存的途中，上次的保存才存上：第二次确认会先查到它，不会说成新修改已保存',async t=>{
+  const w=await world(t), id=await draft(w), first=await w.rpc.previewImportDraft(id,1), {name}=await w.rpc.getImportDraft(id,1,20);
+  let late;
+  // 请求已经到了服务器，过一阵才真正存上。
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  const kept=w.capture(SAVE,args=>{late ||= args;});
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,first.cleanHash,'s'),{code:'NETWORK'});
+  kept();
+  w.heal();
+  await w.rpc.updateImportDraft(id,1,{name:'另一个名字',summary:'新的摘要'});
+  const next=await w.rpc.previewImportDraft(id,2);
+  await w.lib.answer(...late);
+  await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),e=>e.code==='SAVED_EARLIER' && e.message.includes('「'+name+'」'));
+  assert.equal(w.lib.rows.size,2);
+  // 原来的预览作废，要看过选好的升级对象再存。
+  await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),{code:'SAVED_EARLIER'});
+  const card=await w.rpc.getImportDraft(id,1,20);
+  assert.deepEqual([card.name,card.summary,card.draftRevision],['另一个名字','新的摘要',3]);
+  const again=await w.rpc.previewImportDraft(id,3), result=await w.rpc.confirmImportDraft(id,3,again.cleanHash,'s');
+  assert.deepEqual([result.name,result.summary,result.version],['另一个名字','新的摘要',2]);
+  assert.equal(w.lib.rows.size,2);
+});
+test('上次的保存比第二次请求还晚存上、第二次因为重名没存成时，之后仍能认出上次那一份',async t=>{
+  const w=await world(t), id=await draft(w), first=await w.rpc.previewImportDraft(id,1);
+  let late;
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  const kept=w.capture(SAVE,args=>{late ||= args;});
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,first.cleanHash,'s'),{code:'NETWORK'});
+  kept();
+  w.heal();
+  await w.rpc.updateImportDraft(id,1,{summary:'新的摘要'});
+  const next=await w.rpc.previewImportDraft(id,2);
+  // 第二次的请求正要处理时，第一次的才存上。
+  const undo=w.capture(SAVE,()=>w.lib.answer(...late));
+  await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),{code:'HTTP_409'});
+  undo();
+  const card=await w.rpc.getImportDraft(id,1,20);
+  assert.match(card.notice,/上次已经存好了/);
+  assert.ok(card.overwriteTemplateId);
+  assert.equal(card.summary,'新的摘要');
+  assert.equal(w.lib.rows.size,2);
+});
+test('存好以后用户自己改选了别的保存方式，只说明情况，不替他改回来',async t=>{
+  const w=await world(t), {id:other}=w.server.item, id=await draft(w), first=await w.rpc.previewImportDraft(id,1);
+  let late;
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  const kept=w.capture(SAVE,args=>{late ||= args;});
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,first.cleanHash,'s'),{code:'NETWORK'});
+  kept();
+  w.heal();
+  await w.rpc.updateImportDraft(id,1,{overwriteTemplateId:other});
+  const next=await w.rpc.previewImportDraft(id,2);
+  await w.lib.answer(...late);
+  await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),e=>e.code==='SAVED_EARLIER' && /请核对保存方式/.test(e.message) && !/替您选好/.test(e.message));
+  assert.equal((await w.rpc.getImportDraft(id,1,20)).overwriteTemplateId,other);
+});
+test('升级没收到回音、用户又改了内容时，接着升级同一份的下一版',async t=>{
+  const w=await world(t), {id}=w.server.item, d=await draft(w);
+  await w.rpc.updateImportDraft(d,1,{overwriteTemplateId:id,summary:'新版'});
+  const {cleanHash}=await w.rpc.previewImportDraft(d,2);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(d,2,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  await assert.rejects(w.rpc.updateImportDraft(d,2,{summary:'再改一次'}),{code:'SAVED_EARLIER'});
+  const card=await w.rpc.getImportDraft(d,1,20);
+  assert.deepEqual([card.overwriteTemplateId,card.expectedVersion],[id,2]);
+  await w.rpc.updateImportDraft(d,card.draftRevision,{summary:'再改一次'});
+  const next=await w.rpc.previewImportDraft(d,card.draftRevision+1);
+  assert.equal((await w.rpc.confirmImportDraft(d,card.draftRevision+1,next.cleanHash,'s')).version,3);
+  assert.deepEqual([w.lib.rows.size,w.lib.rows.get(id).summary],[1,'再改一次']);
+});
+test('保存没收到回音就取消导入时，说明可能已经存上；没存过的照常取消',async t=>{
+  const w=await world(t), id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  // 这时还断着网，本机的草稿照样能清掉。
+  w.inject(LIST,()=>{throw TypeError('fetch failed');});
+  const result=await w.rpc.cancelImportDraft(id), note='本机草稿已取消；刚才那次保存可能已经成功，请到模板库里看一下。';
+  assert.deepEqual([result.status,result.note],['CANCELLED',note]);
+  assert.equal(w.records.at(-1).data.note,note);
+  w.heal();
+  assert.equal(w.lib.rows.size,2);
+  await assert.rejects(w.rpc.getImportDraft(id,1,20),{code:'NOT_FOUND'});
+  const other=await draft(w);
+  assert.equal((await w.rpc.cancelImportDraft(other)).note,undefined);
+  // 服务器明确没有收下的，也不用多说。
+  const refused=await draft(w), p=await w.rpc.previewImportDraft(refused,1);
+  w.inject(SAVE,()=>new Response('private',{status:400}));
+  await assert.rejects(w.rpc.confirmImportDraft(refused,1,p.cleanHash,'s'),{code:'HTTP_400'});
+  assert.equal((await w.rpc.cancelImportDraft(refused)).note,undefined);
+});
+test('发现上次已经存好以后再取消，说明那一份还在模板库里',async t=>{
+  const w=await world(t), id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1), {name}=await w.rpc.getImportDraft(id,1,20);
+  w.inject(SAVE,()=>{throw TypeError('fetch failed');},99,true);
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  await assert.rejects(w.rpc.updateImportDraft(id,1,{name:'另一个名字'}),{code:'SAVED_EARLIER'});
+  assert.equal((await w.rpc.cancelImportDraft(id)).note,'本机草稿已取消；上次存好的「'+name+'」还在模板库里。');
 });
 test('保存确实没有成功时，改名再存照常，只有一份',async t=>{
   const w=await world(t), id=await draft(w), first=await w.rpc.previewImportDraft(id,1);
@@ -254,6 +377,38 @@ test('生成时断网，本人填的内容留在补充卡里，助手不能覆�
   assert.equal(result.jobRevision,3);
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/改过的标题/);
   await assert.rejects(submit(1,values),{code:'REVISION_CONFLICT'});
+});
+test('点生成时第一次联网就失败，本人填的内容也已收进任务，刷新还在，助手改不了，恢复后再点就能接上',async t=>{
+  const w=await world(t), id=await job(w), submit=(revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');
+  w.inject(LIST,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(submit(1,values),{code:'NETWORK',message:/内容都还在/});
+  // 断着网反复点，不会一直加修订号。
+  await assert.rejects(submit(1,values),{code:'NETWORK',message:/内容都还在/});
+  w.heal();
+  const card=await w.rpc.getWritingJob(id);
+  assert.equal(card.jobRevision,2);
+  assert.equal(card.fields.signer,'落款');
+  assert.equal(card.bodyMarkdown,'正文内容');
+  assert.deepEqual([...card.protected].sort(),Object.keys(values).sort());
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{title:'擅改'}})).code,'USER_ONLY');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1})).code,'REVISION_CONFLICT');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:2,bodyMarkdown:'擅改'})).code,'USER_ONLY');
+  const result=await submit(1,values);
+  assert.deepEqual([result.status,result.jobRevision],['GENERATED',3]);
+  assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/正文内容/);
+});
+test('先收进任务再联网，修订号只加一次；不合格的、对不上对话的不收',async t=>{
+  const w=await world(t), id=await job(w), submit=(revision,fields,session='s')=>w.rpc.submitSupplementAndRender(id,revision,fields,'',session);
+  w.inject(LIST,()=>{throw TypeError('fetch failed');});
+  await assert.rejects(submit(1,{...values,title:'字'.repeat(501)}),{code:'BAD_VALUE'});
+  await assert.rejects(submit(1,values,'other'),{code:'NOT_FOUND'});
+  await assert.rejects(submit(3,values),{code:'REVISION_CONFLICT'});
+  w.heal();
+  const card=await w.rpc.getWritingJob(id);
+  assert.deepEqual([card.jobRevision,card.fields,card.protected],[1,{},[]]);
+  assert.equal((await submit(1,{title:'标题'})).jobRevision,2);
+  assert.equal((await submit(2,values)).jobRevision,3);
+  assert.equal((await submit(3,{})).jobRevision,4);
 });
 test('暂存的内容没让对方看过，就不会混进对方提交的成品',async t=>{
   const w=await world(t), fail=()=>w.inject(FILE,()=>{throw TypeError('fetch failed');}), submit=(id,revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');

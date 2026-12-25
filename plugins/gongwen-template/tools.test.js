@@ -112,6 +112,30 @@ test('restricted SDT keeps an overlapping explicit tag human-only through review
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/新发〔2026〕1号/);
 });
 
+test('a label equal to another field key never blocks filling either field by key',async t=>{
+  const {call,rpc,filePath,server}=await harness(t);
+  await writeFile(filePath,fixture(p('{{标题}}')+p('{{正文}}')+p('{{日期}}')));
+  const {draftId}=await call('gwt_import',{filePath});
+  const {fieldSummary}=await rpc.getImportDraft(draftId,1,10);
+  await rpc.updateImportDraft(draftId,1,{blocks:[{id:fieldSummary.find(s=>s.key==='title').id,label:'date'}]});
+  const {cleanHash}=await rpc.previewImportDraft(draftId,2);
+  await rpc.confirmImportDraft(draftId,2,cleanHash,'s');
+  Object.assign(server.detail,server.uploads[0].metadata);
+  server.cleanDocx=server.uploads[0].bytes;
+  const {jobId,fields}=await call('gwt_prepare',{templateId:server.item.id});
+  assert.deepEqual(fields.map(s=>[s.key,s.label]),[['title','date'],['date','成文日期']]);
+  const result=await rpc.submitSupplementAndRender(jobId,1,{title:'关于工作的通知',date:'2026年8月1日',bodyMarkdown:'正文。'},'','s');
+  assert.equal(result.status,'GENERATED');
+  const {fields:filled}=await rpc.getWritingJob(jobId);
+  assert.deepEqual([filled.title,filled.date],['关于工作的通知','2026年8月1日']);
+  // 键匹配不到时仍按唯一名称认，两处同名的不猜。
+  assert.equal((await rpc.submitSupplementAndRender(jobId,2,{成文日期:'2026年8月2日'},'','s')).status,'GENERATED');
+  assert.equal((await rpc.getWritingJob(jobId)).fields.date,'2026年8月2日');
+  server.detail.manifest.fields[1].label='date';
+  const again=await call('gwt_prepare',{templateId:server.item.id});
+  await assert.rejects(rpc.submitSupplementAndRender(again.jobId,1,{成文日期:'x'},'','s'),{code:'UNKNOWN_FIELD'});
+});
+
 test('renaming an existing slot to secret_level prevents model writes through the original key',async t=>{
   const {call,rpc,filePath,server}=await harness(t);
   await writeFile(filePath,fixture(p('{{事项}}')));

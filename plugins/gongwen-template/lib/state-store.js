@@ -31,8 +31,14 @@ const timestamp = updatedAt => typeof updatedAt === 'string' && updatedAt ? {upd
 const summary = ({ id,name,docType,summary,currentVersion,slotCount,updatedAt }) =>
   ({ id,name,docType,summary,currentVersion,slotCount,...timestamp(updatedAt) });
 const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','内容已更新，请刷新核对卡，当前修订号为 ' + actual + '。');
+// 刚发现上次其实已经存好、替用户选了升级对象时，修订号也变了，要说清是这件事，不能只说内容已更新。
+function sameDraft(d, expected) {
+  if (expected !== d.draftRevision && d.earlier?.draftRevision === d.draftRevision) throw new TemplateError('SAVED_EARLIER',d.earlier.notice+d.earlier.next);
+  conflict(expected,d.draftRevision);
+}
 const outdated = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','这份模板刚在别处更新过，现在是第 ' + actual + ' 版。请刷新后再操作。');
 const stale = ok => check(ok,'NOT_FOUND','这张卡片已经失效，可能是超过 30 分钟没有操作、换了账号或对话，或者重启过小智办公。请重新导入文件，或重新开始写作。');
+const idle = x => check(!x.busy,'BUSY','上一步还在处理，请等几秒再点。');
 const unsaved = d => check(!d.saved,'SAVED','这份模板已经保存好了，请点「刷新」查看。');
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 const sameRef = (a,b) => Boolean(a && b) && (a === b || (a[CORDIS_ORIGINAL] ?? a) === (b[CORDIS_ORIGINAL] ?? b));
@@ -207,7 +213,8 @@ function mergeFields(job, input, human) {
   const slots = schema(job.manifest);
   for (let [alias,value] of Object.entries(input)) {
     if (value === null) continue;
-    const matches = slots.filter(s => s.key === alias || s.label === alias);
+    // 键写对了就认键。另一个字段的名称碰巧和它一样时，不算重名。
+    const exact = slots.filter(s => s.key === alias), matches = exact.length ? exact : slots.filter(s => s.label === alias);
     check(matches.length === 1 && !seen.has(matches[0].key),'UNKNOWN_FIELD','请使用唯一字段键，可选 ' + slots.map(s => s.key).join('、'));
     const {key,label,policy,kind} = matches[0];
     seen.add(key);
@@ -230,6 +237,7 @@ export function createStore(ctx, options = {}) {
   const ttl = options.ttlMs ?? 30*60*1000;
   // 来样只为测量短暂留在内存。草稿保存、取消、过期或账号切换时立即中止并释放。
   function endMeasuring(d) { d.measuring?.abort(Error('草稿已结束')); }
+  // 账号换过几次。做预览的途中变了，就不留下副本。
   let epoch = 0;
   function clearPreview(path) {
     if (!previews.has(path)) return true;
@@ -280,6 +288,7 @@ export function createStore(ctx, options = {}) {
         map.delete(id);
         endMeasuring(x);
         discard(x.preview?.previewPath);
+        for (const path of x.outputs?.values() ?? []) dropProduct(path);
       }
     }
     for (const path of spent) clearPreview(path);
@@ -289,6 +298,8 @@ export function createStore(ctx, options = {}) {
   function dispose() {
     clearInterval(timer);
     api.dispose();
+    // NaN 和谁都不相等，卸载以后不再做预览。
+    epoch = NaN;
     // 还有删不掉的预览时，留到软件退出再删一次。
     if (!previews.size) process.off('exit',clear);
   }
@@ -330,7 +341,7 @@ export function createStore(ctx, options = {}) {
   }
   async function locked(x,env,run) {
     validate(x,env);
-    check(!x.busy,'BUSY','上一步还在处理，请等几秒再点。');
+    idle(x);
     x.busy = true;
     try { return await run(); } finally { x.busy = false; }
   }
@@ -348,7 +359,7 @@ export function createStore(ctx, options = {}) {
     const meta = {name:templateName(filePath,parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
     // 后台量好来样的红线和页码位置，草稿里只留下测量数字。
     const measuring = new AbortController();
-    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,numbered:attempt(() => hasPageNumber(sample),true),
+    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,sent:new Map(),numbered:attempt(() => hasPageNumber(sample),true),
       sampleLayout:attempt(() => layout.measure(withoutControls(sample),measuring.signal,{sure:true}),null) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
     const {items,doubts,cleared} = overview(parsed), asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length, imageCount = parsed.images.filter(img => img.supported).length;
@@ -408,7 +419,7 @@ export function createStore(ctx, options = {}) {
     if (transient(error)) x.expires = Date.now()+ttl;
     return reassure(error,note);
   }
-  // 内容没问题、只是没生成出来时，先收进任务，重试不用重填。修订号照常加一，并记下是哪一版改了哪几项。
+  // 内容没问题、只是还没生成出来时，先收进任务，重试不用重填。修订号照常加一，并记下是哪一版改了哪几项。真的加了才返回新修订号。
   function hold(job, next) {
     const changed = Object.keys(next.fields).filter(key => next.fields[key] !== job.fields[key]);
     if (next.bodyMarkdown !== job.bodyMarkdown) changed.push('bodyMarkdown');
@@ -418,43 +429,57 @@ export function createStore(ctx, options = {}) {
       for (const key of changed) job.unseen.at.set(key,job.jobRevision);
     }
     Object.assign(job,next);
+    return changed.length ? job.jobRevision : null;
+  }
+  /** 核对修订号，把这次交来的字段和正文并到任务已有的内容上。有一处不合格就整个不收，任务不变。 */
+  function merge(job, args, human) {
+    const known = args.expectedRevision ?? (human ? undefined : 1), {unseen} = job;
+    // 上次没生成成功的一方手里还是旧修订号，把收进任务的内容重新交一遍就接着做。没交全说明没看过，要先刷新，免得混进成品。
+    const resumed = unseen && known >= unseen.since && known < job.jobRevision;
+    if (!resumed) conflict(known,job.jobRevision);
+    const {given,...edits} = mergeFields(job,args.fields ?? {},human);
+    if (args.bodyMarkdown !== undefined) given.add('bodyMarkdown');
+    if (resumed && [...unseen.at].some(([key,revision]) => revision > known && !given.has(key))) conflict(known,job.jobRevision);
+    if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
+    if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
+    const written = typeof args.bodyMarkdown === 'string' ? tidy(args.bodyMarkdown) : args.bodyMarkdown;
+    const bodyMarkdown = written === undefined ? job.bodyMarkdown : human || typeof written !== 'string' ? written : plain(written);
+    if (bodyMarkdown || args.bodyMarkdown !== undefined) {
+      check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
+      check(!bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel).some(line => line.level && bareNumber.test(line.value)),
+        'BAD_BODY','正文里有一个标题只有编号，没有文字。请补上文字，或删掉这一行。');
+    }
+    // 落款和日期空着时先请本人核对一次，本人提交过核对卡后不再拦。
+    return {...edits,bodyMarkdown,confirmed:human || job.confirmed === true};
   }
   async function render(args,exec,human = false) {
     // 目录填错要在联网之前说，不让用户白等。
     const chosen = human && typeof args.outputDir === 'string' ? args.outputDir.trim().replace(/^["“](.*)["”]$/,'$1') : '';
     check(!chosen || isAbsolute(chosen),'BAD_FOLDER','保存目录要填完整的路径，请从盘符或根目录写起，例如 '+(process.platform === 'win32' ? 'D:\\公文' : '/Users/我的名字/Documents')+'。');
+    const sessionId = exec.agent?.id || exec.sessionId, own = human ? jobs.get(args.jobId) : null;
+    // 本人填的先收进任务再联网。断了网、刷新了都不会丢，助手也改不了。
+    let reserved = null;
+    if (own && own.expires > Date.now()) {
+      stale(typeof sessionId === 'string' && sessionId.trim());
+      validateSession(own,sessionId);
+      idle(own);
+      reserved = hold(own,merge(own,args,true));
+    }
     let env;
     try { env = await online(exec.signal); } catch (e) { throw keep(jobs.get(args.jobId),e,human ? '填好的内容都还在，稍后再点一次即可。' : ''); }
-    const sessionId = exec.agent?.id || exec.sessionId;
     stale(typeof sessionId === 'string' && sessionId.trim());
     const candidates = [...jobs.values()].filter(j => j.sessionId === sessionId && j.expires > Date.now());
     if (!args.jobId && !human && candidates.length !== 1) return {status:'SELECT_JOB',candidates:candidates.map(({jobId,templateName,jobRevision}) => ({jobId,templateName,jobRevision}))};
     const job = args.jobId ? jobs.get(args.jobId) : candidates[0];
     validate(job,env,sessionId);
     return locked(job,env,async () => {
-      const known = args.expectedRevision ?? (human ? undefined : 1), {unseen} = job;
-      // 上次没生成成功的一方手里还是旧修订号，把收进任务的内容重新交一遍就接着做。没交全说明没看过，要先刷新，免得混进成品。
-      const resumed = unseen && known >= unseen.since && known < job.jobRevision;
-      if (!resumed) conflict(known,job.jobRevision);
-      const {given,...edits} = mergeFields(job,args.fields ?? {},human);
-      if (args.bodyMarkdown !== undefined) given.add('bodyMarkdown');
-      if (resumed && [...unseen.at].some(([key,revision]) => revision > known && !given.has(key))) conflict(known,job.jobRevision);
-      if (args.bodyMarkdown !== undefined) check(human || !job.locked.has('bodyMarkdown'),'USER_ONLY','用户手填的正文受保护。');
-      if (human && args.bodyMarkdown !== undefined) edits.locked.add('bodyMarkdown');
-      const written = typeof args.bodyMarkdown === 'string' ? tidy(args.bodyMarkdown) : args.bodyMarkdown;
-      const bodyMarkdown = written === undefined ? job.bodyMarkdown : human || typeof written !== 'string' ? written : plain(written);
-      if (bodyMarkdown || args.bodyMarkdown !== undefined) {
-        check(job.manifest.flow, 'NO_FLOW','此模板仅支持填写字段。');
-        check(!bodyLines(bodyMarkdown,job.manifest.maxHeadingLevel).some(line => line.level && bareNumber.test(line.value)),
-          'BAD_BODY','正文里有一个标题只有编号，没有文字。请补上文字，或删掉这一行。');
-      }
+      const merged = merge(job,args,human), {bodyMarkdown,confirmed,...edits} = merged;
       const {jobId,templateId,version,cleanHash} = job;
-      const pin = {jobId,jobRevision:job.jobRevision+1,templateId,version};
+      // 刚才收进任务时已经加过修订号的，不再加一次。
+      const pin = {jobId,jobRevision:reserved === job.jobRevision ? reserved : job.jobRevision+1,templateId,version};
       const missing = missingFields(job.manifest,edits.fields,bodyMarkdown);
-      // 落款和日期空着时先请本人核对一次，本人提交过核对卡后不再拦。
-      const confirmed = human || job.confirmed === true;
       if (!confirmed) missing.push(...blankClosing(job.manifest,edits.fields));
-      const next = { ...edits,bodyMarkdown,confirmed,jobRevision:pin.jobRevision,unseen:null };
+      const next = {...merged,jobRevision:pin.jobRevision,unseen:null};
       function commit() {
         if (!human) {
           const source = bind(env,exec);
@@ -498,7 +523,7 @@ export function createStore(ctx, options = {}) {
         const error = safeError(e);
         if (!sound) throw broken(error);
         if (jobs.get(jobId) !== job) throw error;
-        hold(job,{...edits,bodyMarkdown,confirmed});
+        hold(job,merged);
         throw keep(job,error,human ? '填好的内容都还在，稍后再点一次即可。' : '本次的字段和正文已暂存，请把 expectedRevision 填 '+job.jobRevision+' 再调用一次，不用重发正文。');
       }
       commit();
@@ -509,13 +534,14 @@ export function createStore(ctx, options = {}) {
       return result;
     });
   }
-  async function draftAction(id,signal,run) {
+  // editing 表示用户这次带着新的修改来。
+  async function draftAction(id,signal,run,editing = false) {
     let env;
     try { env = await online(signal); }
     catch (e) { throw keep(drafts.get(id),e,'核对卡上做过的修改都还在。'); }
     const d = drafts.get(id);
     return locked(d,env,async () => {
-      try { await settle(d,env); } catch (e) { throw keep(d,e,'核对卡上做过的修改都还在。'); }
+      try { await settle(d,env,editing); } catch (e) { throw keep(d,e,'核对卡上做过的修改都还在。'); }
       return run(d,env);
     });
   }
@@ -527,15 +553,25 @@ export function createStore(ctx, options = {}) {
     record(d,d.saved);
     return d.saved;
   }
-  // 上次保存没等到回音时，先看模板库里是不是已经有了，免得改名再存又多出一份。
-  async function settle(d,env) {
-    if (!d.sent) return;
-    const {target,version,content} = d.sent;
-    const item = env.items.find(t => t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
-    if (!item) return;
-    // 同名同版式的也可能是以前存的，或别的窗口刚升级的。取回来逐项对过，全都一样才算是这一份。
-    const detail = await env.client.detail(item.id,version);
-    if (isDeepStrictEqual(Object.fromEntries(Object.keys(content).map(key => [key,detail[key]])),content)) finish(d,detail);
+  // 保存没等到回音的，先看模板库里是不是已经有了，免得改名再存又多出一份。
+  async function settle(d,env,editing) {
+    for (const [key,{draftRevision,target,version,content}] of d.sent ?? []) {
+      const item = env.items.find(t => t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
+      if (!item) continue;
+      // 同名同版式的也可能是以前存的，或别的窗口刚升级的。取回来逐项对过，全都一样才算是这一份。
+      const detail = await env.client.detail(item.id,version);
+      if (!isDeepStrictEqual(Object.fromEntries(Object.keys(content).map(name => [name,detail[name]])),content)) continue;
+      if (draftRevision === d.draftRevision && !editing) return finish(d,detail);
+      // 后来又改过，存好的就不是现在这份。保存方式没动过的，替用户选好升级那一份，看过再存。
+      const chosen = d.meta.overwriteTemplateId === target;
+      if (chosen) d.meta = {...d.meta,overwriteTemplateId:item.id,expectedVersion:version};
+      discard(d.preview?.previewPath);
+      d.preview = null;
+      d.draftRevision++;
+      d.earlier = {name:item.name,draftRevision:d.draftRevision,notice:'上次已经存好了，名称是「'+item.name+'」。这次的修改还没存，要更新请选择升级那一份。',
+        next:chosen ? '已经替您选好，请重新预览后再保存。' : '请核对保存方式，重新预览后再保存。'};
+      d.sent.delete(key);
+    }
   }
   async function savedDetail(templateId,version,signal) {
     check(typeof templateId === 'string' && templateId.trim());
@@ -543,15 +579,16 @@ export function createStore(ctx, options = {}) {
     const env = await online(signal);
     return {env,detail:await env.client.detail(templateId,version ?? undefined)};
   }
-  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
-  async function makePreview(outputPath, bytes, hash) {
-    const started = epoch, path = await writePreview('output-preview',previewCopy(bytes));
+  function dropProduct(outputPath) {
+    discard(productPreviews.get(outputPath)?.path);
+    productPreviews.delete(outputPath);
+  }
+  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。started 是开始时的账号代次。 */
+  async function makePreview(outputPath, bytes, hash, started) {
+    const path = await writePreview('output-preview',previewCopy(bytes));
     // 写的过程中切换了账号或退出，不留下这份副本。
     if (started !== epoch) { discard(path); stale(false); }
-    for (const [output,old] of [...productPreviews]) if (output === outputPath || productPreviews.size >= 20) {
-      discard(old.path);
-      productPreviews.delete(output);
-    }
+    for (const output of [...productPreviews.keys()]) if (output === outputPath || productPreviews.size >= 20) dropProduct(output);
     productPreviews.set(outputPath,{hash,path});
     return {previewPath:path};
   }
@@ -647,7 +684,7 @@ export function createStore(ctx, options = {}) {
         if (d.saved) return d.saved;
         const {blocks,warnings} = d.parsed, asked = awaiting(d.parsed), notes = imageNotes(d.parsed), images = d.parsed.images.map(img => notes[img.id] ? {...img,note:notes[img.id]} : img);
         check(Number.isSafeInteger(page) && page>0 && Number.isSafeInteger(pageSize) && pageSize>0 && pageSize<=100);
-        return {draftId,draftRevision:d.draftRevision,...d.meta,templates:env.items.map(summary),total:blocks.length,images,warnings,
+        return {draftId,draftRevision:d.draftRevision,...d.meta,...(d.earlier ? {notice:d.earlier.notice} : {}),templates:env.items.map(summary),total:blocks.length,images,warnings,
           ...draftSummary(blocks),askedCount:asked.size,outline:overview(d.parsed),
           blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(b => ({...reviewBlock(b),...(asked.has(b.id) ? {asked:true} : {})}))};
       });
@@ -664,15 +701,15 @@ export function createStore(ctx, options = {}) {
     updateImportDraft(draftId,expectedRevision,patch) {
       return draftAction(draftId,null,(d,env) => {
         unsaved(d);
-        conflict(expectedRevision,d.draftRevision);
+        sameDraft(d,expectedRevision);
         edit(d,patch,env.items,discard);
         return {draftId,draftRevision:d.draftRevision};
-      });
+      },true);
     },
     previewImportDraft(draftId,expectedRevision,mode) {
       return draftAction(draftId,null,async (d,env) => {
         unsaved(d);
-        conflict(expectedRevision,d.draftRevision);
+        sameDraft(d,expectedRevision);
         check(mode == null || mode === 'annotated' || mode === 'clean');
         const previewMode = mode === 'clean' ? 'clean' : 'annotated';
         const compiled = compileTemplate(d.parsed);
@@ -687,15 +724,23 @@ export function createStore(ctx, options = {}) {
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
     async previewOutput(outputPath) {
+      const started = epoch, current = () => stale(started === epoch);
       const found = ok => check(ok,'NOT_FOUND','成品文件已不在原位置，请重新生成。');
       found(typeof outputPath === 'string' && isAbsolute(outputPath) && productName.test(basename(outputPath)));
-      found(await lstat(outputPath).then(stat => stat.isFile(), () => false));
-      const bytes = await readSample(outputPath), hash = sha256(bytes), known = productPreviews.get(outputPath);
-      if (known?.hash === hash && await isPreview(known.path)) return {previewPath:known.path};
+      const exists = await lstat(outputPath).then(stat => stat.isFile(), () => false);
+      current();
+      found(exists);
+      const bytes = await readSample(outputPath);
+      current();
+      const hash = sha256(bytes), known = productPreviews.get(outputPath), ready = known?.hash === hash && await isPreview(known.path);
+      current();
+      if (ready) return {previewPath:known.path};
       // 两个窗口同时打开同一份成品时，只做一份预览。
-      const key = outputPath+'\n'+hash, making = previewing.get(key) || makePreview(outputPath,bytes,hash).finally(() => previewing.delete(key));
+      const key = [started,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,started).finally(() => previewing.delete(key));
       previewing.set(key,making);
-      return making;
+      const made = await making;
+      current();
+      return made;
     },
     async openDocument(kind,targetId,revision,sessionId,signal) {
       check(kind === 'preview' || kind === 'output');
@@ -731,7 +776,7 @@ export function createStore(ctx, options = {}) {
     confirmImportDraft(draftId,expectedRevision,expectedCleanHash,sessionId,signal) {
       return draftAction(draftId,signal,async (d,env) => {
         stale(typeof sessionId === 'string' && sessionId.trim() && sessionId === d.sessionId);
-        conflict(expectedRevision,d.draftRevision);
+        sameDraft(d,expectedRevision);
         check(expectedCleanHash && expectedCleanHash === (d.saved?.cleanHash || d.preview?.cleanHash),'HASH_MISMATCH','请重新预览当前版本。');
         if (d.saved) return d.saved;
         const open = openDoubts(d.parsed).length;
@@ -743,13 +788,13 @@ export function createStore(ctx, options = {}) {
         const clientRequestId = requestId(d,cleanHash);
         validate(d,env,sessionId);
         const content = {name,docType,summary:description,manifest,bindings,prototypes,cleanHash};
-        d.sent = {target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))};
+        d.sent.set(clientRequestId,{draftRevision:d.draftRevision,target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))});
         let saved;
         try {
           saved = await env.client.save(overwriteTemplateId,{clientRequestId,expectedVersion,...content},cleanDocx);
         } catch (e) {
           if (transient(e)) throw new TemplateError(e.code,e.message+'模板可能已经存好，再点一次保存即可，不会存成两份。');
-          if (e.code !== 'CANCELLED') delete d.sent;
+          if (e.code !== 'CANCELLED') d.sent.delete(clientRequestId);
           throw reassure(e,'');
         }
         env.client.verify();
@@ -768,7 +813,9 @@ export function createStore(ctx, options = {}) {
       discard(d.preview?.previewPath);
       drafts.delete(draftId);
       endMeasuring(d);
-      const result = {kind:'gongwen-template-cancelled',draftId,status:'CANCELLED'};
+      const note = d.sent.size ? '本机草稿已取消；刚才那次保存可能已经成功，请到模板库里看一下。' :
+        d.earlier && '本机草稿已取消；上次存好的「'+d.earlier.name+'」还在模板库里。';
+      const result = {kind:'gongwen-template-cancelled',draftId,status:'CANCELLED',...(note ? {note} : {})};
       record(d,result);
       return result;
     },
