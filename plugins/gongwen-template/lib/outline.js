@@ -340,7 +340,7 @@ const standardSigns = [/^ICS[\d.]*(?:CCS[A-Z]?\d*)?$/i, /^(?:ICS[\d.]*)?CCS[A-Z]
 const isStandard = lines => {
   const top = lines.slice(0,15), cover = standardSigns.slice(0,4).filter(r => top.some(f => r.test(f.t))), first = lines.findIndex(f => cover.some(r => r.test(f.t)));
   // 封面前面已经有通知、公告的标题或者一句正文的，标准是它的附件。
-  const led = lines.slice(0,first).some(f => /^关于|关于.*的|(?:通知|公告|通告|公示|函|批复|决定)$/.test(f.t) || f.punct && f.t.length >= 10);
+  const led = lines.slice(0,first).some(f => /^关于|^[^关]{0,40}关于|(?:通知|公告|通告|公示|函|批复|决定)$/.test(f.t) || f.punct && f.t.length >= 10);
   return cover.length >= 2 && first <= 3 && !led && !top.some(f => /编制说明(?:\([^()]*\))?$/.test(f.t)) && standardSigns.filter(r => lines.some(f => f.t.length <= 200 && r.test(f.t))).length >= 4;
 };
 // 比选文件、采购文件由公告、须知、评审办法、响应文件格式等好几部分合成，后面还附着各种表格的格式。单独一份公告只会提到其中几样。
@@ -442,7 +442,7 @@ function classify(lines,size,{pins = {},whole,marked}) {
   const nature = marked || whole ? undefined : isStandard(lines) ? 'standard' : criteria.test(name) && cells >= 200 && form > .5 ? 'criteria' : isTender(lines,name,cover,cover.filter(f => f.size === head)) ? 'tender' : undefined;
   // 用最接近的其他类型衡量把握，长段占比为单份公文提供补充证据。
   const scores = {
-    single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0),
+    single:(title || number ? 5 : 0)+(title && number ? 3 : 0)+(date ? 4 : 0)+(prose/n > .12 ? 2 : 0)+(sections > 1 ? 2 : 0)+(body && title && /^关于.+的(?:通知|公告|通告|公示|请示|报告|批复|意见|决定|复?函)$/.test(title.t) ? 2 : 0),
     multiple:split ? 16 : -5,
     // 标题下先有成段文字再有表格的，是附了表格的公文。标题后直接是表格、说明排在最后的仍是表格。
     form:lead || title && prose > 2 && form < .8 ? -4 : form > .55 ? 20 : 14*form-4,

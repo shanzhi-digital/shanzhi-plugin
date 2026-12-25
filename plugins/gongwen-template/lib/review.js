@@ -233,7 +233,7 @@ export function overview(parsed) {
       // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
       let own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
       // 签名栏里带着空白日期的，日期也跟着留给人手写。
-      if (item === 'date' && !own.length && !picks.date) own = main.filter(b => b.disposition === 'KEEP' && b.role === 'signer' && /年.*月.*日/.test(b.text));
+      if (item === 'date' && !own.length && !picks.date) own = main.filter(b => b.disposition === 'KEEP' && b.role === 'signer' && /^[^年]*年[^月]*月.*日/.test(b.text));
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');

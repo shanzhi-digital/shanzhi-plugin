@@ -172,9 +172,11 @@ const drawn = p => containers.some(name => all(p,name).length);
 const section = p => child(child(p,'w:pPr'),'w:sectPr');
 // 目录条目以页码结尾，公文常把页码写成「- 1 -」，前言用罗马数字。
 const roman = '[ivxlcⅰ-ⅻⅠ-Ⅻ]+', dash = '\\s*[-—–－]?\\s*$';
-const numbered = new RegExp('\\d'+dash+'|[\\s.…·—–－-]'+roman+dash,'i');
+// 只看末尾一小段就够，前面有一长串空格也不会拖慢。
+const atEnd = pattern => ({ test:text => pattern.test(text.trimEnd().slice(-60)) });
+const numbered = atEnd(new RegExp('\\d'+dash+'|[\\s.…·—–－-]'+roman+dash,'i'));
 // 转成普通文字的条目，页码前面隔着制表位、空格或点线。「联系电话：88886666」「9:00-17:00」不是。
-const paged = new RegExp('(?:[\\t.…·]|\\s)[-—–－]?\\s*(?:\\d{1,4}|'+roman+')'+dash,'i');
+const paged = atEnd(new RegExp('(?:[\\t.…·]|\\s)[-—–－]?\\s*(?:\\d{1,4}|'+roman+')'+dash,'i'));
 const missing = /未找到|No table of/i;
 // 写成完整句子或很长的，是误放在目录域里的正文。
 const prose = text => !numbered.test(text) && !missing.test(text) && (/[。；！？]$/.test(text) || text.length > 200);

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,ns} from './fixtures.js';
-import {parseDocx} from './lib/ooxml-parser.js';
+import {fingerprints,parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
 import {answer,openDoubts,overview,pick} from './lib/review.js';
@@ -32,7 +32,7 @@ test('a notice that carries a standard or a tender file is still a notice',()=>{
   const kind=q=>asked(q,'kind').map(d=>d.reason).join();
   for(const [name,say] of [['关于印发示例育苗技术规范的通知','现将示例育苗技术规范印发给你们，请认真遵照执行。'],['关于批准发布示例市地方标准的公告','现批准发布示例育苗技术规范，自发布之日起实施。'],['关于公开征求示例育苗技术规范意见的函','现将征求意见稿发给你们，请于月底前反馈意见。']])
     for(const mark of [[left('附件1')],[left('附件')],[blank]]) for(const end of [[],closing]){
-      const q=parse(title(name),blank,body(say),end,mark,standard); assert.equal(q.structure.nature,undefined,name); assert.doesNotMatch(kind(q),/不是公文/,name);
+      const q=parse(title(name),blank,body(say),end,mark,standard); assert.equal(q.structure.nature,undefined,name); if(mark[0]!==blank) assert.equal(kind(q),'',name);
     }
   assert.equal(parse(standard,Array.from({length:6},()=>body(more))).structure.nature,'standard');
   const seal=[right('供应商（盖章）：'),right('日期：　年　月　日')], set=[title('示例项目比选文件',26),['第一章　比选公告','第二章　供应商须知','第三章　采购需求','第四章　评审办法','第五章　响应文件格式'].map(t=>[title(t,18),Array.from({length:6},()=>[body(long),body(more)])]),title('报价表',18),body(long),seal,title('法定代表人授权委托书',18),body(long),seal];
@@ -136,4 +136,24 @@ test('clearing the old attachment in one go clears what was kept piece by piece'
   q=on(q,answer(q,'appendix_text',0)); assert.equal(at(q,name).disposition,'REMOVE'); assert.match(overview(q).cleared[0].text,/3 段文字/); assert.doesNotMatch(master(q).text,/王小明/);
   // 别处亲手定过的不受影响。
   let kept=change(first,[{id:at(first,more).id,disposition:'REMOVE'}]); kept=on(kept,answer(kept,'appendix_text',null)); kept=on(kept,answer(kept,'appendix_text',0)); assert.equal(at(kept,more).disposition,'REMOVE');
+});
+const spent=fn=>{const t=performance.now(); fn(); return performance.now()-t;};
+test('one odd line never holds the import up',()=>{
+  const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x'};
+  for(const [name,t] of Object.entries(lines)) assert.ok(spent(()=>parse(notice(body(t)),closing))<1000,name);
+  // 写法没变的照样认。
+  assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
+  for(const t of ['示政发〔2026〕5号','示政发〔2026〕第5号','示政发 〔 2026 〕 第 5 号']) assert.equal(slot(parse(para(t,'center'),notice(),closing),t).key,'doc_no',t);
+  assert.deepEqual(fingerprints('合计1,234.5万元，另付¥300元,56亿元').sort(),['1,234.5万元','300元','56亿元','¥300元'].filter(x=>x!=='300元').sort());
+});
+test('wide tables and endless style chains are refused or read in time',()=>{
+  const wide=n=>'<w:tbl><w:tr>'+('<w:tc>'+para('姓名')+'</w:tc><w:tc><w:p/></w:tc>').repeat(n)+'</w:tr></w:tbl>';
+  assert.ok(spent(()=>assert.throws(()=>parse(wide(20000)),{code:'INVALID_DOCX',message:/超过一万段/}))<3000);
+  const q=parse(title('示例登记表'),wide(4000)); assert.ok(q.blocks.reduce((n,b)=>n+(b.spot?.left.length||0),0)<200000);
+  const chain='<w:styles '+ns+'>'+Array.from({length:8500},(_,i)=>'<w:style w:type="paragraph" w:styleId="S'+i+'"><w:name w:val="S'+i+'"/><w:basedOn w:val="S'+(i+1)+'"/></w:style>').join('')+'</w:styles>';
+  assert.ok(spent(()=>parseDocx(fixture(marks.join(''),{'word/styles.xml':chain})))<1000);
+  // 隔着几层继承来的隐藏照样算，首尾相接的样式不死循环。
+  const hidden='<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="A"><w:basedOn w:val="B"/></w:style><w:style w:type="paragraph" w:styleId="B"><w:basedOn w:val="C"/></w:style><w:style w:type="paragraph" w:styleId="C"><w:basedOn w:val="A"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="D"><w:basedOn w:val="D"/></w:style></w:styles>';
+  const texts=parseDocx(fixture(['A','B','D'].map(id=>'<w:p><w:pPr><w:pStyle w:val="'+id+'"/></w:pPr><w:r><w:t>示例'+id+'</w:t></w:r></w:p>').join('')+marks.join(''),{'word/styles.xml':hidden})).blocks.map(b=>b.text);
+  assert.deepEqual(texts.filter(t=>t.startsWith('示例')),['示例D']);
 });

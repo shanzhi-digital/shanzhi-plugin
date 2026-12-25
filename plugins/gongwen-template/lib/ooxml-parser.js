@@ -48,7 +48,7 @@ function hiddenRun(n, hiddenStyles) {
 function controlLabel(props, inside, unnamed) {
   // 「经办人：张三」只取栏目名，字段名会随模板上传。
   const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
-    .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
+    .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
   // 控件里写着页码的，名称是机器编的。
   if (!names.length || /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
   const known = names.find(name => aliases.has(name.replace(/\s+/g,'')));
@@ -151,7 +151,8 @@ function sanitize(doc, warnings, isStory, hiddenStyles, unnamed) {
 }
 function explicit(p, text, cell, warnings) {
   const type = cell ? 'cell' : 'single';
-  const result = [...text.matchAll(/\{\{\s*([^{}\r\n]{1,64}?)\s*\}\}/g)].filter(m => /[^\s:：]/.test(m[1])).map(m => slot(m[1], m.index, m.index + m[0].length, type));
+  // 先找成对的花括号，再去掉里面的空白，没有闭合的一长串不反复去试。
+  const result = [...text.matchAll(/\{\{([^{}]*)\}\}/g)].map(m => ({m,name:m[1].trim()})).filter(({name}) => name.length <= 64 && !/[\r\n]/.test(name) && /[^\s:：]/.test(name)).map(({m,name}) => slot(name, m.index, m.index + m[0].length, type));
   const controls = new Map();
   let offset = 0;
   for (const n of runs(p)) {
@@ -309,10 +310,11 @@ function placeCells(doc, byNode) {
         if (!merge) merged.delete(column);
         else if (merge.attrs?.['w:val'] === 'restart') merged.set(column,text);
         else text ||= merged.get(column) || '';
-        for (const b of own) if (b.role === 'cell' && b.slots.length) b.spot = {row,left:left.slice(),above};
+        // 起名字只看最近的几栏，不把整行都抄一遍。
+        for (const b of own) if (b.role === 'cell' && b.slots.length) b.spot = {row,left:left.slice(0,12),above};
         // 「职级」右边的「副主任」是填的内容，不是栏目名。
         const beside = normal(before).replace(/:$/,''), value = /(?:职务|职称|职级|岗位)$/.test(beside) || plainHeads.test(beside) && !plainHeads.test(normal(text));
-        if (text && !value) left.unshift(text);
+        if (text && !value) { left.unshift(text); left.length = Math.min(left.length,12); }
         before = text;
         column += Number(child(props,'w:gridSpan')?.attrs['w:val']) || 1;
       }
@@ -401,24 +403,29 @@ export function parseDocx(bytes) {
   parseXml(files.get(TYPES));
   const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
   const unnamed = {count:0};
-  let misplaced = false, chunked = false;
+  let misplaced = false, chunked = false, size = 0;
   const hiddenStyles = new Set(), thumbnails = new Map();
   const styleDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : el('w:styles');
   {
     const styles = all(styleDoc,'w:style');
     const byId = new Map(styles.map(n=>[n.attrs['w:styleId'],n]));
+    // 样式可能一层套一层，看过的记下结果，每个样式只看一遍。
+    const known = new Map();
     for (const style of styles) {
-      let current = style;
       const seen = new Set();
-      while (current && !seen.has(current)) {
+      let current = style;
+      while (current && !known.has(current) && !seen.has(current)) {
         seen.add(current);
-        const props = child(current,'w:rPr');
-        if (props?.children.some(hidden)) {
-          hiddenStyles.add(style.attrs['w:styleId']);
-          break;
-        }
+        if (child(current,'w:rPr')?.children.some(hidden)) { known.set(current,true); break; }
         current = byId.get(val(child(current,'w:basedOn')));
       }
+      const result = !!known.get(current);
+      // 从隐藏的那一层往下都隐藏。
+      for (const x of seen) {
+        known.set(x,result);
+        if (result) hiddenStyles.add(x.attrs['w:styleId']);
+      }
+      if (result) hiddenStyles.add(style.attrs['w:styleId']);
     }
   }
   for (const [part, data] of files) {
@@ -474,6 +481,10 @@ export function parseDocx(bytes) {
         }
         blocks.push(block);
         originalTexts.push(text);
+        size += text.length;
+        // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一万段、一百万字，一超过就不再往下读。
+        check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
+        check(size <= 1e6, 'INVALID_DOCX', '文档超过一百万字，太长了。请只留下一份公文，另存后再导入。');
         byNode.set(n, block);
       }
       for (const attr of ['r:embed','r:id','o:relid']) {
@@ -505,9 +516,6 @@ export function parseDocx(bytes) {
   // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
   check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
   check(all(docs.get(MAIN),'w:body').length === 1 && child(child(docs.get(MAIN),'w:document'),'w:body') && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
-  check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
-  // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一百万字。
-  check(originalTexts.reduce((sum,text) => sum+text.length,0) <= 1e6, 'INVALID_DOCX', '文档超过一百万字，太长了。请只留下一份公文，另存后再导入。');
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
   const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
   const found = recognize(base,docs);

@@ -69,7 +69,7 @@ export function judge(text, loose = false) {
     const about = decided.exec(t)?.[1];
     if (about && startsWithSurname(about) && (about.length === 3 || !isSurname(about[0]))) return { problem:'「'+t.slice(0,20)+'」写的是具体某个人的事' };
     // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。
-    const beside = /_/.test(text) ? text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|[，,、）):：]+$/g,'')).filter(x => (normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x))) : [];
+    const beside = /_/.test(text) ? text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|(?<![，,、）):：])[，,、）):：]+$/g,'')).filter(x => (normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x))) : [];
     return { ask:[...new Set([...beside,...pieces.filter(namesOne)])] };
   }
   if (writtenDate.test(t)) return { problem:'「'+t.slice(0,20)+'」里有具体日期' };

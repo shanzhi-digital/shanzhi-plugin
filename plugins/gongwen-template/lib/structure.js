@@ -70,7 +70,7 @@ function inferType(title, lines, redHead) {
   return type(redHead) || (redHead ? '红头文件' : '公文');
 }
 // 中文数字写的日期、期次，还有「关于」「诉」，写的都是这一份的内容，不能当作每份都有的固定文字。
-const ownWords = /[\d〇○零一二三四五六七八九十]+(?:年|月|日|期|次|届|号)|关于|诉/;
+const ownWords = /[\d〇○零一二三四五六七八九十](?:年|月|日|期|次|届|号)|关于|诉/;
 // 红头会作为固定文字留在母版里，只有版式和文字都像机关名称时才自动保留，其余交给用户。
 // opening 表示还在版头位置，short 表示字号不大的机关名称也算。
 // 页眉里的大红字也可能是这一次活动的名称，写着单位、文件种类的才是红头。
@@ -142,7 +142,7 @@ function bindKnown(blocks, styles, formatter) {
       // 「抄报」和写在括号里的，只替换冒号之后的机关名称。抄报和抄送分开填写。
       const upward = /^[（(]?抄\s*报/.test(t), inside = /^[（(]/.test(t);
       if (upward || inside) {
-        const start = b.text.search(/[:：]/)+1, value = b.text.slice(start).replace(inside ? /\s*[）)]\s*$/ : /[。.\s]*$/,'');
+        const start = b.text.search(/[:：]/)+1, value = b.text.slice(start).replace(inside ? /(?<!\s)\s*[）)]\s*$/ : /(?<![。.\s])[。.\s]+$/,'');
         bind(b,upward ? '抄报' : 'cc',false,[start+value.length-value.trimStart().length,start+value.length]);
         b.role = 'cc';
       } else bind(b,'cc',false);
