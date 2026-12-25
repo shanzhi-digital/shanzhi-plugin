@@ -95,6 +95,8 @@ test('自动编号里夹着的旧文字去掉，只留编号用字；用不到�
   for (const word of ['赵甲','13800001111','钱乙','旧编号名','孙丙','李丁']) assert.ok(!says(word),word);
   const xml = text(master.get('word/numbering.xml'));
   assert.ok(xml.includes('w:val="第%1条"') && xml.includes('w:val="附件%1.%2："') && xml.includes('w:val="（%3）"'),xml);
+  const defined = master.get('word/numbering.xml').toString();
+  assert.deepEqual([defined.match(/<w:abstractNum /g).length,defined.match(/<w:num /g).length],[1,1]);
   assert.ok(text(master.get('word/fontTable.xml')).includes('仿宋'));
   assert.ok(c.notes.some(n => /自动编号里/.test(n)));
 });
@@ -161,4 +163,34 @@ test('字段写在不会显示的页眉里时，成品如实说明没有覆盖�
   const q = settle(twoSections(['',headed(1)],{1:p('{{收件单位}}')},{tail:p('{{附注}}')})), c = compileTemplate({...q,blocks:q.blocks.map(b => ({...b,slots:b.slots.map(s => s.key === 'note' ? {...s,required:false} : s)}))}), key = c.manifest.fields.find(f => f.label === '收件单位').key;
   const {docx,audit} = renderDocument({...c,fields:{title:'新标题',[key]:'市教研室'},bodyMarkdown:'新正文。'});
   assert.ok(audit.requiredSlotsCovered && sections(readZip(docx)) === 2);
+});
+test('样式名、编号里的字再长、重复再多也不卡；自己换出来的名字不再换第二次',()=>{
+  const slow = '正文'.repeat(60)+'赵', count = '编号'.repeat(60)+'赵', dots = '.'.repeat(40000)+'赵甲%1.';
+  const words = Array.from({length:20000},(_,i) => 'w'+i.toString(26).replace(/\d/g,d => 'qrstuvwxyz'[d])+'word').join(' '), long = Array.from({length:300},(_,i) => styled('Q'+i,'Quote Style Name Body Text '+i)).join('');
+  const parsed = parseDocx(fixture(p('{{标题}}','<w:pPr><w:pStyle w:val="Slow"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>')+p(words)+p('{{正文}}'),{'word/styles.xml':'<w:styles '+ns+'>'+styled('Slow',slow)+styled('Own','模板样式 7')+long+'</w:styles>',
+    'word/numbering.xml':'<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:lvlText w:val="'+count+'%1"/></w:lvl><w:lvl w:ilvl="1"><w:lvlText w:val="'+dots+'"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'},link('n','numbering','numbering.xml')));
+  const start = performance.now(), {master} = carried({...parsed,blocks:parsed.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b)}), took = performance.now()-start;
+  assert.ok(took < 3000,'用了 '+Math.round(took)+' 毫秒');
+  const xml = master.get('word/styles.xml').toString();
+  assert.ok(!xml.includes('赵') && xml.includes('模板样式 7'));
+  assert.ok(!master.get('word/numbering.xml').toString().includes('赵'));
+});
+test('来样里本来就没写关系编号的链接、图表不拦保存，去掉后不留空壳',()=>{
+  const dml = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"';
+  const line = '<w:p><w:r><w:drawing><wp:inline '+dml+'><wp:extent cx="5000000" cy="0"/><wp:docPr id="1" name="line"><a:hlinkClick tooltip="OLDtip"/></wp:docPr><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvCnPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000000" cy="0"/></a:xfrm><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+  const chart = '<w:p><w:r><w:drawing><wp:inline '+dml+'><wp:extent cx="5000000" cy="900000"/><wp:docPr id="2" name="chart"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="ch"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+  const {product,says} = carried(parseDocx(fixture(p('{{标题}}')+line+chart+p('{{正文}}'),{'word/charts/chart1.xml':'<c:chartSpace '+dml+'/>'},link('ch','chart','charts/chart1.xml'))));
+  assert.ok(!says('OLDtip') && !says('hlinkClick') && !says('c:chart'));
+  assert.equal(product.get(MAIN).toString().match(/<w:drawing>/g)?.length,1);
+});
+test('扩展名和实际格式对不上的图片照样保留；只在不显示的页眉里的图片说明没有保留',()=>{
+  const picture = id => '<w:p><w:r><w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="'+id+'"/></v:shape></w:pict></w:r></w:p>';
+  const wrong = parseDocx(fixture(p('{{标题}}')+picture('one')+p('{{正文}}'),{'word/media/a.gif':red},link('one','image','media/a.gif')));
+  wrong.images.forEach(image => { image.keep = true; });
+  assert.deepEqual(mediaOf(carried(wrong).product).map(([name,data]) => [name,pixels(data)]),[['word/media/image1.png',pixels(red)]]);
+  const hidden = settle(twoSections([headed(1),headed(1)+headed(2,'first')],{1:p('内部资料'),2:picture('im')},{images:{'word/media/a.png':red,'word/_rels/header2.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+link('im','image','media/a.png')+'</Relationships>'}}));
+  hidden.images.forEach(image => { image.keep = true; });
+  const {c,product} = carried(hidden);
+  assert.equal(mediaOf(product).length,0);
+  assert.ok(c.notes.some(n => /1 张图片只在不会显示的页眉页脚里/.test(n)),c.notes.join());
 });

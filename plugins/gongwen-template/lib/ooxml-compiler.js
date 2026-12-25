@@ -104,6 +104,7 @@ function cleanPart(doc, approved, links, output, media, docs, part, settings) {
     }
     if (['a:blip','v:imagedata','asvg:svgBlip'].includes(n.name) && !n.imageId) return false;
     if (n.children) n.children = n.children.filter(prune);
+    if (linked.test(n.name) && !Object.keys(n.attrs).some(key => key.startsWith('r:'))) return false;
     for (const attr of Object.keys(n.attrs || {})) {
       if (!/^r:|^o:relid$/.test(attr)) continue;
       const rid = n.attrs[attr], link = links.get(rid);
@@ -556,7 +557,7 @@ export function compileTemplate(parsed) {
   const matter = id => {
     const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
     if (doc) walk(doc,n => { if (approved.has(n.imageId)) images.push(parsed.images.find(i => i.id === n.imageId).path); });
-    return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.map(b => logical(b.node).trim()).concat(images).join('\n') : '';
+    return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
   };
   // 还有内容的几节，各自会显示的页眉页脚里有哪些不能丢的。
   const mattering = () => {
@@ -801,6 +802,8 @@ export function compileTemplate(parsed) {
   }
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
   const visible = new Set([...shownRefs(sectionsOf(main),even).values()].flat().map(partOf)), hidden = [...docs.keys()].filter(part => /^word\/(?:header|footer)\d*\.xml$/.test(part) && !visible.has(part));
+  const unseen = wanted.filter(i => approved.has(i.id) && hidden.includes(i.part)).length;
+  if (unseen) notes.push('有 '+unseen+' 张图片只在不会显示的页眉页脚里，没有放进模板');
   for (const part of hidden) { docs.delete(part); placed.delete(part); }
   const gone = anchors.filter(a => hidden.includes(a.part)).map(a => a.key).filter(key => !anchors.some(a => a.key === key && !hidden.includes(a.part)));
   anchors.splice(0,anchors.length,...anchors.filter(a => !hidden.includes(a.part)));

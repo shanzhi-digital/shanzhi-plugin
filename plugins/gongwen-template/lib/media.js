@@ -129,6 +129,11 @@ function bmp(b) {
   return out;
 }
 
+/** 按开头几个字节认图片格式，不看扩展名。 */
+export function imageKind(bytes) {
+  const head = Buffer.from(bytes.subarray(0,8)).toString('latin1');
+  return head === '\x89PNG\r\n\x1a\n' ? 'png' : head.startsWith('\xff\xd8\xff') ? 'jpeg' : head.startsWith('GIF8') ? 'gif' : head.startsWith('BM') ? 'bmp' : '';
+}
 const readers = { png, jpg:jpeg, jpeg, gif, bmp };
 /** 只留画面，去掉图片自带的作者、时间、地点、说明和缩略图。读不通的返回 null。 */
 export function cleanImage(bytes, format) {
