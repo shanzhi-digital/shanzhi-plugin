@@ -207,7 +207,8 @@ function mergeFields(job, input, human) {
   const slots = schema(job.manifest);
   for (let [alias,value] of Object.entries(input)) {
     if (value === null) continue;
-    const matches = slots.filter(s => s.key === alias || s.label === alias);
+    // 键写对了就认键。另一个字段的名称碰巧和它一样时，不算重名。
+    const exact = slots.filter(s => s.key === alias), matches = exact.length ? exact : slots.filter(s => s.label === alias);
     check(matches.length === 1 && !seen.has(matches[0].key),'UNKNOWN_FIELD','请使用唯一字段键，可选 ' + slots.map(s => s.key).join('、'));
     const {key,label,policy,kind} = matches[0];
     seen.add(key);
