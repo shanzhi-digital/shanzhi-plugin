@@ -1,5 +1,5 @@
 import { normal } from './blocks.js';
-import { isSurname, startsWithSurname } from './person.js';
+import { isSurname, personIn, startsWithSurname } from './person.js';
 import { isLabel, onlyLabels } from './structure.js';
 
 // 原样留在母版里的文字，全部由这里判断。上传以后收不回来，所以只放行说得清的，拿不准的都列出来请用户核对。
@@ -44,6 +44,18 @@ function tail(text) {
   for (let i = Math.max(0,text.length-24); i < text.length; i++) if (isLabel(text.slice(i))) return text.slice(i);
   return '';
 }
+// 「同意某某某离职」是对一个人作出的决定。
+const decided = /(?:同意|批准|任命|免去|聘任|聘用|录用|给予|推荐|表彰|处分|辞退|解聘|调离|调任)([\u4e00-\u9fa5]{3,4}?)(?:同志|离职|辞职|晋升|调离|调任|调动|任职|入职|转正|请假|休假|退休|出差|入党|担任|为|的|$)/;
+// 每份都一样的公文套话，整段由这些词连成的不用核对。
+const joining = /^(?:关于|根据|按照|依据|依照|为了?|现将?|兹|特此?|有关|相关|规定|要求|精神|部署|安排|工作|情况|事项|问题|内容|意见|经|研究|函告|函复|函商|通知|报告|通报|公告|通告|公布|公示|批复|答复|说明|汇报|请示|决定|决议|纪要|方案|办法|证明|邀请函|复函|公函|函|申请书?|协议书?|合同|承诺书|会议|如下|以下|印发|转发|发给|报送|送|给|你们?|我们?|贵|本|该|各|单位|部门|机关|局|委|公司|请|予以?|认真|切实|严格|遵照|参照|执行|贯彻|落实|抓好|做好|组织|实施|办理|结合|实际|联系|支持|配合|审阅|审议|审批|批示|批准|为盼|为荷|妥否|附件|编印|合计|共计?|万元|亿元|元|工作日|年|月|日|期|号|第|之|的|地|和|与|及|并|对|向|在|于|将|把|就|由|至|等|人|名|份|项|个|次|届|页)+$/;
+/** 内容控件的名称像不像原来写在里面的内容：和里面的文字一样、写着具体的人或事。这样的名称不能当字段名，字段名会随模板上传。 */
+export function takenFromText(name, inside) {
+  const n = normal(name).replace(/:$/,''), t = normal(inside);
+  if (onlyLabels(n)) return false;
+  if (t && (t === n || n.length >= 4 && t.includes(n) && !t.startsWith(n+':'))) return true;
+  const label = tail(n), front = label && n.slice(0,-label.length).replace(/的$/,'');
+  return n.length > 16 && /[\u4e00-\u9fa5]/.test(n) || /关于|同意|决定|审议|批准|[。;!?,、]/.test(n) || !!personIn(name) || !!judge(n,true).problem || !!front && front.length > 1 && !!judge(front,true).problem;
+}
 /**
  * text 是会原样留下的文字，字段的位置用下划线代替。返回 problem（不能留的原因）或 ask（要列给用户核对的文字）。
  * loose 用于来样自己写了标记的段落和表格栏目：旁边的句子是来样有意写的，只查姓名、日期一类。
@@ -53,7 +65,13 @@ export function judge(text, loose = false) {
   if (!t || onlyLabels(text)) return { ask:[] };
   const pieces = text.split(gaps).filter(Boolean), name = [text.replace(/_/g,''),...pieces].find(x => nameAlone(normal(x)));
   if (name) return { problem:'「'+name.trim()+'」像是姓名' };
-  if (loose) return { ask:pieces.filter(namesOne) };
+  if (loose) {
+    const about = decided.exec(t)?.[1];
+    if (about && startsWithSurname(about) && (about.length === 3 || !isSurname(about[0]))) return { problem:'「'+t.slice(0,20)+'」写的是具体某个人的事' };
+    // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。
+    const beside = /_/.test(text) ? text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|[，,、）):：]+$/g,'')).filter(x => (normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x))) : [];
+    return { ask:[...new Set([...beside,...pieces.filter(namesOne)])] };
+  }
   if (writtenDate.test(t)) return { problem:'「'+t.slice(0,20)+'」里有具体日期' };
   const column = filledColumn(text);
   if (column) return { problem:'「'+column+'」后面还有来样的内容' };

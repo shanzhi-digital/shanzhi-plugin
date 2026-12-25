@@ -8,6 +8,7 @@ import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
 import { noteSpare, onlyLabels, pageNumber, recognize } from './structure.js';
 import { startsWithSurname } from './person.js';
+import { takenFromText } from './kept.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
 
 export { MAIN, fieldBlock, normal };
@@ -44,11 +45,14 @@ function hiddenRun(n, hiddenStyles) {
   return !!props && (props.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle'))));
 }
 // 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。
-function controlLabel(props) {
+function controlLabel(props, inside, unnamed) {
   // 「经办人：张三」只取栏目名，字段名会随模板上传。
   const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
     .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
-  return names.find(name => aliases.has(name.replace(/\s+/g,''))) || names[0];
+  // 控件里写着页码的，名称是机器编的。
+  if (!names.length || /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
+  const known = names.find(name => aliases.has(name.replace(/\s+/g,'')));
+  return known || names.find(name => !takenFromText(name,inside)) || '待命名栏目'+(++unnamed.count);
 }
 /** 这一支里有没有直接写着的文字。文本框里的不算。 */
 function written(branch) {
@@ -70,7 +74,7 @@ function scrubShape(n, index) {
     else delete n.attrs[key];
   }
 }
-function sanitize(doc, warnings, isStory, hiddenStyles) {
+function sanitize(doc, warnings, isStory, hiddenStyles, unnamed) {
   let shapeCount = 0;
   function visit(parent, control, hiddenParagraph = false) {
     if (parent.name === 'w:p') {
@@ -115,8 +119,8 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
       if (n.name === 'w:dataBinding') return [];
       if (n.name === 'w:sdt') {
         const props = child(n, 'w:sdtPr'), content = child(n, 'w:sdtContent');
-        const label = controlLabel(props);
         if (!content) return [];
+        const label = controlLabel(props,all(content,'w:t').map(textOf).join(''),unnamed);
         // 星数公文导出的控件标明了标题的位置，标题还没拟时靠它定位。
         if (/^xs:TITLE\|/.test(val(child(props,'w:alias')))) for (const p of parent.name === 'w:p' ? [parent] : all(content,'w:p')) p.titlePlace = true;
         // Word 和 WPS 自动生成的目录外面套着一层控件。
@@ -153,7 +157,7 @@ function explicit(p, text, cell, warnings) {
   for (const n of runs(p)) {
     const next = offset + textOf(n).length;
     for (let control = n.control; control; control = control.parent) {
-      if (!controls.has(control)) controls.set(control, slot(control.label, offset, next, type));
+      if (!controls.has(control)) controls.set(control, slot(control.label, offset, next, type, true));
       controls.get(control).end = next;
     }
     offset = next;
@@ -190,6 +194,8 @@ function isApprovalLabel(name) {
   // 只允许已知栏目和机构前缀，不能把「某人签字」当成应保留的栏目名。
   return approvalLabels.has(name) || approvalLabels.has(name.replace(/^(?:办公室|党政办|党委|学院|拟稿部门|拟稿单位|移交部门|接收部门|部门(?:（系部）)?)/,''));
 }
+const approvalCore = /审核意见|领导签字|审批意见|签章|签名/;
+const approvalExtra = /^(?:非?自然人|法人|法定|代表人?|本人|代理人?|申请|承诺|经营者|保管|起草|填报|填表|制表|经办|承办|联络员|登记|监护|家长|学生|教师|老师|导师|职工|员工|干部|领导|负责|主要|主管|分管|直接|上级|入户|人员?|[受出转让]+方?|[甲乙丙丁]方|单位|部门|项目|实施|主办|承接|推荐|申报|接收|移交|用人|所在|学校|院系|学院|大学|公司|企业|机构|机关|中心|集体|社区|街道|乡镇|村委?|县级?|市级?|省级?|区级?|校级?|院级?|系|部|处|科|室|所|局|厅|司|组|小组|组长|合议|执委会|理事会|董事会|监事会|委员会|党委|党组|党支部|党总支|支部|工会|团委|纪委|人事|财务|后勤|保卫|科研|教务|资产|审计|法务|办公室|专家|评审|初审|复审|终审|名称|意见|日期|时间|盖章|公章|手印|确认|签收|及|和|与|或|、|[/()])*$/;
 function clearApproval(b) {
   Object.assign(b,{disposition:'REMOVE',readOnly:true,role:'protected',slots:[]});
 }
@@ -323,8 +329,8 @@ function formRows(doc, byNode) {
     const seal = i => cells[i]?.inner.forEach(clearApproval);
     const names = groups.map(formLabel);
     const approvals = groups.map((group,i)=>{
-      // 原有双列签批词还允许部门前缀或「确认」等后缀，只对标签列沿用宽匹配。
-      if (i%2 === 0 && groups[i+1] && group.length === 1 && /审核意见|领导签字|审批意见|签章|签名/.test(names[i])) return 1;
+      // 双列签批词还允许「学校审批意见」「签名与日期」这样的前后缀，只对标签列放宽。
+      if (i%2 === 0 && groups[i+1] && group.length === 1 && approvalCore.test(names[i])) return 1;
       return approvalLines(group);
     });
     const rowText = groups.flat().map(b=>b.text).join('').replace(/\s/g,'');
@@ -352,6 +358,8 @@ function formRows(doc, byNode) {
         seal(i);
         seal(i+1);
         protectApproval(group,approvals[i],!values || adjacent || group.length > approvals[i]);
+        // 前后缀不是通用的词，可能写着人名，由用户决定去留。
+        if (values && approvalCore.test(t) && !approvalLines(group) && !approvalExtra.test(normal(t).replace(approvalCore,''))) Object.assign(group[0],{disposition:'REVIEW',role:'body'});
         if (adjacent) protectApproval(values,approvals[i+1],true);
         else values?.forEach(clearApproval);
         continue;
@@ -392,6 +400,7 @@ export function parseDocx(bytes) {
   check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '这不是 Word 文档，或者内容不完整。请确认选对了文件，或用 Word、WPS 打开后另存为 .docx 再导入。');
   parseXml(files.get(TYPES));
   const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
+  const unnamed = {count:0};
   let misplaced = false, chunked = false;
   const hiddenStyles = new Set(), thumbnails = new Map();
   const styleDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : el('w:styles');
@@ -426,7 +435,7 @@ export function parseDocx(bytes) {
     const before = story.test(part) ? graphics(doc, n => hiddenRun(n,hiddenStyles) ||
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
     chunked ||= all(doc,'w:altChunk').length > 0;
-    sanitize(doc, warnings, story.test(part), hiddenStyles);
+    sanitize(doc, warnings, story.test(part), hiddenStyles, unnamed);
     const expanded = story.test(part) ? expandFields(doc,styleDoc) : {};
     if (expanded.contents) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
     if (expanded.fixed) warnings.add('来样里有用公式算出来的页码，没法照搬，可能变成固定的数字。请核对成品里的页码，不对就重新插入。');

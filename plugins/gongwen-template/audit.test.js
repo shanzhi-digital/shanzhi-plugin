@@ -1,7 +1,7 @@
 // 独立审查查出的问题：认错的、字段串在一起的、旧内容不声不响留下的、一行怪字让导入卡住的。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture} from './fixtures.js';
+import {fixture,ns} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
@@ -86,4 +86,54 @@ test('every place pointed at before and given up is told',()=>{
   q=put(put(put(first,'body_start',long),'body_end',last),'signer',more); assert.equal(q.picks.body_end,undefined); assert.match(q.warnings.join(),/正文结尾.*作废/);
   // 位置没有变的不说。
   q=put(put(first,'body_end',last),'signer','示例市教育局'); assert.doesNotMatch(q.warnings.join(),/作废/);
+});
+const control=(name,text,key='alias')=>'<w:sdt><w:sdtPr><w:'+key+' w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+para(text)+'</w:sdtContent></w:sdt>', marks=[para('{{标题}}'),para('{{正文}}')];
+test('a control named after the old text never names a field',()=>{
+  for(const [name,text,key] of [['本次审议同意王小明晋升','本次审议同意王小明晋升'],['关于将王小明调离示例组的决定','关于将王小明调离示例组的决定','tag'],['王小明','（略）'],['示例市甲项目二期','示例市甲项目二期工程'],['OldAuthorWang','OldAuthorWang','tag'],['王小明的联系电话','（略）']]){
+    const q=parse(control(name,text,key),marks), s=q.blocks[0].slots[0]; assert.match(s.label,/^待命名栏目1$/,name); assert.match(q.warnings.join(),/1 个内容控件.*待命名栏目/,name);
+    const {c,text:out}=master(q); assert.ok(![out,JSON.stringify(c.manifest),JSON.stringify(c.bindings)].some(x=>x.includes(name)),name);
+    // 用户改了名就不再提。
+    assert.equal(slot(change(q,[{id:q.blocks[0].id,disposition:'FIELD',label:'示例事项'}]),text).label,'示例事项');
+  }
+  // 说得清是栏目名的照旧，编号里不带控件自己的名字。
+  for(const [name,text] of [['事项','旧事项'],['联系电话','（略）'],['会议主题','示例会议'],['经办人','王小明'],['姓名','姓名']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name);
+  const tag=parse(control('ProjectOwner','（略）','tag'),marks).blocks[0].slots[0]; assert.equal(tag.label,'ProjectOwner'); assert.doesNotMatch(tag.key,/Owner/);
+  // 来样作者自己写的标记照旧。
+  assert.deepEqual(parse(para('{{ProjectOwner}}'),marks).blocks[0].slots.map(s=>[s.key,s.label]),[['ProjectOwner','ProjectOwner']]);
+});
+test('short words beside a mark are listed or refused, never left without a word',()=>{
+  const dated='<w:p><w:r><w:t>同意王小明离职。</w:t></w:r><w:sdt><w:sdtPr><w:alias w:val="日期"/></w:sdtPr><w:sdtContent><w:r><w:t>2026年1月2日</w:t></w:r></w:sdtContent></w:sdt></w:p>';
+  assert.throws(()=>compileTemplate(parse(dated,marks)),{code:'RESIDUE',message:/同意王小明离职/});
+  const beside=t=>compileTemplate(parse(para(t),marks)).notes.join();
+  assert.match(beside('经研究通过{{事项}}'),/核对.*经研究通过/); assert.match(beside('甲方案终止，{{事项}}'),/甲方案终止/);
+  for(const t of ['关于{{事项}}的通知','（{{期号}}）','第{{期号}}期','{{部门}}：','特此{{文种}}','联系电话：{{电话}}']) assert.doesNotMatch(beside(t),/核对/,t);
+});
+test('an approval column that carries a name waits for the person, general ones stay',()=>{
+  const q=parse(title('示例登记表'),table(['王小明审批意见','同意'],['姓名','示例甲'])); assert.equal(at(q,'王小明审批意见').disposition,'REVIEW'); assert.equal(at(q,'同意').disposition,'REMOVE'); assert.doesNotMatch(master(q).text,/王小明/);
+  for(const name of ['审批意见','学校审批意见','项目实施单位意见签章','自然人签名或非自然人盖章','登记联络员签名：','入户教师签名','中心审核意见','院领导签字：','执委会审核意见','受让方签名：','经营者签名：','签名与日期','本人签名','申请人签名（盖章）','保管人签名'])
+    assert.equal(at(parse(title('示例登记表'),table([name,'示例内容'],['姓名','示例甲'])),name).disposition,'KEEP',name);
+});
+const footer=body=>[{'word/footer1.xml':'<w:ftr '+ns+'>'+body+'</w:ftr>'},'<Relationship Id="ft" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>'];
+const feet=(...rows)=>parseDocx(fixture(marks.join(''),...footer(rows.flat().join(''))));
+const mark=t=>'<w:r><w:fldChar w:fldCharType="'+t+'"/></w:r>', instr=t=>'<w:r><w:instrText xml:space="preserve">'+t.replace(/"/g,'&quot;')+'</w:instrText></w:r>', shown=t=>'<w:r><w:t>'+t+'</w:t></w:r>';
+const page=mark('begin')+instr(' PAGE ')+mark('separate')+shown('2')+mark('end'), live='<w:p>'+page+'</w:p>';
+test('a phone number in the footer is not a page number',()=>{
+  for(const rows of [[para('值班电话：'),para('87654321'),live],[para('87654321')],[para('编号'),para('2026')],[para('1024'),live],['<w:p>'+shown('12345')+page+'</w:p>'],['<w:p>'+mark('begin')+instr(' PAGE ')+mark('separate')+shown('87654321')+mark('end')+'</w:p>']]){
+    const q=feet(rows); assert.ok(q.blocks.some(b=>b.disposition==='REVIEW'&&/\d{4}/.test(b.text)),rows.join().replace(/<[^>]+>/g,' ')); assert.doesNotMatch(master(q).text,/87654321|1024|12345/);
+  }
+  for(const t of ['3','— 12 —','第 3 页 共 12 页','- 108 -','1024']) assert.deepEqual(feet(para(t)).blocks.filter(b=>b.text===t).map(b=>b.disposition),['KEEP'],t);
+});
+test('only plain page number formulas stay in the template',()=>{
+  const code=(...x)=>'<w:p>'+mark('begin')+x.map(t=>t===page?page:instr(t)).join('')+mark('separate')+shown('3')+mark('end')+'</w:p>', kept=q=>/instrText/.test([...readZip(compileTemplate(q).cleanDocx)].find(([n])=>/footer/.test(n))[1].toString());
+  for(const x of [[' IF ',page,' = 1 "13812345678" "" '],[' IF ',page,' = 1 "138 1234 5678" "" '],[' = ',page,' + 13812345678 '],[' = ',page,' + 0*1381*2345*678 '],[' IF ',page,' = 87654321 "" "第页" ']]){
+    const q=feet(code(...x)); assert.doesNotMatch(master(q).text,/138|1381|8765/,x.filter(t=>t!==page).join()); assert.match(q.warnings.join(),/用公式算出来的页码/);
+  }
+  for(const x of [[' = ',page,' - 1 '],[' = ',page,' *2 - 1 '],[' IF ',page,' > 1 "— ',page,' —" "" '],[' IF ',page,' = 1 "" ',page],[' = INT((',page,' + 1)/2) ']]) assert.ok(kept(feet(code(...x))),x.filter(t=>t!==page).join());
+});
+test('clearing the old attachment in one go clears what was kept piece by piece',()=>{
+  const name='王小明离职登记表', first=parse(notice(),closing,left('附件1'),title(name,16),body('本表由示例科室填写，一式两份。')); let q=on(first,answer(first,'appendix_text',null));
+  q=change(q,[{id:at(q,name).id,disposition:'REMOVE'}]); q=change(q,[{id:at(q,name).id,disposition:'KEEP'}]); assert.equal(at(q,name).disposition,'KEEP');
+  q=on(q,answer(q,'appendix_text',0)); assert.equal(at(q,name).disposition,'REMOVE'); assert.match(overview(q).cleared[0].text,/3 段文字/); assert.doesNotMatch(master(q).text,/王小明/);
+  // 别处亲手定过的不受影响。
+  let kept=change(first,[{id:at(first,more).id,disposition:'REMOVE'}]); kept=on(kept,answer(kept,'appendix_text',null)); kept=on(kept,answer(kept,'appendix_text',0)); assert.equal(at(kept,more).disposition,'REMOVE');
 });

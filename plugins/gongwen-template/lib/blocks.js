@@ -20,11 +20,12 @@ export const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optio
 export const placeholder = /X{3,}|×{3,}|_{3,}/;
 // 只用于去空白并转半角之后的文字。
 export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
-export function slot(label, start, end, kind = 'single') {
+/** hidden 表示名称来自内容控件，不是作者写的标记：编号里不带控件自己的名字。 */
+export function slot(label, start, end, kind = 'single', hidden = false) {
   label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
   check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
   const name = label.replace(/\s+/g,'');
-  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
+  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) && !hidden ? label : 'field_' + sha256(label).slice(0, 12));
   return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
     policy: humanOnly(key, label) ? 'user_only' : 'model' };
 }

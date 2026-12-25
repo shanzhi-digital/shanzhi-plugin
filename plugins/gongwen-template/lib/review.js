@@ -330,7 +330,9 @@ export function answer(parsed, id, choice) {
     if (accepted.has(id) === next || !next && choice !== 0 || !swept(parsed).some(x => x.id === id)) return null;
     // 改为逐段处理时，原来就写明的字段和栏目放回去，剩下的才需要逐段决定。
     accepted[next ? 'add' : 'delete'](id);
-    return settled(parsed,rebuild({...parsed,accepted}));
+    // 改回一起清除时，这一批里逐段改过的也一起清除，不能一边说清除了一边还留着几段。
+    const batch = new Set(next ? [] : parsed.blocks.filter(b => b.apart === olds[id][0]).map(b => b.id));
+    return settled(parsed,rebuild({...parsed,accepted,manual:new Map([...parsed.manual || []].filter(([x]) => !batch.has(x)))}));
   }
   const doubt = openDoubts(parsed).find(d => d.id === id);
   if (!doubt) return null;

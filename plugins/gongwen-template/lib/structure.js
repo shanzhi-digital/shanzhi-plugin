@@ -33,21 +33,29 @@ export function pageNumber(b) {
   if (b.slots.length) return false;
   // sanitize 已限定域类型。只忽略完整页码域的结果，独立文本框另行判定。
   let found = false, depth = 0, outside = '', cached = '';
+  // 页码到不了五位数。电话、编号写在页码旁边或者存在页码的显示结果里时，不能跟着留下。
+  const long = text => /\d{5}/.test(text.replace(/[^\d|]/g,''));
   walk(b.node,n => {
     if (n !== b.node && n.name === 'w:p') return false;
-    if (n.name === 'w:fldSimple') { found = true; cached += textOf(n); return false; }
+    if (n.name === 'w:fldSimple') { found = true; cached += '|'+textOf(n); return false; }
     if (n.name === 'w:instrText') found = true;
     if (n.name === 'w:fldChar') {
       const type = n.attrs['w:fldCharType'];
-      if (type === 'begin') depth++;
+      if (type === 'begin') { depth++; cached += '|'; outside += '|'; }
       if (type === 'end' && depth) depth--;
     }
     if (n.name === 'w:t') { if (depth) cached += textOf(n); else outside += textOf(n); }
   });
   // 页码域里存着上次的显示结果，混入其他文字时交给用户核对。
-  if (found && !/^[\dIVXLCivxlc—\-–－\s]*$/.test(cached)) return false;
-  if (found) return !depth && /^[—\-–－\s第页共/\d·.]*$/.test(outside);
+  if (long(cached) || long(outside) || found && !/^[\dIVXLCivxlc—\-–－\s|]*$/.test(cached)) return false;
+  if (found) return !depth && /^[—\-–－\s第页共/\d·.|]*$/.test(outside);
   return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
+}
+const live = b => ['w:fldSimple','w:instrText'].some(name => all(b.node,name).length);
+/** 写死的数字能不能当页码。挨着「值班电话：」「编号」的不是。同一处已经有会变的页码时，要写成「— 3 —」「第3页」才算。 */
+function lonePage(b, blocks) {
+  const near = blocks.filter(x => x.part === b.part && x.text.trim()), i = near.indexOf(b);
+  return (/[—\-–－第页]/.test(b.text) || !near.some(x => x !== b && live(x) && pageNumber(x))) && ![near[i-1],near[i+1]].some(x => x && /(?:[:：]|电话|手机|传真|热线|邮编|编号|编码|代码|号码|账号|文号|序号)$/.test(normal(x.text)));
 }
 function inferType(title, lines, redHead) {
   const type = text => /(请示|报告|批复|通知|函|纪要)$/.exec(text.replace(/\s/g,''))?.[1];
@@ -113,7 +121,7 @@ function bindKnown(blocks, styles, formatter) {
       if (b.readOnly || b.role === 'label') continue;
       const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
       if (optional) bind(b,optional,false);
-      else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
+      else if (!b.slots.length && pageNumber(b) && (live(b) || lonePage(b,blocks))) Object.assign(b,{disposition:'KEEP',role:'page'});
       // 红头也有画在页眉里的大红字，和写在正文上面的按同样的条件认。
       else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && headerMast.test(normal(t)) && bindMasthead(b,formatter.paragraph(b.node),true,false)) b.headed = true;
       else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && !eventName.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
@@ -515,9 +523,12 @@ function leaveBlank(blocks, manual) {
   if (over > 0 && spare.length >= over) for (const {b,s} of spare.slice(-over).flat()) Object.assign(b,{disposition:b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',spare:s,slots:[]});
 }
 const spareNote = '表格里要填的地方超过 12 处，';
-/** 留空了几处要告诉用户。重新识别、手动修改以后跟着变。 */
+const unnamedNote = '来样里有 ';
+/** 留空了几处、有几个字段还没有像样的名称，要告诉用户。重新识别、手动修改以后跟着变。 */
 export function noteSpare(warnings, blocks) {
-  const count = blocks.filter(left).length, others = warnings.filter(w => !w.startsWith(spareNote));
+  const count = blocks.filter(left).length, others = warnings.filter(w => !w.startsWith(spareNote) && !w.startsWith(unnamedNote));
+  const unnamed = [...new Set(blocks.flatMap(b => b.disposition === 'FIELD' ? b.slots.map(s => s.label) : []).filter(t => /^待命名栏目\d+$/.test(t)))];
+  if (unnamed.length) others.push(unnamedNote+unnamed.length+' 个内容控件的名称像是原来的内容，已经换成「'+unnamed[0]+'」'+(unnamed.length > 1 ? '等' : '')+'，请在下面改成栏目名称。');
   return count ? [...others,spareNote+'后面 '+count+' 处同名的空栏先留空，请在成品里手工填写。想一次填好，可以把来样拆成几份再导入。'] : others;
 }
 function apply(blocks, lines, result, itemised, picked, picking, manual) {

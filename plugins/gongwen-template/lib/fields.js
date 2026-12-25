@@ -10,11 +10,13 @@ const visible = new Set(['w:t','w:tab','w:ptab','w:br','w:cr','w:sym','w:noBreak
 
 /**
  * 可以留下的页码指令，去掉夹带的内容。不是页码时返回 undefined。counted 表示指令里套着页码域。
- * 「= 页码 - 1」「首页不显示页码」这类写法拆开就成了每页一样的数字。只含数字、符号和下面几个字的没有隐私，整个留下。
+ * 「= 页码 - 1」「首页不显示页码」这类写法拆开就成了每页一样的数字，整个留下。
+ * 算法里的数字最多三个，都不到四位，引号里不能有数字，免得没显示出来的电话、编号藏在里面。
  */
 function pageCode(code, counted) {
-  if (counted && /^\s*(?:=|IF(?![A-Z]))/i.test(code)
-    && /^[\s\d=<>+\-*/(),;."“”—–－·第共页]*$/.test(code.replace(formats,'').replace(/(?<![A-Z])(?:IF|INT|MOD|ROUND|ABS|MIN|MAX|AND|OR|NOT)(?![A-Z])/gi,''))) return code;
+  const plain = code.replace(formats,''), numbers = plain.match(/\d+/g) || [];
+  if (counted && numbers.length <= 3 && numbers.every(n => n.length <= 3) && ![...plain.matchAll(/["“”]([^"“”]*)["“”]/g)].some(m => /\d/.test(m[1])) && /^\s*(?:=|IF(?![A-Z]))/i.test(code)
+    && /^[\s\d=<>+\-*/(),;."“”—–－·第共页]*$/.test(plain.replace(/(?<![A-Z])(?:IF|INT|MOD|ROUND|ABS|MIN|MAX|AND|OR|NOT)(?![A-Z])/gi,''))) return code;
   const name = page.exec(code);
   if (!name) return undefined;
   const rest = code.slice(name[0].length);
