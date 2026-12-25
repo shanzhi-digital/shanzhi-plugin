@@ -4,7 +4,7 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
-import { blankTest, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
+import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
 import { areaWidths, charSize, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -203,6 +203,7 @@ function splitLines(p, values) {
   if (!slot || slot.kind === 'cell' || slot.key === 'title' || text.replace(tokens[0][0],'').trim()) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
   if (count < 2) return [p];
+  dropHollow(p);
   const after = new Set();
   let passed = false;
   walk(p,n => { if (n.name === 'w:t' && textOf(n).includes(tokens[0][0])) passed = true; else if (passed && isTurn(n)) after.add(n); });
@@ -239,17 +240,22 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       if (start < m.index) parts.push({value:raw.slice(start,m.index)});
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
-      const whole = inContext(slot.value,before,after,slot,inCell);
-      const line = p.line === undefined ? whole : whole.trim().split(/\r?\n/)[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      // 分成几行的，每一行都要用到整个字段，只算一次。
+      const place = JSON.stringify([before,after,inCell]), known = slot.known ??= new Map();
+      if (!known.has(place)) {
+        const whole = inContext(slot.value,before,after,slot,inCell), lines = whole.trim().split(/\r?\n/);
+        known.set(place,{whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)});
+      }
+      const { whole, lines, most } = known.get(place), line = p.line === undefined ? whole : lines[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
       if (!annotated && copyName(slot) && !value && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
       }
       parts.push({value:slot.badge+value,fill:slot.fill});
       // 分成几行的按最长的一行算，各行挪动一样多，才对得齐。
-      const widths = (p.line === undefined ? [value] : whole.trim().split(/\r?\n/)).map(t => textWidth(t,1)/20);
-      p.grown = (p.grown || 0)+Math.max(...widths)-(slot.was ?? Infinity);
-      p.slack = Math.max(...widths)-textWidth(line.trim(),1)/20;
+      const widest = p.line === undefined ? textWidth(value,1)/20 : most;
+      p.grown = (p.grown || 0)+widest-(slot.was ?? Infinity);
+      p.slack = widest-textWidth(line.trim(),1)/20;
     }
     if (parts.length) {
       p.filled = p.keys.every(key => /^(?:signer|date)$/i.test(key) || /^落款/.test(values.get(key)?.label)) ? 'closing' : 'line';
@@ -340,6 +346,10 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
+  for (const {label,value} of values.values()) {
+    const count = value.trim().split(/\r?\n/).length;
+    check(count <= 500,'BAD_VALUE','字段「'+label+'」有 '+count+' 行，超过上限 500 行，请合并精简后重试。');
+  }
   const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;

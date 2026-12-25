@@ -17,13 +17,26 @@ export function createFormatter(stylesDoc) {
   const baseRun = child(child(defaults,'w:rPrDefault'),'w:rPr'), basePara = child(child(defaults,'w:pPrDefault'),'w:pPr');
   const styles = new Map(all(root,'w:style').map(n => [n.attrs['w:styleId'],n]));
   const normal = [...styles].find(([,n]) => n.attrs['w:type'] === 'paragraph' && ['1','true'].includes(n.attrs['w:default']))?.[0];
-  // 从自身到最上层的样式链，循环继承时到此为止。
-  function chain(id) {
-    const found = [];
-    for (let n = styles.get(id); n && !found.includes(n); n = styles.get(val(child(n,'w:basedOn')))) found.push(n);
+  // 从自身到最上层的样式链里这一类设置，循环继承时到此为止。被下层完全盖住的不起作用，去掉，几千层的继承链也只剩几层。
+  // 每个文字块都要查一遍，算过的记下来。
+  const chains = {};
+  function chain(id, key) {
+    const known = chains[key] ??= new Map();
+    if (known.has(id)) return known.get(id);
+    const found = [], seen = new Set(), written = new Set();
+    for (let n = styles.get(id); n && !seen.has(n); n = styles.get(val(child(n,'w:basedOn')))) {
+      seen.add(n);
+      const props = child(n,key), size = written.size;
+      for (const c of props?.children || []) if (c.attrs) {
+        written.add(c.name);
+        for (const name of Object.keys(c.attrs)) written.add(c.name+' '+name);
+      }
+      if (written.size > size) found.push(props);
+    }
+    known.set(id,found);
     return found;
   }
-  const layers = (own,ids,key,base) => [own,...ids.flatMap(chain).map(n => child(n,key)),base].filter(Boolean);
+  const layers = (own,ids,key,base) => [own,...ids.flatMap(id => chain(id,key)),base].filter(Boolean);
   const pick = (list,name) => list.map(n => child(n,name)).find(Boolean);
   const attr = (list,name,...keys) => {
     for (const n of list) for (const key of keys) {

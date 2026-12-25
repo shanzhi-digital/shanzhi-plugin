@@ -8,10 +8,10 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
-import { blankTest, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
+import { blankTest, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
 import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -57,8 +57,10 @@ function replaceSpans(p, spans) {
     const count = hits.some(h => h.han > 3) ? 'han' : 'length', longest = Math.max(...hits.map(h => h[count])), main = hits.find(h => h[count]*3 >= longest);
     for (const h of hits) setText(h.n,h.before+(h === main ? token(s.key) : '')+h.after);
   }
+  dropHollow(p);
   // 和固定文字混在一起的不动，那是版式的一部分。整段的底色铺在提示语下面，已经去掉。
-  for (const r of all(p,'w:r')) if (nodes.some(n => r.children.includes(n)) && !textOf(r).replace(/⟦GWT:\w+⟧/g,'').trim()) removeTint(r);
+  const written = new Set(nodes);
+  for (const r of all(p,'w:r')) if (r.children.some(n => written.has(n)) && !textOf(r).replace(/⟦GWT:\w+⟧/g,'').trim()) removeTint(r);
 }
 function firstTextFormat(p) {
   const textRuns = all(p,'w:r').filter(r => child(r,'w:t'));
@@ -295,7 +297,7 @@ const mm = 36000, twip = 635;
  */
 function anchorFooterLine(main, blocks) {
   const present = new Set(child(child(main,'w:document'),'w:body').children), own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box && present.has(b.node));
-  const paper = all(main,'w:sectPr')[0], titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), width = sectionWidth(paper)*twip, height = Number(child(paper,'w:pgSz')?.attrs['w:h'])*twip;
+  const paper = sectionsOf(main)[0], titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), width = sectionWidth(paper)*twip, height = Number(child(paper,'w:pgSz')?.attrs['w:h'])*twip;
   const red = c => containers.includes(c.name) && isPlainLine(c) && hasRedLine(c), lines = b => b.node.children.filter(r => r.name === 'w:r').flatMap(run => run.children.filter(red).map(line => ({run,line})));
   const head = own.slice(0,Math.max(0,titled)).findLast(b => lines(b).length);
   if (!head || !height) return;
@@ -527,7 +529,7 @@ export function compileTemplate(parsed) {
   const upper = new Set(pinned ? blocks.slice(0,titled) : floats >= 0 ? blocks.slice(floats+1,titled) : []);
   const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
-  carryRefs(all(main,'w:sectPr'));
+  carryRefs(sectionsOf(main));
   // 哪几节原来有字。旧目录的字在读取时就去掉了。
   const worded = new Set();
   let words = false;
@@ -542,11 +544,12 @@ export function compileTemplate(parsed) {
     return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
   };
   // 标题是不是就在这一节里。封面另有一节时，正文第一页照常显示页码。
+  let titleHost;
   const heading = section => {
-    const list = all(main,'w:sectPr'), at = list.indexOf(section);
-    let place = 0, found = at === 0;
-    walk(main,n => { if (n === titles[0]?.node && place === at) found = true; if (n.name === 'w:sectPr') place++; });
-    return found;
+    const list = child(child(main,'w:document'),'w:body').children, title = titles[0]?.node;
+    titleHost ??= list.find(n => n === title || all(n,'w:p').includes(title));
+    const end = list.findIndex(n => n === section || child(child(n,'w:pPr'),'w:sectPr') === section), start = list.findLastIndex((n,i) => i < end && child(child(n,'w:pPr'),'w:sectPr'));
+    return start < 0 || list.slice(start+1,end+1).includes(titleHost);
   };
   const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
   // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
@@ -557,7 +560,7 @@ export function compileTemplate(parsed) {
   };
   // 还有内容的几节，各自会显示的页眉页脚里有哪些不能丢的。
   const mattering = () => {
-    const shown = shownRefs(all(main,'w:sectPr'),even), found = new Set();
+    const shown = shownRefs(sectionsOf(main),even), found = new Set();
     let lively = false;
     for (const n of child(child(main,'w:document'),'w:body').children) {
       const section = n.name === 'w:sectPr' ? n : child(child(n,'w:pPr'),'w:sectPr');
@@ -570,16 +573,18 @@ export function compileTemplate(parsed) {
   };
   /** 去掉 section 这处分节。页眉页脚里不能丢的内容会跟着丢时，退回原样，返回 false。 */
   const safely = (section, act) => {
-    const sections = all(main,'w:sectPr'), was = sections.map(s => [s,s.children,s.at]), needed = mattering();
+    const sections = sectionsOf(main), was = sections.map(s => [s,s.children,s.at]), ids = list => [...new Set([...shownRefs(list,even).values()].flat())], before = ids(sections);
     if (!act(sections)) return false;
-    const left = sections.filter(s => s !== section), still = new Set([...shownRefs(left,even).values()].flat().map(matter));
-    if ([...needed].every(x => !x || still.has(x))) return true;
+    const left = ids(sections.filter(s => s !== section));
+    if (before.every(id => left.includes(id) || !matter(id))) return true;
     for (const [s,children,at] of was) Object.assign(s,{children,at});
-    return false;
+    const still = new Set(left.map(matter));
+    return [...mattering()].every(x => !x || still.has(x)) && act(sections);
   };
   const merge = (section, borrow) => safely(section,sections => mergeSection(sections,section,numbered,borrow,heading(section)));
   // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
-  const lead = all(main,'w:sectPr')[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
+  check(sectionsOf(main).length <= 1000,'LIMIT','来样里有 '+sectionsOf(main).length+' 处分节，超过上限 1000 处。请在 Word 中删掉不需要的分节符，另存后再导入。');
+  const lead = sectionsOf(main)[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
   const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop),n => own(n).some(p => byNode.get(p)?.disposition === 'FIELD'));
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
@@ -734,7 +739,7 @@ export function compileTemplate(parsed) {
     }
     return false;
   };
-  dropBlankPages(main,blank,section => handOver(all(main,'w:sectPr'),section,numbered),leads,section => worded.has(section));
+  dropBlankPages(main,blank,section => handOver(sectionsOf(main),section,numbered),leads,section => worded.has(section));
   // 正文原来靠第一章自带的段前分页另起一页的，记在正文的位置上：新正文不一定从标题写起。
   const host = flow && all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
   if (host && leads(host)) setProp(host,el('w:pageBreakBefore'));
@@ -754,7 +759,7 @@ export function compileTemplate(parsed) {
   });
   // 从正文往后找到落款为止，返回会换页的那处分节。
   const turning = () => {
-    const sections = all(main,'w:sectPr'), list = area.children;
+    const sections = sectionsOf(main), list = area.children;
     for (let i = host ? list.findIndex(n => all(n,'w:p').includes(host)) : list.length; i < list.length; i++) {
       const section = child(child(list[i],'w:pPr'),'w:sectPr');
       if (held(list[i]).some(closes)) return null;
@@ -772,16 +777,16 @@ export function compileTemplate(parsed) {
   }
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
-    const sections = all(main,'w:sectPr'), last = sections[sections.indexOf(section)+1];
+    const sections = sectionsOf(main), last = sections[sections.indexOf(section)+1];
     if (!numbered(footOf(last)) || numbered(footOf(section))) return false;
     if (merge(section,true)) return true;
     // 页边距不同并不进来的，只借页码。横排的页码是按横排的宽度摆的，不借。
     if (child(last,'w:pgSz')?.attrs['w:w'] === child(section,'w:pgSz')?.attrs['w:w']) lendPages(section,last,numbered,true);
     return false;
   });
-  settleRefs(all(main,'w:sectPr'),numbered);
+  settleRefs(sectionsOf(main),numbered);
   if (flow) {
-    const sections = all(main,'w:sectPr');
+    const sections = sectionsOf(main);
     let at = 0;
     walk(main,n => { if (n === host) at = -at-1; if (n.name === 'w:sectPr' && at >= 0) at++; });
     const body = at < 0 ? -at-1 : 0;
@@ -795,7 +800,7 @@ export function compileTemplate(parsed) {
     continuePages(sections,body,sections[0] === lead ? opening : undefined);
   }
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
-  const visible = new Set([...shownRefs(all(main,'w:sectPr'),even).values()].flat().map(partOf)), hidden = [...docs.keys()].filter(part => /^word\/(?:header|footer)\d*\.xml$/.test(part) && !visible.has(part));
+  const visible = new Set([...shownRefs(sectionsOf(main),even).values()].flat().map(partOf)), hidden = [...docs.keys()].filter(part => /^word\/(?:header|footer)\d*\.xml$/.test(part) && !visible.has(part));
   for (const part of hidden) { docs.delete(part); placed.delete(part); }
   const gone = anchors.filter(a => hidden.includes(a.part)).map(a => a.key).filter(key => !anchors.some(a => a.key === key && !hidden.includes(a.part)));
   anchors.splice(0,anchors.length,...anchors.filter(a => !hidden.includes(a.part)));

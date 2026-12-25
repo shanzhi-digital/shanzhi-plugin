@@ -19,13 +19,29 @@ function bare(node) {
 }
 /** 段落里没有任何看得见的东西。带边框的空段落常是红线或版记线，不算空。 */
 export function blankTest(stylesDoc) {
-  const styles = all(stylesDoc,'w:style'), lined = new Set(styles.filter(n => edged(child(n,'w:pPr'))).map(n => n.attrs['w:styleId']));
-  // 边框可能写在上级样式里。
-  for (let size = -1; size !== lined.size;) {
-    size = lined.size;
-    for (const n of styles) if (!child(child(n,'w:pPr'),'w:pBdr') && lined.has(val(child(n,'w:basedOn')))) lined.add(n.attrs['w:styleId']);
+  const styles = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n])), lined = new Set(), checked = new Set();
+  // 边框可能写在上级样式里：往上找到第一个写了边框的为止，查过的不再查。
+  for (const id of styles.keys()) {
+    const passed = [];
+    let at = id;
+    while (styles.has(at) && !checked.has(at)) {
+      checked.add(at);
+      passed.push(at);
+      const props = child(styles.get(at),'w:pPr');
+      if (child(props,'w:pBdr')) { if (edged(props)) lined.add(at); break; }
+      at = val(child(styles.get(at),'w:basedOn'));
+    }
+    if (lined.has(at)) for (const x of passed) lined.add(x);
   }
   return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
+}
+/** 字段写好以后，原来一字一块的文字块大多空了，没有用处，去掉。 */
+export function dropHollow(p) {
+  const spare = r => r.name === 'w:r' && r.children.every(c => !c.attrs || c.name === 'w:rPr' || c.name === 'w:t' && !textOf(c));
+  walk(p,n => {
+    if (n !== p && n.name === 'w:p') return false;
+    if (n.children && n.name !== 'w:r') n.children = n.children.filter(c => !spare(c));
+  });
 }
 /** 带下划线的空格，是留给人手写的横线。 */
 const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));

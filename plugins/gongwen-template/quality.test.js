@@ -6,7 +6,10 @@ import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
-import {all,child,parseXml,textOf} from './lib/xml.js';
+import {all,child,el,parseXml,textOf} from './lib/xml.js';
+import {createFormatter} from './lib/format.js';
+import {blankTest} from './lib/tidy.js';
+import {sha256} from './lib/common.js';
 
 const para = (text,{jc='',ind='',num='',fmt='<w:sz w:val="32"/>',inner='',props=''}={}) => '<w:p><w:pPr>'+num+props+(ind ? '<w:ind '+ind+'/>' : '')+(jc ? '<w:jc w:val="'+jc+'"/>' : '')+'</w:pPr>'+
   (text ? run(text,'<w:rPr>'+fmt+'</w:rPr>') : '')+inner+'</w:p>';
@@ -1010,4 +1013,38 @@ test('抄报、抄送、分送、报送各用自己的抬头，只写了抬头�
   assert.equal(product('抄送','抄报：市政府。').last,'抄报：市政府。');
   // 「报送单位」是填表的单位，不是抬头。
   assert.equal(product('报送单位','市教育局').last,'市教育局');
+});
+// 自造的极端文件：几千处分节、几千层继承的样式、一字一块的标题、几千行的字段。真实文件离得很远，但不能让整个软件停住。
+test('分节、样式继承、碎文字块和多行字段特别多时也不卡',()=>{
+  const quick = (name,run) => { const start = performance.now(), value = run(), took = performance.now()-start; assert.ok(took < 3000,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
+  const pieces = n => Array.from({length:n},(_,i) => run('关于开展检查的通知'[i%9])).join(''), control = (name,inner) => '<w:sdt><w:sdtPr><w:tag w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+inner+'</w:sdtContent></w:sdt>';
+  const parts = n => parseDocx(sample(para('{{标题}}')+Array.from({length:n},() => '<w:p><w:pPr><w:sectPr>'+portrait+'</w:sectPr></w:pPr>'+run('{{正文}}')+'</w:p>').join('')+para('{{落款}}')+para('{{日期}}')));
+  const many = parts(900), huge = parts(1100);
+  assert.equal(quick('分节',() => write(many)).sections.length,1);
+  assert.throws(() => compileTemplate(huge),{code:'LIMIT',message:/1101 处分节，超过上限 1000 处/});
+  const styles = '<w:styles '+ns+'>'+Array.from({length:2500},(_,i) => '<w:style w:type="paragraph" w:styleId="S'+i+'"><w:name w:val="S'+i+'"/>'+(i ? '<w:basedOn w:val="S'+(i-1)+'"/>' : '')+'<w:rPr><w:sz w:val="32"/></w:rPr></w:style>').join('')+'</w:styles>';
+  quick('样式继承',() => write(parseDocx(sample(control('标题','<w:p><w:pPr><w:pStyle w:val="S2499"/></w:pPr>'+pieces(4500)+'</w:p>')+para('{{正文}}'),portrait,{'word/styles.xml':styles}))));
+  const broken = compileTemplate(parseDocx(sample(control('标题','<w:p>'+pieces(9000)+'</w:p>')+para('{{正文}}'))));
+  // 空出来的文字块不留在模板里。
+  assert.ok(readZip(broken.cleanDocx).get(MAIN).toString().match(/<w:r>/g).length < 5);
+  const noted = compileTemplate(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para('{{说明}}')+para('{{说明}}')))), {key} = noted.manifest.fields.find(f => f.label === '说明');
+  const make = lines => renderDocument({...noted,fields:{...fields,[key]:Array(lines).fill('甲').join('\n')},bodyMarkdown:'新正文。'});
+  quick('五百行',() => make(500));
+  assert.throws(() => make(501),{code:'BAD_VALUE',message:/「说明」有 501 行，超过上限 500 行/});
+  // 以前保存的模板里还带着几千个空文字块。
+  const files = readZip(noted.cleanDocx), old = files.get(MAIN).toString().replace(/(<w:r>(?:(?!<\/w:r>).)*⟦GWT:field_\w+⟧<\/w:t><\/w:r>)/,'$1'+'<w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t></w:t></w:r>'.repeat(4000));
+  files.set(MAIN,Buffer.from(old));
+  const cleanDocx = writeZip(files), big = quick('旧模板',() => renderDocument({...noted,cleanDocx,cleanHash:sha256(cleanDocx),fields:{...fields,[key]:Array(100).fill('甲').join('\n')},bodyMarkdown:'新正文。'}));
+  assert.ok(readZip(big.docx).get(MAIN).length < 200000);
+});
+test('样式继承只看起作用的几层，先后不变：近的盖住远的，近处没写的才往上找',()=>{
+  const style = (id,on,ppr,rpr) => '<w:style w:type="paragraph" w:styleId="'+id+'"><w:name w:val="'+id+'"/>'+(on ? '<w:basedOn w:val="'+on+'"/>' : '')+'<w:pPr>'+ppr+'</w:pPr><w:rPr>'+rpr+'</w:rPr></w:style>';
+  const doc = parseXml('<w:styles '+ns+'>'+style('D','C','<w:ind w:firstLine="640"/>','')+style('C','B','<w:ind w:left="200"/>','<w:sz w:val="32"/>')+style('B','A','<w:ind w:left="900" w:firstLine="1"/>','<w:sz w:val="44"/><w:b/>')+
+    style('A','D','<w:jc w:val="center"/><w:pBdr><w:bottom w:val="single"/></w:pBdr>','<w:b w:val="0"/><w:rFonts w:eastAsia="仿宋"/>')+'</w:styles>');
+  const {paragraph} = createFormatter(doc), look = id => { const {size,bold,font,left,first,align} = paragraph(child(parseXml('<w:document '+ns+'><w:p><w:pPr><w:pStyle w:val="'+id+'"/></w:pPr>'+run('字')+'</w:p></w:document>'),'w:document').children[0]); return [size,bold,font,left,first,align]; };
+  assert.deepEqual(look('D'),[16,true,'仿宋',200,640,'center']);
+  assert.deepEqual(look('B'),[22,true,'仿宋',900,1,'center']);
+  // 边框写在最上层，几层继承下来都算有线；绕成一圈的也不会停不下来。
+  const blank = blankTest(doc), p = id => el('w:p',{},[el('w:pPr',{},[el('w:pStyle',{'w:val':id})])]);
+  assert.deepEqual(['A','B','C','D','E'].map(id => blank(p(id))),[false,false,false,false,true]);
 });

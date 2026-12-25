@@ -228,9 +228,11 @@ export function fitLine(p, { paragraph, spaceWidth }, width, movable, grown, sla
   if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格跟着后面第一个字的字体走。
+  const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
   let at = 0, han = text.trimStart().codePointAt(0) > 255, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size);
   for (const t of nodes) {
-    const own = spaceWidth(all(p,'w:r').find(r => r.children.includes(t)),p);
+    if (!textOf(t)) continue;
+    const own = spaceWidth(owner.get(t),p);
     // 生僻字占两个位置，统一按字符串里的位置数。
     for (const ch of textOf(t)) {
       if (ch !== ' ') han = ch.codePointAt(0) > 255;

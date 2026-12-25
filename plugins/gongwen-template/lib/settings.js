@@ -126,10 +126,12 @@ export function shownRefs(sections, even) {
     return [s,[...seen].filter(([key]) => usable[key.split(' ')[1]]).map(([,id]) => id)];
   }));
 }
+/** 正文里的各节，按先后。分节几乎都写在正文的直接下级段落里，不用整篇找。 */
+export const sectionsOf = doc => (child(child(doc,'w:document'),'w:body')?.children || []).flatMap(n => n.name === 'w:sectPr' ? [n] : n.name === 'w:p' ? child(child(n,'w:pPr'),'w:sectPr') || [] : n.children ? all(n,'w:sectPr') : []);
 export const oddEven = settings => /<w:evenAndOddHeaders(?: w:val="(?:1|true|on)")?\/>/.test(settings || '');
 /** 整个文档包里真正会显示的页眉页脚部件。without 是打算去掉的一节。 */
 export function shownParts(files, doc = parseXml(files.get(MAIN)), without) {
-  const links = linksOf(files,MAIN), sections = all(doc,'w:sectPr').filter(s => s !== without);
+  const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
   return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
 export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
