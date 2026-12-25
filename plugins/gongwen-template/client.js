@@ -630,27 +630,38 @@ body[data-ds-dark-theme] .gwt {
         blank:count(d.blankCount,isBlankSpacer), keep:count(d.keepCount,b=>b.disposition==="KEEP" && !isBlankSpacer(b)),
         fixed:count((d.keepCount || 0)+(d.removeCount || 0),fixed)};
     }
-    // 一段里手里真正改过的几样，放到最新的字段上。没有剩下要提交的就返回空。
+    // 重新识别后还是不是同一处字段：键没变，或者换了键但仍是同一类。同类有几处时，看在原文里的位置。
+    const slotKind = s=>s.origin?.key || (s.family==="day" ? "date" : s.family) || s.key;
+    function sameSlot(was,before,slots) {
+      const like = list=>list.filter(s=>s.key===was.key || slotKind(s)===slotKind(was)), found = like(slots);
+      return found.find(s=>s.start===was.start) || (found.length===1 && like(before).length===1 ? found[0] : null);
+    }
+    // 一段里手里真正改过的几样，放到最新的字段上。没有剩下要提交的就返回空，对不上字段的放在 lost 里。
     function mergeBlock(old,now,patch) {
-      const disposition = patch.disposition ?? old.disposition;
-      let changed = disposition!==now.disposition, clash = changed && old.disposition!==now.disposition;
-      if (disposition!=="FIELD" || !patch.slots) return {patch:changed && {id:now.id,disposition},clash};
-      const before = slotsFor(old), slots = slotsFor(now).map((s,i)=>{
-        const next = {...s}, was = before[i] || {};
-        for (const key of ["label","required","policy","kind"]) {
-          const value = patch.slots[i]?.[key];
-          if (value===undefined || value===was[key] || value===s[key]) continue;
-          next[key] = value;
-          changed = true;
-          if (was[key]!==s[key]) clash = true;
+      const disposition = patch.disposition ?? old.disposition, differs = disposition!==now.disposition, clash = differs && old.disposition!==now.disposition;
+      if (disposition!=="FIELD" || !patch.slots) return {patch:differs && {id:now.id,disposition},clash};
+      const before = slotsFor(old), slots = slotsFor(now).map(s=>({...s})), lost = [];
+      let moved = false, both = false;
+      before.forEach((was,i)=>{
+        const mine = patch.slots[i] || {}, keys = ["label","required","policy","kind"].filter(key=>mine[key]!==undefined && mine[key]!==was[key]);
+        if (!keys.length) return;
+        const slot = sameSlot(was,before,slots);
+        if (!slot) return lost.push({was,mine});
+        for (const key of keys) if (mine[key]!==slot[key]) {
+          if (was[key]!==slot[key]) both = true;
+          slot[key] = mine[key];
+          moved = true;
         }
-        return next;
       });
-      return {patch:changed && {id:now.id,disposition,slots,...(!slots[0].key ? slots[0] : {})},clash};
+      // 自己没改过归属、改的字段又都不在了的，别把这一段改回字段。
+      const changed = moved || differs && disposition!==old.disposition;
+      const part = key=>({id:now.id,disposition,slots:lost.map(x=>x[key])});
+      return {patch:changed && {id:now.id,disposition,slots,...(!slots[0].key ? slots[0] : {})},clash:changed && (clash || both),lost:lost.length>0 && {old:part("was"),patch:part("mine")}};
     }
     // 把手里没提交的修改放到最新数据上。两边都改了同一项的留手里的，clash 记下是哪几项。
-    function mergeDraft(base,data,changes) {
-      const next = {}, blocks = {}, images = {}, clash = [];
+    // held 是以前就对不上字段的修改，每次都再试一遍，还对不上就接着留在 lost 里。
+    function mergeDraft(base,data,changes,held) {
+      const next = {}, blocks = {}, images = {}, clash = [], lost = [];
       for (const [key,label] of [["name","模板名称"],["docType","文种"],["summary","摘要"]]) {
         if (changes[key]===undefined || changes[key]===data[key]) continue;
         next[key] = changes[key];
@@ -669,15 +680,19 @@ body[data-ds-dark-theme] .gwt {
         images[change.id] = change;
         if (kept(base.images)!==kept(data.images)) clash.push("图片 "+change.id);
       }
-      for (const patch of Object.values(changes.blocks || {})) {
-        const old = base.blocks.find(b=>b.id===patch.id), now = data.blocks.find(b=>b.id===patch.id);
-        const merged = old && now ? mergeBlock(old,now,patch) : {patch};
-        if (merged.patch) blocks[patch.id] = merged.patch;
+      for (const row of [...held,...Object.values(changes.blocks || {}).map(patch=>({old:base.blocks.find(b=>b.id===patch.id),patch}))]) {
+        const {old,patch} = row, {id} = patch, now = data.blocks.find(b=>b.id===id);
+        // 以前留着的，不在这一页或者这一段已经不填了，接着留着，不把它改回字段。
+        if (held.includes(row) && now?.disposition!=="FIELD") { lost.push(row); continue; }
+        if (!old || !now) { blocks[id] = patch; continue; }
+        const merged = mergeBlock(old,{...now,...blocks[id]},patch);
+        if (merged.patch) blocks[id] = merged.patch;
         if (merged.clash) clash.push(blockLabel(now));
+        if (merged.lost) lost.push(merged.lost);
       }
       if (Object.keys(blocks).length) next.blocks = blocks;
       if (Object.keys(images).length) next.images = images;
-      return {changes:next,clash};
+      return {changes:next,clash,lost};
     }
     function Block({block:b,infoFor,change,expanded,expand}) {
       const slots = slotsFor(b), active = b.disposition==="FIELD";
@@ -926,23 +941,26 @@ body[data-ds-dark-theme] .gwt {
       const {draftId} = item;
       const viewer = {openFile,sidebarRight,sessionId};
       const [d,setDraft] = useState(null), [page,setPage] = useState(unsent.get(draftId)?.page || 1), [preview,setPreview] = useState(null);
-      const [stale,setStale] = useState(false), [merged,setMerged] = useState({clash:[]});
+      const [stale,setStale] = useState(false), [merged,setMerged] = useState({clash:[],lost:[]});
       const [changes,setChanges] = useState({}), [done,setDone] = useState(null), [details,setDetails] = useState(false);
       const {run,busy,notice} = useAction();
       const dirty = Object.keys(changes).length>0;
-      function keep(next,base,target) {
-        setChanges(next);
-        if (Object.keys(next).length) unsent.set(draftId,{changes:next,base,page:target});
+      function store(changes,base,page,lost = merged.lost) {
+        if (Object.keys(changes).length || lost.length) unsent.set(draftId,{changes,base,page,lost});
         else unsent.delete(draftId);
+      }
+      function keep(next,...rest) {
+        setChanges(next);
+        store(next,...rest);
       }
       async function load(target) {
         const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE});
         if (data.status==="SAVED") return setDone(data);
-        const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes) : {changes:{},clash:[]};
+        const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes,mine.lost) : {changes:{},clash:[],lost:[]};
         if (data.overwriteTemplateId || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
         setDraft(data);
         setPage(target);
-        keep(result.changes,data,target);
+        keep(result.changes,data,target,result.lost);
         setMerged(result);
         setStale(false);
       }
@@ -964,16 +982,16 @@ body[data-ds-dark-theme] .gwt {
         keep(next,d,page);
       }
       function discard() {
-        keep({});
-        setMerged({clash:[]});
+        keep({},d,page,[]);
+        setMerged({clash:[],lost:[]});
       }
       async function persist() {
         if (!dirty) return d.draftRevision;
         const patch = {...changes};
         for (const key of ["blocks","images"]) if (patch[key]) patch[key] = Object.values(patch[key]);
         const {draftRevision} = await rpcCall(connection,"updateImportDraft",{draftId,expectedRevision:d.draftRevision,patch});
-        // 已经交上去了。界面照旧显示到重新加载为止。
-        unsent.delete(draftId);
+        // 已经交上去了，只剩对不上字段的还留着。界面照旧显示到重新加载为止。
+        store({},d,page);
         setStale(true);
         setPreview(null);
         setDraft(prev=>({...prev,draftRevision}));
@@ -1029,11 +1047,12 @@ body[data-ds-dark-theme] .gwt {
         h("fieldset",{disabled:busy,style:fieldset},
           h("div",{style:line},h("strong",{style:{flex:1,fontSize:14}},"模板识别核对卡"),
             waiting ? pill("待确认 "+waiting+" 项","amber") : pill("已自动识别","green"),
-            dirty && !stale && button("放弃修改",discard,busy),
+            (dirty || merged.lost.length>0) && !stale && button("放弃修改",discard,busy),
             button("刷新",()=>run(()=>{setPreview(null);return load(page);}),busy)),
           stale && !busy && h("p",{role:"alert",style:tones.amber},"修改已保存，但核对卡未同步。请点击「刷新」后重新预览。"),
           d.notice && h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8}},d.notice),
           clashNote(merged.clash),
+          merged.lost.length>0 && h("p",{role:"alert",style:tones.amber},"「"+merged.lost.flatMap(({old})=>old.slots.map(s=>s.label+" · #"+old.id.slice(1))).join("」「")+"」的修改对不上重新识别后的字段，没有放进去，先替您留着。请核对后重新修改；不需要的话，请点「放弃修改」。"),
           gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。选好以后才能预览和保存。"),
           h("fieldset",{disabled:stale,style:fieldset},
           d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
@@ -1168,7 +1187,7 @@ body[data-ds-dark-theme] .gwt {
       if (item.status==="CANCELLED") return h("section",{style},pill("导入已取消"),item.note && h("div",{style:muted},item.note));
       if (item.status==="SAVED") return h("section",{style},
         h("div",{style:line},pill("已保存","green"),h("strong",null,item.name+" · v"+item.version)),
-        unsent.has(item.draftId) && h("div",{style:muted},"刚才还没提交的修改没有存进去。需要的话，请重新导入，并选择升级这份模板。"));
+        Object.keys(unsent.get(item.draftId)?.changes || {}).length>0 && h("div",{style:muted},"刚才还没提交的修改没有存进去。需要的话，请重新导入，并选择升级这份模板。"));
       return h("section",{style},
         h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
         h("p",{style:muted},item.audit?.requiredSlotsCovered===false ? "有必填内容在成品里看不到，请看下面的提醒，并在 Word 或 WPS 中核对。" : "结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
