@@ -311,12 +311,27 @@ function dropEmptied(docs, blocks) {
   }
   return count;
 }
-/** 版记排成表格的，「分送」「公开属性」这样整行清掉的不留空行。 */
+/** 版记排成表格的，「分送」「公开属性」这样整行清掉的不留空行。隔开它和下一行的线、它上面的线，交给下一行画。 */
 function dropImprintRows(main, blocks) {
   const byNode = new Map(blocks.map(b => [b.node,b])), written = row => all(row,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
+  const drawn = (borders, name) => { const n = child(borders,name); return n && !['none','nil'].includes(n.attrs['w:val']) && n; }, cells = row => row.children.filter(n => n.name === 'w:tc');
   for (const table of all(main,'w:tbl')) if (all(table,'w:p').some(p => byNode.has(p) && byNode.get(p).disposition === 'FIELD' && imprinted(byNode.get(p)))) {
-    const gone = all(table,'w:tr').filter(row => written(row).length && written(row).every(b => b.disposition === 'REMOVE' && !b.readOnly) && !all(row,'w:vMerge').length);
-    table.children = table.children.filter(n => !gone.includes(n));
+    const rows = table.children.filter(n => n.name === 'w:tr'), sides = child(child(table,'w:tblPr'),'w:tblBorders');
+    for (const [i,row] of rows.entries()) {
+      const next = rows[i+1], own = written(row);
+      if (!next || !own.length || own.some(b => b.disposition !== 'REMOVE' || b.readOnly) || all(row,'w:vMerge').length) continue;
+      const lost = child(child(cells(row)[0],'w:tcPr'),'w:tcBorders'), top = !i && drawn(sides,'w:top'), line = drawn(lost,'w:top') || top || drawn(lost,'w:bottom') || drawn(sides,'w:insideH');
+      if (line) for (const cell of cells(next)) {
+        let props = child(cell,'w:tcPr'), borders = child(props,'w:tcBorders');
+        if (!props) cell.children.unshift(props = el('w:tcPr'));
+        if (!borders) {
+          const at = props.children.findIndex(n => ['w:shd','w:noWrap','w:tcMar','w:textDirection','w:tcFitText','w:vAlign','w:hideMark'].includes(n.name));
+          props.children.splice(at < 0 ? props.children.length : at,0,borders = el('w:tcBorders'));
+        }
+        if (!drawn(borders,'w:top')) borders.children = [el('w:top',{...line.attrs}),...borders.children.filter(n => n.name !== 'w:top')];
+      }
+      table.children = table.children.filter(n => n !== row);
+    }
   }
 }
 /** 用户整批清除的旧正文和旧附件，连同所在的表格从文档里拿掉。分节、保留的图片和签批栏留在原处。 */
@@ -477,10 +492,10 @@ function singleNote(blocks) {
   const best = own.find(b => /公开/.test(b.text)) || own[0];
   for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
 }
-/** 样板那一截带着下划线、斜体、字距，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
+/** 样板那一截带着下划线、斜体、字距、颜色，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
 function oddMarks(run, blocks) {
   const own = r => child(r,'w:rPr'), texts = blocks.flatMap(b => all(b.node,'w:r')).map(r => ({r,n:textOf(r).replace(/\s/g,'').length})), total = texts.reduce((n,x) => n+x.n,0);
-  return ['w:u','w:i','w:iCs','w:strike','w:caps','w:w','w:spacing'].filter(name => {
+  return ['w:u','w:i','w:iCs','w:strike','w:caps','w:w','w:spacing','w:color'].filter(name => {
     const mark = child(own(run),name), alike = r => { const n = child(own(r),name); return n && n.attrs['w:val'] === mark.attrs['w:val']; };
     return mark && texts.reduce((n,x) => n+(alike(x.r) ? x.n : 0),0) < total*0.6;
   });

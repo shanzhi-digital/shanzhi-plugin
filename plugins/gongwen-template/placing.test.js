@@ -200,10 +200,14 @@ test('落款和日期连着写在一段里、靠名称占满一行才分开的�
   const p = write(title+text+para('示例市教育局办公室2026年10月7日',{props:'<w:ind w:left="5696" w:hanging="320"/>'}),{decide:b => /^示例市/.test(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:9,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:9,end:19,kind:'single',required:false,policy:'user_only'}]} : undefined}).find(fields.signer);
   assert.deepEqual(all(p,'w:r').flatMap(r => r.children).filter(n => n.name === 'w:br' || n.name === 'w:t' && textOf(n)).map(n => n.name === 'w:br' ? '换行' : textOf(n)),[fields.signer,'换行',fields.date]);
 });
-test('版记表格里「分送」一行清掉以后不留空行',()=>{
-  const row = t => '<w:tr>'+cell(para(t),9000)+'</w:tr>', imprint = '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+row('分送：相关旧单位')+row('示例市教育局办公室　　　2026年10月7日印发')+'</w:tbl>';
-  const made = write(title+text+closing+imprint+para(''),{decide:b => /^分送/.test(b.text) ? {disposition:'REMOVE',slots:[]} : /印发$/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined});
-  assert.equal(all(made.list.find(n => n.name === 'w:tbl'),'w:tr').length,1);
+test('版记表格里「分送」一行清掉以后不留空行，线不跟着少',()=>{
+  const row = t => '<w:tr>'+cell(para(t),9000)+'</w:tr>', side = (name,val) => '<w:'+name+' w:val="'+val+'" w:sz="4" w:space="0" w:color="auto"/>';
+  const made = top => write(title+text+closing+'<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders>'+side('top',top)+side('bottom','single')+side('insideH','single')+'</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+row('分送：相关旧单位')+row('示例市教育局办公室　　　2026年10月7日印发')+'</w:tbl>'+para(''),{decide:b => /^分送/.test(b.text) ? {disposition:'REMOVE',slots:[]} : /印发$/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).list.find(n => n.name === 'w:tbl');
+  for (const top of ['none','single']) assert.deepEqual([all(made(top),'w:tr').length,all(made(top),'w:tcBorders').map(n => child(n,'w:top').attrs['w:val'])],[1,['single']],top);
+});
+test('正文样板单独画着红字提示、多数文字不是红的，新正文不带红色；整篇都是红字的照来样',()=>{
+  const red = '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="32"/></w:rPr>', drawn = rest => all(write(title+'<w:p>'+run('（姓名）',red)+run('自愿参加本次活动并承诺遵守各项规定，所报材料真实有效。',rest)+'</w:p>'+closing,{}).find('新正文第一段'),'w:r').some(r => all(r,'w:color').some(n => n.attrs['w:val'] === 'FF0000'));
+  assert.deepEqual([drawn(size(32)),drawn(red)],[false,true]);
 });
 test('标题拆成两行、只有头一行画着下划线的，新标题不带下划线；整个标题都画着的照来样',()=>{
   const lines = second => write(para('示例市第一中学',{props:center,fmt:under})+para('2026年自主招生实施方案',{props:center,fmt:second})+text+closing,{decide:b => b.text === '示例市第一中学' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'标题',start:0,end:7,kind:'single',required:true,policy:'model'}]} : /^2026年自主/.test(b.text) ? {disposition:'REMOVE',role:'title_continuation',slots:[]} : undefined}).find(fields.title);
