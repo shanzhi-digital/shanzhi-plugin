@@ -268,6 +268,24 @@ test('存好以后用户自己改选了别的保存方式，只说明情况，�
   await assert.rejects(w.rpc.confirmImportDraft(id,2,next.cleanHash,'s'),e=>e.code==='SAVED_EARLIER' && /请核对保存方式/.test(e.message) && !/替您选好/.test(e.message));
   assert.equal((await w.rpc.getImportDraft(id,1,20)).overwriteTemplateId,other);
 });
+test('库里本来就有一份一模一样的，请求没到服务器时不会认成刚存的，也不会替用户选它去升级',async t=>{
+  const w=await world(t), first=await draft(w), p=await w.rpc.previewImportDraft(first,1), old=await w.rpc.confirmImportDraft(first,1,p.cleanHash,'s');
+  // 同一份文件再导入一次，名称、摘要、版式全都一样，这次的请求没有送到。
+  const id=await draft(w), {cleanHash}=await w.rpc.previewImportDraft(id,1), lose=()=>w.inject(SAVE,()=>{throw TypeError('fetch failed');});
+  assert.equal(cleanHash,p.cleanHash);
+  lose();
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  await assert.rejects(w.rpc.confirmImportDraft(id,1,cleanHash,'s'),{code:'NETWORK'});
+  w.heal();
+  assert.equal((await w.rpc.getImportDraft(id,1,20)).status,undefined);
+  await w.rpc.updateImportDraft(id,1,{name:'另一个名字'});
+  const card=await w.rpc.getImportDraft(id,1,20);
+  assert.deepEqual([card.draftRevision,card.overwriteTemplateId,card.notice],[2,null,undefined]);
+  const next=await w.rpc.previewImportDraft(id,2), saved=await w.rpc.confirmImportDraft(id,2,next.cleanHash,'s');
+  assert.deepEqual([saved.name,saved.version],['另一个名字',1]);
+  assert.notEqual(saved.id,old.id);
+  assert.deepEqual([w.lib.rows.get(old.id).name,w.lib.rows.get(old.id).currentVersion],[old.name,1]);
+});
 test('升级没收到回音、用户又改了内容时，接着升级同一份的下一版',async t=>{
   const w=await world(t), {id}=w.server.item, d=await draft(w);
   await w.rpc.updateImportDraft(d,1,{overwriteTemplateId:id,summary:'新版'});
@@ -409,6 +427,32 @@ test('先收进任务再联网，修订号只加一次；不合格的、对不�
   assert.equal((await submit(1,{title:'标题'})).jobRevision,2);
   assert.equal((await submit(2,values)).jobRevision,3);
   assert.equal((await submit(3,{})).jobRevision,4);
+});
+test('任务快过期时本人点了提交，联网慢也不会过期；对不上对话的提交不续期',async t=>{
+  t.mock.timers.enable({apis:['setInterval','Date']});
+  const w=await world(t), minutes=n=>t.mock.timers.tick(n*60*1000), slow=()=>w.capture(LIST,()=>{t.mock.timers.tick(2000);});
+  const id=await job(w);
+  minutes(30-1/60);
+  const undo=slow();
+  assert.equal((await w.rpc.submitSupplementAndRender(id,1,values,'','s')).status,'GENERATED');
+  undo();
+  assert.equal((await w.rpc.getWritingJob(id)).fields.signer,'落款');
+  const other=await job(w);
+  minutes(30-1/60);
+  await assert.rejects(w.rpc.submitSupplementAndRender(other,1,values,'','other'),{code:'NOT_FOUND'});
+  t.mock.timers.tick(2000);
+  await assert.rejects(w.rpc.getWritingJob(other),{code:'NOT_FOUND'});
+});
+test('行数超过上限时整份都不收，不加修订号，也不锁住字段',async t=>{
+  const w=await world(t);
+  for(const field of w.lib.rows.get(w.server.item.id).manifest.fields) if(field.key==='addressee') field.kind='multi';
+  const id=await job(w), lines=n=>Array.from({length:n},(_,i)=>'第'+i).join('\n');
+  await assert.rejects(w.rpc.submitSupplementAndRender(id,1,{...values,addressee:lines(501)},'','s'),{code:'BAD_VALUE',message:/「主送机关」有 501 行，超过上限 500 行/});
+  const card=await w.rpc.getWritingJob(id);
+  assert.deepEqual([card.jobRevision,Object.keys(card.fields),card.bodyMarkdown,card.protected],[1,[],'',[]]);
+  // 助手交的也一样，正好 500 行的照收。
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{addressee:lines(501)}})).code,'BAD_VALUE');
+  assert.equal((await w.call('gwt_render',{jobId:id,expectedRevision:1,fields:{addressee:lines(500)}})).status,'WAITING_USER');
 });
 test('暂存的内容没让对方看过，就不会混进对方提交的成品',async t=>{
   const w=await world(t), fail=()=>w.inject(FILE,()=>{throw TypeError('fetch failed');}), submit=(id,revision,fields)=>w.rpc.submitSupplementAndRender(id,revision,fields,'','s');

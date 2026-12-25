@@ -330,6 +330,11 @@ function preparePreview(doc) {
     if (n.children) n.children = n.children.filter(c => c.name !== 'w:rFonts');
   });
 }
+/** 一个字段最多 500 行。收进任务之前和生成时用同一把尺子。 */
+export function checkLines(label, value) {
+  const count = value.trim().split(/\r?\n/).length;
+  check(count <= 500,'BAD_VALUE','字段「'+label+'」有 '+count+' 行，超过上限 500 行，请合并精简后重试。');
+}
 export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, prototypes, fields = {}, bodyMarkdown = '' }, preview = false, mode = 'annotated') {
   check(sha256(cleanDocx) === cleanHash,'HASH_MISMATCH','母版哈希校验失败。');
   const { anchors } = auditPackage(cleanDocx,true);
@@ -346,10 +351,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
-  for (const {label,value} of values.values()) {
-    const count = value.trim().split(/\r?\n/).length;
-    check(count <= 500,'BAD_VALUE','字段「'+label+'」有 '+count+' 行，超过上限 500 行，请合并精简后重试。');
-  }
+  for (const {label,value} of values.values()) checkLines(label,value);
   const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
   let main;
   for (const [part, data] of files) {

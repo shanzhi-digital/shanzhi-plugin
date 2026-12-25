@@ -16,8 +16,8 @@ import { answer, awaiting, clearable, imageNotes, openDoubts, overview, pick, pi
 import { change } from './edit.js';
 import { checkSample } from './sample-check.js';
 import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
-import { blankClosing, bodyNotes, contentNotes } from './content.js';
-import { schema, missingFields, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
+import { blankClosing, bodyNotes, contentNotes, hiddenFields } from './content.js';
+import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
 function requestId(d,hash) {
@@ -30,6 +30,7 @@ function requestId(d,hash) {
 const timestamp = updatedAt => typeof updatedAt === 'string' && updatedAt ? {updatedAt} : {};
 const summary = ({ id,name,docType,summary,currentVersion,slotCount,updatedAt }) =>
   ({ id,name,docType,summary,currentVersion,slotCount,...timestamp(updatedAt) });
+const edition = ({id,currentVersion}) => id+'@'+currentVersion;
 const conflict = (expected, actual) => check(expected === actual,'REVISION_CONFLICT','内容已更新，请刷新核对卡，当前修订号为 ' + actual + '。');
 // 刚发现上次其实已经存好、替用户选了升级对象时，修订号也变了，要说清是这件事，不能只说内容已更新。
 function sameDraft(d, expected) {
@@ -224,6 +225,7 @@ function mergeFields(job, input, human) {
     check(typeof value === 'string' && value.length <= (kind === 'single' ? 500 : 8000)
       && !(kind === 'single' && /[\r\n]/.test(value)) && !/⟦GWT:|\{\{/.test(value),'BAD_VALUE',
       '字段「'+label+'」不符合要求（单行上限 500 字且不可换行，多行上限 8000 字，且不可含模板标记）。');
+    checkLines(label,value);
     fields[key] = human ? value : plain(value);
     if (human) locked.add(key);
   }
@@ -464,6 +466,8 @@ export function createStore(ctx, options = {}) {
       validateSession(own,sessionId);
       idle(own);
       reserved = hold(own,merge(own,args,true));
+      // 收下就算操作过一次，等联网的工夫不会过期。
+      own.expires = Date.now()+ttl;
     }
     let env;
     try { env = await online(exec.signal); } catch (e) { throw keep(jobs.get(args.jobId),e,human ? '填好的内容都还在，稍后再点一次即可。' : ''); }
@@ -508,7 +512,8 @@ export function createStore(ctx, options = {}) {
         sound = true;
         audit = product.audit;
         audit.layout = await checkProduct(template,product.docx,env.client.signal);
-        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
+        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown'),
+          hidden:audit.requiredSlotsCovered ? [] : hiddenFields(template,product.docx)});
         const dir = [chosen,options.outputDir,job.workspace].find(path => typeof path === 'string' && isAbsolute(path)) || join(homedir(),'Documents','小智办公');
         await mkdir(dir,{recursive:true});
         outputPath = join(await located(dir),'公文-'+randomUUID()+'.docx');
@@ -555,8 +560,8 @@ export function createStore(ctx, options = {}) {
   }
   // 保存没等到回音的，先看模板库里是不是已经有了，免得改名再存又多出一份。
   async function settle(d,env,editing) {
-    for (const [key,{draftRevision,target,version,content}] of d.sent ?? []) {
-      const item = env.items.find(t => t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
+    for (const [key,{draftRevision,target,version,content,before}] of d.sent ?? []) {
+      const item = env.items.find(t => !before.has(edition(t)) && t.cleanHash === content.cleanHash && t.name === content.name && t.currentVersion === version && (!target || t.id === target));
       if (!item) continue;
       // 同名同版式的也可能是以前存的，或别的窗口刚升级的。取回来逐项对过，全都一样才算是这一份。
       const detail = await env.client.detail(item.id,version);
@@ -583,11 +588,11 @@ export function createStore(ctx, options = {}) {
     discard(productPreviews.get(outputPath)?.path);
     productPreviews.delete(outputPath);
   }
-  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。started 是开始时的账号代次。 */
-  async function makePreview(outputPath, bytes, hash, started) {
+  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
+  async function makePreview(outputPath, bytes, hash, current) {
     const path = await writePreview('output-preview',previewCopy(bytes));
-    // 写的过程中切换了账号或退出，不留下这份副本。
-    if (started !== epoch) { discard(path); stale(false); }
+    // 写的过程中切换了账号、退出或者任务过期了，不留下这份副本。
+    try { current(); } catch (e) { discard(path); throw e; }
     for (const output of [...productPreviews.keys()]) if (output === outputPath || productPreviews.size >= 20) dropProduct(output);
     productPreviews.set(outputPath,{hash,path});
     return {previewPath:path};
@@ -724,7 +729,9 @@ export function createStore(ctx, options = {}) {
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
     async previewOutput(outputPath) {
-      const started = epoch, current = () => stale(started === epoch);
+      // 重启后或者任务早已过期的，没有所属的任务，照样能看。
+      const started = epoch, owner = [...jobs.values()].find(j => [...j.outputs.values()].includes(outputPath));
+      const current = () => stale(started === epoch && (!owner || jobs.get(owner.jobId) === owner));
       const found = ok => check(ok,'NOT_FOUND','成品文件已不在原位置，请重新生成。');
       found(typeof outputPath === 'string' && isAbsolute(outputPath) && productName.test(basename(outputPath)));
       const exists = await lstat(outputPath).then(stat => stat.isFile(), () => false);
@@ -736,7 +743,7 @@ export function createStore(ctx, options = {}) {
       current();
       if (ready) return {previewPath:known.path};
       // 两个窗口同时打开同一份成品时，只做一份预览。
-      const key = [started,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,started).finally(() => previewing.delete(key));
+      const key = [started,owner?.jobId,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,current).finally(() => previewing.delete(key));
       previewing.set(key,making);
       const made = await making;
       current();
@@ -788,7 +795,9 @@ export function createStore(ctx, options = {}) {
         const clientRequestId = requestId(d,cleanHash);
         validate(d,env,sessionId);
         const content = {name,docType,summary:description,manifest,bindings,prototypes,cleanHash};
-        d.sent.set(clientRequestId,{draftRevision:d.draftRevision,target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))});
+        // 第一次发出去之前库里就有的，不会是这次存的。
+        const before = d.sent.get(clientRequestId)?.before ?? new Set(env.items.map(edition));
+        d.sent.set(clientRequestId,{before,draftRevision:d.draftRevision,target:overwriteTemplateId,version:overwriteTemplateId ? expectedVersion+1 : 1,content:JSON.parse(JSON.stringify(content))});
         let saved;
         try {
           saved = await env.client.save(overwriteTemplateId,{clientRequestId,expectedVersion,...content},cleanDocx);

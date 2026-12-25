@@ -417,11 +417,11 @@ test('刷新时段落已经重新分组：手里只改过的那几样放到新�
   await card.click('正文内容 · 2 段样式原型 · AI 撰写 ▸');
   card.change(mode(card,3),{value:'KEEP'});
   data={...data,draftRevision:2,blocks:[...draft.blocks.map(b=>b.id==='b3'?{...b,disposition:'KEEP'}:b),
-    cell('b6','field_1','单位（第 1 行）',{required:false}),cell('b7','phone','电话',{policy:'user_only'})]};
+    cell('b6','field_1','单位（第 1 行）',{required:false,origin:{key:'unit',label:'单位',required:true}}),cell('b7','phone','电话',{policy:'user_only'})]};
   await card.click('刷新');
   assert.match(card.text(),/「表格单元格 · #6」也有新的改动/);
   await card.click('预览模板效果');
-  assert.deepEqual(sent,[{blocks:[{id:'b6',disposition:'FIELD',slots:[{...title,key:'field_1',label:'报送单位',kind:'cell',required:false}]}]}]);
+  assert.deepEqual(sent,[{blocks:[{id:'b6',disposition:'FIELD',slots:[{...title,key:'field_1',label:'报送单位',kind:'cell',required:false,origin:{key:'unit',label:'单位',required:true}}]}]}]);
 });
 test('选好的升级对象又出了新版本时换成最新一版再提交，已经不在了的请用户重选',async()=>{
   let templates=[{id:'T',name:'通知',currentVersion:1}];
@@ -442,16 +442,96 @@ test('选好的升级对象又出了新版本时换成最新一版再提交，�
   await card.click('刷新');
   assert.equal(target().props.value,'T');
   assert.match(card.text(),/「保存方式」也有新的改动/);
+  // 没了的那一份不能悄悄换成别的，要重新选过才能预览。
   templates=[];
   await card.click('刷新');
-  assert.equal(target().props.value,'');
   assert.match(card.text(),/您选的那份模板已经不在了，请重新选择保存方式。/);
-  assert.ok(!card.button('放弃修改'));
-  templates=[{id:'T',name:'通知',currentVersion:2}];
+  assert.equal(target().props.value,'T');
+  assert.ok(target().children.some(o=>o?.props?.disabled && o.children.includes('请重新选择')));
+  assert.ok(card.button('预览模板效果').props.disabled);
+  templates=[{id:'T2',name:'通知二',currentVersion:2}];
   await card.click('刷新');
-  card.change(target(),{value:'T'});
+  assert.ok(card.button('预览模板效果').props.disabled);
+  card.change(target(),{value:'T2'});
+  assert.doesNotMatch(card.text(),/已经不在了/);
   await card.click('预览模板效果');
-  assert.deepEqual(sent,[{overwriteTemplateId:'T',expectedVersion:2}]);
+  assert.deepEqual(sent,[{overwriteTemplateId:'T2',expectedVersion:2}]);
+});
+test('新选的升级对象被删掉后，不会退回以前选过的那一份继续发布',async()=>{
+  let data={...draft,summary:'',overwriteTemplateId:'A',expectedVersion:1,templates:[{id:'A',name:'甲',currentVersion:1},{id:'B',name:'乙',currentVersion:1}]};
+  const card=await mountCard(review,{openFile:()=>{},respond(method,args){
+    if(method==='updateImportDraft'){data={...data,...args.patch,draftRevision:data.draftRevision+1};return {draftRevision:data.draftRevision};}
+    return method==='getImportDraft'?data:preview(args);
+  }});
+  const target=()=>control(card,'保存方式'), gone=()=>{
+    assert.match(card.text(),/已经不在了，请重新选择保存方式/);
+    for(const label of ['预览模板效果','确认发布新版本','标注模式','成稿效果']) assert.ok(!card.button(label) || card.button(label).props.disabled,label);
+  };
+  await card.click('预览模板效果');
+  card.change(target(),{value:'B'});
+  card.change(control(card,'摘要'),{value:'给乙的更新'});
+  data={...data,templates:data.templates.slice(0,1)};
+  await card.click('刷新');
+  gone();
+  assert.equal(control(card,'摘要').props.value,'给乙的更新');
+  await card.reopen();
+  gone();
+  card.change(target(),{value:''});
+  await card.click('预览模板效果');
+  assert.deepEqual([data.overwriteTemplateId,data.summary],[null,'给乙的更新']);
+  // 已经交上去的那一份后来被删，也一样要重新选。
+  data={...data,overwriteTemplateId:'B',expectedVersion:1};
+  await card.click('刷新');
+  gone();
+});
+test('重新识别后字段变了，没提交的修改不会写到别的字段上，点名说明并留着，认回来时再放上去',async t=>{
+  const {rpc,call,filePath}=await harness(t), para=(t,jc='left',sz=32)=>'<w:p><w:pPr><w:jc w:val="'+jc+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+sz+'"/></w:rPr><w:t>'+t+'</w:t></w:r></w:p>';
+  const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
+  await writeFile(filePath,fixture([para('关于开展示例工作的通知','center',44),para('各有关单位：'),para(long),para(long.replace('示例','试点')),para('银竹水务局　2025年7月31日','right'),para('2025年9月17日','right')].join('')));
+  const item=await call('gwt_import',{filePath}), card=await mountCard(item,{openFile:()=>{},respond:onHost(rpc)});
+  const slots=async()=>(await rpc.getImportDraft(item.draftId,1,50)).blocks.find(b=>b.id==='b5').slots.map(s=>[s.key,s.label,s.required]);
+  const rename=async(from,to)=>{await card.click('查看详情 '+from);card.change(control(card,'字段名称'),{value:to});await card.click('查看详情 '+to);};
+  await rename('成文日期','签约日期');
+  card.change(control(card,'模板名称'),{value:'新名称'});
+  // 别的窗口把日期指到了下一行，这一段只剩落款。
+  await rpc.updateImportDraft(item.draftId,1,{pick:{item:'date',ids:['b6']}});
+  await card.reopen();
+  assert.match(card.text(),/「成文日期 · #5」的修改对不上重新识别后的字段，没有放进去，先替您留着/);
+  assert.ok(card.button('放弃修改'));
+  await card.click('预览模板效果');
+  const [{patch}]=card.calls.filter(c=>c.method==='updateImportDraft').map(c=>picked(c.args));
+  assert.deepEqual(patch,{name:'新名称'});
+  assert.deepEqual(await slots(),[['signer','落款机关',false]]);
+  // 交过别的修改、关掉再开，这一条还留着。
+  await card.reopen();
+  assert.match(card.text(),/「成文日期 · #5」的修改对不上/);
+  await rpc.updateImportDraft(item.draftId,3,{pick:{item:'date',ids:['b5']}});
+  // 认回来了但整段先清除着，不把它又变回字段。
+  await rpc.updateImportDraft(item.draftId,4,{blocks:[{id:'b5',disposition:'REMOVE'}]});
+  await card.click('刷新');
+  assert.match(card.text(),/「成文日期 · #5」的修改对不上/);
+  await rpc.updateImportDraft(item.draftId,5,{blocks:[{id:'b5',disposition:'FIELD'}]});
+  await card.click('刷新');
+  assert.doesNotMatch(card.text(),/对不上重新识别后的字段/);
+  await card.click('预览模板效果');
+  assert.deepEqual(await slots(),[['signer','落款机关',false],['date','签约日期',false]]);
+});
+test('同一段从日期改认成落款，原先对日期的修改不会写进落款；点「放弃修改」就不再提',async()=>{
+  const day={...docNo,key:'date',label:'成文日期',required:false,start:0,end:10}, tail=slots=>block('b6','FIELD','date','2025年9月17日',{slots});
+  let data={...draft,total:6,blocks:[...draft.blocks,tail([day])]};
+  const card=await mountCard(review,{respond:()=>data});
+  await card.click('查看详情 成文日期');
+  card.change(control(card,'必填'),{checked:true});
+  data={...data,draftRevision:2,blocks:[...draft.blocks,tail([{...day,key:'signer',label:'落款机关',family:'signer'}])]};
+  await card.click('刷新');
+  assert.equal(control(card,'必填').props.checked,false);
+  assert.match(card.text(),/「成文日期 · #6」的修改对不上/);
+  await card.click('刷新');
+  assert.match(card.text(),/「成文日期 · #6」的修改对不上/);
+  await card.click('放弃修改');
+  await card.click('刷新');
+  assert.doesNotMatch(card.text(),/对不上/);
+  assert.ok(!card.button('放弃修改') && !card.calls.some(c=>c.method==='updateImportDraft'));
 });
 test('发现上次其实已经存好时，自动换上选好的升级对象，手里的修改还在，并说明这次还没存',async()=>{
   const notice='上次已经存好了，名称是「通知模板」。这次的修改还没存，要更新请选择升级那一份。';
@@ -963,6 +1043,13 @@ test('layout verdicts show amber issues, a plain pass, an unchecked note, and no
   assert.match(await card({status:'none',issues:[],checked:[]}),/前两页没有需要比对的红线和页码/);
   assert.match(await card({status:'unchecked',issues:[]}),/未能自动比对版式，请人工核对/);
   assert.doesNotMatch(await card(),/比对|待核对/);
+});
+test('有必填内容在成品里看不到时，结果卡不说必填项检查通过',async()=>{
+  const text=async audit=>(await mountCard({...result,audit})).text();
+  const hidden=await text({requiredSlotsCovered:false,notes:['「登记机关」在成品里看不到']});
+  assert.doesNotMatch(hidden,/必填项检查通过/);
+  assert.match(hidden,/有必填内容在成品里看不到.*「登记机关」在成品里看不到/s);
+  for(const audit of [{requiredSlotsCovered:true},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
 });
 test('persisted outputs need no job for encoded sidebar resources',async()=>{
   const resources=[];
