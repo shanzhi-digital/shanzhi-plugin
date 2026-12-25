@@ -32,7 +32,7 @@ export function checkStructure(blocks, lines) {
   const byId = new Map(blocks.map(b => [b.id,b])), doubts = [];
   const items = lines.map((line,index) => {
     const b = byId.get(line.id), text = normal(line.text);
-    return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.key) : [],
+    return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.family === 'day' ? 'date' : s.key) : [],
       cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly };
   });
   const free = items.filter(x => !x.cell), has = key => items.filter(x => x.keys.includes(key));
@@ -170,7 +170,7 @@ export function checkStructure(blocks, lines) {
     if (table.length) remind('body_start',[],'标题和正文之间有一张表格，没有算进正文，请在下面逐格决定去留');
     const to = has('addressee');
     if (!to.length && /^(?:尊敬|亲爱)的|^致[:：]/.test(start.t)) remind('addressee',[start],start.t.length > 40 ? '开头这段好像把称呼和正文写在了一起，建议在 Word 里分成两段再导入' : name(start)+'像是主送，现在当成了正文');
-    else if (!to.length && /(?:通知|请示|批复|关于.*函)$/.test(whole)) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
+    else if (!to.length && (/(?:通知|请示|批复)$/.test(whole) || /函$/.test(whole) && whole.includes('关于'))) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
     else if (to.length && !/^各.*[:：]$|^(?:尊敬|亲爱|全体|致)/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t.length > 4 && !receiver.test(to.at(-1).t)) remind('addressee',to,name(to.at(-1))+'不太像主送机关');
     if (start.align !== 'center' && start.t.length <= 24 && !/^(?:当事人|被处罚|申请人)|[。；;！!？?，,]|(?:决定|承诺|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文',2);
     const after = items.filter(x => x.index > end.index), next = after.find(x => !x.cell), signer = has('signer').filter(x => x.index > end.index), columns = items.filter(x => x.role === 'signer' && x.disposition === 'KEEP');
@@ -184,7 +184,7 @@ export function checkStructure(blocks, lines) {
     else if (flow.some((x,i) => i && /^附(?:件|表|录)[:：]?[\d一二三四五六七八九十]*(?:[-—–.]\d+)?[:：]?$/.test(x.t) && !/^\d/.test(flow[i+1]?.t || ''))) remind('body_end',[end],'正文里有单独一行「附件」，看看附件是不是混进了正文');
     else if (next && next.role === 'aux' && !closing && !date.length && !/^(?:出席|列席|请假|缺席|记录|主持)/.test(next.t)) remind('body_end',[next],name(next)+'没有算进正文，看看对不对',2);
     if (closing && !date.length) {
-      const by = columns.find(x => /年.*月.*日/.test(x.t));
+      const by = columns.find(x => /^[^年]*年[^月]*月.*日/.test(x.t));
       remind('date',by ? [by] : [],by ? '日期和签名写在同一行，会原样留着由人手写' : '有落款，没有找到成文日期',by ? 1 : 5);
     }
     if (date.length && !closing) {

@@ -20,11 +20,12 @@ export const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optio
 export const placeholder = /X{3,}|×{3,}|_{3,}/;
 // 只用于去空白并转半角之后的文字。
 export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
-export function slot(label, start, end, kind = 'single') {
-  label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
+/** hidden 表示名称来自内容控件，不是作者写的标记：编号里不带控件自己的名字。 */
+export function slot(label, start, end, kind = 'single', hidden = false) {
+  label = label.normalize('NFKC').trim().replace(/(?<![:：])[:：]+$/, '').trim();
   check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
   const name = label.replace(/\s+/g,'');
-  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
+  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) && !hidden ? label : 'field_' + sha256(label).slice(0, 12));
   return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
     policy: humanOnly(key, label) ? 'user_only' : 'model' };
 }
@@ -54,11 +55,20 @@ export function flowSpacer(b) {
 }
 export const datePattern = /^(?:20\d{2}([-./])\d{1,2}\1\d{1,2}|[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20[X×_]{2}|[X×_]{4})年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
 // 年份括号常被写成方括号或圆括号，数字也常带空格或全角，都按文号识别，保留原写法。
-export const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［(（]\s*(?:[2２][0０][\d０-９]{2}|20[X×_]{2}|[X×_]{4})\s*[〕】\]］)）]\s*第?\s*[\d０-９X×_]+\s*号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
+export const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［(（]\s*(?:[2２][0０][\d０-９]{2}|20[X×_]{2}|[X×_]{4})\s*[〕】\]］)）]\s*(?:第\s*)?[\d０-９X×_]+\s*号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
 // 年月的骨架。数字可以是占位符，也可以没填。
 export const dateShape = /^[(（]?[^。；，、：:]{0,16}年[^。；，、：:]{0,8}月[^。；，、：:]{0,6}日?[)）]?$/;
+// 金额。一长串数字和逗号只从头数一遍，后面跟着「元」才算，不从中间反复去试。
+function amounts(text) {
+  const found = [];
+  for (const m of text.matchAll(/[\d,.]+/g)) {
+    const end = m.index+m[0].length, unit = /^(?:万元|亿元|元)/.exec(text.slice(end,end+2))?.[0], from = m[0].search(/\d/);
+    if (unit && from >= 0) found.push((text[m.index+from-1] === '¥' ? '¥' : '')+m[0].slice(from)+unit);
+  }
+  return found;
+}
 export function fingerprints(text) {
-  return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|¥?\d[\d,.]*(?:万元|亿元|元)/g)].map(m => m[0]);
+  return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}/g)].map(m => m[0]).concat(amounts(normal(text)));
 }
 /** 这一段能不能设成正文区。 */
 export function flowEligible(b) {

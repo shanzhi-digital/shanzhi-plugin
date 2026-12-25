@@ -1,8 +1,7 @@
 import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
-import { noteSpare, onlyLabels, recognize, recheck } from './structure.js';
-import { dateIndex } from './outline.js';
+import { noteSpare, onlyLabels, recognize, recheck, signedDay } from './structure.js';
 import { sides } from './checks.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
@@ -22,7 +21,7 @@ const clip = (text,size = 24) => { const t = text.replace(/\s+/g,' ').trim(); re
 
 // 能拿来指定位置的段落。正文只能从表格和文本框以外的段落开始或结束。
 const pickable = (b,item) => b.part === MAIN && !!b.text.trim() && !b.readOnly && b.role !== 'label' && !(/^body_|^appendix$/.test(item) && (b.cell || b.box));
-const holds = (b,item) => b.disposition === 'FIELD' && b.slots.some(s => s.key === item) || continued(b) === item && b.disposition === 'REMOVE' ||
+const holds = (b,item) => b.disposition === 'FIELD' && b.slots.some(s => s.key === item || item === 'date' && s.family === 'day') || continued(b) === item && b.disposition === 'REMOVE' ||
   item === 'signer' && b.role === 'signer' && ['FIELD','KEEP'].includes(b.disposition);
 // 主标题被清除或改成别的以后，它的第二行不再算标题。
 const owners = (blocks,item) => { const own = blocks.filter(b => holds(b,item)); return own.some(b => b.disposition !== 'REMOVE') ? own : []; };
@@ -234,11 +233,11 @@ export function overview(parsed) {
       // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
       let own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
       // 签名栏里带着空白日期的，日期也跟着留给人手写。
-      if (item === 'date' && !own.length && !picks.date) own = main.filter(b => b.disposition === 'KEEP' && b.role === 'signer' && /年.*月.*日/.test(b.text));
+      if (item === 'date' && !own.length && !picks.date) own = main.filter(b => b.disposition === 'KEEP' && b.role === 'signer' && /^[^年]*年[^月]*月.*日/.test(b.text));
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
-      text = clip(own.map(b => { const s = b.slots.find(x => x.key === item); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
+      text = clip(own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
     }
     // at 是提醒所指的那一头，点「改」时直接打开它。
     const note = seen.filter(h => h.item === item || item === 'body' && h.item.startsWith('body_'));
@@ -289,8 +288,7 @@ function attempt(parsed, wanted) {
   const next = rebuild({ ...parsed, picks, manual, accepted:forget(parsed.accepted,Object.keys(wanted)) });
   return Object.keys(wanted).every(item => realised(next,item)) ? next : null;
 }
-// 这一段是不是落款和日期写在一起：文字后面跟着日期，或者是空白的签名栏。
-const signedOn = (parsed,id) => onColumn(parsed,id) || dateIndex(parsed.blocks.find(b => b.id === id).text) > 0;
+const signedOn = (parsed,id) => signedDay(parsed.blocks.find(b => b.id === id).text);
 // 交回重新识别后变了的部分。
 function outcome(parsed) {
   const { picks, whole, blocks, docType, historical, structure, manual, warnings } = parsed;
@@ -310,14 +308,18 @@ function clashing(parsed, wanted) {
 const spots = { title:'标题', doc_no:'文号', addressee:'主送', body_start:'正文开头', body_end:'正文结尾', appendix:'附件位置', signer:'落款', date:'日期' };
 const yieldNote = '和这一次指定的位置冲突，已经作废并重新认过，请再看一眼。';
 function place(parsed, wanted) {
-  let next = attempt(parsed,wanted), dropped = [];
+  let next = attempt(parsed,wanted);
   // 和先前指定、确认过的位置冲突时，以这一次为准，只放开真正冲突的那几项，并且告诉用户。
   if (!next) {
-    dropped = clashing(parsed,wanted);
+    const dropped = clashing(parsed,wanted);
     if (dropped.length) next = attempt({...parsed,picks:Object.fromEntries(Object.entries(parsed.picks).filter(([item]) => !dropped.includes(item))),accepted:forget(parsed.accepted,dropped)},wanted);
   }
-  if (!next) return { failed:true };
-  const made = outcome(reconcile(next)), told = dropped.filter(item => parsed.picks[item].length && questions[item]).map(item => spots[item]);
+  return next ? settled(parsed,next,wanted) : { failed:true };
+}
+/** 交回结果。先前指定、确认过的位置没有保住的，不管是在哪一步作废的，都告诉用户。 */
+function settled(parsed, next, wanted = {}) {
+  const made = outcome(reconcile(next)), given = parsed.picks || {};
+  const told = order.filter(item => spots[item] && given[item] && !Object.hasOwn(wanted,item) && !realised({...made,picks:given},item)).map(item => spots[item]);
   return told.length ? {...made,warnings:[...made.warnings,'先前指定的'+told.join('、')+yieldNote]} : made;
 }
 /** 用户回答一处疑问。choice 是选项序号，null 表示现在的识别没有错。返回新的归属，或要清除的段落。
@@ -328,13 +330,15 @@ export function answer(parsed, id, choice) {
     if (accepted.has(id) === next || !next && choice !== 0 || !swept(parsed).some(x => x.id === id)) return null;
     // 改为逐段处理时，原来就写明的字段和栏目放回去，剩下的才需要逐段决定。
     accepted[next ? 'add' : 'delete'](id);
-    return outcome(reconcile(rebuild({...parsed,accepted})));
+    // 改回一起清除时，这一批里逐段改过的也一起清除，不能一边说清除了一边还留着几段。
+    const batch = new Set(next ? [] : parsed.blocks.filter(b => b.apart === olds[id][0]).map(b => b.id));
+    return settled(parsed,rebuild({...parsed,accepted,manual:new Map([...parsed.manual || []].filter(([x]) => !batch.has(x)))}));
   }
   const doubt = openDoubts(parsed).find(d => d.id === id);
   if (!doubt) return null;
   if (choice === null) {
     const accepted = new Set([...(parsed.accepted || []),...doubt.keys]);
-    if (doubt.items.includes('other_text')) return outcome(reconcile(rebuild({...parsed,accepted})));
+    if (doubt.items.includes('other_text')) return settled(parsed,rebuild({...parsed,accepted}));
     // 确认过的位置记下来，回答别处的疑问时不再变动。只锁问到的那一项，一起问的另一项并没有摆给用户看。
     const {item} = doubt, now = questions[item] ? current(parsed,item) : [], picks = {...parsed.picks};
     if (questions[item] && (now.length || item !== 'body_end')) picks[item] = now;
@@ -343,7 +347,7 @@ export function answer(parsed, id, choice) {
   const option = doubt.options[choice];
   if (!option) return null;
   if (option.clear) return { changes:option.clear.map(block => ({id:block,disposition:'REMOVE',drop:true})) };
-  if (option.whole) return outcome(reconcile(rebuild({...parsed,whole:true})));
+  if (option.whole) return settled(parsed,rebuild({...parsed,whole:true}));
   return place(parsed,option.picks);
 }
 /** 用户直接指出某一项在哪几段，空列表表示来样里没有。段落不对时返回 null，识别时做不到则返回 failed。 */
