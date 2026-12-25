@@ -180,6 +180,17 @@ test('写作任务过期时，它的成品预览一起清掉，成品还在',asy
   await access(one.outputPath);
   assert.notEqual((await rpc.previewOutput(one.outputPath)).previewPath,previewPath);
 });
+test('做成品预览的途中写作任务过期，不留下副本；过期以后再点照常能看',async t=>{
+  t.mock.timers.enable({apis:['setInterval','Date']});
+  const {call,rpc,server,dir}=await harness(t);
+  const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+  const {outputPath}=await rpc.submitSupplementAndRender(jobId,1,values,'','s');
+  const restore=swap(t,fs.promises,'open',async(open,path,...rest)=>{const file=await open(path,...rest);if(String(path).includes('output-preview')) t.mock.timers.tick(31*60*1000);return file;});
+  try { await assert.rejects(rpc.previewOutput(outputPath),{code:'NOT_FOUND'}); } finally { restore(); }
+  assert.deepEqual(await temps(dir),[]);
+  await access(outputPath);
+  await access((await rpc.previewOutput(outputPath)).previewPath);
+});
 test('上传、预览、生成途中切换账号：立刻停下，不留临时文件和半截成品',async t=>{
   for(const step of ['保存','预览','生成']){
     const {call,rpc,server,account,dir,filePath}=await harness(t);

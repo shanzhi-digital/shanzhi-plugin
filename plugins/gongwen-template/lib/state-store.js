@@ -586,11 +586,11 @@ export function createStore(ctx, options = {}) {
     discard(productPreviews.get(outputPath)?.path);
     productPreviews.delete(outputPath);
   }
-  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。started 是开始时的账号代次。 */
-  async function makePreview(outputPath, bytes, hash, started) {
+  /** 成品的预览副本。同一份成品只留最新一份，总共最多留 20 份。 */
+  async function makePreview(outputPath, bytes, hash, current) {
     const path = await writePreview('output-preview',previewCopy(bytes));
-    // 写的过程中切换了账号或退出，不留下这份副本。
-    if (started !== epoch) { discard(path); stale(false); }
+    // 写的过程中切换了账号、退出或者任务过期了，不留下这份副本。
+    try { current(); } catch (e) { discard(path); throw e; }
     for (const output of [...productPreviews.keys()]) if (output === outputPath || productPreviews.size >= 20) dropProduct(output);
     productPreviews.set(outputPath,{hash,path});
     return {previewPath:path};
@@ -727,7 +727,9 @@ export function createStore(ctx, options = {}) {
     },
     // 只读本机文件，不联网。每次都看成品现在的内容，没改过就沿用上次的副本。
     async previewOutput(outputPath) {
-      const started = epoch, current = () => stale(started === epoch);
+      // 重启后或者任务早已过期的，没有所属的任务，照样能看。
+      const started = epoch, owner = [...jobs.values()].find(j => [...j.outputs.values()].includes(outputPath));
+      const current = () => stale(started === epoch && (!owner || jobs.get(owner.jobId) === owner));
       const found = ok => check(ok,'NOT_FOUND','成品文件已不在原位置，请重新生成。');
       found(typeof outputPath === 'string' && isAbsolute(outputPath) && productName.test(basename(outputPath)));
       const exists = await lstat(outputPath).then(stat => stat.isFile(), () => false);
@@ -739,7 +741,7 @@ export function createStore(ctx, options = {}) {
       current();
       if (ready) return {previewPath:known.path};
       // 两个窗口同时打开同一份成品时，只做一份预览。
-      const key = [started,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,started).finally(() => previewing.delete(key));
+      const key = [started,owner?.jobId,outputPath,hash].join('\n'), making = previewing.get(key) || makePreview(outputPath,bytes,hash,current).finally(() => previewing.delete(key));
       previewing.set(key,making);
       const made = await making;
       current();
