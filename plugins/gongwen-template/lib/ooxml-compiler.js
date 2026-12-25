@@ -690,6 +690,9 @@ export function compileTemplate(parsed) {
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
   const titles = titleLines(blocks), placedAt = key => blocks.find(b => b.part === MAIN && !b.cell && !b.box && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === key);
+  // 标题拆成几行、只有头一行画着下划线或压了字距的，新标题不照着来。
+  const opener = titles.length > 1 && all(titles[0].node,'w:r').find(r => textOf(r).trim()), odd = opener ? oddMarks(opener,titles) : [];
+  if (odd.length) for (const own of all(titles[0].node,'w:rPr')) own.children = own.children.filter(n => !odd.includes(n.name));
   const aim = aimOf(placedAt('signer'),placedAt('date'),createFormatter(stylesDoc),placedAt('signer') ? areaWidths(main)(placedAt('signer').node) : 0);
   // 目录在下一步就会拿掉，先记下标题和正文之间原来有哪些段落。
   const area = child(child(main,'w:document'),'w:body'), before = [...area.children];

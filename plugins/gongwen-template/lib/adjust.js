@@ -259,8 +259,8 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
-  // 汉字和数字挨着的地方，软件会自动空出四分之一个字，「2027年1月15日」一共多出一个多字。来样的日期常空着没填，看不出来。
-  const end = text.trimEnd().length, seams = !movable ? 0 : (text.match(/[\u3400-\u9fff](?=[0-9A-Za-z])|[0-9A-Za-z](?=[\u3400-\u9fff])/g) || []).length/4;
+  // 汉字和数字挨着的地方，软件会自动空出四分之一个字，「2027年1月15日」一共多出一个多字。来样的日期常空着没填，看不出来。中间隔着空格的几栏也常正好占满一行。
+  const end = text.trimEnd().length, seams = !movable && !(gap && text.slice(0,gap.index).trim()) ? 0 : (text.match(/[\u3400-\u9fff](?=[0-9A-Za-z])|[0-9A-Za-z](?=[\u3400-\u9fff])/g) || []).length/4;
   let at = 0, han = true, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size)+seams*u;
   for (const t of nodes) {
     if (!textOf(t)) continue;

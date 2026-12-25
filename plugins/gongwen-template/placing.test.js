@@ -205,3 +205,12 @@ test('版记表格里「分送」一行清掉以后不留空行',()=>{
   const made = write(title+text+closing+imprint+para(''),{decide:b => /^分送/.test(b.text) ? {disposition:'REMOVE',slots:[]} : /印发$/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined});
   assert.equal(all(made.list.find(n => n.name === 'w:tbl'),'w:tr').length,1);
 });
+test('标题拆成两行、只有头一行画着下划线的，新标题不带下划线；整个标题都画着的照来样',()=>{
+  const lines = second => write(para('示例市第一中学',{props:center,fmt:under})+para('2026年自主招生实施方案',{props:center,fmt:second})+text+closing,{decide:b => b.text === '示例市第一中学' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'标题',start:0,end:7,kind:'single',required:true,policy:'model'}]} : /^2026年自主/.test(b.text) ? {disposition:'REMOVE',role:'title_continuation',slots:[]} : undefined}).find(fields.title);
+  const drawn = p => all(p,'w:r').some(r => textOf(r).trim() && all(r,'w:u').length);
+  assert.deepEqual([drawn(lines(size(32))),drawn(lines(under))],[false,true]);
+});
+test('文号和签发人写在一行、来样正好占满的，把自动间距算进去，签发人的名字不折到下一行',()=>{
+  const old = '示例府〔2026〕111号', n = Math.floor(area/160)-19-14, p = write('<w:p>'+run(old,size(32))+spaces(n)+run('签发人：王小明',size(32))+'</w:p>'+title+text+closing,{values:{doc_no:'示例应发〔2027〕8号',issuer_person:'周明远'},decide:b => b.text.startsWith(old) ? {disposition:'FIELD',role:'doc_no',slots:[{key:'doc_no',label:'发文字号',start:0,end:old.length,kind:'single',required:false,policy:'user_only'},{key:'issuer_person',label:'签发人',start:b.text.length-3,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).find('签发人');
+  assert.ok(/ +(?=签发人)/.exec(textOf(p))[0].length < n,textOf(p));
+});
