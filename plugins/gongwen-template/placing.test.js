@@ -156,3 +156,16 @@ test('清掉「□初次申请」这类选项时，符号字体写的勾选框�
   const cells = all(made.list.find(n => n.name === 'w:tbl'),'w:tc').map(c => all(c,'w:sym').length);
   assert.deepEqual(cells,[0,0,0,1]);
 });
+const first = '<w:ind w:firstLine="640"/>';
+test('正文第一处是带下划线的填空，或者有一段是加粗划线的范文，新正文不会整篇跟着划线、加粗',()=>{
+  const blankFill = '<w:p><w:pPr>'+first+'</w:pPr>'+run('某某单位名称',under)+run('汇入示例学院的旧项目资金已于上月到账，该项资金主要用于旧调研差旅和旧学术交流活动。')+'</w:p>', marks = p => ['w:u','w:b','w:spacing'].filter(name => all(p,name).length);
+  assert.deepEqual(marks(write(title+blankFill+closing).find('新正文第一段')),[]);
+  const bold = '<w:rPr><w:b/><w:sz w:val="32"/><w:u w:val="thick"/></w:rPr>', model = '<w:p><w:pPr>'+first+'</w:pPr>'+run('请参照下面划线的这段话填写：')+run('我已认真阅读旧考试公告的全部告知事项，严格遵守以上各项要求。如有违反，自愿承担一切后果，绝无怨言。',bold)+'</w:p>';
+  assert.deepEqual(marks(write(title+para('参加面试的旧考生须认真阅读旧考试公告，知悉告知事项、证明义务和相关要求，自愿承担相关责任。',{props:first})+model+closing).find('新正文第一段')),[]);
+  // 来样正文大多就是这样写的，照来样。
+  assert.deepEqual(marks(write(title+para('全部划线的旧正文第一段，说明有关情况。',{props:first,fmt:under})+para('全部划线的旧正文第二段，请逐项落实。',{props:first,fmt:under})+closing).find('新正文第一段')),['w:u']);
+});
+test('落款后面是不换行空格再加普通空格的，换成普通空格，预览里最后一个字不会掉到下一行',()=>{
+  const p = write(title+text+para('             示例市教育局\u00a0  ',{props:right})+para('2026年10月7日',{props:right})).find(fields.signer);
+  assert.equal(textOf(p).slice(-3),'   ');
+});

@@ -30,6 +30,12 @@ export function setText(n, value) {
 }
 // 逆序写入，未命中的 run 和书签不移动。跨 run 的标记继承首字符格式，开头只是一小截空格或零星几个字时，改用后面的主体文字。
 function replaceSpans(p, spans) {
+  // 行尾的不换行空格后面再跟普通空格时，预览会把落款的最后一个字挤到下一行。
+  if (spans.some(s => /^(?:signer|date)/.test(s.key))) for (const t of runs(p).reverse()) {
+    const text = textOf(t);
+    setText(t,text.replace(/\s+$/,x => x.replace(/\u00a0/g,' ')));
+    if (text.trim()) break;
+  }
   dropBreaks(p,spans);
   removeTint(p);
   let nodes = runs(p);
@@ -81,11 +87,12 @@ function firstTextFormat(p) {
  * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
  * lead 是来样段首打的空格，换算成首行缩进。
  */
-function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink } = {}) {
+function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, odd = [] } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
   if (props && !turned) props.children = props.children.filter(n => n.name !== 'w:pageBreakBefore' || /^(?:0|false|off)$/.test(n.attrs['w:val']));
   const fmt = run ? child(run,'w:rPr') : firstTextFormat(p);
   const clean = el('w:p', {}, [...(props ? [props] : []), el('w:r',{},fmt ? [structuredClone(fmt)] : [])]);
+  for (const n of all(clean,'w:rPr')) n.children = n.children.filter(c => !odd.includes(c.name));
   if (level) {
     setProp(clean,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
     foldIndent(clean,level,format.size);
@@ -452,6 +459,14 @@ function singleNote(blocks) {
   const best = own.find(b => /公开/.test(b.text)) || own[0];
   for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
 }
+/** 样板那一截带着下划线、斜体、字距，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
+function oddMarks(run, blocks) {
+  const own = r => child(r,'w:rPr'), texts = blocks.flatMap(b => all(b.node,'w:r')).map(r => ({r,n:textOf(r).replace(/\s/g,'').length})), total = texts.reduce((n,x) => n+x.n,0);
+  return ['w:u','w:i','w:iCs','w:strike','w:caps','w:w','w:spacing'].filter(name => {
+    const mark = child(own(run),name), alike = r => { const n = child(own(r),name); return n && n.attrs['w:val'] === mark.attrs['w:val']; };
+    return mark && texts.reduce((n,x) => n+(alike(x.r) ? x.n : 0),0) < total*0.6;
+  });
+}
 const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.indent/20+lead*f.size)].join('|');
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
 const leading = (b,f) => { const n = blankLead(b)+f.tabs*21/f.size; return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
@@ -482,7 +497,10 @@ export function flowSamples(blocks, stylesDoc) {
     if (!groups[key]) return;
     const list = [...groups[key].values()].sort((a,b) => b.weight-a.weight), sums = new Map(), total = x => sums.get(x.plain);
     for (const x of list) sums.set(x.plain,(sums.get(x.plain) || 0)+x.weight);
-    const best = list.reduce((a,b) => total(b) > total(a) ? b : a);
+    let best = list.reduce((a,b) => total(b) > total(a) ? b : a);
+    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。
+    const plain = key === 'body' && best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best));
+    if (plain) best = plain;
     return {...best,total:total(best)};
   };
   // 正文多数带编号时，剩下的普通段落往往是居中的章名或提示语，不能当样板。
@@ -559,7 +577,7 @@ export function compileTemplate(parsed) {
     if (follows) restart(level);
     // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
     const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext') });
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
     const mark = !level && markOf(role,block.text);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
