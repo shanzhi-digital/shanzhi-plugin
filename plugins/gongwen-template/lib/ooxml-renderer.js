@@ -4,7 +4,7 @@ import { el, txt, all, child, parseXml, serializeXml, textOf, walk } from './xml
 import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
-import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, trimCover, trimRuns, trimTail } from './tidy.js';
+import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
 import { areaWidths, charSize, extraLines, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -405,13 +405,16 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       // 并排写几家单位的落款分成几行时，后面几行也对着日期。另一方的日期照来样的位置。
       if (aim && date) for (const p of closing) if (!/^(?:signer|date(?:_\d+)?)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
-      if (!annotated) dropImprint(doc,key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; },flow);
+      const inImprint = key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; };
+      if (!annotated) dropImprint(doc,inImprint,flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
       if (body) {
         trimCover(doc,blank,flow,p => extraLines(p,formatter,width(p)));
         trimRuns(doc,blank,flow);
       }
-      keepClosing(doc,blank,flow,(p,name = 'w:keepNext') => setProp(p,el(name)));
+      const join = (p,name = 'w:keepNext') => setProp(p,el(name));
+      keepClosing(doc,blank,flow,join);
+      keepImprint(doc,inImprint,flow,join);
       // 可选字段留空后，文末可能只剩空段落。
       // 空出来的最后一节，页眉页脚里有别处没有的文字、图片或填好的字段时留下。
       trimTail(doc,blank,undefined,section => {

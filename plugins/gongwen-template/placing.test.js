@@ -235,3 +235,9 @@ test('简报编印单位那一行下面画着版头红线的，清掉文字以�
   const at = list.findIndex(n => textOf(n).includes(fields.title));
   assert.ok(list.slice(0,at).some(p => all(p,'w:pBdr').length && !textOf(p).trim()));
 });
+test('版记从第一条线到印发一行都排在一起，不从中间分到两页',()=>{
+  const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="000000"/></w:pBdr></w:pPr></w:p>', field = (key,label,b) => ({disposition:'FIELD',role:key,slots:[{key,label,start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
+  const {list} = write(title+text+closing+line+para('抄送：示例市财政局。')+line+para('示例市教育局办公室　　　2026年10月7日印发')+line,{values:{cc:'抄送：区委办公室。'},decide:b => /^抄送/.test(b.text) ? field('cc','抄送',b) : /印发$/.test(b.text) ? field('print_info','印发机关和日期',b) : undefined});
+  const at = list.findIndex(n => textOf(n).startsWith('抄送')), joined = n => all(n,'w:keepNext').length > 0;
+  assert.deepEqual(list.slice(at-2,at+4).map(joined),[false,true,true,true,true,false]);
+});

@@ -217,6 +217,18 @@ export function dropImprint(doc, imprint, flow) {
   for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
   body.children = list.filter(n => !gone.has(n));
 }
+/** 版记不分在两页：第一条线到最后一条线，各段都和下一段排在一起，排成表格的各行也是。参数同 dropImprint。 */
+export function keepImprint(doc, imprint, flow, join) {
+  const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), mine = (n,i) => i > body && solid(n) && own(n).some(p => p.keys?.some(imprint));
+  let from = list.findIndex(mine), to = list.findLastIndex(mine);
+  if (body < 0 || from < 0) return;
+  while (from-1 > body && separator(list[from-1])) from--;
+  while (separator(list[to+1])) to++;
+  if (to-from < 10) for (let i = from; i <= to; i++) {
+    if (list[i].name === 'w:p') { if (i < to && !sectionOf(list[i])) join(list[i]); }
+    else if (list[i].name === 'w:tbl') for (const row of all(list[i],'w:tr').slice(0,i < to ? undefined : -1)) for (const p of all(row,'w:p')) join(p);
+  }
+}
 const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
 const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
