@@ -1,5 +1,5 @@
 import { continued, dateShape, normal } from './blocks.js';
-import { leadIn, receiver } from './outline.js';
+import { contractParty, leadIn, receiver } from './outline.js';
 import { startsWithSurname } from './person.js';
 
 /**
@@ -100,7 +100,7 @@ export function checkStructure(blocks, lines) {
     if (start.align === 'center' && start.t.length <= 40 && !sentence.test(start.t) && !headingShape.test(start.t) && flow.length > 1) {
       add('body_start',[start],[pin([start],start.size >= usual*1.25 ? 'title' : 'subtitle')],name(start)+'居中排列，可能不是正文',start.index === title.at(-1)?.index+1 && 'title');
     } else if (!has('addressee').length && /[:：]$/.test(start.t) && start.t.length <= 60 && start.align === 'left' && start.indent < start.size*10 &&
-        !headingShape.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
+        !headingShape.test(start.t) && !contractParty.test(start.t) && !/如下|以下|下列/.test(start.t) && !leadIn.test(start.t)) add('addressee',[],[pin([start],'addressee')],name(start)+'像是主送机关');
     else if (!has('addressee').length && /^[^。;:]{2,120}:.{15}/.test(start.t) && start.t.split(':')[0].split(/[,、]/).every(x => /^.{2,30}(?:[局委部厅办院校处室会]|公司|政府|单位|部门|中心|机构)$/.test(x) && !/^[^各有]{0,6}(?:单位|部门)$/.test(x))) {
       remind('addressee',[start],'开头这段好像把主送机关和正文写在了一起，建议在 Word 里分成两段再导入');
     }
@@ -164,7 +164,7 @@ export function checkStructure(blocks, lines) {
     const again = whole.length >= 4 && !title[0].cell && free.find((x,i) => x.index > title.at(-1).index && !x.keys.length && x.old !== 'contents' && x.old !== 'appendix' && [1,2,3].some(n => free.slice(i,i+n).map(y => y.t).join('') === whole));
     if (again) remind('title',[again],'标题'+name(title[0])+'在后面又单独写了一次，看看这份公文从哪里开始');
     // 正文刚开头又有一行居中的通知、报告、证明，下面接着写正文的，前面几行多半是说明。
-    const second = !again && flow.slice(1).find(x => x.index <= start.index+5 && x.align === 'center' && x.t.length >= 5 && !sentence.test(x.t) && !headingShape.test(x.t) && genre.test(x.t) && !/^附|(?:表|目录|清单)(?:[(（].*[)）])?$/.test(x.t) && items[x.index+1] && !items[x.index+1].cell && items[x.index+1].align !== 'center');
+    const second = !again && flow.slice(1).find(x => x.index <= start.index+5 && x.align === 'center' && x.t.length >= 5 && !sentence.test(x.t) && !headingShape.test(x.t) && !/^附/.test(x.t) && /(?:通知|报告|请示|批复|通报|公告|通告|公示|函|纪要|证明|协议|合同|书|信)(?:[(（].*[)）])?$/.test(x.t) && items[x.index+1] && !items[x.index+1].cell && items[x.index+1].align !== 'center');
     if (second) remind('title',[second],name(second)+'居中排，像另一个标题，看看前面几行是不是说明');
     // 标题上下紧挨着一行同样大小的居中文字，却没有算进标题。
     const beside = title.length && !title[0].cell && [free[free.indexOf(title[0])-1],free[free.indexOf(title.at(-1))+1]].find((x,i) => x && !isTitle(x) && !x.red && x.align === 'center' && x.size === title[0].size && !(i ? x : title[0]).gap &&
@@ -188,7 +188,7 @@ export function checkStructure(blocks, lines) {
     // 标题、文号下面直接就是空两格的一整段，来样本来就没写主送。
     else if (!to.length && (/(?:通知|请示|批复)$/.test(whole) || /函$/.test(whole) && whole.includes('关于')) && !(start.indent >= start.size*20 && start.t.length >= 30 && ahead && (isTitle(ahead) || ahead.keys.length))) remind('addressee',[],'这类公文一般有主送机关，这里没有找到');
     else if (to.length && !/^各.*[:：]$|^(?:尊敬|亲爱|全体|致)/.test(to.at(-1).t) && !blankText.test(to.at(-1).t) && to.at(-1).t.length > 4 && !receiver.test(to.at(-1).t) && !/^\([^()]{2,12}\):?$|[你您]好[!:,]?$/.test(to.at(-1).t) && !(to.at(-1).t.split(/[、,]/).filter(x => partyEnd.test(x)).length > 2)) remind('addressee',to,name(to.at(-1))+'不太像主送机关');
-    if (start.align !== 'center' && start.t.length <= 24 && !/^(?:当事人|被处罚|申请人)|[。；;！!？?，,]|(?:决定|承诺|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文',2);
+    if (start.align !== 'center' && start.t.length <= 24 && !contractParty.test(start.t) && !/^(?:当事人|被处罚|申请人)|[。；;！!？?，,]|(?:决定|承诺|以下|如下|下列|答复|批复|通知|函告|通告|公告|公示).{0,6}[:：]$/.test(start.t) && !headingShape.test(start.t) && !blankText.test(start.t) && flow.length > 1) remind('body_start',[start],'正文第一行'+name(start)+'很短，看看是不是正文',2);
     const after = items.filter(x => x.index > end.index), next = after.find(x => !x.cell), signer = has('signer').filter(x => x.index > end.index), columns = items.filter(x => x.role === 'signer' && x.disposition === 'KEEP');
     const date = has('date').filter(x => x.index > end.index), closing = signer.length+columns.length;
     // 「特此通知」「请批示」以后除了附件说明，一般不再有正文。
@@ -249,10 +249,10 @@ export function checkStructure(blocks, lines) {
     const rows = flow.filter(x => x !== start && x !== end && x.t.length >= 30), inset = x => x.indent >= x.size*20;
     const usual = key => { const all = rows.map(key), top = [...new Set(all)].sort((a,b) => all.filter(v => v === b).length-all.filter(v => v === a).length)[0]; return rows.length < 2 ? undefined : top; };
     const size = usual(x => x.size), opening = first.length <= 30 && !/[。;]$/.test(first) && !headingShape.test(start.t);
-    if (!start.indent && start.align === 'left') remind('body_start',[start],'正文第一行'+name(start)+'没有空两格，看看是不是正文',usual(inset) ? 3 : 2);
+    if (!start.indent && start.align === 'left' && !contractParty.test(start.t)) remind('body_start',[start],'正文第一行'+name(start)+'没有空两格，看看是不是正文',usual(inset) ? 3 : 2);
     const unit = has('addressee').at(-1);
     if (unit && inset(unit) && unit.align === 'left' && (!receiver.test(unit.t) || leadIn.test(unit.t)) && !/^(?:各|尊敬|亲爱|全体)/.test(unit.t) && !(unit.t.length <= 4 && startsWithSurname(unit.t))) remind('addressee',[unit],name(unit)+'前面空了两格，看看是主送机关还是正文里的小标题');
-    if (opening && !inset(start) && start.align !== 'center') remind('body_start',[start],'正文第一行'+name(start)+'很短，也没有空两格，看看是不是正文',3);
+    if (opening && !inset(start) && start.align !== 'center' && !contractParty.test(start.t)) remind('body_start',[start],'正文第一行'+name(start)+'很短，也没有空两格，看看是不是正文',3);
     if (size && start.size !== size) remind('body_start',[start],'正文第一行'+name(start)+'和后面的字号不一样，看看是不是正文',3);
     const next = free[to+1];
     if (next && !next.old && !next.gap && next.align === end.align && next.size === end.size && inset(next) === inset(end) && ['aux','note'].includes(next.role) && !/^[（(]/.test(next.t) && !(next.role === 'aux' && /[。;!]$/.test(last) && !/^[^:,。;]{2,12}:/.test(last))) remind('body_end',[next],name(next)+'和正文排得一样，看看是不是正文',4);

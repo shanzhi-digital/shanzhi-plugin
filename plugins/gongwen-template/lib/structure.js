@@ -198,7 +198,8 @@ function bindHead(blocks, formatter) {
     if (optional) bind(b,optional,false);
     else if (number?.[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
     else if (number) bind(b,'doc_no');
-    else bindMasthead(b,formatter.paragraph(b.node),true,b.box);
+    // 几家联合发文的，单位名称排在左边一格，「文件」两个字单独占右边一格。
+    else bindMasthead(b,formatter.paragraph(b.node),true,b.box || normal(b.text) === '文件');
   }
 }
 // 已经定下来的段落告诉识别核心，不再重新判断。

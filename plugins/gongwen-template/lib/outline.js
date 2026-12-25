@@ -123,6 +123,8 @@ const contact = /^\(?(?:[^:。;,]{0,10}联系人|解读(?:单位|机关|机构|�
 const entry = /^[^:,。;]{2,12}:[^_]/, owner = /^[^:]{0,10}(?:人|员|机关|单位|机构|部门|组长)(?:\([^()]*\))?:/, remarks = /^(?:注|备注|附注|附记|(?:来源)?注释)\d*[:.、]/;
 // 双方或几方签字的位置：「出让人：某某局」「代表：」「某某（签章）　某某（签章）」和整行的下划线。
 const party = /^(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收|承诺|申请|填报|填表|声明|证明|报告|保证)(?:人|方|单位))(?:\([^()]*\))?:|^(?:法定|授权|委托)?代表(?:人)?(?:\([^()]*\))?:/;
+// 合同、委托书开头写双方是谁的一行。
+export const contractParty = /^(?:[甲乙]方|(?:被|受)?委托人|(?:出|承)租[人方])/;
 // 「承诺人签名：　　身份证号码：」「申请人（签字）：　　日期：」签字的位置后面并排着别的空栏。
 const signedBeside = /^[^:。;,]{0,10}(?:签名|签字|手签|签章)[)]?:_*(?:(?:身份证号?码?|证件号码?|联系电话|联系方式|手机号?码?|电话|日期|时间):[_年月日]*)+$/;
 const signing = t => /^_+$/.test(t) || t.length <= 60 && !/[。;!?]/.test(t) && /\((?:签字|签名|签章|盖章|公章|手印)[^()]*\)/.test(t);
@@ -309,7 +311,7 @@ function foresee(lines) {
     for (k = i; k < lines.length && blank(lines[k]);) k++;
     const run = lines.slice(i,k);
     // 接在主送和「本人：　，性别：　」这样的一行后面的，已经是正文。
-    const both = new Set(run.map(f => /^(?:[甲乙]方|(?:被|受)?委托人?|(?:出|承)租[人方])/.exec(f.t)?.[0]).filter(Boolean)).size > 1;
+    const both = new Set(run.map(f => contractParty.exec(f.t)?.[0]).filter(Boolean)).size > 1;
     if (both && lines[i-1] && !lines[i-1].cell) for (const f of run) f.sides = true;
     else if (run.length > 1 && run.filter(f => column.test(f.t)).length >= 2 && !(i > 1 && !lines[i-1].center && !lines[i-1].cell && !lines[i-1].marker && lines[i-1].colon)) for (const f of run) f.front = true;
   }

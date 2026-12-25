@@ -250,7 +250,7 @@ test('attachments named in the list or starting with a form title are not body',
 });
 test('the parties at the head of an agreement belong to its text, front matter of a letter does not',()=>{
   const q=parse(title('示例土地使用协议'),blank,para('甲方：（经营者）'),para('法定代表人或委托代理人：'),para('联系电话：'),para('乙方：（示例组织）'),para('联系电话：'),body(long),body(more),body('一、'+long),body('二、'+more),body('三、'+long));
-  assert.equal(flow(q)[0],'甲方：（经营者）');
+  assert.deepEqual([flow(q)[0],told(q)],['甲方：（经营者）',[]]);
   assert.equal(flow(parse(title('示例承租承诺书'),blank,para('承租方：'),para('法定代表人：'),para('联系电话：'),para('联系地址：'),blank,body(long),body(more),closing))[0],long);
 });
 test('blank columns beside a signature and names after the body are not signers or body',()=>{
@@ -306,4 +306,11 @@ test('results that cannot be right are pointed out',()=>{
     const p=parse(...notice,para(t)), n={...p,blocks:p.blocks.map(b=>b.text===t?{...b,disposition:'FIELD',role:'signer',slots:[{...slot('signer',0,t.length)}]}:b)};
     assert.match(hints(n).map(h=>h.reason).join(),r,t);
   }
+});
+test('the word 文件 in its own cell beside several units stays in the masthead',()=>{
+  const red=(t,align,size)=>para(t,align,size).replace('<w:rPr>','<w:rPr><w:color w:val="FF0000"/>'), head='<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/>'+red('示例市教育局','distribute',44)+red('示例市财政局','distribute',44)+'</w:tc><w:tc><w:tcPr/>'+red('文件','left',48)+'</w:tc></w:tr></w:tbl>';
+  const q=parse(head,title('示教〔2026〕5号',16),...notice,closing);
+  assert.deepEqual(['示例市教育局','示例市财政局','文件'].map(t=>state(q,t)),Array(3).fill('KEEP red_head'));
+  // 正文后面的表格里写着「文件」的不是。
+  assert.notEqual(state(parse(...notice,table([['文件','份数'],['','']]),closing),'文件'),'KEEP red_head');
 });
