@@ -720,7 +720,7 @@ export function compileTemplate(parsed) {
     notes.push('模板里没有正文区，写作时不会生成正文。需要正文时，请在「逐段查看和修改」里把原来的正文设为正文区');
   }
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
-  if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名或单位：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
+  if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名、单位、编号或金额：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
   // 标题分成几段的，中间的空行跟着旧标题一起去掉。
   const heads = titles.map(b => area.children.indexOf(b.node));
