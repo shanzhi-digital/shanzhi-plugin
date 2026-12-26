@@ -117,9 +117,7 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
   for (const node of nodes) for (const part of node.name === 'w:tbl' ? rowsOf(node) : solid(node) ? [node] : []) {
     const start = y, row = order.includes(part), cells = part.name === 'w:p' ? [] : cellsOf(part), columns = cells.length ? cells.map(c => all(c,'w:p')) : [[part]];
     y += Math.max(0,...columns.map(c => c.reduce((sum,p) => sum+heightOf(p,formatter,section),0)));
-    // 段前、段后的空白不算在字里。
-    const space = part.name === 'w:p' && formatter.setting(part,'w:spacing')?.attrs || {}, inner = [start+(Number(space['w:before']) || 0),y-(Number(space['w:after']) || 0)];
-    if (row) { mids.push((inner[0]+inner[1])/2); talls.push(inner[1]-inner[0]); }
+    if (row) { mids.push((start+y)/2); talls.push(y-start); }
     for (const p of columns.flat()) look(p,start);
     if (cells.length && row) {
       const i = rowsOf(node).indexOf(part), end = i === rowsOf(node).length-1, edge = (side, inner = side) => edgeOf(node,part,cells[side === 'w:right' ? cells.length-1 : 0],side,inner,styles);
@@ -133,8 +131,8 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
       // 上下两段边框一样时合成一个框，中间只在写明时才有线。
       const joined = drawn === last?.drawn, upper = visible(child(borders,joined ? 'w:between' : 'w:top')), lower = visible(child(borders,'w:bottom'));
       if (joined && last.line) found.splice(found.indexOf(last.line),1);
-      if (upper) found.push({y:inner[0],attrs:upper.attrs});
-      last = {drawn,line:lower && {y:inner[1],attrs:lower.attrs}};
+      if (upper) found.push({y:start,attrs:upper.attrs});
+      last = {drawn,line:lower && {y,attrs:lower.attrs}};
       if (lower) found.push(last.line);
       marks.add(part);
       continue;

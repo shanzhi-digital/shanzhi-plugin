@@ -82,6 +82,7 @@ test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页�
   assert.equal(sunk(write(blanks(2)+para(print,line))),false);
   assert.equal(sunk(write(para('',{inner:'<w:r><w:br w:type="page"/></w:r>'})+para(print,line))),true);
   assert.equal(sunk(write(blanks(8)+table(''))),true);
+  assert.equal(sunk(write(para(cc)+para(print,{inner:anchor('page',9600000)}))),true);
   // 按段落往下挪的，正文一长就掉出页面，不再这么写。
   const list = write(table('<w:tblpPr w:vertAnchor="text" w:horzAnchor="page" w:tblpX="1600" w:tblpY="7200"/>')), place = all(list.findLast(n => n.name === 'w:tbl'),'w:tblpPr')[0].attrs;
   assert.deepEqual([sunk(list),place['w:tblpY']],[true,undefined]);
@@ -99,9 +100,13 @@ test('没填抄送的，那一行和它的线去掉；都没填的整块去掉�
 test('版记本来就是表格的也重新写：两格并成一行，一格里几段的分成几行，清掉的几行不留空行',()=>{
   const cell = (inner,w,borders='') => '<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/>'+(borders ? '<w:tcBorders>'+borders+'</w:tcBorders>' : '')+'</w:tcPr>'+inner+'</w:tc>', rows = (props,...list) => '<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="3000"/></w:tblGrid>'+list.map(r => '<w:tr>'+r+'</w:tr>').join('')+'</w:tbl>'+para('');
   const grid = '<w:tblBorders><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="8"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders>';
-  const two = rows(grid,cell(para(cc),9000),cell(para('示例市教育局办公室'),6000)+cell(para('2026年10月7日印发'),3000));
+  const two = rows(grid,cell(para(cc),9000),cell(para('示例市教育局办公室'),6000)+cell(para('2026年10月7日印发',{props:right}),3000));
   assert.deepEqual([imprintOf(write(two)),borders(write(two)).map(n => n.attrs['w:sz'])],['—'+CC+'—'+PRINT+'—',['8','4','8']]);
   assert.equal(all(write(two).findLast(n => n.name === 'w:tbl'),'w:tc').length,2);
+  assert.equal(all(write(two).findLast(n => n.name === 'w:tbl'),'w:tab').filter(n => n.attrs['w:val'] === 'right').length,1);
+  // 抄送分几行填的，表格里也是一行一段。
+  const lined = write(two,{cc:CC+'\n区总工会。'},b => /^抄送/.test(b.text) ? {...field('cc','抄送',b),slots:[{...field('cc','抄送',b).slots[0],kind:'cell'}]} : undefined);
+  assert.equal(all(all(lined.findLast(n => n.name === 'w:tbl'),'w:tr')[0],'w:p').length,2);
   const one = rows(grid,cell(para(cc)+para('各人民团体。')+para('示例市财政局。')+para(print),9000));
   assert.equal(imprintOf(write(one)),'—'+CC+PRINT+'—');
   assert.equal(imprintOf(write(one,{cc:''})),'—'+PRINT+'—');
