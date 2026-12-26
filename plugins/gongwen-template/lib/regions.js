@@ -40,7 +40,7 @@ function edgeOf(table, row, cell, side, inner, styles) {
  * rows 是从上到下的各行，每行几格、每格几段；lines[i] 是第 i 行上面那条线，最后一条在最下面。bottom 表示来样把它放在页底。
  * nodes 和 marks 是归版记所有、写成品时要从原处拿走的段落、表格和图形；lost 是没法归到哪一行的线有几条。认不出来的返回 null。
  */
-export function readImprint(main, blocks, formatter, stylesDoc) {
+export function readImprint(main, blocks, formatter, stylesDoc, atBottom) {
   const list = bodyOf(main).children, byNode = new Map(blocks.map(b => [b.node,b])), top = p => list.findIndex(n => n === p || n.name === 'w:tbl' && all(n,'w:p').includes(p));
   const written = n => (n.name === 'w:p' ? [n] : all(n,'w:p')).map(p => byNode.get(p)).filter(used), stays = n => written(n).some(b => b.disposition !== 'REMOVE');
   // 版头里的抄送不算：要在正文后面，没有正文的要在标题后面。两样都没有的分不出前后，只从印发一行认起。
@@ -69,8 +69,8 @@ export function readImprint(main, blocks, formatter, stylesDoc) {
   while (above > 0 && empty(list[above-1])) above--;
   while (below > to+1 && !empty(list[below-1])) below--;
   const blanks = list.slice(above,from).filter(solid), before = list[above-1], alone = before?.name === 'w:p' && !!turns(before) && hollow(before);
-  // 浮动的、按页面摆线的、靠一长串空行推下去的、自己另起一页的，都是要放在页底。
-  const bottom = paged || alone || blanks.length > 4 || nodes.some(n => child(child(n,'w:tblPr'),'w:tblpPr') || child(child(n,'w:pPr'),'w:framePr'));
+  // 浮动的、按页面摆线的、靠一长串空行推下去的、自己另起一页的，都是要放在页底。atBottom 是画出来量到的：正文正好写到那里，文件里没有写明。
+  const bottom = atBottom || paged || alone || blanks.length > 4 || nodes.some(n => child(child(n,'w:tblPr'),'w:tblpPr') || child(child(n,'w:pPr'),'w:framePr'));
   const own = new Set([...(bottom ? blanks : []),...[...marks].filter(n => n.name === 'w:p' && !written(n).length && !turns(n)),...nodes,...list.slice(to+1,below).filter(solid)]);
   // 一格里写了几段的，一段算一行：抄送没填时才好只去掉那一段。
   const split = [], edges = [];

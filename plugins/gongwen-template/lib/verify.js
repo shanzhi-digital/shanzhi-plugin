@@ -171,6 +171,11 @@ export function checkTemplate(parsed, compiled) {
 }
 
 const near = (a, b, by) => Math.abs(a-b) <= by, middle = t => (t.left+t.right)/2;
+/** 版记最下面离纸边多远，单位毫米。写到页底、剩下的翻到下一页开头的，也是在页底。 */
+const footGap = (look, texts) => {
+  const last = Math.max(...texts.map(t => t.page));
+  return Math.min(...look.pages.filter(p => p.page > last-2).map(p => p.height-Math.max(...texts.filter(t => t.page === p.page).map(t => t.bottom))));
+};
 /**
  * 来样每一段在哪几页的什么位置。颜色隔 CYCLE 段才重复，按先后推算是哪一段。文本框、并排的格子会打乱先后，
  * 所以同时留着几种走法，最后取整体最顺的一种，一处认岔不会带偏后面。不连着的末页从后往前认。
@@ -193,14 +198,21 @@ function locate(look, order) {
     }
     for (let way = [...ways.values()].reduce((a,b) => b.cost < a.cost ? b : a); way.back; way = way.back) found.set(order[way.i],[way.t,...(found.get(order[way.i]) || [])]);
   };
-  const lines = pages => pages.flatMap(p => p.texts.filter(t => t.color < EDGE && t.bottom-t.top > 1.2).sort((a,b) => a.top-b.top || a.left-b.left).map(t => ({page:p.page,...t})));
+  const over = (a, b) => Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top) > (a.bottom-a.top)/2 && Math.min(a.right,b.right)-Math.max(a.left,b.left) > (a.right-a.left)/2;
+  const lines = pages => pages.flatMap(p => {
+    // 几种颜色叠在同一块地方的是彩色图片，不是字。
+    const rows = [], real = p.texts.filter(t => t.color < EDGE && t.bottom-t.top > 1.2 && p.texts.filter(o => o !== t && over(t,o)).length < 2);
+    // 并排的两格，字的顶端常差零点几毫米，算同一行，从左往右认。
+    for (const t of real.sort((a,b) => a.top-b.top)) if (rows.length && t.top < (rows.at(-1)[0].top+rows.at(-1)[0].bottom)/2) rows.at(-1).push(t); else rows.push([t]);
+    return rows.flatMap(row => row.sort((a,b) => a.left-b.left).map(t => ({page:p.page,...t})));
+  });
   const apart = look.pages.findIndex((p,i) => p.page !== i+1), front = apart < 0 ? look.pages : look.pages.slice(0,apart);
   if (order.length) follow(lines(front),0,1);
   if (order.length && apart > 0) follow(lines(look.pages.slice(apart)).reverse(),order.length-1,-1);
   for (const list of found.values()) list.sort((a,b) => a.page-b.page || a.top-b.top);
   return found;
 }
-/** 把来样里量到的位置归到字段、正文名下。用户改了识别以后重新归一次就行，不用再渲染。 */
+/** 把来样里量到的位置归到字段、正文名下。用户改了识别以后重新归一次就行，不用再渲染。foot 是版记各行，atBottom 是版记在不在页底：编译照它决定贴不贴页底，看成品时也用它。 */
 export function placeSample(look, order, blocks) {
   const at = locate(look,order), by = new Map();
   for (const b of blocks) for (const name of b.disposition === 'FIELD' ? new Set(b.slots.map(s => s.key)) : b.disposition === 'FLOW' ? ['BODY_FLOW'] : b.role === 'title_continuation' ? ['title'] : [])
@@ -208,7 +220,9 @@ export function placeSample(look, order, blocks) {
   // 旁边还有栏目名或别的字段的，量到的是整段，不是它自己的位置。
   const shared = new Set(blocks.filter(b => b.disposition === 'FIELD').flatMap(b => b.slots.filter(s => tight(b.text.slice(0,s.start)+b.text.slice(s.end))).map(s => s.key)));
   const paragraphs = blocks.filter(b => b.disposition === 'FLOW').map(b => at.get(b.id)).filter(l => l?.length > 1);
-  return { look, by, shared, indented:paragraphs.length > 2 && paragraphs.filter(([first,...rest]) => first.left-Math.min(...rest.map(t => t.left)) > 5).length > paragraphs.length*0.6 };
+  const rows = b => b.disposition === 'KEEP' && /^(?:cc|print_info)$/.test(b.role) || b.disposition === 'FIELD' && b.slots.some(s => inImprint(s.key,s.label)), placed = list => list.flatMap(b => at.get(b.id) || []).sort((a,b) => a.page-b.page || a.top-b.top);
+  const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
+  return { look, by, shared, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, indented:paragraphs.length > 2 && paragraphs.filter(([first,...rest]) => first.left-Math.min(...rest.map(t => t.left)) > 5).length > paragraphs.length*0.6 };
 }
 const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.map(t => t.left)), right:Math.max(...list.map(t => t.right)),
   top:Math.min(...list.filter(t => t.page === list[0].page).map(t => t.top)), bottom:Math.max(...list.filter(t => t.page === list[0].page).map(t => t.bottom)) } : null;
@@ -220,7 +234,7 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   const notes = [], add = (text, item) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),text}); };
   const labels = new Map(manifest.fields.map(s => [s.key,s.label])), imprint = manifest.fields.filter(s => inImprint(s.key,s.label)).map(s => s.key), names = new Map([...ids].map(([name,i]) => [i,name])), here = new Map();
   for (const p of look.pages) for (const t of p.texts) { const name = names.get(t.color) ?? ''; here.set(name,[...(here.get(name) || []),{page:p.page,...t}]); }
-  const source = sample?.by, edge = ids.get('edge'), whole = look.pages.length === look.count, written = p => p.texts.filter(t => t.color !== edge), foot = imprint.flatMap(k => here.get(k) || []), was = source ? imprint.flatMap(k => source.get(k) || []) : [];
+  const source = sample?.by, edge = ids.get('edge'), whole = look.pages.length === look.count, written = p => p.texts.filter(t => t.color !== edge), foot = imprint.flatMap(k => here.get(k) || []), was = sample?.foot || [];
   if (whole) for (const [key,value] of Object.entries(fields)) if (value.trim().length > 1 && !here.has(key)) add('「'+labels.get(key)+'」填了以后看不见，可能被排到纸面外面去了',itemOf(key));
   if (whole && body && !here.has('BODY_FLOW')) add('正文看不见','body');
   if (!sample?.look.pages.some(p => p.texts.every(t => t.color === EDGE))) for (const p of look.pages) if (!written(p).length) add('第 '+p.page+' 页'+(p.lines.some(l => l.top > 25 && l.bottom < p.height-25) ? '只有线，没有字' : '是空白的'));
@@ -277,16 +291,18 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   };
   if (inside(look,here) && !inside(sample.look,source)) add('正文里多出一条线','body');
   if (was.length && foot.length) {
-    const around = (look, texts) => look.pages.reduce((sum,page) => {
+    const around = (look, texts) => look.pages.flatMap(page => {
       const own = texts.filter(t => t.page === page.page), top = Math.min(...own.map(t => t.top))-9, bottom = Math.max(...own.map(t => t.bottom))+9;
-      return sum+page.lines.filter(l => l.top > top && l.top < bottom && l.right-l.left > 60).length;
-    },0);
-    // 来样的版记有哪一行没找到位置，或者正好从新一页开头、上面的线留在了前一页，就没法比。
+      return page.lines.filter(l => l.top > top && l.top < bottom && l.right-l.left > 60);
+    });
+    // 函的页底红线位置是固定的，稿子写短了会挨着版记，不算版记的线。
+    const own = around(sample.look,was), fixed = sample.look.pages.flatMap(p => p.lines).filter(l => l.red && !own.includes(l)), same = (a, b) => near(a.top,b.top,2) && near(a.left,b.left,3) && near(a.right,b.right,3);
+    // 来样的版记有哪一行没找到位置，或者正好从新一页开头、上面的线留在了前一页，就没法比。跨了页的，断开的地方会多画两条线，也没法比。
     const cut = sample.look.pages.some(p => p.page === was[0].page && p.texts.every(t => t.color === EDGE || t.top >= was[0].top) && !p.lines.some(l => l.bottom < was[0].top+1 && l.top > was[0].top-9));
-    const by = !cut && imprint.every(k => source.has(k)) ? around(look,foot)-around(sample.look,was) : 0;
+    const whole = texts => texts.every(t => t.page === texts[0].page);
+    const by = !cut && whole(was) && whole(foot) && imprint.every(k => source.has(k)) ? around(look,foot).filter(l => !l.red || !fixed.some(k => same(k,l))).length-own.length : 0;
     if (by) add('版记的线'+(by < 0 ? '少' : '多')+'了 '+Math.abs(by)+' 条');
-    const under = (look, texts) => { const page = look.pages.find(p => p.page === texts.at(-1).page); return page.height-Math.max(...texts.filter(t => t.page === page.page).map(t => t.bottom)); };
-    if (under(sample.look,was) < 60 && under(look,foot) > 90) add('版记停在页面中间，来样的在页底');
+    if (sample.atBottom && footGap(look,foot) > 90) add('版记停在页面中间，来样的在页底');
   }
   for (const key of ['doc_no','signer','date','addressee']) {
     const a = group(source.get(key)), b = group(here.get(key)), width = (look, t) => look.pages.find(p => p.page === t.page).width;

@@ -427,14 +427,26 @@ export function createStore(ctx, options = {}) {
     const status = stops.length ? 'stop' : issues.length ? 'review' : done ? 'ok' : 'unchecked';
     return { status, issues:[...new Map([...stops,...issues].map(x => [x.text,x])).values()], ...(!done && status !== 'unchecked' ? {unfinished:true} : {}), ...(ends ? {ends:true} : {}) };
   };
+  const again = (d, live, sure) => layout.measure(paintSample(d.parsed).docx,live,{sure,long:lengthy(d.parsed)});
+  /**
+   * 只有把来样画出来才知道、编译又要用的事：版记在不在页底。没量成就不说，照文件里写的走。
+   * 引擎偶尔会画错，真要改动母版的，量两次一样才算数。
+   */
+  async function measuredFacts(d,signal) {
+    try {
+      const at = look => !!look && placeSample(look,d.order,d.parsed.blocks).atBottom, facts = {imprintAtBottom:true};
+      if (!at(await until(signal,Promise.resolve(d.sampleLook))) || compileTemplate(d.parsed,facts).cleanHash === compileTemplate(d.parsed).cleanHash) return {};
+      return at(await again(d,signal,true)) ? facts : {};
+    } catch { return {}; }
+  }
   /** 保存前按正式写作的路径试写几份，再渲染短的和长的两份，和来样比。只在本机进行。 */
   async function checkMaster(d,compiled,signal) {
     // 检查本身出错也算没查成，不挡着预览。
     const { stops, notes, papers } = attempt(() => (options.checkTemplate ?? checkTemplate)(d.parsed,compiled),{stops:[],notes:[],papers:{}}), known = [...(isDamaged(compiled.cleanDocx) ? [DAMAGED] : []),...compiled.notes].map(text => ({text}));
     const seen = await examine(signal,async (live,sure) => {
-      const again = () => layout.measure(paintSample(d.parsed).docx,live,{sure,long:lengthy(d.parsed)}), list = Object.values(papers);
+      const list = Object.values(papers);
       // 导入时没量成的，这时再试一次。
-      const [look,...found] = await Promise.all([sure ? again() : until(live,Promise.resolve(d.sampleLook)).then(look => look || again()),...list.map(p => layout.measure(p.docx,live,{sure}))]);
+      const [look,...found] = await Promise.all([sure ? again(d,live,true) : until(live,Promise.resolve(d.sampleLook)).then(look => look || again(d,live)),...list.map(p => layout.measure(p.docx,live,{sure}))]);
       return { sample:look && placeSample(look,d.order,d.parsed.blocks), papers:list.map((p,i) => [p,found[i]]) };
     });
     return verdict([...known,...notes,...seen.issues],seen,stops);
@@ -751,13 +763,18 @@ export function createStore(ctx, options = {}) {
         sameDraft(d,expectedRevision);
         check(mode == null || mode === 'annotated' || mode === 'clean');
         const previewMode = mode === 'clean' ? 'clean' : 'annotated';
-        const compiled = compileTemplate(d.parsed);
+        // 等来样的位置也算在这次检查的时限里。
+        const [facts,compiled,checked] = await timed(env.client.signal,async live => {
+          const facts = await measuredFacts(d,live), compiled = compileTemplate(d.parsed,facts);
+          return [facts,compiled,await checkMaster(d,compiled,live)];
+        });
         const bytes = previewDocument(compiled,previewMode);
-        const checked = await checkMaster(d,compiled,env.client.signal);
         const previewPath = await writePreview('preview',bytes,env.client);
         try { validate(d,env); } catch (e) { discard(previewPath); throw e; }
         discard(d.preview?.previewPath);
         d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
+        // 保存时要照预览用的同一个事实编译，否则存的和看到的不是一份。
+        d.facts = facts;
         d.stop = checked.status === 'stop' ? checked.issues[0].text : '';
         return {...d.preview,mode:previewMode,layout:checked};
       },{quick:true});
@@ -824,7 +841,7 @@ export function createStore(ctx, options = {}) {
         const open = openDoubts(d.parsed).length;
         check(!open,'DOUBTS','还有 '+open+' 处识别没有把握，请先在核对卡上方逐项确认。');
         check(!d.stop,'VERIFY','这份模板还不能保存。'+d.stop+'。');
-        const compiled = compileTemplate(d.parsed);
+        const compiled = compileTemplate(d.parsed,d.facts);
         check(expectedCleanHash === compiled.cleanHash,'HASH_MISMATCH','预览已变化，请重新核对。');
         const {name,docType,summary:description,overwriteTemplateId,expectedVersion} = d.meta;
         const {manifest,bindings,prototypes,cleanHash,cleanDocx} = compiled;

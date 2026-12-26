@@ -296,6 +296,31 @@ test('an engine that ignores cancellation cannot hold up preview, cancellation o
   const g=await generated(t,stuck,lined(),{layoutTimeoutMs:20});
   assert.equal((await g.write()).audit.layout.status,'unchecked');
 });
+test('an imprint that only ended at the foot of the page by chance is kept there, and what is saved is what was previewed',async t=>{
+  // 来样正文正好写到页底，版记紧跟在后面，文件里没有贴底的写法。
+  const edge='<w:pPr><w:pBdr><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="8"/></w:pBdr></w:pPr>',sample=rows=>fixture(tail+p('旧正文一段。').repeat(rows)+p('示例市教育局','<w:pPr><w:jc w:val="right"/></w:pPr>')+p('2023年11月8日','<w:pPr><w:jc w:val="right"/></w:pPr>')+p('示例市教育局办公室　　2023年11月8日印发',edge),footer);
+  const pinned=bytes=>/w:tblpYSpec="bottom"/.test(xml(bytes)),save=async(kit,rows)=>{
+    const h=await imported(t,kit,sample(rows)),{cleanHash,layout}=await h.preview();
+    await h.rpc.confirmImportDraft(h.draftId,h.revision,cleanHash,'s');
+    const [{metadata,bytes}]=h.server.uploads;
+    assert.deepEqual([metadata.cleanHash,sha256(bytes)],[cleanHash,cleanHash]);
+    return {layout,bytes,pinned:pinned(bytes)};
+  };
+  const kit=drawing(),low=await save(kit,16);
+  assert.deepEqual([low.pinned,low.layout],[true,fine]);
+  // 要照它改母版的，来样量两次一样才算数。
+  assert.equal(kit.counts.values().next().value,2);
+  const high=await save(drawing(),5);
+  assert.deepEqual([high.pinned,high.layout],[false,fine]);
+  // 没有引擎、来样没量成、几次量得不一样的，都照文件里写的走，和不传这个事实时逐字节相同。
+  const plain=compile(sample(16)).cleanDocx,broken=drawing((pages,who)=>{if(!who) throw Error('x');return pages;});
+  const drifting=drawing((pages,who,time)=>who ? pages : pages.map(b=>b.map(([l,y,r,d,c])=>[l,y-time,r,d-time,c])));
+  for(const [name,kit] of Object.entries({没有引擎:undefined,来样没量成:broken,几次不一样:drifting})){
+    const made=await save(kit,16);
+    assert.deepEqual([made.pinned,made.layout.status],[false,'unchecked'],name);
+    assert.ok(made.bytes.equals(plain),name);
+  }
+});
 test('changing the body measures the new drafts again but not the sample',async t=>{
   const styled=fixture(head+'<w:p>'+run('示政〔2023〕17号')+lineRun(offset(375920))+'</w:p>'+tail+p('一、旧标题')+p('旧正文。','<w:pPr><w:spacing w:before="1440"/></w:pPr>'));
   const kit=drawing(),h=await imported(t,kit,styled),{blocks}=await h.rpc.getImportDraft(h.draftId,1,100);
