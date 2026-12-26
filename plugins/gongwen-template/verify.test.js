@@ -180,12 +180,18 @@ test('an imprint that a page break cut in half in the sample is not compared lin
   const page=(texts,lines,n=1)=>({page:n,width:210,height:297,texts,lines}),title=text(0,60),body=text(1,80),cc=text(3,250);
   const look={count:1,pages:[page([title,body,cc],[line(247),line(258)])]},run=(...pages)=>{
     const by=new Map([['title',[{page:1,...title}]],['BODY_FLOW',[{page:1,...body}]],['cc',pages.flatMap(p=>p.texts.filter(t=>t.color===3).map(t=>({page:p.page,...t})))]]);
-    return judge({look,ids,manifest,fields:{title:'关于示例的通知',cc:'抄送：示例市财政局。'},body:true},{look:{count:pages.length,pages},by,shared:new Set()}).map(n=>n.text);
+    return judge({look,ids,manifest,fields:{title:'关于示例的通知',cc:'抄送：示例市财政局。'},body:true},{look:{count:pages.length,pages},by,foot:by.get('cc'),shared:new Set()}).map(n=>n.text);
   };
   assert.deepEqual(run(page([title,body],[line(262)]),page([text(3,30)],[line(38)],2)),[]);
   // 上面那条线也在这一页的，照样能比。
   assert.deepEqual(run(page([title,body],[]),page([text(3,30)],[line(28),line(33),line(38)],2)),['版记的线少了 1 条']);
   assert.deepEqual(run(page([title,body,cc],[line(258)])),['版记的线多了 1 条']);
+  // 版记自己跨了页，断开的地方引擎多画两条线。
+  assert.deepEqual(run(page([title,body,cc],[line(247),line(258)]),page([text(3,30)],[line(28),line(38)],2)),[]);
+  // 函的页底红线位置固定：来样的版记在第二页，稿子写短了排在第一页，正好挨着它。
+  const red=top=>({...line(top),red:true});look.pages[0].lines.push(red(262));
+  assert.deepEqual(run(page([title,body],[red(262)]),page([text(3,200)],[line(197),line(208)],2)),[]);
+  assert.deepEqual(run(page([title,body,cc],[line(247),line(258)])),['版记的线多了 1 条']);
 });
 test('a value written after its column name is not judged by where the whole line sat',()=>{
   const rows=[...usual.slice(0,-1),p('日　　期：')],{parsed}=make(rows),line=parsed.blocks.find(b=>b.text.startsWith('日'));
@@ -202,6 +208,38 @@ test('a page number written as a simple field takes its colour in the painted co
     assert.match(xml,/begin.*PAGE.*separate.*<w:color w:val="\w{6}"\/>.*<w:t[^>]*>1<.*end/s);
   }
   assert.match(readZip(compiled.cleanDocx).get('word/footer1.xml').toString(),/w:fldSimple/);
+});
+test('a page number the engine works out by itself never borrows the colour of the last paragraph',()=>{
+  // 域写在一个 run 里、没有现成结果的，引擎现算出来的数字沿用正文最后一段的颜色，会被认成版记写在页脚的位置。
+  const field=name=>'<w:r><w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve">'+name+'</w:instrText><w:fldChar w:fldCharType="end"/></w:r>';
+  const {parsed,compiled}=make([...usual,...stamp],{'word/footer1.xml':'<w:ftr '+ns+'><w:p>'+run('第 ')+field('PAGE')+run(' 页 共 ')+field('NUMPAGES')+run(' 页')+'</w:p></w:ftr>'});
+  for(const [docx,edge] of [[paintSample(parsed).docx,12],[paintTemplate(compiled).template.cleanDocx,2]])
+    for(const r of all(parseXml(readZip(docx).get('word/footer1.xml')),'w:r')){
+      assert.equal(all(r,'w:color')[0]?.attrs['w:val'],colors[edge]);
+      // 实测只有一段一样东西，引擎才认颜色。
+      assert.equal(r.children.filter(n=>n.name!=='w:rPr').length,1);
+    }
+});
+test('cells side by side are read from left to right, and a colour picture is never taken for words',()=>{
+  const names=['doc_no','title','cc','print_info'],blocks=names.map((key,i)=>({id:'b'+i,part:MAIN,disposition:'FIELD',text:'示例文字',slots:[{key,label:key,start:0,end:4}]}));
+  const text=(color,top,left=40,right=170)=>({color,top,bottom:top+5,left,right}),at=(...texts)=>{const {by}=placeSample({count:1,pages:[{page:1,width:210,height:297,texts,lines:[]}]},blocks.map(b=>b.id),blocks);return names.map(n=>by.get(n)?.map(t=>t.top).join());};
+  // 右边一格的字高出零点几毫米，不能因此排到左边那一格前面。
+  assert.deepEqual(at(text(0,60),text(1,90),text(3,249.8,120,170),text(2,250,30,80)),['60','90','250','249.8']);
+  // 花体红头是一张彩色图片，几种颜色叠在一起，其中正好有标题那种颜色。
+  assert.deepEqual(at(...[0,10,1,9].map(color=>text(color,37,26,185)),text(0,80),text(1,100),text(2,240),text(3,250)),['80','100','240','250']);
+});
+test('whether the imprint sits at the foot of the page is one measurement, used for the template and for the check',()=>{
+  const blocks=[{id:'t',part:MAIN,disposition:'FIELD',text:'关于示例的通知',slots:[{key:'title',label:'标题',start:0,end:7}]},{id:'c',part:MAIN,disposition:'FIELD',text:'抄送：示例市财政局。',slots:[{key:'cc',label:'抄送机关',start:0,end:10}]},{id:'k',part:MAIN,disposition:'KEEP',role:'print_info',text:'示例市教育局办公室印发',slots:[]}];
+  const text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),at=(blocks,...pages)=>placeSample({count:pages.length,pages:pages.map((texts,i)=>({page:i+1,width:210,height:297,texts,lines:[]}))},blocks.map(b=>b.id),blocks).atBottom;
+  assert.equal(at(blocks,[text(0,60),text(1,235),text(2,245)]),true);
+  assert.equal(at(blocks,[text(0,60),text(1,150),text(2,160)]),false);
+  // 固定保留的一行也算版记。
+  assert.equal(at(blocks,[text(0,60),text(1,220),text(2,240)]),true);
+  assert.equal(at([blocks[0],blocks[1],{...blocks[2],disposition:'REMOVE'}],[text(0,60),text(1,220),text(2,240)]),false);
+  // 写到页底、最后几个字翻到下一页的，也是在页底；整块都在下一页开头的不是。
+  assert.equal(at(blocks,[text(0,60),text(1,240),text(2,250)],[text(2,30)]),true);
+  assert.equal(at(blocks,[text(0,60)],[text(1,30),text(2,40)]),false);
+  assert.equal(at(blocks.slice(0,1),[text(0,240)]),false);
 });
 test('a finished copy is checked on its own, and only for what shows on paper',()=>{
   const {compiled}=make([...usual,...stamp]),fields={doc_no:'示政字〔2026〕1号',title:'关于示例的通知',addressee:'各单位：',signer:'示例市教育局',date:'2026年1月2日',cc:'抄送：示例市财政局。',print_info:''},paper=paintProduct(compiled,fields,'新正文。');
