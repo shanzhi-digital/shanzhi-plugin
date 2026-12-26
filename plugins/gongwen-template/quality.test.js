@@ -401,8 +401,10 @@ test('段首误打的一个空格、自动编号后面的空格，都不算缩�
 });
 test('边框写在上级样式里的空段也是分隔线，不删',()=>{
   const styles = '<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="Line"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8"/></w:pBdr></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Line2"><w:basedOn w:val="Line"/></w:style></w:styles>';
-  const {body} = write(parseDocx(sample(head+closing+'<w:p><w:pPr><w:pStyle w:val="Line2"/></w:pPr></w:p>',portrait,{'word/styles.xml':styles})));
-  assert.equal(body.flatMap(n => all(n,'w:pStyle')).length,1);
+  const left = own => write(parseDocx(sample(head+closing+'<w:p><w:pPr><w:pStyle w:val="Line2"/>'+own+'</w:pPr></w:p>',portrait,{'word/styles.xml':styles}))).body.flatMap(n => all(n,'w:pStyle')).length;
+  assert.equal(left(''),1);
+  // 段落自己写明不要边框的，画不出线，照空段收掉。
+  assert.equal(left('<w:pBdr><w:bottom w:val="none" w:sz="0"/></w:pBdr>'),0);
 });
 test('一项内容分几行填写时，分页跟着最后一行，印发日期照样靠右',()=>{
   const note = '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+run('（此件公开发布）','<w:rPr><w:sz w:val="32"/></w:rPr>')+'<w:r><w:br w:type="page"/></w:r></w:p>';

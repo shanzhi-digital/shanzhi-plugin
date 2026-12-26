@@ -33,7 +33,8 @@ export function blankTest(stylesDoc) {
     }
     if (lined.has(at)) for (const x of passed) lined.add(x);
   }
-  return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
+  // 段落自己写了边框的，以自己的为准：写明不要边框的，样式里有也不画。
+  return p => { const props = child(p,'w:pPr'); return p.name === 'w:p' && !(child(props,'w:pBdr') ? edged(props) : lined.has(val(child(props,'w:pStyle')))) && bare(p); };
 }
 /** 字段写好以后，原来一字一块的文字块大多空了，没有用处，去掉。 */
 export function dropHollow(p) {
