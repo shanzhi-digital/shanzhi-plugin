@@ -6,6 +6,7 @@ import {trackB} from './fixtures.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {setupGongwenTemplate} from './index.js';
+import {all,child,textOf} from './lib/xml.js';
 
 export function assertLossless(value) {
   assert.deepEqual(value,JSON.parse(JSON.stringify(value)));
@@ -77,3 +78,12 @@ export async function harness(t,options={}) {
   }
   return {dir,filePath,tools,records,sessions,call,account,server,dispose:instance.dispose,rpc:services.remote||instance.remoteHandlers};
 }
+
+/** 成品里的版记写成一行字，看线和字的先后，如「—抄送：某某。—某某办公室2027年1月15日印发—」。没有版记表格时为空串。 */
+export function imprintOf(list) {
+  const table = list.findLast(n => n.name === 'w:tbl' && /印发|抄送/.test(textOf(n))), sides = child(child(table,'w:tblPr'),'w:tblBorders'), on = n => !!n && !['none','nil'].includes(n.attrs['w:val']);
+  const edge = (row,name) => all(row,'w:tcBorders').some(b => on(child(b,name))), rows = all(table,'w:tr');
+  return rows.map((row,i) => (edge(row,'w:top') || i && edge(rows[i-1],'w:bottom') || on(child(sides,i ? 'w:insideH' : 'w:top')) ? '—' : '')+all(row,'w:p').map(textOf).join('/')).join('')+(rows.length && (edge(rows.at(-1),'w:bottom') || on(child(sides,'w:bottom'))) ? '—' : '');
+}
+/** 版记是不是贴着页底。 */
+export const sunk = list => all(list.findLast(n => n.name === 'w:tbl'),'w:tblpPr').some(n => n.attrs['w:tblpYSpec'] === 'bottom' && n.attrs['w:vertAnchor'] === 'margin');

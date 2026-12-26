@@ -10,6 +10,7 @@ import {all,child,el,parseXml,textOf} from './lib/xml.js';
 import {createFormatter} from './lib/format.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
+import {imprintOf,sunk} from './test-support.js';
 
 const para = (text,{jc='',ind='',num='',fmt='<w:sz w:val="32"/>',inner='',props=''}={}) => '<w:p><w:pPr>'+num+props+(ind ? '<w:ind '+ind+'/>' : '')+(jc ? '<w:jc w:val="'+jc+'"/>' : '')+'</w:pPr>'+
   (text ? run(text,'<w:rPr>'+fmt+'</w:rPr>') : '')+inner+'</w:p>';
@@ -61,11 +62,12 @@ test('旧附件夹在落款和版记之间时，清掉后版记接在落款后�
   const imprint = '<w:p><w:pPr><w:pBdr><w:top w:val="single"/><w:bottom w:val="single"/></w:pBdr></w:pPr>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
   const appendix = para('附件')+para('任务分工表',{jc:'center'})+para('一、逐项列出旧任务和旧责任人。',first);
   for (const body of [closing+sectionEnd(portrait)+appendix+sectionEnd(portrait)+appendix.replace('附件','附件2')+para('')+para('')+para('')+imprint,closing+newPage+appendix+para('')+para('')+para('')+newPage+imprint]) {
-    const {sections,texts,body:nodes} = write(drop(parseDocx(sample(head+body)),'附件'));
+    const {sections,body:nodes} = write(drop(parseDocx(sample(head+body)),'附件'));
     assert.equal(sections.length,1);
     assert.ok(!nodes.some(n => all(n,'w:br').some(b => b.attrs['w:type'] === 'page')));
-    const date = texts.indexOf('2027年1月15日'), last = texts.findIndex(t => t.includes('印发'));
-    assert.ok(date > 0 && last > date && last-date <= 2,texts.join('|'));
+    const date = nodes.findIndex(n => textOf(n) === '2027年1月15日'), last = nodes.findIndex(n => textOf(n).includes('印发'));
+    assert.ok(date > 0 && last > date && last-date <= 2,nodes.map(textOf).join('|'));
+    assert.equal(imprintOf(nodes),'—云溪区应急管理局办公室2027年1月15日印发—');
   }
   // 版记原来在横排页上，附件清掉以后只剩版记，接到竖排的正文后面。
   const turned = write(drop(parseDocx(sample(head+closing+sectionEnd(portrait)+appendix+imprint,landscape)),'附件'));
@@ -80,7 +82,7 @@ test('版记的上边线画在旧附件后面的空段落里时要留下',()=>{
   const parsed = parseDocx(sample(head+closing+para('附件')+para('一、逐项列出旧任务和旧责任人。',first)+line+para('示例市教育局办公室　　　2026年10月7日印发')));
   const cleared = drop(parsed,'附件'), at = cleared.blocks.findIndex(b => all(b.node,'v:line').length);
   cleared.blocks[at] = {...cleared.blocks[at],disposition:'REMOVE',drop:true};
-  assert.equal(write(cleared).body.flatMap(n => all(n,'v:line')).length,1);
+  assert.equal(imprintOf(write(cleared).body),'—云溪区应急管理局办公室2027年1月15日印发');
 });
 test('可选字段留空后，文末不留空段落；表格后面必须有的那一段照留',()=>{
   const {texts} = write(parseDocx(sample(head+closing+para('')+para('')+para('（此件公开发布）')+para('')+para(''))),{note:''});
@@ -186,18 +188,17 @@ test('附注认成几段时，成品里只写一次',()=>{
 });
 test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=>{
   const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr><w:ind w:left="320"/></w:pPr>'+run('示例市教育局办公室　　　　　　2026年10月7日印发','<w:rPr><w:sz w:val="28"/></w:rPr>')+'</w:p>';
-  const p = paragraphOf(write(parseDocx(sample(head+closing+line))).body,'印发'), stop = all(propsOf(p),'w:tab')[0].attrs;
+  const p = all(write(parseDocx(sample(head+closing+line))).body.findLast(n => n.name === 'w:tbl'),'w:p')[0], stop = all(propsOf(p),'w:tab')[0].attrs;
   // 版心 9026，左边空一个字，右边也空一个字。
   assert.deepEqual([stop['w:val'],stop['w:pos']],['right',String(9026-280)]);
   assert.equal(all(p,'w:r').flatMap(r => r.children.filter(n => n.name === 'w:tab')).length,1);
   assert.equal(textOf(p),'云溪区应急管理局办公室2027年1月15日印发');
   const cell = (t,w) => '<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/></w:tcPr>'+para(t,{fmt:'<w:sz w:val="28"/>'})+'</w:tc>';
   const parsed = parseDocx(sample(head+closing+'<w:tbl><w:tblGrid><w:gridCol w:w="5400"/><w:gridCol w:w="3600"/></w:tblGrid><w:tr>'+cell('示例市教育局办公室',5400)+cell('2026年10月7日印发',3600)+'</w:tr></w:tbl>'+para('')));
-  const table = write(parsed).body.find(n => n.name === 'w:tbl');
+  const table = write(parsed).body.findLast(n => n.name === 'w:tbl');
   assert.equal(all(table,'w:tc').length,1);
-  assert.equal(all(table,'w:gridSpan')[0].attrs['w:val'],'2');
-  assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9000');
-  assert.equal(all(table,'w:tab')[0].attrs['w:pos'],String(9000-216));
+  assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9026');
+  assert.equal(all(table,'w:tab')[0].attrs['w:pos'],'9026');
 });
 test('附件说明前空一行，第二项和第一项对齐；来样不空行的不空',()=>{
   const markdown = '新正文。\n附件：1.任务分工表\n2.联系人名单\n10.材料清单';
@@ -246,7 +247,7 @@ test('落款和日期不分在两页，也不会单独占一页',()=>{
   assert.equal(!!child(propsOf(paragraphOf(apart,'新正文第二段')),'w:keepNext'),false);
   assert.equal(!!child(propsOf(paragraphOf(apart,fields.signer)),'w:keepNext'),true);
 });
-test('抄送和印发都没填时，不留下空的版记框；填了一样就照来样',()=>{
+test('抄送和印发都没填时，不留下空的版记框；只填一样的，空着的那行和它的线去掉',()=>{
   const edge = '<w:tcPr><w:tcBorders><w:top w:val="single"/><w:bottom w:val="single"/></w:tcBorders></w:tcPr>';
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+edge+para('抄送：市委办公室。')+'</w:tc></w:tr><w:tr><w:tc>'+edge+para('示例市教育局办公室　　　2026年10月7日印发')+'</w:tc></w:tr></w:tbl>'+para('');
   const lines = '<w:p><w:pPr><w:pBdr><w:top w:val="single"/></w:pBdr></w:pPr></w:p>'+'<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr>'+run('示例市教育局办公室　　　2026年10月7日印发')+'</w:p>';
@@ -264,7 +265,8 @@ test('抄送和印发都没填时，不留下空的版记框；填了一样就�
     assert.equal(textOf(write(parsed(),{print_info:'',cc:''}).body.filter(n => n.name !== 'w:sectPr').at(-1)),fields.date);
     const kept = write(parsed(),{cc:''}).body;
     assert.ok(kept.some(n => textOf(n).includes('印发')));
-    assert.equal(kept.filter(n => n.name === 'w:tbl' || child(propsOf(n),'w:pBdr')).length,imprint === table ? 1 : 2);
+    // 抄送那一行和它的线一起去掉，上下两条线还在。
+    assert.equal(imprintOf(kept),'—云溪区应急管理局办公室2027年1月15日印发—');
   }
 });
 test('页脚里写死的页码换成会自己变的页码',()=>{
@@ -338,21 +340,20 @@ test('机关名里有生僻字时，缩短空格不会误删后面的字',()=>{
   const line = para('示教〔2026〕3号'+'　'.repeat(9)+'签发人：张明');
   assert.match(write(parseDocx(sample(redHead+line+head+closing)),{doc_no:'𠮷溪应急委办函〔2027〕108号',issuer_person:'欧阳明远'}).texts.find(t => t.includes('108')),/^𠮷溪应急委办函〔2027〕108号　{2,}签发人：欧阳明远$/);
 });
-test('版记两格并成一格时，宽度写法不同也占满两列，格里有图形就不并',()=>{
+test('版记两格并成一格时，宽度写法不同也和版心一样宽；格里画的线改成行的边框',()=>{
   const size = (w,type) => '<w:tcW w:w="'+w+'" w:type="'+type+'"/>', names = ['示例市教育局办公室','2026年10月7日印发'];
   for (const [a,b] of [[size('60%','pct'),size('40%','pct')],['',''],[size(5400,'dxa'),size(0,'auto')]]) {
     const cells = write(settled(parseDocx(sample(head+closing+grid([[names[0],a],[names[1],b]]))))).body.flatMap(n => all(n,'w:tc'));
     assert.equal(cells.length,1);
-    assert.equal(all(cells[0],'w:gridSpan')[0]?.attrs['w:val'],'2');
-    assert.match(all(cells[0],'w:tcW')[0]?.attrs['w:w'] ?? '0',/^\d+$/);
-    assert.equal(all(cells[0],'w:tab').find(n => n.attrs['w:val'] === 'right').attrs['w:pos'],'8784');
+    assert.equal(all(cells[0],'w:tcW')[0].attrs['w:w'],'9026');
+    assert.equal(all(cells[0],'w:tab').find(n => n.attrs['w:val'] === 'right').attrs['w:pos'],'9026');
   }
   const wide = size(5400,'dxa'), narrow = size(3600,'dxa'), line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>';
-  const anchor = '<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor><wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+  const anchor = '<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor><wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV><wp:extent cx="5400000" cy="0"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
   for (const [left,right] of [[anchor,''],['',anchor],['',line]]) {
     const {body} = write(settled(parseDocx(sample(head+closing+grid([[names[0],wide,left],[names[1],narrow,right]])))));
-    assert.equal(body.flatMap(n => [...all(n,'w:drawing'),...all(n,'v:line')]).length,1);
-    assert.ok(body.some(n => textOf(n).includes('云溪区应急管理局办公室')));
+    assert.equal(body.flatMap(n => [...all(n,'w:drawing'),...all(n,'v:line')]).length,0);
+    assert.equal(imprintOf(body),'—云溪区应急管理局办公室2027年1月15日印发');
   }
 });
 test('清掉前一个附件、保留后一个时，后一个仍然另起一页',()=>{
@@ -372,7 +373,7 @@ test('白字配深色底的标题，底色照留',()=>{
 test('版记上方带边框的空段，不跟着旧附件一起清掉',()=>{
   const edge = '<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="8"/></w:pBdr></w:pPr></w:p>', appendix = para('附件')+para('任务分工表',{jc:'center'})+para('一、逐项列出旧任务和旧责任人。',first);
   const {body} = write(settled(parseDocx(sample(head+closing+newPage+appendix+edge+para('抄送：市委办公室。')+para('示例市教育局办公室　　　2026年10月7日印发'))),b => b.old === 'appendix' && b.disposition === 'REVIEW' ? {...remove,drop:true} : undefined),{cc:'区委办公室'});
-  assert.equal(body.filter(n => all(n,'w:pBdr').length).length,1);
+  assert.match(imprintOf(body),/^—抄送：区委办公室。/);
   assert.ok(!body.some(n => all(n,'w:br').some(isBreak)));
 });
 test('抄送写在版头时，留空不影响下面的红线',()=>{
@@ -400,15 +401,17 @@ test('段首误打的一个空格、自动编号后面的空格，都不算缩�
 });
 test('边框写在上级样式里的空段也是分隔线，不删',()=>{
   const styles = '<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="Line"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8"/></w:pBdr></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Line2"><w:basedOn w:val="Line"/></w:style></w:styles>';
-  const {body} = write(parseDocx(sample(head+closing+'<w:p><w:pPr><w:pStyle w:val="Line2"/></w:pPr></w:p>',portrait,{'word/styles.xml':styles})));
-  assert.equal(body.flatMap(n => all(n,'w:pStyle')).length,1);
+  const left = own => write(parseDocx(sample(head+closing+'<w:p><w:pPr><w:pStyle w:val="Line2"/>'+own+'</w:pPr></w:p>',portrait,{'word/styles.xml':styles}))).body.flatMap(n => all(n,'w:pStyle')).length;
+  assert.equal(left(''),1);
+  // 段落自己写明不要边框的，画不出线，照空段收掉。
+  assert.equal(left('<w:pBdr><w:bottom w:val="none" w:sz="0"/></w:pBdr>'),0);
 });
 test('一项内容分几行填写时，分页跟着最后一行，印发日期照样靠右',()=>{
   const note = '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+run('（此件公开发布）','<w:rPr><w:sz w:val="32"/></w:rPr>')+'<w:r><w:br w:type="page"/></w:r></w:p>';
   const {body} = write(settled(parseDocx(sample(head+closing+note+para('附件2')+para('参会回执',{jc:'center'}))),b => /^(?:附件2|参会回执)$/.test(b.text) ? keep : undefined),{note:'（联系人：李四）\n（此件公开发布）'});
   assert.deepEqual(body.filter(n => all(n,'w:br').some(isBreak)).map(textOf),['（此件公开发布）']);
   const issue = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr>'+run('示例市教育局办公室　　　　　　2026年10月7日印发','<w:rPr><w:sz w:val="28"/></w:rPr>')+'</w:p>';
-  const last = write(parseDocx(sample(head+closing+issue)),{print_info:'云溪区应急管理局办公室\n云溪区消防救援大队办公室　2027年1月15日印发'}).body.at(-2);
+  const last = all(write(parseDocx(sample(head+closing+issue)),{print_info:'云溪区应急管理局办公室\n云溪区消防救援大队办公室　2027年1月15日印发'}).body.at(-3),'w:p').at(-1);
   assert.equal(all(last,'w:r').flatMap(r => r.children).filter(n => n.name === 'w:tab').length,1);
 });
 test('自己写的标记两边留的下划线空白不动，标题旁边文本框里的制表符也不动',()=>{
@@ -424,7 +427,8 @@ test('自己写的标记两边留的下划线空白不动，标题旁边文本�
 test('正文后面的空表格里画着版记线时，线不丢',()=>{
   const line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>';
   const {body} = write(settled(parseDocx(sample(head+closing+grid([['旧单位名单','',line]],[9000])+para('抄送：市委办公室。'))),b => b.text === '旧单位名单' ? remove : undefined),{cc:'区委办公室'});
-  assert.equal(body.flatMap(n => all(n,'v:line')).length,1);
+  assert.equal(imprintOf(body),'—抄送：区委办公室。');
+  assert.equal(body.filter(n => n.name === 'w:tbl').length,1);
 });
 test('空格用西文字体、前面是汉字时，按预览里更宽的排法缩短，不让签发人折行',()=>{
   const line = para('示教〔2026〕3号'+' '.repeat(28)+'签发人：张明',{fmt:'<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="32"/>'});
@@ -482,8 +486,8 @@ test('函的页底红线固定在第一页页底，不跟着正文往后跑',()=
   // WPS 存的老式画法，位置写在 style 里。
   const wps = '<w:r><w:pict><v:line style="position:absolute;left:0pt;margin-left:-8.4pt;margin-top:104.1pt;height:0pt;width:446.6pt" strokecolor="#FF0000"/></w:pict></w:r>';
   assert.match(write(settled(parseDocx(letter(wps)))).body.flatMap(n => all(n,'v:line'))[0].attrs.style,/margin-top:785\.2pt.*mso-position-vertical-relative:page/);
-  // 紧挨着文字的红线不是页底那条，不动。
-  assert.equal(write(settled(parseDocx(letter(redLine(127000))))).body.filter(n => all(n,'wp:anchor').length).length,2);
+  // 紧挨着旧正文的红线不是页底那条，跟旧正文一起去掉。
+  assert.equal(write(settled(parseDocx(letter(redLine(127000))))).body.filter(n => all(n,'wp:anchor').length).length,1);
 });
 const footers = (sections,pages) => {
   const names = Object.keys(pages), zip = readZip(sample(sections,'<w:footerReference w:type="default" r:id="'+names.at(-1)+'"/>'+portrait,Object.fromEntries(names.map((id,i) => ['word/footer'+(i+1)+'.xml','<w:ftr '+ns+'>'+pages[id]+'</w:ftr>'])),
@@ -554,9 +558,10 @@ test('来样正文多数段落没有首行缩进、只是让人填写的续行�
   assert.equal(indent(paragraphOf(write(settled(parseDocx(sample(flush)),b => /^(?:第.条|各单位可)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)).body,'新正文第一段'))['w:firstLine'],undefined);
 });
 test('版记前一长串空行不把版记推到下一页',()=>{
-  const {texts} = write(parseDocx(sample(head+closing+para('').repeat(14)+stamped)));
-  assert.equal(blanks(texts,fields.date,'印发'),3);
-  assert.equal(blanks(write(parseDocx(sample(head+closing+para('').repeat(5)+stamped))).texts,fields.date,'印发'),5);
+  const made = n => write(parseDocx(sample(head+closing+para('').repeat(n)+stamped))).body, gap = body => body.findIndex(n => textOf(n).includes('印发'))-body.findIndex(n => textOf(n) === fields.date)-1;
+  // 靠空行推下去的，改成贴着页底，空行不要了。
+  for (const n of [5,14]) assert.deepEqual([gap(made(n)),sunk(made(n))],[0,true]);
+  assert.deepEqual([gap(made(4)),sunk(made(4))],[4,false]);
 });
 test('单独一页的封面，标题变长后不多出一页空白',()=>{
   const cover = end => write(settled(parseDocx(sample(title+para('').repeat(12)+end+rest+closing)))), named = body => body.findIndex(n => textOf(n) === fields.title);
@@ -619,9 +624,9 @@ test('页底红线搬家时，同一处的文字留在原来的段落，两条�
   const {body,texts} = write(settled(parseDocx(sample(letterHead+closing+drawnLine(joined))),b => /王五/.test(b.text) ? remove : undefined));
   assert.ok(!texts.join('').includes('王五'));
   assert.deepEqual(lineAt(body).map(([i,...x]) => x),[['paragraph',60000],['page',9972130],['page',9972130+38100]]);
-  // 红框不是线。
+  // 红框不是线，不留。
   const box = redLine(1322070).replace('cy="0"','cy="1800000"').replace('prst="line"','prst="rect"');
-  assert.deepEqual(lineAt(write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,box+'</w:p>')+closing)))).body).map(x => x[1]),['paragraph','paragraph']);
+  assert.deepEqual(lineAt(write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,box+'</w:p>')+closing)))).body).map(x => x[1]),['paragraph']);
   // 老式画法只写了起点的，不出错。
   write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,vmlLine(104).replace(/ to="[^"]*"/,'')+'</w:p>')+closing))));
 });
@@ -630,6 +635,14 @@ test('旧附件里的红线跟着附件去掉，保留下来的附件里的红�
   assert.equal(lineAt(write(drop(parseDocx(sample(letterHead+closing+newPage+old)),'附件')).body).length,1);
   const kept = write(settled(parseDocx(sample(letterHead+closing+newPage+para('附件2')+para('参会回执',{jc:'center',inner:redLine(1322070)}))),b => /^(?:附件2|参会回执)$/.test(b.text) ? keep : undefined)).body;
   assert.deepEqual(lineAt(kept).map(x => x[1]),['paragraph','paragraph']);
+});
+test('附注一行里分几栏的，一栏都没填时整行去掉，填了一栏的整行留下；正文后面的联系人一行没填也留着',()=>{
+  const line = '（联系人：王某，联系电话：0000-0000）', slot = (key,label,text) => ({key,label,start:line.indexOf(text),end:line.indexOf(text)+text.length,kind:'single',required:false,policy:'user_only'});
+  const made = (names,values,role) => write(settled(parseDocx(sample(head+closing+para(line,first))),b => b.text === line ? {disposition:'FIELD',role,slots:[slot(names[0],'联系人','王某'),slot(names[1],'联系电话','0000-0000')]} : undefined),values).texts.at(-1);
+  const note = ['note_a1b2c3d4e5f6','note_f6e5d4c3b2a1'], other = ['field_a1b2c3d4e5f6','field_f6e5d4c3b2a1'];
+  assert.equal(made(note,{},'note'),fields.date);
+  assert.equal(made(note,{[note[0]]:'李某'},'note'),'（联系人：李某，联系电话：）');
+  assert.equal(made(other,{},'aux'),'（联系人：，联系电话：）');
 });
 test('附注留空时，挂在它上面的页底红线留下；表格后面必须有的那一段也留下',()=>{
   const note = para('（此件公开发布）',{...first,inner:redLine(1322070)});
@@ -678,7 +691,7 @@ test('保留下来的附件里，留给人手写的横线和空行不减少',()=
 test('画着版记上边线的旧段落清除以后，下面还有版记表格的，线留下',()=>{
   const line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>';
   const {body} = write(settled(parseDocx(sample(head+closing+'<w:p>'+line+run('内部传阅：各科室。')+'</w:p>'+grid([['抄送：市委办公室。']],[9000])+para(''))),b => /传阅/.test(b.text) ? remove : undefined),{cc:'区委办公室'});
-  assert.equal(body.flatMap(n => all(n,'v:line')).length,1);
+  assert.equal(imprintOf(body),'—抄送：区委办公室。');
 });
 // 偶数页的页眉页脚要开着「奇偶页不同」才会显示。
 const oddEven = {part:{'word/settings.xml':'<w:settings '+ns+'><w:evenAndOddHeaders/></w:settings>'},rel:'<Relationship Id="set" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>'};
@@ -857,12 +870,12 @@ test('来样的落款只写了缩进多宽、没写几个字的，挪位以后�
 });
 test('版记单独成一节、页边距又和正文不同时，旧附件清掉后版记接着落款排',()=>{
   const imprint = para('抄送：市委办公室。')+para('示例市教育局办公室　　　2026年10月7日印发'), other = portrait.replace('w:left="1440"','w:left="1700"');
-  const {sections,texts} = write(settled(longDoc([[head+closing,portrait],[para('附件')+para('一、逐项列出旧任务和旧责任人。',first),footLink('arab')+portrait],[imprint,footLink('arab')+other]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
+  const {sections,body} = write(settled(longDoc([[head+closing,portrait],[para('附件')+para('一、逐项列出旧任务和旧责任人。',first),footLink('arab')+portrait],[imprint,footLink('arab')+other]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
   assert.equal(sections.length,1);
   assert.match(JSON.stringify(sections[0]),/"w:left":"1440"/);
   // 正文那一节没有页码、版记那一节有的，页码留给正文，第一页照来样不显示。
   assert.deepEqual(shapeOf(sections[0]),{foot:['default:arab'],start:undefined,fmt:undefined,first:true,type:undefined});
-  assert.ok(texts.findIndex(t => t.includes('印发')) > texts.indexOf(fields.date));
+  assert.ok(body.findIndex(n => textOf(n).includes('印发')) > body.findIndex(n => textOf(n) === fields.date));
 });
 test('几家单位分两行并排写的落款，第二行填了也对着日期',()=>{
   const parsed = parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局')+para('示例市文化馆')+para('2026年10月7日',{ind:'w:firstLine="5760"'}))), second = parsed.blocks.find(b => b.text === '示例市文化馆');
@@ -870,14 +883,37 @@ test('几家单位分两行并排写的落款，第二行填了也对着日期',
   const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => { const p = paragraphOf(body,text); return (Number(indent(p)?.['w:firstLine']) || 0)/320+[...textOf(p).trim()].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0)/2; };
   assert.ok(Math.abs(middle('云溪区消防救援大队')-middle(fields.date)) <= 0.6,[middle('云溪区消防救援大队'),middle(fields.date)].join());
 });
-test('旧正文里的流程图去掉文字以后，箭头和空框不留在新正文后面；红线和单独的线条照留',()=>{
+test('新正文的小标题和下面一段排在同一页，不留在页底；普通段落不受影响',()=>{
+  const {body} = write(parseDocx(sample(head+closing)),{},'# 一、突出重点\n新正文第一段。\n新正文第二段。\n新正文第三段。'), next = text => !!child(propsOf(paragraphOf(body,text)),'w:keepNext');
+  assert.deepEqual([next('突出重点'),next('新正文第一段'),next('新正文第二段')],[true,false,false]);
+});
+test('旧正文里的流程图、单独的线条，不留在新正文后面',()=>{
   const line = (id,extra='') => '<w:p><w:r><w:pict><v:line id="'+id+'" from="0,0" to="20,40" style="position:absolute"'+(extra ? '>'+extra+'</v:line>' : '/>')+'</w:pict></w:r></w:p>';
   const arrow = id => line(id,'<v:stroke endarrow="block"/>'), made = drawing => write(settled(parseDocx(sample(head+drawing+para('图示说明了各环节的先后次序，请参照执行。',first)+closing)),b => b.text ? undefined : {disposition:'FLOW',role:'body',slots:[]}));
   const chart = made(arrow('a')+line('b')+arrow('c'));
   assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
-  assert.ok(chart.compiled.notes.some(n => /流程图/.test(n)));
-  // 只有一条普通线条的不是流程图，照旧排在正文后面，并提醒用户。
-  assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,1);
+  // 写新公文用不上，不用提醒。
+  assert.deepEqual([chart.compiled.dropped,chart.compiled.notes.filter(n => /图/.test(n))],[[],[]]);
+  // 红头里红色的五角星每一份都该有，留着。
+  const star = '<w:p><w:r><w:pict><v:shape id="s" style="position:absolute;margin-left:200pt;margin-top:10pt;width:20pt;height:20pt" fillcolor="#FF0000"/></w:pict></w:r></w:p>', {compiled,body} = write(parseDocx(sample(star+head+closing)));
+  assert.deepEqual([body.flatMap(n => all(n,'v:shape')).length,compiled.dropped],[1,[]]);
+  const drawn = '<w:p><w:r><w:drawing><wp:anchor behindDoc="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>83185</wp:posOffset></wp:positionV><wp:extent cx="288290" cy="288290"/><wp:wrapNone/><wp:docPr id="3" name="s"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="288290" cy="288290"/></a:xfrm><a:prstGeom prst="star5"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>';
+  assert.equal(write(parseDocx(sample(drawn+head+closing))).body.flatMap(n => all(n,'wps:wsp')).length,1);
+  assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
+});
+test('附注、落款自带的分隔线跟着那一段留下，旧附件上的线去掉',()=>{
+  const line = '<w:r><w:pict><v:line style="position:absolute" from="0,0" to="440pt,0"/></w:pict></w:r>', count = b => b.flatMap(n => all(n,'v:line')).length, note = para('（此件公开发布）',{...first,inner:line});
+  assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:'（此件依申请公开）'}).body),1);
+  assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:''}).body),0);
+  assert.equal(count(write(drop(parseDocx(sample(head+closing+para('附件')+para('一、逐项列出旧任务和旧责任人。',{...first,inner:line}))),'附件')).body),0);
+  // Word 自带的水平线，宽度写 0 就是通栏。
+  const rule = para('',{inner:'<w:r><w:pict xmlns:o="urn:schemas-microsoft-com:office:office"><v:rect style="width:0;height:1.5pt" o:hr="t" o:hralign="center" fillcolor="#808080" stroked="f"/></w:pict></w:r>'});
+  assert.equal(write(parseDocx(sample(head+closing+rule+para('（此件公开发布）',first))),{note:'（此件依申请公开）'}).body.flatMap(n => all(n,'v:rect')).length,1);
+  // 单独占一段的，夹在日期和附注中间就留下；附注没填，或者下面只有旧附件，就去掉。
+  const alone = para('',{inner:line}), open = para('（此件公开发布）',first);
+  assert.equal(count(write(parseDocx(sample(head+closing+alone+open)),{note:'（此件依申请公开）'}).body),1);
+  assert.equal(count(write(parseDocx(sample(head+closing+alone+open)),{note:''}).body),0);
+  assert.equal(count(write(drop(parseDocx(sample(head+closing+alone+para('附件')+para('一、逐项列出旧任务和旧责任人。',first))),'附件')).body),0);
 });
 test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{
   const box = '<w:p><w:r><w:pict><v:rect id="top" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:120pt"><v:textbox><w:txbxContent>'+para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="52"/>'})+'</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>';
@@ -976,9 +1012,10 @@ test('落款那一节横排、分栏，或者还有保留的内容时不动，�
   assert.deepEqual(made([[main,portrait],[closing+para('附件一览')+para(''),narrow]]),[2,true]);
   // 接着排的分节不换页，不用提醒。
   assert.deepEqual(made([[main,portrait],[closing,'<w:type w:val="continuous"/>'+narrow]]),[2,false]);
-  // 落款就在正文那一节，后面只是保留的附件或自己占一页的版记，也不用提醒。
+  // 落款就在正文那一节，后面只是保留的附件，也不用提醒。
   assert.deepEqual(made([[main+closing,portrait],[para('附件一览'),landscape]]),[2,false]);
-  assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[2,false]);
+  // 自己单独成一节的版记并进正文那一节，不另占一页。
+  assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[1,false]);
 });
 test('日期那一行前面还有别的栏目，或者带着左缩进居中的，落款对着日期本身',()=>{
   const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '承诺单位：'+' '.repeat(13)+'（盖章）：', width = (11906-2880)/320;
@@ -1081,7 +1118,7 @@ test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
 });
 test('抬头中间带空格、写着「机关」的，不重复抬头，留空时整行去掉，只写抬头的不算填过',()=>{
   const compiled = text => compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para('示例局',right)+para('2026年5月1日',right)+para(text)))));
-  const last = (text,value) => { const c = compiled(text), slot = c.manifest.fields.at(-1); return all(parseXml(readZip(renderDocument({...c,fields:{...fields,[slot.key]:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)),'w:p').map(textOf).at(-1); };
+  const last = (text,value) => { const c = compiled(text), slot = c.manifest.fields.at(-1); return all(parseXml(readZip(renderDocument({...c,fields:{...fields,[slot.key]:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)),'w:p').map(textOf).filter(Boolean).at(-1); };
   for (const value of ['抄报：新单位。','新单位','抄 报 ：新单位','抄报机关：新单位。']) assert.equal(last('抄 报：旧处室。',value),'抄 报：新单位。',value);
   assert.equal(last('抄 报：旧处室。',''),fields.date);
   const slot = label => ({fields:[{key:'f1',label,required:true,policy:'model',kind:'single'}],flow:false});

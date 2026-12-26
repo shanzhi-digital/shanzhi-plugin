@@ -567,7 +567,7 @@ test('table masthead, split title, compound number and signer, one body and opti
   const previewText=textOf(parseXml(xml(previewDocument(c))));
   ['示例市人民政府文件','示例政发〔2026〕12号','张明','关于开展重点工作专项督查的通知',
     '各县（区）人民政府，市政府各部门：','示例市人民政府办公室','2026年5月18日','（此件公开发布）',
-    '抄送：市委各部门，市人大常委会办公室。','示例市人民政府办公室　2026年5月18日印发']
+    '抄送：市委各部门，市人大常委会办公室。','示例市人民政府办公室2026年5月18日印发']
     .forEach((value,i)=>assert.ok(previewText.includes('①②③④⑤⑥⑦⑧⑨⑩'[i]+' '+value),value));
   const {docx}=renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：'},bodyMarkdown:'新正文'});
   assert.match(xml(docx),/  新号.*<w:tab\/>.*签发人： .*<w:b\/>.*李四  /);

@@ -225,8 +225,8 @@ test('a finished copy that leaves a line without words says so, even with no eng
   assert.deepEqual(told(compiled,full),[]);
   // 模板全填时本来就有的线，不是这一份剩下的。
   assert.deepEqual(told(tamper(compiled,after),full),[]);
-  // 线夹在版记中间，版记不填，线就孤零零留在最后。
-  const between=tamper(compiled,x=>x.replace(paragraph('⟦GWT:print_info⟧'),m=>'<w:p><w:r><w:pict><v:line style="position:absolute" from="0,0" to="400pt,0"/></w:pict></w:r></w:p>'+m));
+  // 线画在版记上面，版记不填，线就孤零零留在最后。
+  const between=tamper(compiled,x=>x.replace('<w:tbl>','<w:p><w:r><w:pict><v:line style="position:absolute" from="0,0" to="400pt,0"/></w:pict></w:r></w:p><w:tbl>'));
   assert.deepEqual(told(between,full),[]);
   assert.deepEqual(told(between),['成品里剩下一条线，下面没有字，用不上时请删掉']);
 });

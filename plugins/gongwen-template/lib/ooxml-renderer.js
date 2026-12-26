@@ -5,6 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
+import { freed, settleImprint } from './imprint.js';
 import { areaWidths, charSize, extraLines, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -98,6 +99,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
       if (style.numbering !== 'auto') value = prefix + value;
     }
     child(p,'w:r').children.push(el('w:t',{'xml:space':'preserve'},[txt(value)]));
+    // 小标题和下面一段排在同一页，不留在页底。
+    if (level) setProp(p,el('w:keepNext'));
     if (!hang) return [p];
     look ??= createFormatter(stylesDoc).paragraph(p);
     const start = (look.left+look.first)/look.size/20, [from,to] = hang;
@@ -203,7 +206,7 @@ const isTurn = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
  */
 function splitLines(p, values, { paragraph }) {
   const text = logical(p), tokens = [...text.matchAll(/⟦GWT:(\w+)⟧/g)], slot = tokens.length === 1 && values.get(tokens[0][1]);
-  if (!slot || slot.kind === 'cell' || slot.key === 'title') return [p];
+  if (!slot || slot.kind === 'cell' && !/^(?:cc|print_info)$/.test(slot.key) || slot.key === 'title') return [p];
   const label = text.slice(0,tokens[0].index), named = !!label.trim();
   if (text.slice(label.length+tokens[0][0].length).trim() || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
@@ -245,6 +248,11 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
   p.alone = !p.under && !text.replace(/⟦GWT:\w+⟧/g,'').trim();
+  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。
+  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim())) {
+    for (const t of nodes) setText(t,'');
+    return;
+  }
   let offset = 0;
   for (const node of nodes) {
     const raw = textOf(node), parts = [];
@@ -311,7 +319,7 @@ function fill(doc, values, body, annotated, formatter) {
       });
       return;
     }
-    const inCell = n.name === 'w:tc' || parents.some(a => a.name === 'w:tc');
+    const inCell = [...parents,n].some(a => a.name === 'w:tc') && !freed([...parents,n]);
     n.children = n.children.flatMap(c => {
       if (!annotated && !inCell && c.name === 'w:p' && c.line === undefined && logical(c).includes('⟦GWT:') && !(body && logical(c) === token('BODY_FLOW'))) return splitLines(c,values,formatter);
       if (body && c.name === 'w:p' && logical(c) === token('BODY_FLOW')) {
@@ -397,22 +405,23 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     }
     if (story.test(part)) fill(doc,values,body,annotated,formatter);
     if (part === 'word/document.xml') {
-      const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:tc' || a.name === 'w:txbxContent');
+      const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;
       walk(doc,(n,parents) => { if (free(n,parents)) { if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0,chars); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
       // 并排写几家单位的落款分成几行时，后面几行也对着日期。另一方的日期照来样的位置。
       if (aim && date) for (const p of closing) if (!/^(?:signer|date(?:_\d+)?)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
+      const join = (p,name = 'w:keepNext') => setProp(p,el(name));
       const inImprint = key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; };
-      if (!annotated) dropImprint(doc,inImprint,flow);
+      const settled = settleImprint(doc,flow,join);
+      if (!settled && !annotated) dropImprint(doc,inImprint,flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);
       if (body) {
         trimCover(doc,blank,flow,p => extraLines(p,formatter,width(p)));
         trimRuns(doc,blank,flow);
       }
-      const join = (p,name = 'w:keepNext') => setProp(p,el(name));
       keepClosing(doc,blank,flow,join);
-      keepImprint(doc,inImprint,flow,join);
+      if (!settled) keepImprint(doc,inImprint,flow,join);
       // 可选字段留空后，文末可能只剩空段落。
       // 空出来的最后一节，页眉页脚里有别处没有的文字、图片或填好的字段时留下。
       trimTail(doc,blank,undefined,section => {

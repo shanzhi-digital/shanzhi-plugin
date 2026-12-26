@@ -1,0 +1,198 @@
+// 版记：不管来样用哪种办法画线，成品里都是行的边框，字到哪里线就到哪里；没填的那一行和它的线一起去掉。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,ns,run} from './fixtures.js';
+import {parseDocx,MAIN} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument} from './lib/ooxml-renderer.js';
+import {strokes} from './lib/graphics.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {all,child,parseXml,textOf} from './lib/xml.js';
+import {imprintOf,sunk} from './test-support.js';
+
+const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
+const right = '<w:jc w:val="right"/>', page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>';
+const head = para('关于历史事项的通知',{props:'<w:jc w:val="center"/>',fmt:size(44)})+para('各有关单位：')+para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',{props:'<w:ind w:firstLine="640"/>'})+para('示例市教育局',{props:right})+para('2026年10月7日',{props:right});
+const cc = '抄送：示例市财政局。', print = '示例市教育局办公室　　　2026年10月7日印发', CC = '抄送：区委办公室。', PRINT = '云溪区应急管理局办公室2027年1月15日印发';
+const field = (key,label,b) => ({disposition:'FIELD',role:key,slots:[{key,label,start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
+function write(tail, values = {}, decide = () => undefined, styles = '') {
+  const zip = readZip(fixture(head+tail,styles ? {'word/styles.xml':'<w:styles '+ns+'>'+styles+'</w:styles>'} : {}));
+  zip.set(MAIN,zip.get(MAIN).toString().replace('<w:pgMar w:top="2222"/>',page));
+  const parsed = parseDocx(writeZip(zip)), blocks = parsed.blocks.map(b => ({...b,...(decide(b) || (/^抄送/.test(b.text) ? field('cc','抄送',b) : /印发$/.test(b.text) ? field('print_info','印发机关和日期',b) : b.disposition === 'REVIEW' ? {disposition:'REMOVE',slots:[]} : {}))}));
+  const docx = renderDocument({...compileTemplate({...parsed,blocks}),fields:{title:'关于开展冬季安全检查的通知',addressee:'各镇人民政府：',signer:'云溪区应急管理局',date:'2027年1月15日',cc:CC,print_info:PRINT.replace('2027','　2027'),...values},bodyMarkdown:'新正文第一段。'}).docx;
+  return child(child(parseXml(readZip(docx).get(MAIN)),'w:document'),'w:body').children.filter(n => n.attrs);
+}
+const spaces = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"';
+const wsp = (frame='',ln='',prst='line') => '<wps:wsp><wps:spPr>'+frame+'<a:prstGeom prst="'+prst+'"/>'+ln+'</wps:spPr></wps:wsp>';
+const anchor = (rel,y,inner=wsp(),cy=0) => '<w:r><w:drawing '+spaces+'><wp:anchor><wp:positionV relativeFrom="'+rel+'"><wp:posOffset>'+y+'</wp:posOffset></wp:positionV><wp:extent cx="5600000" cy="'+cy+'"/><a:graphic><a:graphicData>'+inner+'</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+const vml = (y,extra='') => '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:line style="position:absolute;margin-left:0;margin-top:'+y+'pt;width:440pt;height:0pt">'+extra+'</v:line></w:pict></w:r>';
+const under = n => para('',{inner:'<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">'+' '.repeat(n)+'</w:t></w:r>'}), blanks = n => para('').repeat(n);
+const drawings = list => list.flatMap(n => [...all(n,'w:drawing'),...all(n,'w:pict')]).length, borders = list => all(list.findLast(n => n.name === 'w:tbl'),'w:tcBorders').flatMap(n => n.children);
+
+test('版记的线不管怎么画，都改成行的边框，条数和先后照来样',()=>{
+  const all3 = '—'+CC+'—'+PRINT+'—', group = '<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5600000" cy="400000"/><a:chOff x="0" y="1000"/><a:chExt cx="5600000" cy="800000"/></a:xfrm></wpg:grpSpPr>'+[1000,801000].map(y => wsp('<a:xfrm><a:off x="0" y="'+y+'"/><a:ext cx="5600000" cy="0"/></a:xfrm>')).join('')+'</wpg:wgp>';
+  const made = {
+    按段落摆的直线:para(cc,{inner:anchor('paragraph',12700)})+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)}),
+    三条都挂在最后一行:para(cc)+para(print,{inner:vml(-22)+vml(1)+vml(30)+vml(688)}),
+    按页面摆的直线:para(cc)+para(print,{inner:anchor('page',9600000)+anchor('page',9100000)+anchor('page',9350000)}),
+    段落边框:para(cc,{props:'<w:pBdr><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="4"/></w:pBdr>'})+para(print,{props:'<w:pBdr><w:bottom w:val="single" w:sz="8"/></w:pBdr>'}),
+    带下划线的空格:under(40)+para(cc,{fmt:'<w:rPr><w:u w:val="single"/></w:rPr>'})+para(print,{fmt:'<w:rPr><w:u w:val="single"/></w:rPr>'})
+  };
+  for (const [name,tail] of Object.entries(made)) {
+    const list = write(blanks(2)+tail);
+    assert.equal(imprintOf(list),all3,name);
+    assert.equal(drawings(list),0,name);
+    assert.equal(list.flatMap(n => all(n,'w:u')).length,0,name);
+  }
+  // 几条线组合成一个图形。
+  const grouped = write(blanks(2)+para(print,{inner:anchor('page',9200000,group,400000)}));
+  assert.deepEqual([imprintOf(grouped),drawings(grouped)],['—'+PRINT+'—',0]);
+  // 上下两段边框一样，合成一个框，中间没有线。
+  const box = {props:'<w:pBdr><w:top w:val="single"/><w:bottom w:val="single"/></w:pBdr>'};
+  assert.equal(imprintOf(write(para(cc,box)+para(print,box))),'—'+CC+PRINT+'—');
+  // 来样没有线的，成品也没有。
+  assert.equal(imprintOf(write(blanks(2)+para(cc)+para(print))),CC+PRINT);
+});
+test('同一份内容用六种画法各写一份，成品的版记一个样',()=>{
+  const cell = t => '<w:tr><w:tc><w:tcPr><w:tcW w:w="9026" w:type="dxa"/></w:tcPr>'+para(t)+'</w:tc></w:tr>', table = place => '<w:tbl><w:tblPr>'+place+'<w:tblBorders><w:top w:val="single" w:sz="6"/><w:bottom w:val="single" w:sz="6"/><w:insideH w:val="single" w:sz="6"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9026"/></w:tblGrid>'+cell(cc)+cell(print)+'</w:tbl>'+para('');
+  const edge = '<w:pBdr><w:top w:val="single" w:sz="6"/><w:between w:val="single" w:sz="6"/><w:bottom w:val="single" w:sz="6"/></w:pBdr>', dash = para('—'.repeat(28));
+  const made = {
+    段落边框:para(cc,{props:edge})+para(print,{props:edge}), 普通表格:table(''), 浮动表格:table('<w:tblpPr w:vertAnchor="text" w:horzAnchor="page" w:tblpX="1600" w:tblpY="7200"/>'),
+    图形线:para(cc,{inner:anchor('paragraph',12700)})+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)}), 旧图形:para(cc,{inner:vml(1)})+para(print,{inner:vml(1)+vml(30)}), 字符线:dash+para(cc)+dash+para(print)+dash
+  };
+  for (const [name,tail] of Object.entries(made)) for (const [values,want] of [[{},'—'+CC+'—'+PRINT+'—'],[{print_info:''},'—'+CC+'—'],[{cc:''},'—'+PRINT+'—'],[{cc:'',print_info:''},'']]) {
+    const list = write(blanks(8)+tail,values,b => /^—+$/.test(b.text) ? {disposition:'KEEP',slots:[]} : undefined);
+    assert.equal(imprintOf(list),want,name);
+    if (want) assert.deepEqual([sunk(list),borders(list).map(n => n.attrs['w:sz']).join()],[true,Array(want.split('—').length-1).fill('6').join()],name);
+    assert.ok(!list.some(n => /—{4}/.test(textOf(n))) && !drawings(list),name);
+  }
+});
+test('线的粗细和颜色照来样；画得有点斜的线不会变粗',()=>{
+  const list = write(para(print,{inner:anchor('paragraph',12700,wsp('','<a:ln w="19050"><a:solidFill><a:srgbClr val="333333"/></a:solidFill></a:ln>'))+anchor('paragraph',400000,wsp(),57150)}));
+  assert.deepEqual(borders(list).map(n => [n.name,n.attrs['w:sz'],n.attrs['w:color']]),[['w:top','12','333333'],['w:bottom','6','auto']]);
+  // 扁的矩形，高度就是粗细；老式画法的粗细写在里面。方框、画着别的东西的不是线。
+  const of = xml => strokes(child(parseXml(xml.replace('<w:r>','<w:r '+ns+'>')),'w:r').children[0]).map(l => [l.from,Math.round(l.y),l.attrs['w:sz']]);
+  assert.deepEqual(of(anchor('page',127000,wsp('','','rect'),12700)),[['page',200,'8']]);
+  assert.deepEqual(of(vml(10,'<v:stroke weight="1.5pt"/>')),[['',200,'12']]);
+  assert.deepEqual(of(anchor('page',127000,wsp('','','rect'),900000)),[]);
+});
+test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页底；紧跟正文的照来样',()=>{
+  const line = {inner:anchor('paragraph',12700)}, table = props => '<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>'+para(print)+'</w:tc></w:tr></w:tbl>'+para('');
+  assert.equal(sunk(write(blanks(8)+para(print,line))),true);
+  assert.equal(sunk(write(blanks(2)+para(print,line))),false);
+  assert.equal(sunk(write(para('',{inner:'<w:r><w:br w:type="page"/></w:r>'})+para(print,line))),true);
+  assert.equal(sunk(write(blanks(8)+table(''))),true);
+  assert.equal(sunk(write(para(cc)+para(print,{inner:anchor('page',9600000)}))),true);
+  // 按段落往下挪的，正文一长就掉出页面，不再这么写。
+  const list = write(table('<w:tblpPr w:vertAnchor="text" w:horzAnchor="page" w:tblpX="1600" w:tblpY="7200"/>')), place = all(list.findLast(n => n.name === 'w:tbl'),'w:tblpPr')[0].attrs;
+  assert.deepEqual([sunk(list),place['w:tblpY']],[true,undefined]);
+  // 表格后面留着的那一段压到最小，也不留推位置的空行。
+  const long = write(blanks(12)+para(print,line)+blanks(3)), at = long.findIndex(n => n.name === 'w:tbl');
+  assert.deepEqual([textOf(long[at-1]),long.length-at],['2027年1月15日',3]);
+});
+test('没填抄送的，那一行和它的线去掉；都没填的整块去掉，不留线、不留空行',()=>{
+  const three = blanks(8)+para(cc,{inner:anchor('paragraph',12700)})+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)});
+  assert.equal(imprintOf(write(three,{cc:''})),'—'+PRINT+'—');
+  assert.equal(imprintOf(write(three,{print_info:''})),'—'+CC+'—');
+  const none = write(three,{cc:'',print_info:''});
+  assert.deepEqual([none.some(n => n.name === 'w:tbl'),drawings(none),textOf(none.at(-2))],[false,0,'2027年1月15日']);
+});
+test('版记本来就是表格的也重新写：两格并成一行，一格里几段的分成几行，清掉的几行不留空行',()=>{
+  const cell = (inner,w,borders='') => '<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/>'+(borders ? '<w:tcBorders>'+borders+'</w:tcBorders>' : '')+'</w:tcPr>'+inner+'</w:tc>', rows = (props,...list) => '<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="3000"/></w:tblGrid>'+list.map(r => '<w:tr>'+r+'</w:tr>').join('')+'</w:tbl>'+para('');
+  const grid = '<w:tblBorders><w:top w:val="single" w:sz="8"/><w:bottom w:val="single" w:sz="8"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders>';
+  const two = rows(grid,cell(para(cc),9000),cell(para('示例市教育局办公室'),6000)+cell(para('2026年10月7日印发',{props:right}),3000));
+  assert.deepEqual([imprintOf(write(two)),borders(write(two)).map(n => n.attrs['w:sz'])],['—'+CC+'—'+PRINT+'—',['8','4','8']]);
+  assert.equal(all(write(two).findLast(n => n.name === 'w:tbl'),'w:tc').length,2);
+  assert.equal(all(write(two).findLast(n => n.name === 'w:tbl'),'w:tab').filter(n => n.attrs['w:val'] === 'right').length,1);
+  // 抄送分几行填的，表格里也是一行一段。
+  const lined = write(two,{cc:CC+'\n区总工会。'},b => /^抄送/.test(b.text) ? {...field('cc','抄送',b),slots:[{...field('cc','抄送',b).slots[0],kind:'cell'}]} : undefined);
+  assert.equal(all(all(lined.findLast(n => n.name === 'w:tbl'),'w:tr')[0],'w:p').length,2);
+  const one = rows(grid,cell(para(cc)+para('各人民团体。')+para('示例市财政局。')+para(print),9000));
+  assert.equal(imprintOf(write(one)),'—'+CC+PRINT+'—');
+  assert.equal(imprintOf(write(one,{cc:''})),'—'+PRINT+'—');
+  // 线写在表格样式里的也认得。
+  const styled = write(rows('<w:tblStyle w:val="grid"/>',cell(para(print),9000)),{},undefined,'<w:style w:type="table" w:styleId="grid"><w:name w:val="grid"/><w:tblPr>'+grid+'</w:tblPr></w:style>');
+  assert.equal(imprintOf(styled),'—'+PRINT+'—');
+});
+test('印发一行前面有空格的，旧单位名称一个字也不剩，日期照样靠右',()=>{
+  for (const lead of ['  ','　']) {
+    const text = lead+print+'   ', decide = b => /印发/.test(b.text) ? {disposition:'FIELD',role:'print_info',slots:[{key:'print_info',label:'印发机关和日期',start:lead.length,end:lead.length+print.length,kind:'single',required:false,policy:'user_only'}]} : undefined;
+    const list = write(blanks(2)+para(text,{inner:anchor('paragraph',12700)}),{},decide), p = all(list.findLast(n => n.name === 'w:tbl'),'w:p')[0];
+    assert.equal(textOf(p),lead+PRINT);
+    assert.equal(all(p,'w:tab')[0].attrs['w:pos'],String(9026-320));
+    assert.equal(write(blanks(2)+para(text),{print_info:''},decide).some(n => n.name === 'w:tbl'),false);
+  }
+});
+test('落款和版记排在同一页，版记不单独占一页',()=>{
+  const line = {inner:anchor('paragraph',12700)};
+  for (const gap of [1,8]) {
+    const list = write(blanks(gap)+para(print,line)), at = list.findIndex(n => n.name === 'w:tbl'), from = list.findIndex(n => textOf(n) === '新正文第一段。');
+    assert.ok(from > 0 && list.slice(from,at).every(n => all(n,'w:keepNext').length === 1),gap+' '+list.map(textOf).join('|'));
+    // 表格后面那一小段几乎不占高度，版记正好排到页底时不会被挤到下一页，多出一张白纸。
+    assert.deepEqual(all(list[at+1],'w:spacing').map(n => [n.attrs['w:line'],n.attrs['w:lineRule']]),[['1','exact']]);
+  }
+});
+test('第一行的段前空白留在版记上面，线还在这一行字的上面；大半行字带下划线的也是线',()=>{
+  const line = (side,extra) => ({props:'<w:pBdr><w:'+side+' w:val="single" w:sz="8"/></w:pBdr>'+extra}), list = write(para(cc,line('top','<w:spacing w:before="900" w:after="900"/>'))+para(print,line('bottom','<w:spacing w:before="900"/>')));
+  assert.equal(imprintOf(list),'—'+CC+PRINT+'—');
+  const at = list.findIndex(n => n.name === 'w:tbl'), space = n => all(n,'w:spacing')[0].attrs;
+  assert.equal(space(list[at-1])['w:line'],'900');
+  assert.deepEqual(all(list[at],'w:spacing').map(n => [n.attrs['w:before'],n.attrs['w:after']]),[['0','0'],['0','0']]);
+  // 两个字的栏目名没有下划线，后面的内容有。
+  const ruled = '<w:rPr><w:u w:val="single"/></w:rPr>', most = write(under(40)+para('抄送：',{inner:run('示例市财政局。',ruled)})+para(print,{fmt:ruled}));
+  assert.equal(imprintOf(most),'—'+CC+'—'+PRINT+'—');
+  // 上面清掉的那一行带下划线，它的下划线是版记最上面那条线。
+  const open = write(para('信息公开选项：主动公开　　　　　　',{fmt:ruled})+para(print,{fmt:ruled}),{},b => /公开/.test(b.text) ? {disposition:'REMOVE',role:'appendix',slots:[]} : undefined);
+  assert.equal(imprintOf(open),'—'+PRINT+'—');
+  // 只有几个字带下划线的，不是线。
+  assert.equal(imprintOf(write(para('抄送：示例市财政局、教育局、',{inner:run('公安局。',ruled)})+para(print))),CC+PRINT);
+});
+test('版记不另起一页：前面的分页、单独成节的都去掉，宽度跟着最后所在的那一节',()=>{
+  const line = {inner:anchor('paragraph',12700)}, page = right => '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="'+right+'" w:bottom="1440" w:left="1440"/>', cut = (inner,extra='') => para('',{props:'<w:sectPr>'+inner+extra+'</w:sectPr>'});
+  const breaks = list => list.flatMap(n => [...all(n,'w:br').filter(b => b.attrs['w:type'] === 'page'),...all(n,'w:pageBreakBefore'),...(n.name === 'w:p' ? all(n,'w:sectPr') : [])]).length, width = list => all(list.findLast(n => n.name === 'w:tbl'),'w:tblW')[0].attrs['w:w'];
+  for (const before of [para('',{inner:'<w:r><w:br w:type="page"/></w:r>'}),blanks(2)+cut(page(1440))]) {
+    const list = write(before+para(print,line));
+    assert.deepEqual([breaks(list),imprintOf(list),sunk(list)],[0,'—'+PRINT,true]);
+  }
+  // 正文那一节右边距大一些，合成一节以后版记跟着变窄，日期还在右边。
+  const narrow = write(cut(page(2440))+para(print,line)), tab = all(narrow.findLast(n => n.name === 'w:tbl'),'w:tab').find(n => n.attrs['w:val'] === 'right');
+  assert.deepEqual([breaks(narrow),width(narrow),tab.attrs['w:pos']],[0,'8026','8026']);
+  // 正文分栏，合不成一节的，版记那一节接着排，不换页。
+  const columns = write(cut(page(1440),'<w:cols w:num="2" w:space="425"/>')+para(print,line));
+  assert.deepEqual([breaks(columns),all(columns.at(-1),'w:type')[0]?.attrs['w:val']],[1,'continuous']);
+  // 前面是横放的纸、版记在竖放的纸上，照来样分开，不挤到横放的那一页上。
+  const turned = write(cut('<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>')+para(print,line));
+  assert.deepEqual([breaks(turned),all(turned.at(-1),'w:pgSz')[0].attrs['w:w'],all(turned.at(-1),'w:type').length,width(turned)],[1,'11906',0,'9026']);
+});
+test('「抄报」在版记最上面一行；「共印几份」清掉以后，下面那条线归印发一行',()=>{
+  const line = {inner:anchor('paragraph',12700)}, decide = b => /^抄报/.test(b.text) ? field('field_1','抄报机关',b) : /^（共印/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
+  assert.equal(imprintOf(write(blanks(2)+para('抄报：示例市人民政府。',line)+para(cc)+para(print,line)+para('（共印20份）',line),{field_1:'区人民政府'},decide)),'—抄报：区人民政府。'+CC+'—'+PRINT+'—');
+});
+test('正文最后一段是「抄送：…」的，不并进下面的版记',()=>{
+  const list = write(para('抄送：示例市公安局。')+para(cc)+para(print),{},b => /公安局/.test(b.text) ? {disposition:'FLOW',slots:[],role:'body'} : /^示例市教育局$|^2026/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined);
+  assert.equal(imprintOf(list),CC+PRINT);
+  assert.ok(list.some(n => textOf(n) === '新正文第一段。'));
+});
+test('整份是一张表、没有标题也没有正文的，后面的版记照样重写',()=>{
+  const list = write('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>'+para('检查事项')+'</w:tc></w:tr></w:tbl>'+para('')+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)}),{},b => b.role === 'print_info' || /印发$/.test(b.text) ? undefined : b.text === '检查事项' ? {disposition:'KEEP',role:'body',slots:[]} : {disposition:'REMOVE',role:'body',slots:[]});
+  assert.equal(imprintOf(list),'—'+PRINT+'—');
+  assert.equal(all(list.findLast(n => n.name === 'w:tbl'),'w:tab').filter(n => n.attrs['w:val'] === 'right').length,1);
+});
+test('印发一行后面隔着附件还有抄送的，各是各的，印发一行照样重写',()=>{
+  const list = write(para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)})+Array.from({length:16},() => para('附件里的旧内容。')).join('')+para(cc),{},b => /旧内容/.test(b.text) ? {disposition:'REMOVE',role:'appendix',slots:[]} : undefined), table = list.find(n => n.name === 'w:tbl');
+  assert.equal(imprintOf([table]),'—'+PRINT+'—');
+  assert.ok(list.indexOf(table) < list.findIndex(n => textOf(n) === CC));
+});
+test('用很大的固定行距腾地方、两条线都画在这一段里的，行高照两条线的间距',()=>{
+  const list = write(para(print,{props:'<w:spacing w:line="980" w:lineRule="exact"/>',inner:vml(22)+vml(45)})), table = list.findLast(n => n.name === 'w:tbl');
+  assert.equal(imprintOf(list),'—'+PRINT+'—');
+  assert.deepEqual([all(table,'w:trHeight')[0].attrs['w:val'],all(table,'w:spacing')[0].attrs['w:line']],['460','460']);
+  // 表格里写的行高只是最少多高，行距照旧。
+  const own = write('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300"/></w:trPr><w:tc><w:tcPr/>'+para(print,{props:'<w:spacing w:line="560" w:lineRule="exact"/>'})+'</w:tc></w:tr></w:tbl>'+para(''));
+  assert.equal(all(own.findLast(n => n.name === 'w:tbl'),'w:spacing')[0].attrs['w:line'],'560');
+});
+test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
+  const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
+  assert.deepEqual(rows.map(textOf),['抄送：区委办公室，','区政协办公室。']);
+  assert.deepEqual(...rows.map(p => child(child(p,'w:pPr'),'w:ind').attrs));
+});

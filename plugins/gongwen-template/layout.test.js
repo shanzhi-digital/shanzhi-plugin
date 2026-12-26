@@ -314,16 +314,14 @@ test('signatures, freehand drawings, names and packed data in the first body par
   const first=x=>fixture(head+tail+'<w:p>'+run('旧正文第一段。')+x+'</w:p>'+p('旧正文第二段。'));
   const secrets=/张三|王五|13800001111|z@example|UEsDB|signatureline|polyline|contentPart/;
   const signing='<v:shape id="王五13800001111" type="#_x0000_t75"><o:signatureline '+O+' o:suggestedsigner="张三" o:suggestedsigneremail="z@example.org"/></v:shape>';
-  const packed='<v:line id="王五" '+O+' o:spid="_x0000_s1" o:gfxdata="UEsDBAAA张三" alt="王五" title="张三" from="0,0" to="1pt,0"/>';
-  for(const [drawing,kept,note] of [[pict(signing),0],[pict('<v:polyline id="a" points="0,0,1,1"/>'),0,/非线条图形/],[pict(packed),1],
+  const packed='<v:line id="王五" '+O+' o:spid="_x0000_s1" o:gfxdata="UEsDBAAA张三" alt="王五" title="张三" from="0,0" to="453pt,0"/>';
+  for(const [drawing,kept] of [[pict(signing),0],[pict('<v:polyline id="a" points="0,0,1,1"/>'),0],[pict(packed),1],
     [pict(LINE)+pict(signing),1],['<w:r><w:drawing '+wp+'><wp:inline><w14:contentPart xmlns:w14="urn:x" r:id="z" xmlns:r="urn:r"/></wp:inline></w:drawing></w:r>',0]]){
     const c=compile(first(drawing));
     for(const bytes of everywhere(c)){
       assert.doesNotMatch(all(bytes),secrets);
       assert.equal(packageGraphics(bytes).length,kept);
     }
-    assert.equal(c.notes.length,note?1:0);
-    if(note) assert.match(c.notes[0],note);
   }
   // 与红线组合在一起的手写签名只去掉签名，红线留下。
   const ink='<v:shape type="#t" path="m0,0l9,9e"><o:ink '+O+' i="abc"/></v:shape>';
@@ -375,10 +373,10 @@ test('unapproved pictures are removed without blocking the import or taking line
   assert.deepEqual([packageGraphics(shared.cleanDocx).length,shared.notes],[1,[]]);
   assert.doesNotMatch(xml(shared.cleanDocx),/imagedata/);
 });
-test('graphics in later body paragraphs are announced because their place cannot follow new text',()=>{
+test('graphics in later body paragraphs are dropped without a note because the new text replaces them',()=>{
   const c=compile(fixture(head+tail+p('第一段。')+'<w:p>'+run('第二段。')+pict(LINE)+'</w:p>'+p('第三段。')));
-  assert.match(c.notes[0],/正文中间有 1 处图形/);
-  assert.equal(packageGraphics(c.cleanDocx).length,1);
+  assert.deepEqual([c.notes,c.dropped],[[],[]]);
+  assert.equal(packageGraphics(c.cleanDocx).length,0);
 });
 test('namespace declarations written on the drawing or its paragraph travel with the line',()=>{
   const bare=(extra='',spaces='')=>'<w:r><w:drawing><wp:anchor><wp:positionV relativeFrom="paragraph"><wp:posOffset>1</wp:posOffset></wp:positionV>'+extra+

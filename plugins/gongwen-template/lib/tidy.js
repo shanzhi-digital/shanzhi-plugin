@@ -8,7 +8,7 @@ const visible = new Set([...containers,'w:tbl','w:object','w:fldChar','w:fldSimp
 const val = n => n?.attrs?.['w:val'];
 // 网页转来的来样常带白色边框，看不见，不算。
 export const edged = props => (child(props,'w:pBdr')?.children || []).some(n => n.attrs && !['none','nil',undefined].includes(val(n)) && !/^ffffff$/i.test(n.attrs['w:color'] || ''));
-const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
+export const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
 const without = (p, section) => { const props = child(p,'w:pPr'); props.children = props.children.filter(n => n !== section); };
 const pageBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /** 里面没有文字，也没有图形、公式和域。 */
@@ -33,7 +33,8 @@ export function blankTest(stylesDoc) {
     }
     if (lined.has(at)) for (const x of passed) lined.add(x);
   }
-  return p => p.name === 'w:p' && !edged(child(p,'w:pPr')) && !lined.has(val(child(child(p,'w:pPr'),'w:pStyle'))) && bare(p);
+  // 段落自己写了边框的，以自己的为准：写明不要边框的，样式里有也不画。
+  return p => { const props = child(p,'w:pPr'); return p.name === 'w:p' && !(child(props,'w:pBdr') ? edged(props) : lined.has(val(child(props,'w:pStyle')))) && bare(p); };
 }
 /** 字段写好以后，原来一字一块的文字块大多空了，没有用处，去掉。 */
 export function dropHollow(p) {
@@ -44,15 +45,15 @@ export function dropHollow(p) {
   });
 }
 /** 带下划线的空格，是留给人手写的横线。 */
-const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
-const bodyOf = doc => child(child(doc,'w:document'),'w:body');
+export const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
+export const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
-const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
+export const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
 /** 表格后面按规定要留一个段落。表格正好排满一页时，它会被挤到下一页，多出一张空白页，所以压到最小。 */
-function flatten(p) {
+export function flatten(p) {
   if (child(child(p,'w:pPr'),'w:numPr')) return;
   setProp(p,el('w:snapToGrid',{'w:val':'0'}));
-  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'20','w:lineRule':'exact'}));
+  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'1','w:lineRule':'exact'}));
   setProp(p,el('w:rPr',{},[el('w:sz',{'w:val':'2'})]));
 }
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
@@ -147,7 +148,7 @@ export function dropBlankPages(doc, blank, hand, leads, written) {
   body.children = body.children.filter(n => !extra.has(n));
 }
 // 分页写在一段文字的末尾。
-const closes = p => {
+export const closes = p => {
   let last = null;
   walk(p,n => { if (pageBreak(n) || n.name === 'w:t' && textOf(n).trim() || containers.includes(n.name)) last = n; });
   return !!last && pageBreak(last);
@@ -200,11 +201,12 @@ function trailingBreak(p) {
   walk(p,n => { if (n.name === 'w:t' && textOf(n).trim()) { text = true; parts.length = 0; } else if (pageBreak(n)) parts.push(n); });
   if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
 }
-const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+export const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 /** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
 export const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
-const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
+export const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
+// 下面两个只给以前保存的母版用：那里的版记还是来样原来的画法。现在的版记由 imprint.js 收拾。
 /**
  * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。版头里的抄送不算，它下面常是红线。
  * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段，flow 是新写的正文段落。
@@ -229,9 +231,9 @@ export function keepImprint(doc, imprint, flow, join) {
     else if (list[i].name === 'w:tbl') for (const row of all(list[i],'w:tr').slice(0,i < to ? undefined : -1)) for (const p of all(row,'w:p')) join(p);
   }
 }
-const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
+export const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
-const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
+export const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
 /** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
 export function closeUp(list, gone, blank) {
   const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || idle(n,blank));
@@ -253,12 +255,13 @@ export function closeUp(list, gone, blank) {
  */
 export function dropUnfilled(doc, blank, flow) {
   const body = bodyOf(doc), list = body.children, start = list.findLastIndex(n => n.keys?.includes('title')), end = list.findIndex(n => flow.has(n));
-  const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => key === 'note');
+  const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => /^note(?:_|$)/.test(key));
   // 两张表格之间、表格和文末之间按规定要有一个段落。
   const needed = i => list[i-1]?.name === 'w:tbl' && list[i+1]?.name !== 'w:p';
   const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !needed(i) && !n.keys.some(key => /^(?:doc_no|date)$/.test(key)) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n) && !hasRedLine(n)))));
-  // 文末的附注去掉以后，它上面的分隔线也没有了用处。
-  for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && separator(list[i]); i--) gone.add(list[i]);
+  // 文末的附注去掉以后，它上面的分隔线也没有了用处，边框、下划线、图形画的都一样。
+  const line = n => separator(n) || n.name === 'w:p' && !n.keys && !bare(n) && hollow(n) && !hasRedLine(n) && !turns(n);
+  for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && line(list[i]); i--) gone.add(list[i]);
   if (gone.size) body.children = closeUp(list,gone,blank);
 }
 /** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文到版记之间连着的空行太多时只留几行。分页以后、最后一处填写内容以后的不动。 */

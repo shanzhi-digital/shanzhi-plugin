@@ -1,6 +1,5 @@
 import { all, child, el, textOf, txt, walk } from './xml.js';
 import { logical, runs } from './ooxml-parser.js';
-import { containers } from './graphics.js';
 import { sectionWidth, textWidth } from './format.js';
 
 // 来样里靠空格、换行、手调缩进摆出来的样子，换了内容就会散掉。编译时改成同样效果、又不怕内容长短的写法。
@@ -180,65 +179,6 @@ export function foldIndent(p, { lvl }, size) {
 export function markOf(role, text) {
   if (role === 'h2') return /^\s*\(/.test(text) ? '()' : '';
   return role === 'h3' && /^\s*\d+([.．、] ?)/.exec(text)?.[1].replace(/^\.$/,'') || '';
-}
-const span = tc => Number(val(child(child(tc,'w:tcPr'),'w:gridSpan'))) || 1;
-/** 单元格里能写字的宽度，没有写明时返回 0。 */
-function cellWidth(tc, table) {
-  const own = child(child(tc,'w:tcPr'),'w:tcW')?.attrs, row = all(table,'w:tr').find(r => r.children.includes(tc)), grid = child(table,'w:tblGrid')?.children.filter(n => n.name === 'w:gridCol') || [];
-  const cells = row.children.filter(n => n.name === 'w:tc'), start = cells.slice(0,cells.indexOf(tc)).reduce((n,c) => n+span(c),0);
-  const width = own?.['w:type'] === 'dxa' && Number(own['w:w']) || grid.slice(start,start+span(tc)).reduce((n,g) => n+(Number(g.attrs['w:w']) || 0),0);
-  const margin = side => Number((all(row,'w:tblCellMar')[0] || child(child(table,'w:tblPr'),'w:tblCellMar'))?.children.find(n => n.name === 'w:'+side)?.attrs['w:w'] ?? 108);
-  return width ? width-margin('left')-margin('right') : 0;
-}
-const issued = /印\s*[发制]/, dated = /^\s*(?:[\dXx×〇○零一二三四五六七八九]\s*){2,4}[^年]{0,4}年/;
-/**
- * 版记里印发机关靠左、日期靠右。中间靠空格隔开的，换了机关名称日期就不再靠右，改用右对齐的制表位。
- * 两样分在两格里的并成一格，免得都挤进右边的窄格。返回放字段的段落。
- */
-export function alignImprint(b, format, main, cleared) {
-  let host = b.node, text = b.text, width = 0;
-  // 整行居中或靠右、中间用一长串空格隔开的，看上去也是一左一右。
-  const spread = ['center','right'].includes(format(host).align) && !all(host,'w:br').length && /\S\s{3,}[\dXx×〇○零一二三四五六七八九]{4}\s*年/.test(text);
-  if (!issued.test(text) || format(host).align !== 'left' && !dated.test(text) && !spread) return host;
-  const table = b.cell && all(main,'w:tbl').find(t => all(t,'w:p').includes(host)), row = table && all(table,'w:tr').find(r => all(r,'w:p').includes(host));
-  if (row) {
-    const cells = row.children.filter(n => n.name === 'w:tc'), at = cells.findIndex(c => all(c,'w:p').includes(host)), left = cells[at-1];
-    if (dated.test(text)) {
-      const names = left && all(left,'w:p').filter(p => cleared(p));
-      if (!names?.length || all(left,'w:p').length > names.length || all(cells[at],'w:p').length > 1 || [left,cells[at]].some(c => child(child(c,'w:tcPr'),'w:vMerge'))) return host;
-      // 日期那一格要拿掉，里面有图形或图片时不并。
-      if (containers.some(name => all(cells[at],name).length)) return host;
-      const [a,c] = [left,cells[at]].map(x => child(child(x,'w:tcPr'),'w:tcW')?.attrs), total = span(left)+span(cells[at]);
-      if (!child(left,'w:tcPr')) left.children.unshift(el('w:tcPr'));
-      const props = child(left,'w:tcPr'), summed = a && c && a['w:type'] === c['w:type'] && [a,c].every(x => /^\d+$/.test(x['w:w']));
-      // 两格的宽度没法直接相加时不写宽度，按表格的列宽算。
-      if (summed) a['w:w'] = String(Number(a['w:w'])+Number(c['w:w']));
-      props.children = props.children.filter(n => n.name !== 'w:gridSpan' && (summed || n.name !== 'w:tcW'));
-      props.children.splice(props.children.findLastIndex(n => /^w:(?:cnfStyle|tcW)$/.test(n.name))+1,0,el('w:gridSpan',{'w:val':String(total)}));
-      row.children = row.children.filter(n => n !== cells[at]);
-      host = names[0];
-      if (format(host).align !== 'left') setProp(host,el('w:jc',{'w:val':'left'}));
-      width = cellWidth(left,table);
-    } else width = cellWidth(cells[at],table);
-  } else width = areaWidths(main)(host);
-  const tabs = child(child(host,'w:pPr'),'w:tabs')?.children || [], f = format(host), u = f.size*20;
-  if (!width || tabs.some(n => val(n) === 'right')) return host;
-  // 左边空一个字的，右边也空一个字。
-  let edge = f.left+f.first > 0 || leadOf(text) ? u : 0;
-  if (spread) {
-    edge = Math.max(0,Math.round((width-textWidth(text.trim(),f.size))/(f.align === 'center' ? 2 : 1)));
-    setProp(host,el('w:ind',{...Object.fromEntries(['left','leftChars','right','rightChars','firstLineChars'].map(key => ['w:'+key,'0'])),'w:firstLine':String(edge)}));
-    setProp(host,el('w:jc',{'w:val':'left'}));
-    if (f.align === 'right') edge = 0;
-  }
-  setProp(host,el('w:tabs',{},[el('w:tab',{'w:val':'right','w:pos':String(Math.round(width-edge))})]));
-  // 日期后面剩下的空格会把日期往左顶。
-  for (const t of runs(host).reverse()) {
-    const own = textOf(t);
-    if (t.children[0]) t.children[0].value = own.trimEnd();
-    if (own.trim()) break;
-  }
-  return host;
 }
 /** 几个字的悬挂缩进：首行从 start 开始，折行后从 left 开始，单位都是字。leftChars 按 Word 的写法记首行的起点，left 才是折行后的。 */
 export function setHanging(p, start, left, size) {
