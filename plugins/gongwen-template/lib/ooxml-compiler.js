@@ -377,17 +377,19 @@ function anchorFooterLine(main, blocks) {
 }
 /**
  * 旧内容里的图形默认不留：流程图、示意图、打勾的方框、随手画的线，换了内容以后会堆在新正文后面，或者单独占一页。版记的线已经改成行的边框。
- * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉的东西里写新公文时会缺的那些。
+ * 只留认得出用途的：红头里的字、线和红色的图形；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。
  */
 function dropGraphics(main, blocks, approved) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
   const flow = own.findIndex(b => b.disposition === 'FLOW'), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
-  if (flow < 0) return [];
+  if (flow < 0) return;
   // 还要写的内容：要填的，和固定保留的文字。
   const stays = b => b?.disposition === 'FIELD' || b?.disposition === 'KEEP' && !!b.text.trim(), spoken = b => b.disposition === 'FIELD' || !!b.text.trim();
   const useful = (c, b, i) => {
     if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
     const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
+    // 红头里红色的图形（红线中间的五角星）每一份都该有。艺术字和框里的字另有去留，不在这里。
+    if (i <= head && hasRed(c) && !hasImage(c) && !textOf(c).trim() && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
     if (i < head) return long || hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim();
     if (b.cell && b.disposition === 'KEEP') return true;
     // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
@@ -400,21 +402,17 @@ function dropGraphics(main, blocks, approved) {
   const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
   own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
   const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
-  const lost = [];
   for (const [i,b] of own.entries()) if (!whole.has(b)) {
     const gone = new Set();
     walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
     if (!gone.size) continue;
     walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
     hit.add(b);
-    // 旧正文、旧附件里的图，写新公文用不上，不提。红头里红色的东西每一份都该有。图片由用户自己勾选，也不用再提。
-    for (const c of gone) if (i <= head && hasRed(c) && !hasImage(c) && !all(c,'w:t').some(t => textOf(t).trim())) lost.push({region:'head',kind:'image'});
   }
   // 图形占的空行一起收走，否则会空出一大片。
   const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));
   const spare = new Set(taken.filter(b => !b.text.trim() && !['w:sectPr','w:br',...containers].some(name => all(b.node,name).length)).map(b => b.node));
   body.children = body.children.filter(n => !spare.has(n));
-  return lost;
 }
 // 里面有用户勾选保留的图片。
 const holdsImage = (c, approved) => { let kept = false; walk(c,n => { if (n.imageId && approved.has(n.imageId)) kept = true; }); return kept; };
@@ -682,7 +680,7 @@ export function compileTemplate(parsed) {
   dropOld(docs,parsed,blocks);
   for (const doc of docs.values()) typeShapes(doc);
   anchorFooterLine(main,blocks);
-  dropped.push(...dropGraphics(main,blocks,approved));
+  dropGraphics(main,blocks,approved);
   dropCleared(parsed,blocks);
   dropRules(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));

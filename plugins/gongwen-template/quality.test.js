@@ -894,9 +894,9 @@ test('旧正文里的流程图、单独的线条，不留在新正文后面',()=
   assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
   // 写新公文用不上，不用提醒。
   assert.deepEqual([chart.compiled.dropped,chart.compiled.notes.filter(n => /图/.test(n))],[[],[]]);
-  // 红头里红色的五角星每一份都该有，去掉了要说；不进要上传的清单。
-  const star = '<w:p><w:r><w:pict><v:shape id="s" style="position:absolute;margin-left:200pt;margin-top:10pt;width:20pt;height:20pt" fillcolor="#FF0000"/></w:pict></w:r></w:p>', {compiled} = write(parseDocx(sample(star+head+closing)));
-  assert.deepEqual([compiled.dropped,compiled.manifest.dropped],[[{region:'head',kind:'image'}],undefined]);
+  // 红头里红色的五角星每一份都该有，留着。
+  const star = '<w:p><w:r><w:pict><v:shape id="s" style="position:absolute;margin-left:200pt;margin-top:10pt;width:20pt;height:20pt" fillcolor="#FF0000"/></w:pict></w:r></w:p>', {compiled,body} = write(parseDocx(sample(star+head+closing)));
+  assert.deepEqual([body.flatMap(n => all(n,'v:shape')).length,compiled.dropped],[1,[]]);
   assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
 });
 test('附注、落款自带的分隔线跟着那一段留下，旧附件上的线去掉',()=>{
