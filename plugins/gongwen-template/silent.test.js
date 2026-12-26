@@ -465,3 +465,25 @@ test('a list of figures and a signing table under a contact line end the body',(
   const cell=t=>'<w:tc>'+para(t,'center')+'</w:tc>', q=parse(title('关于申请示例经费的请示'),blank,body(long),body(more),body('联系人：王小明，示例科干部，00000000'),'<w:tbl><w:tr>'+cell('示例市教育局')+'</w:tr><w:tr>'+cell('2026年10月16日')+'</w:tr></w:tbl>');
   assert.deepEqual([field(q,'signer'),field(q,'date')],[['示例市教育局'],['2026年10月16日']]);
 });
+test('when the runner-up placement is nearly as good, the reminder says what it would be',()=>{
+  // 识别的第二种选择只差几分，单凭这一条就提醒，并且写出来。
+  const q=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),closing), near=(item,gap,at,rows=q)=>({...rows,structure:{...rows.structure,margins:{...rows.structure.margins,[item]:gap},doubts:[{item,lines:[],soft:true,reason:'旧说法',alternatives:[{pins:{},at}]}]}});
+  const id=t=>q.blocks.find(b=>b.text===t).id, hint=(...a)=>hints(near(...a)).map(h=>h.item+' '+h.reason);
+  assert.deepEqual(hints(q),[]);
+  assert.deepEqual(hint('body_end',9,[id(long)]),['body_end 这里认得不太有把握。正文也可能到「'+long.slice(0,24)+'…」为止']);
+  assert.deepEqual(hint('body_start',15,[id(more)]),['body_start 这里认得不太有把握。正文也可能从「'+more.slice(0,24)+'…」开始']);
+  assert.deepEqual(hint('date',30,[]),['date 这里认得不太有把握。来样里也可能没有日期']);
+  assert.deepEqual(hint('body_end',11,[id(long)]),[]);
+  // 第二种选择本身就说不通的不提醒：一句话当不了落款。
+  assert.deepEqual([hint('signer',5,[id(more)]),hint('signer',5,[id('各示例单位：'),id('示例市教育局')])],[[],['signer 这里认得不太有把握。落款也可能是「各示例单位：」＋「示例市教育局」']]);
+});
+test('lines that could belong to either side of a boundary are pointed out',()=>{
+  const plan=title('示例市林业发展规划');
+  assert.match(reason(parse(plan,title('（2026—2035年）'),blank,body(long),body(more)),'title'),/「\(2026—2035年\)」算作了标题的最后一行，也可能只是标题下的说明/);
+  assert.equal(reason(parse(plan,title('实施方案'),blank,body(long),body(more)),'title'),'');
+  // 单位名称旁边还有等人签字的空栏，落款可能只是单位名称。几栏都等着签字盖章的是一起签的。
+  assert.match(reason(parse(title('示例证明'),blank,body(long),body(more),blank,para('负责人签字：'),right('示例大学智能学院'),right('2026年11月8日')),'signer'),/「负责人签字:」也算进了落款，落款可能只是「示例大学智能学院」这一行/);
+  assert.equal(reason(parse(title('示例承诺书'),blank,body(long),body(more),blank,right('承诺单位（盖章）：'),right('法定代表人（签字）：'),right('2026年11月8日')),'signer'),'');
+  assert.ok(clue(parse(title('关于示例工作的公示'),blank,body(long),body('一、联系方式'),body('联系电话：0000-0000000')),'body_end').some(t=>/是联系方式，看看要不要算进正文/.test(t)));
+  assert.ok(clue(parse(title('关于示例工作的通知'),blank,body(long),body(more),body('联系人：王小明'),closing),'body_end').some(t=>/正文下面的「联系人:王小明」没有算进正文/.test(t)));
+});

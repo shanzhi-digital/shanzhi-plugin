@@ -2,7 +2,7 @@ import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
 import { noteSpare, onlyLabels, recognize, recheck, signedDay } from './structure.js';
-import { sides } from './checks.js';
+import { sides, signable } from './checks.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
@@ -107,6 +107,17 @@ function describe(item, ids, byId) {
   if (item === 'body_start' || item === 'appendix') return text ? '从'+text+'开始' : item === 'appendix' ? '没有附件' : '没有正文';
   return item === 'body_end' ? text ? '到'+text+'为止' : '没有正文' : text || '来样里没有';
 }
+/** 识别时排在第二位的那一种，写给用户比一比。没有记下具体位置时返回空，本身就说不通时返回 null。 */
+function otherwise(parsed, item) {
+  const byId = new Map(parsed.blocks.map(b => [b.id,b])), now = current(parsed,item);
+  const at = parsed.structure.doubts.find(d => d.item === item)?.alternatives.find(a => a.at && a.at.join() !== now.join())?.at;
+  if (!at) return '';
+  // 不像单位也不像签字栏的一句话当不了落款，附件里的日期也不是成文日期。
+  const added = at.filter(id => !now.includes(id)).map(id => byId.get(id));
+  if (added.length && (item === 'signer' && !added.some(b => signable(b.text)) || item === 'date' && added.every(b => b.old === 'appendix'))) return null;
+  const name = labels[item] || (item === 'appendix' ? '附件' : '正文');
+  return '这里认得不太有把握。'+(at.length ? name+'也可能'+(item.startsWith('body_') || item === 'appendix' ? '' : '是')+describe(item,at,byId) : '来样里也可能没有'+name);
+}
 /** 一种改法的说明。next 是照这样改以后的结果，其他几项跟着变了的也要写出来，不能让用户不知情。 */
 function explain(parsed, next, picks, item, byId) {
   const sides = [];
@@ -202,10 +213,12 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
   // 来样自己写好标记的段落由来样负责，不提醒。
   const given = new Set(structure.tagged ? parsed.blocks.filter(b => b.given || b.text.includes('{{')).map(b => b.id) : []);
   const signs = recheck(parsed).filter(d => open(d) && !(d.lines.length && d.lines.every(id => given.has(id))));
-  for (const {items,enough,margins} of Object.values(sides)) {
+  for (const {items,enough,margins,unsure} of Object.values(sides)) {
     // 识别核心说得出「像落款，也像正文」的，和检查得来的线索放在一起比。
-    const near = Object.entries(margins).filter(([item]) => !over(item) && structure.margins?.[item] < margins[item].within)
-      .map(([item,{most,within}]) => ({ item, points:most*(within-structure.margins[item])/within, reason:structure.doubts.find(d => d.item === item && open(d))?.reason || '这里认得不太有把握，请看一眼' }));
+    const near = items.filter(item => !over(item) && structure.margins?.[item] < Math.max(margins[item]?.within || 0,unsure[item] || 0)).flatMap(item => {
+      const gap = structure.margins[item], {most,within} = margins[item] || {most:0,within:1}, other = otherwise(parsed,item);
+      return other === null ? [] : { item, points:gap < unsure[item] ? 5 : most*(within-gap)/within, reason:other || structure.doubts.find(d => d.item === item && open(d))?.reason || '这里认得不太有把握，请看一眼' };
+    });
     const all = [...signs.filter(d => items.includes(d.item)),...near];
     // 有一条就足够说明问题的，不让「这样写很正常」的负分冲掉。
     if (!all.some(d => d.points >= 5) && all.reduce((sum,d) => sum+d.points,0) < enough) continue;

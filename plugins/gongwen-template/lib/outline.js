@@ -590,7 +590,8 @@ function score(lines,size,i) {
 const choices = 4, spread = 30;
 // 分差小于 firm 的要用户点选，再大一些的只提醒看一眼。
 const firm = {title:8,body_start:8,body_end:5,doc_no:12,signer:8,date:12,addressee:8,appendix:12};
-const thresholds = {title:21,body_start:20,body_end:15,doc_no:25,signer:20,date:25,addressee:20,appendix:25};
+// 日期差得多一些也会认错，留着备选好写出另一种可能。
+const thresholds = {title:21,body_start:20,body_end:15,doc_no:25,signer:20,date:37,addressee:20,appendix:25};
 
 function review(lines,plan,pins,settled) {
   const {path,states,scores,trace} = plan, doubts = [], margins = {};
