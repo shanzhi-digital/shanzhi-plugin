@@ -873,12 +873,19 @@ test('几家单位分两行并排写的落款，第二行填了也对着日期',
   const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => { const p = paragraphOf(body,text); return (Number(indent(p)?.['w:firstLine']) || 0)/320+[...textOf(p).trim()].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0)/2; };
   assert.ok(Math.abs(middle('云溪区消防救援大队')-middle(fields.date)) <= 0.6,[middle('云溪区消防救援大队'),middle(fields.date)].join());
 });
+test('新正文的小标题和下面一段排在同一页，不留在页底；普通段落不受影响',()=>{
+  const {body} = write(parseDocx(sample(head+closing)),{},'# 一、突出重点\n新正文第一段。\n新正文第二段。\n新正文第三段。'), next = text => !!child(propsOf(paragraphOf(body,text)),'w:keepNext');
+  assert.deepEqual([next('突出重点'),next('新正文第一段'),next('新正文第二段')],[true,false,false]);
+});
 test('旧正文里的流程图、单独的线条，不留在新正文后面',()=>{
   const line = (id,extra='') => '<w:p><w:r><w:pict><v:line id="'+id+'" from="0,0" to="20,40" style="position:absolute"'+(extra ? '>'+extra+'</v:line>' : '/>')+'</w:pict></w:r></w:p>';
   const arrow = id => line(id,'<v:stroke endarrow="block"/>'), made = drawing => write(settled(parseDocx(sample(head+drawing+para('图示说明了各环节的先后次序，请参照执行。',first)+closing)),b => b.text ? undefined : {disposition:'FLOW',role:'body',slots:[]}));
   const chart = made(arrow('a')+line('b')+arrow('c'));
   assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
   assert.ok(chart.compiled.notes.some(n => /流程图/.test(n)));
+  // 去掉了哪些，留给保存前的自检用；不进要上传的清单。
+  assert.deepEqual([chart.compiled.dropped,chart.compiled.manifest.dropped],[[{region:'body',kind:'line'},{region:'body',kind:'line'},{region:'body',kind:'line'}],undefined]);
+  assert.deepEqual(made('').compiled.dropped,[]);
   assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
 });
 test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{

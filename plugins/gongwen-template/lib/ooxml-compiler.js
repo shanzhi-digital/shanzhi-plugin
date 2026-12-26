@@ -396,7 +396,7 @@ function dropGraphics(main, blocks, approved) {
   const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
   own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
   const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
-  const lost = [], region = (b, i) => i < head ? 'head' : i === head ? 'title' : b.disposition === 'FLOW' ? 'body' : /^(?:signer|date|note)$/.test(b.role) ? 'closing' : 'other';
+  const lost = [], lined = c => strokes(c).length || !all(c,'w:txbxContent').length && (all(c,'v:line').length || all(c,'a:prstGeom').some(n => /^line$|Connector/.test(n.attrs.prst))), region = (b, i) => i < head ? 'head' : i === head ? 'title' : b.disposition === 'FLOW' ? 'body' : /^(?:signer|date|note)$/.test(b.role) ? 'closing' : 'other';
   for (const [i,b] of own.entries()) if (!whole.has(b)) {
     const gone = new Set();
     walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
@@ -404,7 +404,7 @@ function dropGraphics(main, blocks, approved) {
     walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
     hit.add(b);
     // 打勾用的小方框、小点不值得提。
-    for (const c of gone) if (sizeOf(c).some(v => v > 10*mm)) lost.push({region:region(b,i),kind:strokes(c).length ? 'line' : 'box'});
+    for (const c of gone) if (sizeOf(c).some(v => v > 10*mm)) lost.push({region:region(b,i),kind:lined(c) ? 'line' : 'box'});
   }
   // 图形占的空行一起收走，否则会空出一大片。
   const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));

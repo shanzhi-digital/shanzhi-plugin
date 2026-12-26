@@ -40,9 +40,10 @@ export function readImprint(main, blocks, formatter, stylesDoc) {
   const flow = blocks.findLastIndex(b => b.disposition === 'FLOW'), start = flow < 0 ? blocks.findLastIndex(b => b.slots.some(s => s.key === 'title')) : flow;
   const at = blocks.slice(start+1).filter(b => b.part === MAIN && !b.box && b.text.trim() && imprinted(b)).map(b => top(b.node));
   let from = Math.min(...at), to = Math.max(...at);
+  const last = top(blocks[start]?.node);
   if (start < 0 || !at.length || from < 0 || to-from > 12) return null;
   // 上面紧挨着的「抄报」「主题词」，下面紧跟着的「共印几份」、清掉的印发机关，也是版记的一行，线常画在那一段上。
-  for (let i = from-1; list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text)) from = i;
+  for (let i = from-1; i > last && list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text)) from = i;
   for (let i = to+1, n; list[to].name === 'w:p' && to-from < 6 && (n = list[i]) && !turns(list[to]); i++) if (written(n).length && n.name === 'w:p' && (!stays(n) || /^\s*[（(]?\s*共\s*印/.test(written(n)[0].text)) && !written(n)[0].drop) to = i; else if (solid(n)) break;
   const nodes = list.slice(from,to+1).filter(solid), section = list.slice(to).map(n => n.name === 'w:sectPr' ? n : n.name === 'w:p' && sectionOf(n)).find(Boolean), width = sectionWidth(section);
   if (nodes.slice(0,-1).some(turns)) return null;

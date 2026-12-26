@@ -125,9 +125,40 @@ test('落款和版记排在同一页，版记不单独占一页',()=>{
     assert.ok(from > 0 && list.slice(from,at).every(n => all(n,'w:keepNext').length === 1),gap+' '+list.map(textOf).join('|'));
   }
 });
+test('第一行的段前空白留在版记上面，线还在这一行字的上面；大半行字带下划线的也是线',()=>{
+  const line = (side,extra) => ({props:'<w:pBdr><w:'+side+' w:val="single" w:sz="8"/></w:pBdr>'+extra}), list = write(para(cc,line('top','<w:spacing w:before="900" w:after="900"/>'))+para(print,line('bottom','<w:spacing w:before="900"/>')));
+  assert.equal(imprintOf(list),'—'+CC+PRINT+'—');
+  const at = list.findIndex(n => n.name === 'w:tbl'), space = n => all(n,'w:spacing')[0].attrs;
+  assert.equal(space(list[at-1])['w:line'],'900');
+  assert.deepEqual(all(list[at],'w:spacing').map(n => [n.attrs['w:before'],n.attrs['w:after']]),[['0','0'],['0','0']]);
+  // 两个字的栏目名没有下划线，后面的内容有。
+  const ruled = '<w:rPr><w:u w:val="single"/></w:rPr>', most = write(under(40)+para('抄送：',{inner:run('示例市财政局。',ruled)})+para(print,{fmt:ruled}));
+  assert.equal(imprintOf(most),'—'+CC+'—'+PRINT+'—');
+  // 只有几个字带下划线的，不是线。
+  assert.equal(imprintOf(write(para('抄送：示例市财政局、教育局、',{inner:run('公安局。',ruled)})+para(print))),CC+PRINT);
+});
+test('版记不另起一页：前面的分页、单独成节的都去掉，宽度跟着最后所在的那一节',()=>{
+  const line = {inner:anchor('paragraph',12700)}, page = right => '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="'+right+'" w:bottom="1440" w:left="1440"/>', cut = (inner,extra='') => para('',{props:'<w:sectPr>'+inner+extra+'</w:sectPr>'});
+  const breaks = list => list.flatMap(n => [...all(n,'w:br').filter(b => b.attrs['w:type'] === 'page'),...all(n,'w:pageBreakBefore'),...(n.name === 'w:p' ? all(n,'w:sectPr') : [])]).length, width = list => all(list.findLast(n => n.name === 'w:tbl'),'w:tblW')[0].attrs['w:w'];
+  for (const before of [para('',{inner:'<w:r><w:br w:type="page"/></w:r>'}),blanks(2)+cut(page(1440))]) {
+    const list = write(before+para(print,line));
+    assert.deepEqual([breaks(list),imprintOf(list),sunk(list)],[0,'—'+PRINT,true]);
+  }
+  // 正文那一节右边距大一些，合成一节以后版记跟着变窄，日期还在右边。
+  const narrow = write(cut(page(2440))+para(print,line)), tab = all(narrow.findLast(n => n.name === 'w:tbl'),'w:tab').find(n => n.attrs['w:val'] === 'right');
+  assert.deepEqual([breaks(narrow),width(narrow),tab.attrs['w:pos']],[0,'8026','8026']);
+  // 正文分栏，合不成一节的，版记那一节接着排，不换页。
+  const columns = write(cut(page(1440),'<w:cols w:num="2" w:space="425"/>')+para(print,line));
+  assert.deepEqual([breaks(columns),all(columns.at(-1),'w:type')[0]?.attrs['w:val']],[1,'continuous']);
+});
 test('「抄报」在版记最上面一行；「共印几份」清掉以后，下面那条线归印发一行',()=>{
   const line = {inner:anchor('paragraph',12700)}, decide = b => /^抄报/.test(b.text) ? field('field_1','抄报机关',b) : /^（共印/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
   assert.equal(imprintOf(write(blanks(2)+para('抄报：示例市人民政府。',line)+para(cc)+para(print,line)+para('（共印20份）',line),{field_1:'区人民政府'},decide)),'—抄报：区人民政府。'+CC+'—'+PRINT+'—');
+});
+test('正文最后一段是「抄送：…」的，不并进下面的版记',()=>{
+  const list = write(para('抄送：示例市公安局。')+para(cc)+para(print),{},b => /公安局/.test(b.text) ? {disposition:'FLOW',slots:[],role:'body'} : /^示例市教育局$|^2026/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined);
+  assert.equal(imprintOf(list),CC+PRINT);
+  assert.ok(list.some(n => textOf(n) === '新正文第一段。'));
 });
 test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
   const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
