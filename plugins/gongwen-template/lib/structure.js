@@ -298,6 +298,8 @@ function columnsIn(text) {
     return own.replace(/[\s，,、；;]/g,'') ? {...x,start:x.start+lead,end:x.start+own.length} : {...x,end:x.start};
   });
 }
+// 附注里的几栏换成 note_ 开头，一栏都没填时整行跟着附注一起去掉。
+const noteKey = key => key.replace(/^field_/,'note_');
 /** 每一栏各填各的，栏目名都留下。number 是这一行里写着文号的那一栏。 */
 function bindColumns(b, role, number) {
   const list = columnsIn(b.text);
@@ -305,8 +307,9 @@ function bindColumns(b, role, number) {
   Object.assign(b,{disposition:'FIELD',role,slots:list.map(({label,start,end}) => {
     if (number?.test(label)) return slot('doc_no',start,end);
     const own = slot(label,start,end), person = own.key === 'issuer_person';
-    // 「日期」「主送」在这里只是一个栏目，不是全文的那一项。附注里的几栏带上 note_，一栏都没填时整行跟着附注一起去掉。
-    return {...own,label,...(person ? {} : {key:(role === 'note' ? 'note_' : 'field_')+sha256('栏目'+label).slice(0,12)}),required:person,policy:'user_only'};
+    // 「日期」「主送」在这里只是一个栏目，不是全文的那一项。
+    const key = person || own.key.startsWith('field_') ? own.key : 'field_'+sha256('栏目'+label).slice(0,12);
+    return {...own,label,key:role === 'note' ? noteKey(key) : key,required:person,policy:'user_only'};
   })});
   return true;
 }
@@ -321,7 +324,7 @@ function mergeColumns(blocks, manual, edits) {
   };
   const rows = blocks.filter(b => b.part === MAIN && !b.given && !manual.has(b.id) && b.disposition === 'FIELD' && b.slots.length > 1 && ['aux','note','pre','doc_no'].includes(b.role) && columnsIn(b.text));
   while (rows.length && over()) {
-    const b = rows.pop(), list = columnsIn(b.text), label = list.map(x => x.label).join('、');
+    const b = rows.pop(), list = columnsIn(b.text), label = list.map(x => x.label).join('、').slice(0,60);
     const number = b.slots.find(s => s.key === 'doc_no');
     b.slots = [{...slot(number ? 'doc_no' : label,list[0].at,list.at(-1).end),label,required:!!number,policy:'user_only'}];
   }
@@ -486,9 +489,9 @@ function single(blocks, manual) {
 }
 // 几家单位联合落款、几段日期前面都有文字时，各有各的字段。family 记下它们本来是同一类。
 const families = { signer:'落款机关', front:beforeDay };
-/** 用户给字段改的名称和限制记在哪里：联合落款、表格外的日期和表格里各填各的栏目跟着段落走，其余的跟着字段走。 */
 // 正文里一段有几栏的，每一栏各记各的。
 const cellKey = (b,s) => 'cell@'+b.id+(b.slots.length > 1 && !b.cell ? ':'+(s.origin?.key || s.key) : '');
+/** 用户给字段改的名称和限制记在哪里：联合落款、表格外的日期和表格里各填各的栏目跟着段落走，其余的跟着字段走。 */
 const settingKey = (b,s) => s.family ? s.family+'@'+b.id : s.apart ? cellKey(b,s) : s.key === 'date' && !b.cell ? 'day@'+b.id : s.key;
 /** 改一处要记到哪几处：几处共用一个字段的，每一处都记，清掉其中一处也不会丢。origin 是自动认出来的栏目才有的。 */
 export function settingKeys(blocks, b, s) {
@@ -574,7 +577,7 @@ function separate(blocks, edits) {
       const {name,vague} = names[i], label = k[0].b.cell ? base+'（'+name+(k.length > 1 ? '等 '+k.length+' 处' : '')+'）' : base+(i+2);
       const next = i === 0 && !home && !outside.has(key) && !key.startsWith('field_') ? {key,label} : {...slot(label,0,0),label};
       // 只能按行号区分的，多半是一张名单，人数不够时后面几行可以空着。
-      for (const x of k) Object.assign(x.s,{key:next.key,label,...(vague ? {apart:'row'} : {}),required:x.s.origin.required && (i === 0 || !vague) && !/选填/.test(x.b.spot?.above || '')},humanOnly(key,x.s.origin.label) ? {policy:'user_only',policyLocked:true} : {});
+      for (const x of k) Object.assign(x.s,{key:x.b.role === 'note' ? noteKey(next.key) : next.key,label,...(vague ? {apart:'row'} : {}),required:x.s.origin.required && (i === 0 || !vague) && !/选填/.test(x.b.spot?.above || '')},humanOnly(key,x.s.origin.label) ? {policy:'user_only',policyLocked:true} : {});
     }
   }
 }

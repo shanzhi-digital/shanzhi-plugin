@@ -44,6 +44,12 @@ test('each column keeps its own name and settings',()=>{
   const {blocks}=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'值班电话',required:true}]}]);
   assert.deepEqual(blocks.find(x=>x.id===b.id).slots.map(s=>[s.label,s.required]),[['联系人',false],['值班电话',true]]);
 });
+test('the same column written twice gets a number, columns in a remark keep their own prefix',()=>{
+  const slots=(...rows)=>{const q=parse(...rows.map(t=>para(t,'left',640)));return rows.map(t=>row(q,t).slots.map(s=>[s.label,s.key.split('_')[0]]));};
+  assert.deepEqual(slots('联系人：李四','联系人：王五　　电话：0000-1234567'),[[['联系人','field']],[['联系人2','field'],['电话','field']]]);
+  // 一栏都没填时整行要跟着附注去掉，靠这个前缀认。
+  assert.deepEqual(slots('（联系人：李四，电话：0000-1234567）','（联系人：王五，电话：0000-7654321）').flat().map(x=>x[1]),['note','note','note','note']);
+});
 test('with more than twelve fields the last rows go back to one field each, no name is lost',()=>{
   const rows=['联系人：李四　　电话：0000-1234567','填表人：王五　　填表时间：2026年1月','经办人员：赵六　　手机：0000-1111111','地址：示例路2号　　邮编：000000','项目负责人：孙七　　传真：0000-2222222'], q=parse(...rows.map(t=>para(t,'left',640)));
   const shown=rows.map(t=>row(q,t).slots.map(s=>s.label));
