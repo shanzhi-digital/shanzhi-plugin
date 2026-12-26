@@ -295,9 +295,7 @@ function foresee(lines) {
     if (!lines[i].afterBody || lines[i].cell || lines[i].remark || !roll.test(lines[i].t)) continue;
     const ends = f => f.marker || f.alone || f.joined || copied.test(f.t);
     while (k < lines.length && !lines[k].cell && !lines[k].punct && !lines[k].heading && lines[k].t.length <= 40 && !ends(lines[k])) k++;
-    // 「列席：某某」这一行仍留作填写的栏目，只写着「参会人员：」的跟着名单一起清除。
-    const from = lines[i].colon ? i : i+1;
-    if (k-from > 4 && (k === lines.length || ends(lines[k]))) for (const f of lines.slice(from,k)) f.remark = true;
+    if (k-i > 4 && (k === lines.length || ends(lines[k]))) for (const f of lines.slice(i,k)) f.remark = true;
   }
   let more = false, signed = false;
   for (const f of lines.toReversed()) {

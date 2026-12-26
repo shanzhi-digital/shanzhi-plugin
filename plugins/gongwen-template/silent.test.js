@@ -454,11 +454,7 @@ test('minutes: the unit and signer line below the number and the roll at the end
   assert.deepEqual([flow(q)[0],flow(q).at(-1)],[long,'会议还研究了其他事项。']);
   const head=q.blocks.find(b=>b.text.includes('签发人'));
   assert.deepEqual(head.slots.map(s=>s.label+'='+head.text.slice(s.start,s.end)),['编印单位=示例自治区财政厅办公室','签发人=王小明']);
-  // 「列席」这一栏留着填，下面的旧名单清除。只写着「参会人员：」的整块清除。
-  assert.deepEqual([state(q,people[0]),q.blocks.find(b=>b.text===people[0]).slots.map(s=>s.label)],['FIELD aux',['列席']]);
-  for(const t of people.slice(1)) assert.match(state(q,t),/^REMOVE/,t);
-  const bare=parse(title('示例会议方案'),blank,body(long),body(more),para('参会人员：'),people.slice(1).map(t=>para(t)));
-  assert.deepEqual([flow(bare).at(-1),state(bare,'参会人员：').split(' ')[0]],[more,'REMOVE']);
+  for(const t of people) assert.match(state(q,t),/^REMOVE/,t);
   // 开头写的参加人员后面还有正文，不算名单。
   const early=parse(title('示例会议方案'),blank,body(long),body('参加人员：各科室负责人'),body('示例科　王小明'),body('示例室　赵一'),body('示例办　钱二'),body('示例队　孙三'),body('示例站　李四'),body(more),closing);
   assert.equal(flow(early).at(-1),more);
