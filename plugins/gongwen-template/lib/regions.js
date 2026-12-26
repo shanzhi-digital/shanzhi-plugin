@@ -185,7 +185,7 @@ const piece = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/;
  * 说不出用途的图形，写母版时去掉：流程图、示意图、打勾的方框、随手画的线、字已经清掉的批注框、没勾选的图片。
  * 有用途的只有这几样：红头里的线和红色的图形；挨着要留的字的长横线；函件第一页页底的红线；里面写着要留的字的框；勾选的图片。
  */
-function strays(main, blocks, approved) {
+function strays(main, blocks, approved, look) {
   const list = blocks.filter(b => b.part === MAIN && !b.box), byNode = new Map(blocks.map(b => [b.node,b])), written = new Set(blocks.filter(b => b.box && stays(b)).map(b => b.node)), gone = new Set(), rules = new Map();
   const flow = list.findIndex(b => b.disposition === 'FLOW'), titled = list.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
   const spoken = b => b.disposition === 'FIELD' || !!b.text.trim(), near = (i, step) => { let k = i+step; while (list[k] && !spoken(list[k])) k += step; return !!list[k] && stays(list[k]); };
@@ -199,7 +199,7 @@ function strays(main, blocks, approved) {
     const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
     // 红头里红色的图形（红线中间的五角星）每一份都该有。艺术字和框里的字另有去留，不在这里。
     if (i <= head && hasRed(c) && !hasImage(c) && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
-    if (i < head) return hasRedLine(c) || stays(b) || long && (near(i,-1) || near(i,1));
+    if (i < head) return hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim() || long && (near(i,-1) || near(i,1));
     if (b.cell && b.disposition === 'KEEP') return true;
     // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
     if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
@@ -213,21 +213,23 @@ function strays(main, blocks, approved) {
   const whole = new Set(groups.filter(own => own.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat());
   for (const [i,b] of list.entries()) walk(b.node,n => {
     if (!containers.includes(n.name)) return;
-    // 红头下面的红线有的是一张扁图片：图不带走，线照画。
-    if (i < head && b.disposition !== 'REMOVE' && !b.cell && unwanted(n,approved) && strokes(n).length) rules.set(b.node,{...strokes(n)[0].attrs,'w:color':'FF0000'});
-    if (unwanted(n,approved) || cleared(n) && !hasRedLine(n) || !whole.has(b) && (hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n);
+    // 红头下面的红线有的是一张扁图片：图不带走，线照画。上面没有红字的，看不出图里的线是什么颜色，不画。
+    if (i < head && b.disposition !== 'REMOVE' && !b.cell && unwanted(n,approved) && strokes(n).length && list.slice(0,i).some(x => stays(x) && x.text.trim() && look.paragraph(x.node).red)) rules.set(b.node,{...strokes(n)[0].attrs,'w:color':'FF0000'});
+    // WPS 自己记事用的标记也写成这种样子，里面没有图，看不见。
+    const shown = ['w:drawing','w:pict'].some(name => n.name === name || all(n,name).length);
+    if (!shown || unwanted(n,approved) || cleared(n) && !hasRedLine(n) || !whole.has(b) && (hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n);
     // 和红线组合在一起的，只去掉文本框那一个形状。
     else walk(n,c => { if (piece.test(c.name) && cleared(c)) { gone.add(c); return false; } });
     return false;
   });
   return { gone, rules };
 }
-/** 表格里要留的几行，每格要留的几段。整行的字都清掉的不留，原来就空着、等人手写的跟着上面一行。没有一行要留的返回空。 */
-function readTable(table, byNode, drawn, keep) {
+/** 表格里要留的几行，每格要留的几段。格里画的线不算主，跟着这一行走；owned 判断有没有勾选的图片、写着字的框这些。整行的字都清掉的不留，原来就空着、等人手写的跟着上面一行。没有一行要留的返回空。 */
+function readTable(table, byNode, owned, keep) {
   const of = n => all(n,'w:p').map(p => byNode.get(p)).filter(Boolean), rows = rowsOf(table), every = of(table);
   // 签批栏不拆。跟着旧附件一起清掉的，连同签批栏整张去掉。
   const approval = every.some(b => b.readOnly), old = b => b.readOnly && b.old, batch = every.some(b => b.drop && b.disposition === 'REMOVE' && b.text.trim());
-  const says = n => { const list = of(n).filter(b => b.disposition === 'FIELD' || b.text.trim()); return drawn(n) || list.some(b => stays(b) && !(batch && old(b))) ? 'stay' : list.length ? 'gone' : ''; };
+  const says = n => { const list = of(n).filter(b => b.disposition === 'FIELD' || b.text.trim()); return owned(n) || list.some(b => stays(b) && !(batch && old(b))) ? 'stay' : list.length ? 'gone' : ''; };
   const said = rows.map(row => says(row)), first = said.find(Boolean);
   if (!said.includes('stay') && !keep) return null;
   if (approval) return { rows, cells:new Map() };
@@ -251,12 +253,13 @@ function readTable(table, byNode, drawn, keep) {
 /**
  * 正文部分从上到下有主的东西。每样写明归哪一块（head 红头，title 标题区，body 新正文的位置，closing 落款附注，imprint 版记，other 保留的附件和别的栏目）、
  * 在来样的哪一节、是不是另起一页、前面隔几行，rule 是要在这一段下面画的线。stray 是要去掉的图形，emptied 是正文前面内容全部清掉的大表格有几张。
- * leads 判断一段是不是自己就另起一页，rebuilt 认重新写成的版记，pinned 表示红线画在页眉里、位置是固定的。
+ * leads 判断一段是不是自己就另起一页，rebuilt 认重新写成的版记，pinned 表示红线画在页眉里、位置是固定的，look 量段落的样子。
  */
-export function readParts(main, blocks, { approved, blank, leads, pinned, rebuilt }) {
-  const list = bodyOf(main).children.filter(n => solid(n) || n.name === 'w:sectPr'), byNode = new Map(blocks.map(b => [b.node,b])), { gone:stray, rules } = strays(main,blocks,approved), sections = sectionsOf(main);
+export function readParts(main, blocks, { approved, blank, leads, pinned, rebuilt, look }) {
+  const list = bodyOf(main).children.filter(n => solid(n) || n.name === 'w:sectPr'), byNode = new Map(blocks.map(b => [b.node,b])), { gone:stray, rules } = strays(main,blocks,approved,look), sections = sectionsOf(main);
   const of = n => own(n).map(p => byNode.get(p)).filter(Boolean), where = new Map(list.flatMap((n,i) => solid(n) ? own(n).map(p => [p,i]) : [])), at = b => b ? where.get(b.node) ?? -1 : -1;
   const drawn = n => { let hit = rules.has(n); walk(n,c => { if (hit || stray.has(c)) return false; if (containers.includes(c.name)) hit = true; }); return hit; };
+  const owned = (n, i) => { let hit = false; walk(n,c => { if (hit || stray.has(c)) return false; if (containers.includes(c.name)) hit = holdsImage(c,approved) || i < titled && hasRed(c) || all(c,'w:p').some(p => byNode.get(p) && stays(byNode.get(p))); }); return hit; };
   const mine = blocks.filter(b => b.part === MAIN && !b.box), flow = at(mine.find(b => b.disposition === 'FLOW')), last = Math.max(flow,at(mine.findLast(b => b.disposition === 'FLOW' && b.text.trim()))), titled = at(mine.find(b => b.slots.some(s => s.key === 'title'))), front = flow < 0 ? list.length : flow;
   const imprint = n => n.name === 'w:tbl' && rebuilt(n);
   // 每样东西原来有没有字，字还留不留。
@@ -276,7 +279,7 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     if (up(i) <= last && !edged(child(n,'w:pPr')) && ruled(n)) return false;
     return !said[i] && stay(up(i)) && (stay(down(i)) || down(i) >= list.length && !child(child(n,'w:pPr'),'w:numPr') || of(list[up(i)]).some(b => stays(b) && !tailing(b)) && up(i) > last);
   };
-  const tables = new Map(list.map((n,i) => [n,n.name !== 'w:tbl' ? null : imprint(n) ? { rows:rowsOf(n), cells:new Map() } : readTable(n,byNode,drawn,!said[i] ? flow < 0 || i < Math.max(titled,0) && red(n) || i > last && stay(up(i)) && up(i) > last && !of(list[up(i)]).every(tailing) : i < Math.max(titled,0) && red(n))]));
+  const tables = new Map(list.map((n,i) => [n,n.name !== 'w:tbl' ? null : imprint(n) ? { rows:rowsOf(n), cells:new Map() } : readTable(n,byNode,x => owned(x,i),!said[i] ? flow < 0 || i < Math.max(titled,0) && red(n) || i > last && stay(up(i)) && up(i) > last && !of(list[up(i)]).every(tailing) : i < Math.max(titled,0) && red(n))]));
   const claimed = (n, i) => n.name === 'w:tbl' ? !!tables.get(n) : of(n).some(b => b.node === n && stays(b)) || i === flow || drawn(n) || !(i > flow && i <= last) && line(n,i);
   // 从上往下走一遍。between 是上一样有主的东西以后遇到的：空行、清掉的东西、换页。
   const parts = [], spans = new Set();
@@ -297,7 +300,7 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     } else if (continued(b || {role:''}) && parts.length && i > titled) between = [];
     else if (flow >= 0 && i > flow && i <= last) between = [];
     else if (b?.disposition === 'FLOW' && !b.text.trim() && !breaks.only) ;
-    else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(fixed && i < titled && n.name === 'w:p' && !b?.toc ? n : 'gone');
+    else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text) ? 'toc' : fixed && i < titled && n.name === 'w:p' ? n : 'gone');
     else if (!breaks.only && !(section && turnsPage(section,sections[place+1]))) between.push(!drawn(n) && all(n,'w:r').some(r => r.children.some(c => stray.has(c) && !(i < front && unwanted(c,approved)))) ? 'gone' : n);
     if (breaks.after || breaks.only) turn();
     const count = section ? 1 : n.name === 'w:tbl' ? all(n,'w:sectPr').length : 0;
@@ -308,9 +311,11 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const host = parts.find(x => x.host);
   let open = true;
   parts.forEach((part,i) => {
-    part.turn = part.between.includes('turn');
-    // 另起一页的固定文字是后面的附件，不是附注。
-    if (part.turn && part.region === 'closing' && of(part.node).filter(stays).every(b => b.disposition === 'KEEP')) part.region = 'other';
+    // 目录排在标题和主送、正文之间的，和标题在同一页上：后面的换页是目录带来的，跟着目录去掉，标题不单独占一页。
+    part.turn = part.between.includes('turn') && !((part.host || of(part.node).some(b => b.slots.some(s => s.key === 'addressee'))) && part.between.slice(0,part.between.indexOf('turn')).includes('toc'));
+    // 另起一页的固定文字、和附件在同一页上的附注，跟着后面的附件，不跟落款。
+    const after = parts[i+1];
+    if (part.turn && part.region === 'closing' && (of(part.node).filter(stays).every(b => b.disposition === 'KEEP') || !part.closes && after?.region === 'other' && !after.between.includes('turn'))) part.region = 'other';
     if (flow < 0 && part.region !== 'imprint' || ['head','title'].includes(part.region) || part.host) return;
     const next = parts.findIndex((x,k) => k >= i && x.closes), along = next >= 0 && !parts.slice(i+1,next+1).some(x => x.between.includes('turn'));
     if (part.region === 'imprint' || open && (part.region !== 'other' || along)) part.turn = false;
@@ -322,11 +327,12 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     // 换页以后的空行留在新的一页上，换页以前的看不见。整页上下居中的，空行也占位置。
     const fresh = part.turn || !i, cut = fresh ? part.between.lastIndexOf('turn')+1 : 0, between = part.between.slice(cut), align = val(child(parts[i-1]?.section,'w:vAlign')), lines = between.filter(x => typeof x !== 'string');
     part.foot = part.turn && align && align !== 'top' ? part.between.slice(0,part.between.indexOf('turn')).filter(x => typeof x !== 'string') : [];
-    const stops = between.map((x,k) => typeof x === 'string' ? k : -1).filter(k => k >= 0), above = between.slice(0,stops[0]), below = between.slice(stops.at(-1)+1), [short,long] = [above,below].sort((a,b) => a.length-b.length);
-    // 中间清掉了东西的，上下两处空行只留一处；正文后面太多的是在把后面的内容往下推。原来隔着分页的，照前面那一处。
-    const after = !['head','title'].includes(part.region);
-    part.gap = !stops.length ? lines : between.includes('turn') ? above : after && long.length > 4 ? short : long;
-    if (!part.gap.length && after && !fresh) part.gap = lines.slice(-1);
+    const stops = between.map((x,k) => typeof x === 'string' ? k : -1).filter(k => k >= 0), above = between.slice(0,stops[0]), below = between.slice(stops.at(-1)+1), long = below.length > above.length ? below : above;
+    // 红头和标题上面清掉一行文号、单位的，空行都留着：位置是照着版头摆的。
+    // 别处中间清掉了东西的，上下两处空行只留一处，太多的是在把后面的内容往下推；原来隔着分页的，照前面那一处。贴着页底的版记前面不用空。
+    const upper = part.region === 'head' || part.titled, few = [above,below].filter(list => list.length < 5), sunk = part.region === 'imprint' && child(child(part.node,'w:tblPr'),'w:tblpPr');
+    part.gap = sunk ? lines.slice(-1) : upper || !stops.length ? lines : part.region === 'title' ? long : between.includes('turn') ? few[0] || [] : few.sort((a,b) => b.length-a.length)[0] || [];
+    if (!part.gap.length && !fresh && !['head','title'].includes(part.region)) part.gap = lines.slice(-1);
   }
   const emptied = list.filter((n,i) => n.name === 'w:tbl' && i < flow && said[i] === 'gone' && !tables.get(n) && rowsOf(n).length > 2).length;
   return { parts, stray, emptied };

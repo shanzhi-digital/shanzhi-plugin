@@ -30,10 +30,11 @@ function write(body,{last = page,decide = () => undefined,values = {},extra = {}
 const pagesOf = made => made.sections.map(s => [child(s,'w:pgSz').attrs['w:w'],child(s,'w:pgMar').attrs['w:left']].join()), turns = made => made.list.filter(n => all(n,'w:pageBreakBefore').some(b => b.attrs['w:val'] !== '0') || all(n,'w:br').some(b => b.attrs['w:type'] === 'page'));
 
 test('没人认领的不进母版：清空的表格、边框、线、空节、空页一样都不留，有主的次序不变',()=>{
-  const box = para('本公告内容真实准确，不存在虚假记载。',{props:edge('top','left','bottom','right')}), shell = grid([[para('旧设备名称')],[para('旧参数说明')]]), clear = b => named(b) || (/真实准确|^旧/.test(b.text) ? gone : undefined);
+  const box = para('本公告内容真实准确，不存在虚假记载。',{props:edge('top','left','bottom','right')}), shell = grid([[para('旧设备名称')],[para('旧参数说明',{inner:line})],[para('',{inner:line})]]), clear = b => named(b) || (/真实准确|^旧/.test(b.text) ? gone : undefined);
   const want = [fields.title,fields.addressee,'新正文第一段。','新正文第二段。',fields.signer,fields.date,''];
   for (const [name,body] of Object.entries({
     标题下面的框:title+box+text+closing, 标题下面的表格:title+shell+text+closing, 落款后面的表格:title+text+closing+shell, 另一页上的表格:title+text+closing+turn+shell+turn, 单独一节的表格:title+text+closing+cut(page)+shell+cut(wide)+para('旧附注说明'),
+    看不见的标记:title+text+closing+turn+para('',{inner:'<mc:AlternateContent><mc:Choice Requires="wpsCustomData"><wpsCustomData:docfieldEnd xmlns:wpsCustomData="http://www.wps.cn/officeDocument/2013/wpsCustomData" id="1"/></mc:Choice></mc:AlternateContent>'})+para('旧签批'),
     落款后面的线:title+text+closing+para('',{props:edge('bottom')})+para('旧印发机关'), 封面:shell+turn+title+text+closing, 封面一节:para('旧封面')+shell+cut(wide)+title+text+closing
   })) {
     const made = write(body,{decide:clear});
@@ -71,12 +72,12 @@ test('线跟着它挨着的内容走：旁边的内容清掉了就不留，紧�
 });
 test('红头下面用扁图片画的红线：图片不带走，照样画一条红线',()=>{
   const picture = cy => '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="5581650" cy="'+cy+'"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="im"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
-  const made = cy => write(para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{values:{doc_no:'云应急发〔2027〕8号'},rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}});
+  const made = (cy,color = 'FF0000') => write(para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="'+color+'"/><w:sz w:val="72"/></w:rPr>'})+para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined,values:{doc_no:'云应急发〔2027〕8号'},rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}});
   const thin = made(38100), at = thin.texts.indexOf(fields.title);
   assert.deepEqual(all(thin.list[at-1],'w:pBdr').flatMap(n => n.children.map(c => [c.name,c.attrs['w:color']])),[['w:bottom','FF0000']]);
   assert.ok(![...thin.files.keys()].some(name => name.startsWith('word/media/')));
-  // 不是线的图片只空出原来的位置。
-  assert.equal(made(900000).list.flatMap(n => all(n,'w:pBdr')).length,0);
+  // 不是线的图片只空出原来的位置；上面没有红字的，不知道线是什么颜色，也不画。
+  for (const other of [made(900000),made(38100,'000000')]) assert.equal(other.list.flatMap(n => all(n,'w:pBdr')).length,0);
 });
 test('封面照来样单独一页：换页写在后一样东西上，封面下面的空行不带走，正文第一页另起',()=>{
   const cover = title+para('').repeat(8);
@@ -85,4 +86,7 @@ test('封面照来样单独一页：换页写在后一样东西上，封面下�
     assert.deepEqual([made.sections.length,turns(made).length],[sections,at]);
     assert.deepEqual(made.texts.slice(0,4-at),[fields.title,'',...at ? [] : [''],fields.addressee].slice(0,4-at));
   }
+  // 目录和标题在同一页上：目录去掉以后，它后面的换页也不要。目录自己一页的，标题那一页还是封面。
+  const contents = para('目录',{props:center})+para('一、历史情况……………1')+para('二、历史措施……………3'), decide = b => /目录|……/.test(b.text) ? gone : !b.text && b.disposition === 'FLOW' ? {disposition:'KEEP',role:'body',slots:[]} : named(b);
+  assert.deepEqual([contents+turn,turn+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1]);
 });

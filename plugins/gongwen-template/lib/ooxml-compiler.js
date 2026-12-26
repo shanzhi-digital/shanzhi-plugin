@@ -486,7 +486,7 @@ export function compileTemplate(parsed) {
   anchorFooterLine(main,blocks);
   // 红线画在页眉里时位置是固定的，标题上面的旧文字清掉后要留着空行，否则标题上移会压到线上。
   const pinned = [...docs].some(([part,doc]) => part !== MAIN && /header/.test(part) && hasRedLine(doc));
-  const { parts, stray, emptied } = readParts(main,blocks,{approved,blank,leads,rebuilt,pinned});
+  const { parts, stray, emptied } = readParts(main,blocks,{approved,blank,leads,rebuilt,pinned,look});
   if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
