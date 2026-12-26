@@ -465,8 +465,30 @@ test('names in approval values never become fixed labels, even when followed by 
     formRow(p('复核'),p('留档签名')+p('李四')),
     formRow(p('会签'),p('签名：王五')))));
   const c=compileTemplate(parsed);
-  assert.equal(textOf(parseXml(xml(c.cleanDocx))),'⟦GWT:title⟧审核意见复核会签');
+  // 单独一段「签字」是印好的栏目名，留下；连着姓名和意见的都清掉。
+  assert.equal(textOf(parseXml(xml(c.cleanDocx))),'⟦GWT:title⟧审核意见签字复核会签');
   assert.ok(parsed.blocks.filter(b=>b.disposition==='REMOVE').every(b=>b.readOnly));
+});
+
+test('an approval column loses only what was filled in, the printed names and the empty date stay',()=>{
+  const kept=(...cells)=>textOf(parseXml(xml(compileTemplate(parseDocx(fixture(p('{{标题}}')+form(formRow(...cells))))).cleanDocx))).replace('⟦GWT:title⟧','');
+  for(const [cells,want] of [
+    [['签名：　　　年　　月　　日'],'签名：　　　年　　月　　日'],
+    [['签名：张三　　　年　　月　　日'],'签名：　　　年　　月　　日'],
+    [['签名：张三　2026年5月3日'],'签名：'],
+    [['签名：张三　2026　年　　月　　日'],'签名：'],
+    [['签名：张三　二〇二六年　　月　　日'],'签名：'],
+    [['审核意见','同意，张三|（盖章）|年　　月　　日'],'审核意见（盖章）年　　月　　日'],
+    [['审核意见','同意，张三　　　年　　月　　日'],'审核意见　　　年　　月　　日'],
+    [['审核意见','2026年5月3日'],'审核意见'],
+    [['审核意见','同意从　　年　　月　　日起执行。'],'审核意见'],
+    [['审核意见','张三|李四主任|审核人签名：李四|青禾县教育局（盖章）'],'审核意见'],
+    [['审核意见','审核人签名：＿＿＿　日期：＿＿年＿＿月＿＿日'],'审核意见审核人签名：＿＿＿　日期：＿＿年＿＿月＿＿日']
+  ]) assert.equal(kept(...cells.map(c=>c.split('|').map(x=>p(x)).join(''))),want,cells.join('｜'));
+  // 空白日期旁边画着的签名、打着的勾也算填过的。
+  const marked='<w:p><w:r><w:t>签名：</w:t><w:drawing/><w:sym w:font="Wingdings" w:char="F0FE"/><w:tab/><w:t>　年　月　日</w:t></w:r></w:p>';
+  const made=xml(compileTemplate(parseDocx(fixture(p('{{标题}}')+form(formRow(marked))))).cleanDocx);
+  assert.match(made,/签名：.*w:tab.*　年　月　日/); assert.doesNotMatch(made,/w:drawing|w:sym/);
 });
 
 test('legacy qualified approval columns stay locked even if a decision mentions printing',()=>{
