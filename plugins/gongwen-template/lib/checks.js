@@ -78,17 +78,17 @@ export function checkStructure(blocks, lines) {
   } else {
     const first = title[0], last = title.at(-1), bigger = centred.find(x => x.size > Math.max(...title.map(t => t.size)));
     if (bigger) add('title',title,[pin(block(bigger),'title')],name(bigger)+'的字比现在认出的标题更大');
-    else if (numberShape.test(first.t) && !/^对|关于/.test(first.t)) add('title',title,[pin([first],'doc_no')],'现在认出的标题'+name(first)+'更像文号或期号');
+    else if (numberShape.test(first.t) && !/关于/.test(first.t)) add('title',title,[pin([first],'doc_no')],'现在认出的标题'+name(first)+'更像文号或期号');
     else {
       const next = free.find(x => x.index === last.index+1);
       if (next && !next.keys.length && next.align === 'center' && next.size === last.size && next.bold === last.bold && !next.gap &&
           !dateShape.test(next.t) && !sentence.test(next.t) && !/^[（(]/.test(next.t)) add('title',title,[pin([next],'title')],name(next)+'可能也是标题的一部分','title');
     }
   }
-  const number = opening.find(x => (!title.length || x.index < title[0].index) && !x.keys.length && numberShape.test(x.t) && !/^(?:关于|对)/.test(x.t));
+  const number = opening.find(x => (!title.length || x.index < title[0].index) && !x.keys.length && numberShape.test(x.t) && !/^关于/.test(x.t));
   if (number && !has('doc_no').length) add('doc_no',[],[pin([number],'doc_no')],name(number)+'像是发文字号或期号');
   // 文号也有写在标题下面的。
-  const under = !has('doc_no').length && title.length && free.find(x => x.index > title.at(-1).index && x.index <= title.at(-1).index+2 && x.disposition !== 'FLOW' && numberShape.test(x.t) && !/^(?:关于|对)/.test(x.t));
+  const under = !has('doc_no').length && title.length && free.find(x => x.index > title.at(-1).index && x.index <= title.at(-1).index+2 && x.disposition !== 'FLOW' && numberShape.test(x.t) && !/^关于/.test(x.t));
   if (under) remind('doc_no',[under],name(under)+'像是发文字号或期号');
 
   // 主送是一串单位或人的名称。很长、又不以名称收尾的，多半是冒号结尾的正文开头。

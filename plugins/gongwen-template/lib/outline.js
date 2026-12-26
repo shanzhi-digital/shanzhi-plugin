@@ -138,8 +138,7 @@ function describe(line) {
   const issuer = signedNo && !/(?:急|密|公开|存档|附件|印发|归档)$/.test(t) && startsWithSurname(t.slice(signedNo.replace(/\s/g,'').length)) ? signedNo.replace(/\s/g,'').length : t.search(/签发人|会签人|签发:/), number = issuer < 0 ? t : t.slice(0,issuer);
   // 还没填的编号常写成「【待补：期号】」「[年份]」，按空着的编号看。
   const coded = number.replace(/(.)【[^】]{1,16}】$/,'$1').replace(/【[^】]{1,16}】/g,'X').replace(/([〔\[(])(?:年份|年度|年)([〕\])])/g,'$1$2').replace(/顺序号$/,'号');
-  // 「对市人大第285号」下一行接着写「建议的答复函」，是标题。
-  const doc = number.length <= 45 && !/^(?:关于|对)/.test(number) && (serial.test(number) || serial.test(coded) || /^\(?(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
+  const doc = number.length <= 45 && !number.startsWith('关于') && (serial.test(number) || serial.test(coded) || /^\(?(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
   // 首尾须是同一对括号，「（二）……（责任单位：某局）」不算。
   // 「（2026—2028年）（征求意见稿）」连着写两个的也算，并排两处「（请手签）」不算。
   const single = /^\((?:[^()]|\([^()]*\))*\)$/.test(t), bracket = single || /^(?:\([^()]*\)){2,}$/.test(t) && !/签|章|印/.test(t);

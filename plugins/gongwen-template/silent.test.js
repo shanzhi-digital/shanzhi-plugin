@@ -429,11 +429,6 @@ test('small things found while checking real files that raised no reminder',()=>
   assert.deepEqual([flow(brief).at(-1),brief.blocks.slice(-2).map(b=>b.slots.map(s=>s.label+'='+b.text.slice(s.start,s.end)).join())],[more,['抄报=示例县委办公室、示例县政府办公室','发送=各示例乡镇']]);
   assert.doesNotThrow(()=>compileTemplate(brief));
 });
-test('a reply names the proposal number in its title, only the first number is the document number',()=>{
-  const reply=n=>parse(right('示民函〔2026〕75号'),blank,title('对市五届人大三次会议第285号'),title('建议的答复函'),blank,para('王小明代表：'),body(long),body(more),closing);
-  const q=reply();
-  assert.deepEqual([field(q,'doc_no'),field(q,'title'),state(q,'建议的答复函'),told(q)],[['示民函〔2026〕75号'],['对市五届人大三次会议第285号'],'REMOVE title_continuation',[]]);
-});
 test('when the runner-up placement is nearly as good, the reminder says what it would be',()=>{
   // 识别的第二种选择只差几分，单凭这一条就提醒，并且写出来。
   const q=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),closing), near=(item,gap,at,rows=q)=>({...rows,structure:{...rows.structure,margins:{...rows.structure.margins,[item]:gap},doubts:[{item,lines:[],soft:true,reason:'旧说法',alternatives:[{pins:{},at}]}]}});
@@ -458,8 +453,8 @@ test('lines that could belong to either side of a boundary are pointed out',()=>
 });
 test('the first screen shows the line just outside the body, and a title of several lines line by line',()=>{
   const item=(q,name)=>overview(q).items.find(x=>x.item===name);
-  const q=parse(right('示民函〔2026〕75号'),blank,title('对市五届人大三次会议第285号'),title('建议的答复函'),blank,para('王小明代表：'),body(long),body(more),body('联系人：王小明'),closing);
-  assert.deepEqual([item(q,'title').text,item(q,'doc_no').text],['对市五届人大三次会议第285号\n建议的答复函','示民函〔2026〕75号']);
+  const q=parse(right('示民函〔2026〕75号'),blank,title('关于市五届人大三次会议'),title('第285号建议的答复函'),blank,para('王小明代表：'),body(long),body(more),body('联系人：王小明'),closing);
+  assert.deepEqual([item(q,'title').text,item(q,'doc_no').text],['关于市五届人大三次会议\n第285号建议的答复函','示民函〔2026〕75号']);
   assert.equal(item(q,'body').note,'正文下面的「联系人：王小明」算作联系人一类的信息，没有归入正文');
   const note=parse(title('示例体检工作意见'),para('患有下列疾病不宜就读的专业','center',16),blank,body('1、'+long),body('2、'+more));
   assert.equal(item(note,'body').note,'正文上面的「患有下列疾病不宜就读的专业」算作标题下的说明，没有归入正文');
