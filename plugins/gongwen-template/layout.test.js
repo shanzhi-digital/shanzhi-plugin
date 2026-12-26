@@ -331,9 +331,9 @@ test('unapproved pictures are removed without blocking the import or taking line
   assert.deepEqual([packageGraphics(shared.cleanDocx).length,shared.notes],[1,[]]);
   assert.doesNotMatch(xml(shared.cleanDocx),/imagedata/);
 });
-test('graphics in later body paragraphs are dropped with a note because their place cannot follow new text',()=>{
+test('graphics in later body paragraphs are dropped without a note because the new text replaces them',()=>{
   const c=compile(fixture(head+tail+p('第一段。')+'<w:p>'+run('第二段。')+pict(LINE)+'</w:p>'+p('第三段。')));
-  assert.match(c.notes[0],/有 1 处流程图、线条之类的图形没有保留/);
+  assert.deepEqual([c.notes,c.dropped],[[],[]]);
   assert.equal(packageGraphics(c.cleanDocx).length,0);
 });
 test('namespace declarations written on the drawing or its paragraph travel with the line',()=>{

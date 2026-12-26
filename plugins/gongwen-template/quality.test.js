@@ -890,11 +890,18 @@ test('旧正文里的流程图、单独的线条，不留在新正文后面',()=
   const arrow = id => line(id,'<v:stroke endarrow="block"/>'), made = drawing => write(settled(parseDocx(sample(head+drawing+para('图示说明了各环节的先后次序，请参照执行。',first)+closing)),b => b.text ? undefined : {disposition:'FLOW',role:'body',slots:[]}));
   const chart = made(arrow('a')+line('b')+arrow('c'));
   assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
-  assert.ok(chart.compiled.notes.some(n => /流程图/.test(n)));
-  // 去掉了哪些，留给保存前的自检用；不进要上传的清单。
-  assert.deepEqual([chart.compiled.dropped,chart.compiled.manifest.dropped],[[{region:'body',kind:'line'},{region:'body',kind:'line'},{region:'body',kind:'line'}],undefined]);
-  assert.deepEqual(made('').compiled.dropped,[]);
+  // 写新公文用不上，不用提醒。
+  assert.deepEqual([chart.compiled.dropped,chart.compiled.notes.filter(n => /图/.test(n))],[[],[]]);
+  // 红头里红色的五角星每一份都该有，去掉了要说；不进要上传的清单。
+  const star = '<w:p><w:r><w:pict><v:shape id="s" style="position:absolute;margin-left:200pt;margin-top:10pt;width:20pt;height:20pt" fillcolor="#FF0000"/></w:pict></w:r></w:p>', {compiled} = write(parseDocx(sample(star+head+closing)));
+  assert.deepEqual([compiled.dropped,compiled.manifest.dropped],[[{region:'head',kind:'image'}],undefined]);
   assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
+});
+test('附注、落款自带的分隔线跟着那一段留下，旧附件上的线去掉',()=>{
+  const line = '<w:r><w:pict><v:line style="position:absolute" from="0,0" to="440pt,0"/></w:pict></w:r>', count = b => b.flatMap(n => all(n,'v:line')).length, note = para('（此件公开发布）',{...first,inner:line});
+  assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:'（此件依申请公开）'}).body),1);
+  assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:''}).body),0);
+  assert.equal(count(write(drop(parseDocx(sample(head+closing+para('附件')+para('一、逐项列出旧任务和旧责任人。',{...first,inner:line}))),'附件')).body),0);
 });
 test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{
   const box = '<w:p><w:r><w:pict><v:rect id="top" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:120pt"><v:textbox><w:txbxContent>'+para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="52"/>'})+'</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>';

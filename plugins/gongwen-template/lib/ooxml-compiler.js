@@ -10,7 +10,7 @@ import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainN
 import { onlyLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, runOn, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
-import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, sizeOf, strokes, styleOf, typeShapes } from './graphics.js';
+import { containers, graphicItems, graphics, hasImage, hasRed, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, sizeOf, strokes, styleOf, typeShapes } from './graphics.js';
 import { readImprint } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { blankTest, closes as breaksAfter, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail, turns } from './tidy.js';
@@ -377,7 +377,7 @@ function anchorFooterLine(main, blocks) {
 }
 /**
  * 旧内容里的图形默认不留：流程图、示意图、打勾的方框、随手画的线，换了内容以后会堆在新正文后面，或者单独占一页。版记的线已经改成行的边框。
- * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉了哪些：在哪个区域、是线还是框。
+ * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉的东西里写新公文时会缺的那些。
  */
 function dropGraphics(main, blocks, approved) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
@@ -390,21 +390,23 @@ function dropGraphics(main, blocks, approved) {
     if (b.cell && b.disposition === 'KEEP') return true;
     // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
     if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
+    // 附注、落款这些还要写的段落，自带的分隔线跟着那一段走。
+    if (long && (b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.text.trim())) return true;
     return hasRedLine(c) && lines.some(l => l.y > (l.from ? height*0.7 : 2000));
   };
   // 标题以后连着的几段没有字的，图形多半是一张图。框里的字留着的，整张图都不动。
   const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
   own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
   const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
-  const lost = [], lined = c => strokes(c).length || !all(c,'w:txbxContent').length && (all(c,'v:line').length || all(c,'a:prstGeom').some(n => /^line$|Connector/.test(n.attrs.prst))), region = (b, i) => i < head ? 'head' : i === head ? 'title' : b.disposition === 'FLOW' ? 'body' : /^(?:signer|date|note)$/.test(b.role) ? 'closing' : 'other';
+  const lost = [];
   for (const [i,b] of own.entries()) if (!whole.has(b)) {
     const gone = new Set();
     walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
     if (!gone.size) continue;
     walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
     hit.add(b);
-    // 打勾用的小方框、小点不值得提。
-    for (const c of gone) if (sizeOf(c).some(v => v > 10*mm)) lost.push({region:region(b,i),kind:lined(c) ? 'line' : 'box'});
+    // 旧正文、旧附件里的图，写新公文用不上，不提。红头里红色的东西每一份都该有。图片由用户自己勾选，也不用再提。
+    for (const c of gone) if (i <= head && hasRed(c) && !hasImage(c) && !all(c,'w:t').some(t => textOf(t).trim())) lost.push({region:'head',kind:'image'});
   }
   // 图形占的空行一起收走，否则会空出一大片。
   const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));
@@ -678,10 +680,8 @@ export function compileTemplate(parsed) {
   dropOld(docs,parsed,blocks);
   for (const doc of docs.values()) typeShapes(doc);
   anchorFooterLine(main,blocks);
-  const drawn = dropGraphics(main,blocks,approved);
-  dropped.push(...drawn);
+  dropped.push(...dropGraphics(main,blocks,approved));
   dropCleared(parsed,blocks);
-  if (drawn.length) notes.push('来样里有 '+drawn.length+' 处流程图、线条之类的图形没有保留，需要时请在成品里重新插入');
   dropRules(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
   let touched = false;

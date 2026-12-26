@@ -151,8 +151,9 @@ export function strokes(c) {
   });
   return other ? [] : found.map(line => ({...line,from:/^(?:text|line)?$/.test(rel) ? '' : /page/.test(rel) ? 'page' : 'margin'}));
 }
+export const hasRed = root => some(root,n => [n.attrs?.strokecolor,n.attrs?.fillcolor,n.name === 'v:stroke' && n.attrs.color,n.name === 'a:srgbClr' && n.attrs.val].some(v => v && isRed(colour(v))));
 /** 图形里有没有红色的直线，多半是红头下面或函的页底的红线。 */
-export const hasRedLine = root => some(root,n => lineShape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,child(n,'v:stroke')?.attrs.color,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))));
+export const hasRedLine = root => some(root,n => lineShape.test(n.name) && isPlainLine(n) && hasRed(n));
 // 手写墨迹和签名栏一律不进模板。整个图形只有它们时连同外框一起去掉，避免留下空壳。
 const signing = /^(?:o:(?:ink|signatureline)|v:signatureline|w14:contentPart)$/;
 // 与其他图形组合在一起时，只去掉直接带有墨迹或签名标记的那个形状。

@@ -147,13 +147,13 @@ test('旧附件和标题下面的流程图，框里的字清掉后箭头也去�
   assert.equal(drawn(write(title+text+closing+chart,{decide:b => b.box ? {disposition:'KEEP',role:'label',slots:[]} : undefined})),3);
 });
 test('旧内容里的图形默认不留，只留红头里的字和线、标题下面的长横线、函件页底的红线和写着要保留的字的框',()=>{
-  const v = (name,style,extra='',inner='') => '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:'+name+' style="position:absolute;'+style+'"'+extra+'>'+inner+'</v:'+name+'></w:pict></w:r>', flat = 'width:440pt;height:0pt', left = body => write(body).list.flatMap(n => all(n,'w:pict')).length, told = body => write(body).compiled.notes.some(n => /图形没有保留/.test(n));
+  const v = (name,style,extra='',inner='') => '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:'+name+' style="position:absolute;'+style+'"'+extra+'>'+inner+'</v:'+name+'></w:pict></w:r>', flat = 'width:440pt;height:0pt', left = body => write(body).list.flatMap(n => all(n,'w:pict')).length, told = body => { const {notes,dropped} = write(body).compiled; return dropped.length > 0 || notes.some(n => /图形|线条/.test(n)); };
   const masthead = para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>'}), black = para('',{inner:v('line',flat)}), blue = para('',{inner:v('line','width:60pt;height:0pt')}), empty = para('',{inner:v('rect','width:150pt;height:80pt')});
   // 红线的颜色有的写在里面一层。
   const red = para('',{inner:v('line','margin-top:0;'+flat,'','<v:stroke color="#FF0000" weight="1.75pt"/>')});
   assert.deepEqual([left(masthead+red+title+text+closing),told(masthead+red+title+text+closing)],[1,false]);
   assert.deepEqual([left(title+black+text+closing),told(title+black+text+closing)],[1,false]);
-  for (const stray of [title+blue+text+closing,title+empty+text+closing,title+text+empty+closing,title+text+closing+black,title+text+closing+red]) assert.deepEqual([left(stray),told(stray)],[0,true]);
+  for (const stray of [title+blue+text+closing,title+empty+text+closing,title+text+empty+closing,title+text+closing+black,title+text+closing+red]) assert.deepEqual([left(stray),told(stray)],[0,false]);
   // 离所在段落很远的红线在页底。
   assert.equal(left(title+text+para('示例市教育局',{props:right,inner:v('line','margin-top:300pt;'+flat,' strokecolor="red"')})+para('2026年10月7日',{props:right})),1);
   // 图片放在文本框里、图又没有保留的，框也不留。
