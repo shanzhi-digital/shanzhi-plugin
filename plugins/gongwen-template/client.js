@@ -756,11 +756,14 @@ body[data-ds-dark-theme] .gwt {
     const pickTitles = {title:"标题是哪几段？",doc_no:"文号是哪一段？",addressee:"主送机关是哪几段？",body_start:"正文从哪一段开始？",body_end:"正文到哪一段结束？",
       appendix:"附件从哪一段开始？",signer:"落款是哪几段？",date:"成文日期是哪一段？"};
     // 第一屏：六项识别结果，加上需要用户点一下的疑问。认错的可以直接指给它看。
-    function Overview({outline,revision,reply,pick,listLines,reload,run,cancel}) {
+    function Overview({outline,layout,revision,reply,pick,listLines,reload,run,cancel}) {
       const [all,showAll] = useState(false), [opened,setPicker] = useState(null);
       // 草稿变了，先前打开的选择就作废，免得旧的选择盖掉新的结果。
       const picker = opened?.revision===revision ? opened : null;
-      const {items,doubts,cleared = []} = outline, hinted = items.filter(x=>x.hint && x.status!=="ask").length, shown = all ? doubts : doubts.slice(0,3);
+      const {doubts,cleared = [],kept = [],notes = []} = outline;
+      // 预览时查出来的问题，对得上哪一项就写在哪一项下面。
+      const items = outline.items.map(x=>({...x,hint:[x.hint,...(layout?.issues || []).filter(n=>n.item===x.item).map(n=>n.text)].filter(Boolean).join("；")}));
+      const hinted = items.filter(x=>x.hint && x.status!=="ask").length, shown = all ? doubts : doubts.slice(0,3);
       const wide = {...input,display:"block",width:"100%",textAlign:"left",cursor:"pointer",margin:"4px 0"};
       const status = {
         found:h("span",{style:{...tones.green,background:"none"}},"✓ 已认出"),
@@ -835,13 +838,16 @@ body[data-ds-dark-theme] .gwt {
             return h("div",{key:x.item,style:i ? {borderTop:border} : undefined},
               h("div",{style:{...line,padding:"5px 0"}},
                 h("span",{style:{...muted,width:30,flexShrink:0}},x.label),
-                h("span",{title:x.text,style:{...truncate,flex:1,minWidth:0}},x.text || "—"),
+                h("span",{title:x.text,style:{flex:1,minWidth:0,whiteSpace:"pre-line",overflowWrap:"anywhere"}},x.text || "—"),
                 h("span",{style:{fontSize:12,flexShrink:0}},x.hint && x.status!=="ask" ? h("span",{style:{...tones.amber,background:"none"}},"建议看一眼") : status[x.status]),
                 h("button",{type:"button","aria-label":"修改"+x.label,"aria-expanded":picker?.place===place,style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
                   onClick:()=>picker?.place===place ? setPicker(null) : open(place,item)},picker?.place===place ? "收起" : "改")),
+              x.note && h("div",{style:{...muted,padding:"0 0 6px 38px"}},x.note),
               x.hint && h("div",{style:{...muted,padding:"0 0 6px 38px"}},x.hint),
               pickerBox(place));
           })),
+        kept.slice(0,2).map(x=>h("div",{key:x.id,style:{...muted,overflowWrap:"anywhere"}},x.text)),
+        notes.map((text,i)=>h("div",{key:i,style:{fontSize:12,overflowWrap:"anywhere"}},h("span",{style:{...tones.amber,background:"none"}},"建议看一眼："),text)),
         cleared.map(x=>h("div",{key:x.id,style:{...line,...muted}},h("span",{style:{flex:1,minWidth:0}},x.text),
           h("button",{type:"button",style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
             onClick:()=>settle(()=>reply(x.id,x.itemised ? 0 : null))},x.itemised ? "改回一起清除" : "改为逐段处理"))),
@@ -910,14 +916,15 @@ body[data-ds-dark-theme] .gwt {
             fixed.filter(b=>!(merged && pages.includes(b)) && (showBlanks || !isBlankSpacer(b))).map(block),
             view.blank>0 && toggle("显示排版空行（"+view.blank+" 个）",showBlanks,setBlanks))));
     }
-    // 版式比对结论。旧记录没有这一项时不显示，避免把未检查说成通过。
-    function LayoutNote({layout,target}) {
-      if (!layout) return null;
-      if (layout.status==="review") return h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
-        h("strong",null,"版式待核对"),
-        (layout.issues || []).map((text,i)=>h("div",{key:i},"· "+text)));
-      return h("div",{style:muted},layout.status==="ok" ? "✓ 已与"+target+"自动比对"+(layout.checked || []).join("、")+"，未发现错位" :
-        layout.status==="none" ? "前两页没有需要比对的红线和页码" : "本机未能自动比对版式，请人工核对红线和页码位置");
+    // 自动检查的结论。旧记录没有这一项时不显示，没查成的也要说清，不能当成没问题。
+    function LayoutNote({layout,done}) {
+      // 旧记录里的 none 是当时没有可比的线和页码。
+      if (!layout || layout.status==="none") return null;
+      const {status,issues = [],unfinished,ends} = layout, checked = ends ? "已自动检查头尾几页的版式" : done ? "已自动检查版式" : "已试写几份和来样比对", missed = "这次没能自动检查版式，请自己看一眼红线、版记和页码";
+      if (status==="review" || status==="stop") return h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
+        h("strong",null,status==="stop" ? "这份模板还不能保存" : done ? "成品里有几处建议看一眼" : "建议看一眼，不影响保存"),
+        issues.map((x,i)=>h("div",{key:i},"· "+(x.text ?? x))),unfinished && h("div",null,missed));
+      return h("div",{style:muted},status==="unchecked" ? missed : "✓ "+checked+"，没有发现问题");
     }
     function NoteList({notes}) {
       return notes?.length ? h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
@@ -931,7 +938,7 @@ body[data-ds-dark-theme] .gwt {
             style:{...link,flex:1,textAlign:"center",padding:5,...(selected?{...tones.blue,fontWeight:600}:{})}},label);
         })),
         current ? h("div",null,
-          h(LayoutNote,{layout:preview.layout,target:"来样"}),
+          h(LayoutNote,{layout:preview.layout}),
           h("div",{style:muted},"✓ 预览已生成（侧栏使用通用字体防乱码，母版与成品保留原字体）"),
           h("div",{style:{...row,justifyContent:"center"}},button("右侧查看",view),button("Word/WPS 打开",open)),
           h("div",{style:{...muted,...truncate,userSelect:"text"},title:preview.previewPath},preview.previewPath)) :
@@ -1056,9 +1063,10 @@ body[data-ds-dark-theme] .gwt {
           merged.lost.length>0 && h("p",{role:"alert",style:tones.amber},"「"+merged.lost.flatMap(({old})=>old.slots.map(s=>s.label+" · #"+old.id.slice(1))).join("」「")+"」的修改对不上重新识别后的字段，没有放进去，先替您留着。请核对后重新修改；不需要的话，请点「放弃修改」。"),
           gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。选好以后才能预览和保存。"),
           h("fieldset",{disabled:stale,style:fieldset},
-          d.outline && h(Overview,{outline:d.outline,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
+          d.outline && h(Overview,{outline:d.outline,layout:ready ? preview.layout : null,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
+          (d.metaNotes || []).map(text=>h("div",{key:text,style:{...tones.amber,background:"none",fontSize:12}},text)),
           disclosure("模板详情与保存方式",details,setDetails),
           details && h("div",null,field("摘要",current.summary,summary=>edit({summary})),
             h("label",{style:{display:"grid",gap:3,fontSize:12}},"保存方式",
@@ -1092,7 +1100,7 @@ body[data-ds-dark-theme] .gwt {
             open:()=>run(()=>rpcCall(connection,"openDocument",{kind:"preview",targetId:draftId,revision:preview.draftRevision ?? null,sessionId}))})),
           notice,
           h("div",{style:{...line,...group,justifyContent:"space-between"}},cancel,
-            ready ? button(doubts?"请先确认上面 "+doubts+" 处":current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy || gone || doubts>0,true) :
+            ready ? button(doubts?"请先确认上面 "+doubts+" 处":preview.layout?.status==="stop"?"改好上面的问题才能保存":current.overwriteTemplateId?"确认发布新版本":"确认并保存模板",confirm,busy || gone || doubts>0 || preview.layout?.status==="stop",true) :
               button("预览模板效果",()=>generate(preview?.mode || "annotated"),busy || stale || overLimit || gone,true))));
     }
     function Supplement({connection,item,sessionId,openFile,sidebarRight,onBack,onGenerated}) {
@@ -1192,7 +1200,7 @@ body[data-ds-dark-theme] .gwt {
       return h("section",{style},
         h("div",{style:line},item.audit?.layout?.status==="review" || item.audit?.notes?.length ? pill("已生成 · 待核对","amber") : pill("已生成","green"),h("strong",null,"成品交付结果卡"+(item.version?" · v"+item.version:""))),
         h("p",{style:muted},item.audit?.requiredSlotsCovered===false ? "有必填内容在成品里看不到，请看下面的提醒，并在 Word 或 WPS 中核对。" : "结构和必填项检查通过，请在 Word 或 WPS 中核对分页。"),
-        h(NoteList,{notes:item.audit?.notes}),h(LayoutNote,{layout:item.audit?.layout,target:"模板"}),notice,
+        h(NoteList,{notes:item.audit?.notes}),h(LayoutNote,{layout:item.audit?.layout,done:true}),notice,
         h("div",{style:row},
           item.outputPath && button("在右侧 Word 预览",()=>run(show),busy,true),
           item.outputPath && item.jobId && sessionId && button("用本机 Word/WPS 打开",()=>run(()=>rpcCall(connection,"openDocument",{
