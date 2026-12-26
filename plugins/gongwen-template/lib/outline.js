@@ -95,8 +95,6 @@ const twoDays = new RegExp('^(?:(?:日期|时间):)?'+day+'日(?:(?:日期|时�
 // 日期还没写，只有「日期」两个字。
 const dayWord = /^\(?(?:成文|落款|发文|签署|签订|填表|填报)?日期\)?$/;
 const serial = new RegExp('(?:[〔【(\\[]'+digits+'{0,6}[〕】)\\]](?:第)?(?:(?:[A-Z]{1,4}-?)?(?:'+digits+'+-)*'+digits+'*|【.{1,12}】|[A-Z])|第'+digits+'*|[\u4e00-\u9fa5]{0,6}字第?'+digits+'+)[号期次][)】]?(?:附件\\d*)?$');
-// 上市公司公告开头的一行：「证券代码：…　证券简称：…　公告编号：…」。
-const stockNo = /^(?:证券|股票|债券)(?:代码|简称):.*编号:[^:]*\d/;
 const genre = /(?:通知|报告|请示|批复|通报|决定|意见|公告|通告|函|纪要|办法|方案|总结|讲话|汇报|规定|细则|制度|规划|计划|要点|简报|证明|介绍信|说明|公示|命令|答复|预案|章程|解读|声明|启事|守则|须知|标准|(?:倡议|承诺|责任|决定|建议|委托|授权|保证|声明|告知|协议)书|(?:慰问|感谢|表扬|贺)信)(?:\(.{1,16}\))?$/;
 const column = /(?:号码?|证号|电话|手机|类型|地址|邮箱|邮编|传真|时间|方式|职务|账号|户名|开户行|姓名|单位|部门|(?:联系|经办|负责|承诺|申请|确认)人)(?:\([^()]*\))?:$/;
 // 「承诺日期：」「公告时间：」这样写着办理动作的日期。「会议时间」「截止时间」说的是事情本身，不算。
@@ -140,8 +138,8 @@ function describe(line) {
   const issuer = signedNo && !/(?:急|密|公开|存档|附件|印发|归档)$/.test(t) && startsWithSurname(t.slice(signedNo.replace(/\s/g,'').length)) ? signedNo.replace(/\s/g,'').length : t.search(/签发人|会签人|签发:/), number = issuer < 0 ? t : t.slice(0,issuer);
   // 还没填的编号常写成「【待补：期号】」「[年份]」，按空着的编号看。
   const coded = number.replace(/(.)【[^】]{1,16}】$/,'$1').replace(/【[^】]{1,16}】/g,'X').replace(/([〔\[(])(?:年份|年度|年)([〕\])])/g,'$1$2').replace(/顺序号$/,'号');
-  // 「对市人大第285号」下一行接着写「建议的答复函」，是标题。文号漏写了「号」字的，整行只有机关代字、年份和数字。
-  const doc = stockNo.test(number) || number.length <= 45 && !/^(?:关于|对)/.test(number) && (serial.test(number) || /^[\u4e00-\u9fa5]{2,12}[〔\[【(]\d{4}[〕\]】)]\d{1,4}$/.test(number) || serial.test(coded) || /^\(?(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
+  // 「对市人大第285号」下一行接着写「建议的答复函」，是标题。
+  const doc = number.length <= 45 && !/^(?:关于|对)/.test(number) && (serial.test(number) || serial.test(coded) || /^\(?(?:(?:公告|通告|文件|发文)?编号|文号|登记号):[^:。,;]*\d[^:。,;]*$/.test(number) || /^[【[(]?(?:[^:]{1,6}:)?[文期]号[】)\]]?$/.test(number));
   // 首尾须是同一对括号，「（二）……（责任单位：某局）」不算。
   // 「（2026—2028年）（征求意见稿）」连着写两个的也算，并排两处「（请手签）」不算。
   const single = /^\((?:[^()]|\([^()]*\))*\)$/.test(t), bracket = single || /^(?:\([^()]*\)){2,}$/.test(t) && !/签|章|印/.test(t);
@@ -153,7 +151,7 @@ function describe(line) {
   const beside = date?.index > 0 && !dated && !eventDay.test(t) && /^[^:。;,]{2,16}:_*$/.test(t.slice(0,date.index)) && /[:：][\s_]{2,}[^:：]*$/.test(line.text);
   const alone = beside || days || date?.index === dated || dated === t.length && dated > 0 && !/^时间/.test(t) || !line.cell && line.align !== 'left' && dayWord.test(t);
   const joined = date?.index > 0 && !bracket && !line.cell && (t.length <= 40 || t.length <= 120 && line.align === 'right' && manyUnits.test(t.slice(0,date.index))) && !/[月,。:;、]/.test(t.slice(0,date.index));
-  const marker = /^附(?:(?:件|表|录|图)(?:[一二三四五六七八九十\d]*(?:[-—–.]\d{1,2})?[:.、]?|:\d{1,2}(?:[-—–.]\d{1,2})?)|[一二三四五六七八九十\d]{1,2}:?)$/.test(t);
+  const marker = /^附(?:(?:件|表|录)(?:[一二三四五六七八九十\d]*(?:[-—–.]\d{1,2})?[:.、]?|:\d{1,2}(?:[-—–.]\d{1,2})?)|[一二三四五六七八九十\d]{1,2}:?)$/.test(t);
   // 正文写完以后另列的「名词解释」，和附件一样不属于正文。
   const glossary = /^(?:(?:有关|相关|专业)?(?:名词|术语)(?:解释|注释|说明)|《.{2,30}》(?:有关|相关).{0,6}(?:名词|术语)(?:解释|注释))$/.test(t);
   // 联合发文时，几个单位常写在同一行，中间用空格隔开。
@@ -287,15 +285,6 @@ function foresee(lines) {
       const end = lines[below];
       if (!end || end.right || end.marker || end.alone || end.joined || end.party || end.center && lines[below+1]?.alone) for (const x of lines.slice(i,k)) x.remark = true;
     }
-  }
-  // 会议纪要写完以后，出席、列席的人一行写一个，一直写到文末或者抄送，不是正文。
-  const roll = /^(?:出席|列席|参会|参加|请假|缺席)[^:]{0,6}:/, copied = /^(?:抄送|抄报|印发|主送):|印发$/;
-  for (let i = 0, k; i < lines.length; i = k) {
-    k = i+1;
-    if (!lines[i].afterBody || lines[i].cell || lines[i].remark || !roll.test(lines[i].t)) continue;
-    const ends = f => f.marker || f.alone || f.joined || copied.test(f.t);
-    while (k < lines.length && !lines[k].cell && !lines[k].punct && !lines[k].heading && lines[k].t.length <= 40 && !ends(lines[k])) k++;
-    if (k-i > 4 && (k === lines.length || ends(lines[k]))) for (const f of lines.slice(i,k)) f.remark = true;
   }
   let more = false, signed = false;
   for (const f of lines.toReversed()) {
@@ -451,9 +440,8 @@ function classify(lines,size,{pins = {},whole,marked}) {
     // 记下前面提到过的文件名称，太多时不再记，免得拖慢。
     if (mentioned.size < 200) for (const m of f.t.matchAll(/《([^《》]{4,80})》?/g)) mentioned.add(m[1]);
     // 短正文可能未加标点，后接落款或独立附件也提供分界。靠右的是签发人、会签人的姓名，不是正文。
-    // 一行全是点或横线的，是分隔线。
     const next = lines[i+1];
-    if (/[\p{L}\p{N}]/u.test(f.t) && (title || f.size >= size) && !heading && !f.doc && f.issuer < 0 && !f.colon && !f.bracket && !f.alone &&
+    if ((title || f.size >= size) && !heading && !f.doc && f.issuer < 0 && !f.colon && !f.bracket && !f.alone &&
         (f.punct || f.t.length >= 32 || f.heading || title && !f.center && !f.right && !f.red && (next?.right || next?.alone || next?.marker))) body = true;
     // 「委托单位（公章）：　　签署时间：　年　月　日」也写着日期。
     if (f.sign && f.date) date = true;
@@ -496,7 +484,7 @@ function score(lines,size,i) {
   // 单列的印章、印制信息和联系人栏目容易与右排落款相邻。
   // 「（盖章）」后面就是日期、前面又没有单位名称时，它占的就是落款的位置。
   const seal = /^[(〔【\[]此处.{0,10}章[)〕】\]]$/.test(t) || /章[〕)]$/.test(t) && (red || bracket) && !(bracket && after?.alone && !before?.right && !(before?.center && !before.punct));
-  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|(?<!关于)印发$|日印$|^(?:报送|分送):.*(?:编发|印发|分送|抄送):/.test(t);
+  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$|日印$|^(?:报送|分送):.*(?:编发|印发|分送|抄送):/.test(t);
   // 正文后面的签字栏，和写明了是哪一家出的文的那一行。括号里写着单位的，要靠右又挨着日期才算。
   // 单位名称还空着的，括号里写的是「行业主管部门或属地政府等」。
   const vacant = bracket && right && after?.alone && after.right && !before?.right && !sealHint.test(t) && len <= 30;
@@ -546,7 +534,7 @@ function score(lines,size,i) {
   const cosign = right && !f.afterBody && len >= 2 && len <= 4 && f.cosign;
   const roster = !f.afterBody && !center && !right && !f.indent && !punct && after?.indent > 0 && len >= 4 && t.split(/[、,]/).every(x => names.test(x));
   // 逐个点名的单位再多，也还是主送机关。「各省、自治区、直辖市教育厅」里前几个不像单位名称，多数像就行。
-  const each = colon ? t.slice(0,-1).split(/[、,]/).filter(x => !/^各?(?:省|自治区|直辖市|计划单列市|[市县区])$/.test(x)) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x) || /(?:[分支总]行|银行|总部)$/.test(x)).length >= each.length*.6;
+  const each = colon ? t.slice(0,-1).split(/[、,]/) : [], listing = colon && receiver.test(t) && each.filter(x => names.test(x)).length >= each.length*.6;
   const to = f.front || f.auto || f.twin || signature.test(t) ? -60 : roster || toward ? 44 : t === ':' && !f.afterBody ? 70 : colon && !heading && !/(?:如下|决定):$|^附[件图表]|是指|以下|下列|包括|根据|按照|为了|^(?:兹|现|经|为|本人|我)/.test(t) && !f.afterBody ? 44
     -(len > 70 && !listing || after?.colon && len < 6 && after.t.length < 6 ? 48 : 0)-(f.indent ? 10 : 0)-doubt-(right ? 30 : 0) : -36;
   // 「特此通知」一类的结束语、「注：」开头的说明都不是落款。
@@ -582,7 +570,7 @@ function score(lines,size,i) {
     title:cosign ? title-60 : title, subtitle:sub, contents:f.toc ? 160 : -60, addressee:to, body, aux:aux ? 56 : signed ? 15 : -35, signer,
     date:alone ? 56 : -50, note, appendix, imprint:imprint ? 55 : -15,
     // 纯标点和分隔符不延长正文，表内普通栏目也没有正文身份。
-    unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) && to < 0 && !(f.more && f.afterBody && /^[.。]{2,}$/.test(t)) ? 50 : -50,
+    unknown:f.cell ? 0 : /^[。!?;:、,.-]+$/u.test(t) && to < 0 && !(f.more && /^[.。]{2,}$/.test(t)) ? 50 : -50,
   };
   if (f.cell) for (const role of roles) if (!cellRoles.has(role)) scores[role] = -Infinity;
   if (f.frame) for (const role of roles) if (!frameRoles.has(role)) scores[role] = -Infinity;
@@ -695,7 +683,7 @@ function framed(all) {
   const own = all.filter(f => f.table === table), at = all.indexOf(own[0]), above = all[at-1];
   // 几个日期各不相同的是日程，不是落款。
   if (new Set(own.filter(f => f.alone && /\d/.test(f.t)).map(f => f.t)).size > 1) return;
-  if (own.length <= 8 && above && !above.cell && (above.punct || contact.test(above.t)) && own.some(f => f.alone) && own.every(f => f.alone || f.sign || f.party || names.test(f.t))) for (const f of own) Object.assign(f,{cell:false,frame:true});
+  if (own.length <= 8 && above && !above.cell && above.punct && own.some(f => f.alone) && own.every(f => f.alone || f.sign || f.party || names.test(f.t))) for (const f of own) Object.assign(f,{cell:false,frame:true});
 }
 // 正文里的「公示时间：」「申请日期：」写的是事情本身。上面没有落款，下面还有正文或者真正的成文日期的，都不是落款的日期。
 const noticeDay = /^(?!承诺|填报|填表|签|成文|制表|编制|落款)(?:[^:。;,]{2,8}(?:日期|时间|期限)|时间):/;

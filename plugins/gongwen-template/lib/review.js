@@ -135,7 +135,7 @@ const bulk = list => { const text = list.filter(b => !b.cell && b.text.trim()).l
 // 没有归入正文、又说不清是什么的大段文字，识别可能有误，整批问一次要不要。
 function leftovers(blocks) {
   const other = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW' && !b.old && !b.apart && !b.cell);
-  return other.some(b => normal(b.text).length >= 40 && /[\p{L}\p{N}]/u.test(b.text)) ? [{ item:'other_text', lines:other.map(b => b.id), clear:other.map(b => b.id), text:'清除这些文字',
+  return other.some(b => normal(b.text).length >= 40) ? [{ item:'other_text', lines:other.map(b => b.id), clear:other.map(b => b.id), text:'清除这些文字',
     reason:'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？' }] : [];
 }
 // 旧附件、旧正文里的表格每次都要重写，默认已经清除，只告诉用户一声。选了逐段处理以后还可以改回来。

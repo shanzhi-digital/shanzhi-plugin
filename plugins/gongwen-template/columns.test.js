@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
-import {overview} from './lib/review.js';
+import {overview,pick} from './lib/review.js';
 import {recognize} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
@@ -29,10 +29,13 @@ test('columns side by side are separate fields, their names stay in the copy',()
   // 只填一栏时，另一栏的名称留着等人写。
   assert.ok(write(parse(para('联系人：李四　　电话：0000-1234567','left',640)),label=>label==='联系人'?'王五':null).includes('联系人：王五　　电话：'));
 });
-test('the number on a listed company notice is one column among the codes',()=>{
+test('the codes above a listed company notice are columns, the one picked as the number keeps its place in the line',()=>{
   const t='证券代码：600000      证券简称：示例股份       公告编号：2026-037';
   const q=parseDocx(fixture([para(t),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right')].join('')));
-  assert.deepEqual(row(q,t).slots.map(s=>[s.key==='doc_no',s.label,t.slice(s.start,s.end)]),[[false,'证券代码','600000'],[false,'证券简称','示例股份'],[true,'发文字号','2026-037']]);
+  const parts=q=>row(q,t).slots.map(s=>[s.key==='doc_no',t.slice(s.start,s.end)]);
+  assert.deepEqual(columns(q,t),[['证券代码','600000'],['证券简称','示例股份'],['公告编号','2026-037']]);
+  // 用户指明这一行是文号时，只有编号那一栏是文号，另外两栏照旧。
+  assert.deepEqual(parts({...q,...pick(q,'doc_no',[row(q,t).id])}),[[false,'600000'],[false,'示例股份'],[true,'2026-037']]);
 });
 test('what is not a row of columns is handled as a whole line',()=>{
   // 同名的两栏分不清是谁的，冒号前面不是栏目名的不拆，钟点里的冒号也不是。
@@ -65,9 +68,10 @@ test('with more than twelve fields the last rows go back to one field each, no n
   const {slots:[s]}=row(q,rows.at(-1));
   assert.equal(rows.at(-1).slice(s.start,s.end),rows.at(-1));
   compileTemplate(q);
-  // 公告编号那一行在最前面，最后才轮到它，合回去以后仍是文号。
+  // 指定成文号的那一行在最前面，最后才轮到它，合回去以后仍是文号。
   const codes='证券代码：600000　证券简称：示例股份　公告编号：2026-037　转债代码：110000　转债简称：示例转债';
-  const p=parseDocx(fixture([para(codes),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right'),blank,...rows.map(t=>para(t,'left',640))].join('')));
+  const made=parseDocx(fixture([para(codes),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right'),blank,...rows.map(t=>para(t,'left',640))].join('')));
+  const p={...made,...pick(made,'doc_no',[row(made,codes).id])};
   assert.deepEqual(row(p,codes).slots.map(s=>[s.key,s.label]),[['doc_no','证券代码、证券简称、公告编号、转债代码、转债简称']]);
 });
 test('the first screen says which heading units and imprint lines stay',()=>{
