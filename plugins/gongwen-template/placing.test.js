@@ -7,6 +7,7 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
+import {imprintOf,sunk} from './test-support.js';
 
 const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', under = '<w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr>';
 const para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
@@ -87,9 +88,11 @@ test('回执、旧附件清掉以后，它上面的横线一起去掉，不单�
 });
 test('清掉「共印几份」时，版记下面那条线留着；再往下的旧文字和线照旧去掉',()=>{
   const imprint = para('示例市教育局办公室　　　2026年10月7日印发'), copies = inner => para('（共印2份）',{inner}), decide = b => /共印|旧说明/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
-  assert.equal(lines(write(title+text+closing+imprint+copies(rule),{decide})),1);
-  assert.equal(lines(write(title+text+closing+imprint+edge+copies(''),{decide})),1);
-  assert.equal(lines(write(title+text+closing+imprint+copies(rule)+para('旧说明文字',{inner:rule}),{decide})),1);
+  for (const [end,made] of [['—',copies(rule)],['—',edge+copies('')],['—',copies(rule)+para('旧说明文字',{inner:rule})]]) {
+    const {list} = write(title+text+closing+imprint+made,{decide});
+    assert.equal(imprintOf(list),'云溪区应急管理局办公室2027年1月15日印发'+end);
+    assert.equal(list.flatMap(n => all(n,'v:line')).length,0);
+  }
 });
 test('栏目名后面填两家单位的，第二家对着第一家排，不掉到最左边',()=>{
   const made = props => write(title+text+para('单位名称：旧单位名称',{props})+para('2026年10月7日',{props}),{decide:b => /^单位名称/.test(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:5,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined,values:{signer:'云溪区应急管理局\n云溪区消防救援大队'}});
@@ -139,7 +142,7 @@ test('旧附件和标题下面的流程图，框里的字清掉后箭头也去�
   assert.equal(drawn(top),0);
   assert.equal(blanks(top,fields.title,fields.addressee),0);
   const below = write(title+text+closing+chart+para('',{inner:rule})+para('示例市教育局办公室　　　2026年10月7日印发'),{decide});
-  assert.deepEqual([drawn(below),below.list.flatMap(n => all(n,'v:line')).length],[0,1]);
+  assert.deepEqual([drawn(below),imprintOf(below.list)],[0,'—'+'云溪区应急管理局办公室2027年1月15日印发']);
   // 用户留着框里字的图，整张都不动。
   assert.equal(drawn(write(title+text+closing+chart,{decide:b => b.box ? {disposition:'KEEP',role:'label',slots:[]} : undefined})),3);
 });
@@ -249,6 +252,7 @@ test('简报编印单位那一行下面画着版头红线的，清掉文字以�
 test('版记从第一条线到印发一行都排在一起，不从中间分到两页',()=>{
   const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="000000"/></w:pBdr></w:pPr></w:p>', field = (key,label,b) => ({disposition:'FIELD',role:key,slots:[{key,label,start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
   const {list} = write(title+text+closing+line+para('抄送：示例市财政局。')+line+para('示例市教育局办公室　　　2026年10月7日印发')+line,{values:{cc:'抄送：区委办公室。'},decide:b => /^抄送/.test(b.text) ? field('cc','抄送',b) : /印发$/.test(b.text) ? field('print_info','印发机关和日期',b) : undefined});
-  const at = list.findIndex(n => textOf(n).startsWith('抄送')), joined = n => all(n,'w:keepNext').length > 0;
-  assert.deepEqual(list.slice(at-2,at+4).map(joined),[false,true,true,true,true,false]);
+  assert.equal(imprintOf(list),'—抄送：区委办公室。—'+'云溪区应急管理局办公室2027年1月15日印发'+'—');
+  const rows = all(list.findLast(n => n.name === 'w:tbl'),'w:tr');
+  assert.deepEqual(rows.map(r => [all(r,'w:keepNext').length,all(r,'w:cantSplit').length]),[[1,1],[0,1]]);
 });

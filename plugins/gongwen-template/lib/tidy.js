@@ -8,7 +8,7 @@ const visible = new Set([...containers,'w:tbl','w:object','w:fldChar','w:fldSimp
 const val = n => n?.attrs?.['w:val'];
 // 网页转来的来样常带白色边框，看不见，不算。
 export const edged = props => (child(props,'w:pBdr')?.children || []).some(n => n.attrs && !['none','nil',undefined].includes(val(n)) && !/^ffffff$/i.test(n.attrs['w:color'] || ''));
-const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
+export const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
 const without = (p, section) => { const props = child(p,'w:pPr'); props.children = props.children.filter(n => n !== section); };
 const pageBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /** 里面没有文字，也没有图形、公式和域。 */
@@ -44,12 +44,12 @@ export function dropHollow(p) {
   });
 }
 /** 带下划线的空格，是留给人手写的横线。 */
-const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
-const bodyOf = doc => child(child(doc,'w:document'),'w:body');
+export const ruled = n => all(n,'w:r').some(r => textOf(r) && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
+export const bodyOf = doc => child(child(doc,'w:document'),'w:body');
 const mark = n => !n.attrs || /^w:(?:bookmark|proofErr|perm|comment)/.test(n.name);
-const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
+export const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
 /** 表格后面按规定要留一个段落。表格正好排满一页时，它会被挤到下一页，多出一张空白页，所以压到最小。 */
-function flatten(p) {
+export function flatten(p) {
   if (child(child(p,'w:pPr'),'w:numPr')) return;
   setProp(p,el('w:snapToGrid',{'w:val':'0'}));
   setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'20','w:lineRule':'exact'}));
@@ -200,38 +200,14 @@ function trailingBreak(p) {
   walk(p,n => { if (n.name === 'w:t' && textOf(n).trim()) { text = true; parts.length = 0; } else if (pageBreak(n)) parts.push(n); });
   if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
 }
-const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
+export const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 /** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
 export const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
-const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
-/**
- * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。版头里的抄送不算，它下面常是红线。
- * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段，flow 是新写的正文段落。
- */
-export function dropImprint(doc, imprint, flow) {
-  const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
-  if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
-  const gone = new Set(hosts), line = n => !gone.has(n) && separator(n);
-  // 紧挨着的是版记的分隔线。
-  for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
-  body.children = list.filter(n => !gone.has(n));
-}
-/** 版记不分在两页：第一条线到最后一条线，各段都和下一段排在一起，排成表格的各行也是。参数同 dropImprint。 */
-export function keepImprint(doc, imprint, flow, join) {
-  const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), mine = (n,i) => i > body && solid(n) && own(n).some(p => p.keys?.some(imprint));
-  let from = list.findIndex(mine), to = list.findLastIndex(mine);
-  if (body < 0 || from < 0) return;
-  while (from-1 > body && separator(list[from-1])) from--;
-  while (separator(list[to+1])) to++;
-  if (to-from < 10) for (let i = from; i <= to; i++) {
-    if (list[i].name === 'w:p') { if (i < to && !sectionOf(list[i])) join(list[i]); }
-    else if (list[i].name === 'w:tbl') for (const row of all(list[i],'w:tr').slice(0,i < to ? undefined : -1)) for (const p of all(row,'w:p')) join(p);
-  }
-}
-const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
+export const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
+export const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
-const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
+export const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
 /** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
 export function closeUp(list, gone, blank) {
   const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || idle(n,blank));
