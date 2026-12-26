@@ -10,7 +10,7 @@ import {createFormatter} from './lib/format.js';
 import {all,parseXml,textOf} from './lib/xml.js';
 import {readZip} from './lib/zip.js';
 import {checkStructure} from './lib/checks.js';
-import {checkSample} from './lib/sample-check.js';
+import {checkTemplate} from './lib/verify.js';
 import {answer,clearable,openDoubts,overview,pick,pickList} from './lib/review.js';
 
 // 一份常见公文，每行写明对齐、字号，可以替换任意一行。
@@ -91,12 +91,13 @@ test('new body text follows most of the sample body, not its first words or firs
   for(const b of parsed.blocks) if(b.text==='某处室供稿') Object.assign(b,{disposition:'FLOW',slots:[],role:'body'});
   assert.deepEqual(rendered(parsed),plain);
 });
+const told=(compiled,parsed)=>{const {stops,notes}=checkTemplate(parsed,compiled);return [...stops,...notes].map(n=>n.text);};
 test('the sample document check reports a body or title that would look different',()=>{
   const parsed=parseDocx(doc()),compiled=compileTemplate(parsed);
-  assert.deepEqual(checkSample(compiled,parsed),[]);
+  assert.deepEqual(told(compiled,parsed),[]);
   const styles=JSON.parse(compiled.prototypes);
   styles.body.xml=styles.body.xml.replace(/<w:jc [^>]*>/,'<w:jc w:val="center"/>').replace(/<w:sz [^>]*>/,'<w:sz w:val="44"/>');
-  assert.deepEqual(checkSample({...compiled,prototypes:JSON.stringify(styles)},parsed),['新写的正文会是「居中、22 磅」，来样里多数正文是「两端对齐、16 磅」']);
+  assert.deepEqual(told({...compiled,prototypes:JSON.stringify(styles)},parsed),['新写的正文会是「居中、22 磅」，来样是「两端对齐、16 磅」']);
 });
 
 // 直接给出「已经认错」的归属，看独立检查能不能发现。
@@ -351,7 +352,7 @@ test('a title that starts with small blanks keeps the size of its real text',()=
   const size=n=>'<w:rPr><w:sz w:val="'+n+'"/></w:rPr>';
   const title='<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run('   ',size(32))+run('关于开展示例工作的通知',size(44))+'</w:p>';
   const parsed=parseDocx(doc({title})),compiled=compileTemplate(parsed);
-  assert.deepEqual(checkSample(compiled,parsed),[]);
+  assert.deepEqual(told(compiled,parsed),[]);
   assert.match(readZip(compiled.cleanDocx).get('word/document.xml').toString(),/<w:sz w:val="44"\/><\/w:rPr><w:t[^>]*>⟦GWT:title⟧/);
 });
 test('when most of the body is numbered text, a centred chapter name is not used for new paragraphs',()=>{

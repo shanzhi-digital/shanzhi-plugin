@@ -153,10 +153,12 @@ test('a required field that only sits in an unused header is named on the result
   };
   const audit=await generate(old);
   assert.equal(audit.requiredSlotsCovered,false);
-  assert.ok(audit.notes.some(n=>/「登记机关」.*成品里看不到.*重新导入/.test(n)),audit.notes.join());
+  // 本机没有渲染引擎时照样查得出来。
+  assert.equal(audit.layout.status,'review');
+  assert.match(audit.layout.issues.map(n=>n.text).join(),/「登记机关」.*成品里看不到.*重新导入/);
   const fine=await generate(made.cleanDocx);
   assert.equal(fine.requiredSlotsCovered,true);
-  assert.ok(!fine.notes.some(n=>/看不到/.test(n)));
+  assert.deepEqual(fine.layout,{status:'unchecked',issues:[]});
 });
 
 test('renaming an existing slot to secret_level prevents model writes through the original key',async t=>{
