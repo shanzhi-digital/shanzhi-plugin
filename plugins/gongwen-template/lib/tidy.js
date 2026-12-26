@@ -52,7 +52,7 @@ export const solid = n => n.name === 'w:p' || n.name === 'w:tbl';
 export function flatten(p) {
   if (child(child(p,'w:pPr'),'w:numPr')) return;
   setProp(p,el('w:snapToGrid',{'w:val':'0'}));
-  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'20','w:lineRule':'exact'}));
+  setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'1','w:lineRule':'exact'}));
   setProp(p,el('w:rPr',{},[el('w:sz',{'w:val':'2'})]));
 }
 /** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */

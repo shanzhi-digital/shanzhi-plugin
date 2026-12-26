@@ -109,7 +109,7 @@ const cell = (inner,w=4500) => '<w:tc><w:tcPr><w:tcW w:w="'+w+'" w:type="dxa"/><
 test('文末表格后面规定要留的空段落压到最小，表格排满一页时不会多出一张空白页',()=>{
   const made = write(title+text+table([[para('示例市教育局',{props:center}),para('示例市公安局',{props:center})],[para(''),para('2026年10月7日',{props:center})]])+para('').repeat(3)), last = made.list.filter(n => n.name === 'w:p').at(-1), props = child(last,'w:pPr');
   assert.equal(made.list.at(-3).name,'w:tbl');
-  assert.deepEqual([child(props,'w:spacing').attrs['w:line'],child(props,'w:spacing').attrs['w:lineRule'],child(child(props,'w:rPr'),'w:sz').attrs['w:val']],['20','exact','2']);
+  assert.deepEqual([child(props,'w:spacing').attrs['w:line'],child(props,'w:spacing').attrs['w:lineRule'],child(child(props,'w:rPr'),'w:sz').attrs['w:val']],['1','exact','2']);
 });
 test('封面上的日期不和标题绑在一起，标题变长也不会空出第一页',()=>{
   const made = write(title+para('').repeat(3)+para('2026年8月7日',{props:center})+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+text,{decide:b => b.text === '2026年8月7日' ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:0,end:9,kind:'single',required:false,policy:'user_only'}]} : undefined});

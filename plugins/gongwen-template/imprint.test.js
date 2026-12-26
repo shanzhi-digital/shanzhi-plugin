@@ -128,6 +128,8 @@ test('落款和版记排在同一页，版记不单独占一页',()=>{
   for (const gap of [1,8]) {
     const list = write(blanks(gap)+para(print,line)), at = list.findIndex(n => n.name === 'w:tbl'), from = list.findIndex(n => textOf(n) === '新正文第一段。');
     assert.ok(from > 0 && list.slice(from,at).every(n => all(n,'w:keepNext').length === 1),gap+' '+list.map(textOf).join('|'));
+    // 表格后面那一小段几乎不占高度，版记正好排到页底时不会被挤到下一页，多出一张白纸。
+    assert.deepEqual(all(list[at+1],'w:spacing').map(n => [n.attrs['w:line'],n.attrs['w:lineRule']]),[['1','exact']]);
   }
 });
 test('第一行的段前空白留在版记上面，线还在这一行字的上面；大半行字带下划线的也是线',()=>{
@@ -139,6 +141,9 @@ test('第一行的段前空白留在版记上面，线还在这一行字的上�
   // 两个字的栏目名没有下划线，后面的内容有。
   const ruled = '<w:rPr><w:u w:val="single"/></w:rPr>', most = write(under(40)+para('抄送：',{inner:run('示例市财政局。',ruled)})+para(print,{fmt:ruled}));
   assert.equal(imprintOf(most),'—'+CC+'—'+PRINT+'—');
+  // 上面清掉的那一行带下划线，它的下划线是版记最上面那条线。
+  const open = write(para('信息公开选项：主动公开　　　　　　',{fmt:ruled})+para(print,{fmt:ruled}),{},b => /公开/.test(b.text) ? {disposition:'REMOVE',role:'appendix',slots:[]} : undefined);
+  assert.equal(imprintOf(open),'—'+PRINT+'—');
   // 只有几个字带下划线的，不是线。
   assert.equal(imprintOf(write(para('抄送：示例市财政局、教育局、',{inner:run('公安局。',ruled)})+para(print))),CC+PRINT);
 });

@@ -13,6 +13,11 @@ export const rowsOf = table => table.children.filter(n => n.name === 'w:tr'), ce
 const typed = text => /^\s*(?:[—–―─━_＿－=-]\s*){8,}$/.test(text);
 // 有字的，或者空着等人填的。
 const used = b => !!b && (b.disposition === 'FIELD' || !!b.text.trim() && !typed(b.text));
+/** 大半行字带着下划线的，下划线就是线。返回这些带下划线的字。 */
+function underlined(p) {
+  const runs = p.name === 'w:p' ? all(p,'w:r').filter(r => textOf(r)) : [], under = runs.filter(r => visible(child(child(r,'w:rPr'),'w:u'))), long = list => list.reduce((n,r) => n+textOf(r).length,0);
+  return long(under) < long(runs)/2 ? [] : under;
+}
 const issued = /印\s*[发制]/, dated = /^\s*(?:[\dXx×〇○零一二三四五六七八九]\s*){2,4}[^年]{0,4}年/;
 
 /** 一段大约多高，单位是二十分之一磅。只用来分清线在哪一行的上面、哪一行的下面。 */
@@ -44,8 +49,8 @@ export function readImprint(main, blocks, formatter, stylesDoc) {
   let from = Math.min(...near), to = Math.max(...near);
   const last = top(blocks[start]?.node);
   if (!at.length || from < 0) return null;
-  // 上面紧挨着的「抄报」「主题词」，下面紧跟着的「共印几份」、清掉的印发机关，也是版记的一行，线常画在那一段上。
-  for (let i = from-1; i > last && list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text)) from = i;
+  // 上面紧挨着的「抄报」「主题词」、清掉的带下划线的一行，下面紧跟着的「共印几份」、清掉的印发机关，也是版记的一行，线常画在那一段上。
+  for (let i = from-1; i > last && list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text) || !stays(list[i]) && underlined(list[i]).length) from = i;
   for (let i = to+1, n; list[to].name === 'w:p' && to-from < 6 && (n = list[i]) && !turns(list[to]); i++) if (written(n).length && n.name === 'w:p' && (!stays(n) || /^\s*[（(]?\s*共\s*印/.test(written(n)[0].text)) && !written(n)[0].drop) to = i; else if (solid(n)) break;
   const nodes = list.slice(from,to+1).filter(solid), section = list.slice(to).map(n => n.name === 'w:sectPr' ? n : n.name === 'w:p' && sectionOf(n)).find(Boolean), width = sectionWidth(section);
   if (nodes.slice(0,-1).some(turns)) return null;
@@ -152,10 +157,9 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
   // 按页面摆的从上到下均匀分给各处；只有一条的，挨着页底的在最下面。
   const low = Number(page?.['w:h'])-(Number(margin?.['w:bottom']) || 0)-300;
   paged.sort((a,b) => a.y-b.y).forEach((line,i) => put(paged.length > 1 ? Math.round(i*rows.length/(paged.length-1)) : line.y > low ? rows.length : 0,line));
-  // 版记里大半行字带着下划线的，下划线就是线。
   for (const [i,p] of order.entries()) {
-    const runs = p.name === 'w:p' ? all(p,'w:r').filter(r => textOf(r)) : [], under = runs.filter(r => visible(child(child(r,'w:rPr'),'w:u'))), long = list => list.reduce((n,r) => n+textOf(r).length,0);
-    if (!under.length || long(under) < long(runs)/2) continue;
+    const under = underlined(p);
+    if (!under.length) continue;
     for (const r of under) marks.add(child(child(r,'w:rPr'),'w:u'));
     lines[i+1] ||= {attrs:border()};
   }
