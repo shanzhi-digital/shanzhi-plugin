@@ -167,7 +167,7 @@ function bindKnown(blocks, styles, formatter) {
     if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     // 纪要的刊头下面，编印单位和签发人写在一行。
-    const pair = opening && open && /^\s*([^\d,，。:：〔【\[(（\s](?:[^\d,，。:：〔【\[(（]{2,28})(?:[局厅部委会院校处室办科]|中心|公司|政府))\s{2,}签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text);
+    const pair = opening && open && t.length <= 80 && b.text.length <= 200 && /^\s*([^\d,，。:：〔【\[(（\s](?:[^\d,，。:：〔【\[(（]{2,28})(?:[局厅部委会院校处室办科]|中心|公司|政府))\s{2,}签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text);
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (pair) { bindPair(b,'编印单位','issuer_person',pair.indices.slice(1),false); b.role = 'pre'; b.slots[0].policy = 'user_only'; }
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);

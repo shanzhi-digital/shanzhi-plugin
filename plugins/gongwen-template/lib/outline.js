@@ -288,10 +288,14 @@ function foresee(lines) {
       if (!end || end.right || end.marker || end.alone || end.joined || end.party || end.center && lines[below+1]?.alone) for (const x of lines.slice(i,k)) x.remark = true;
     }
   }
-  // 会议纪要写完以后，出席、列席的人一行写一个，一直写到文末，不是正文。
-  for (const [i,f] of lines.entries()) if (f.afterBody && !f.remark && /^(?:出席|列席|参会|参加|请假|缺席)[^:]{0,6}:/.test(f.t)) {
-    const end = lines.findIndex((x,k) => k > i && (x.cell || x.punct || x.heading || x.marker || x.alone || x.joined || x.t.length > 40 || /^(?:抄送|抄报|印发|主送):|印发$/.test(x.t))), next = lines[end];
-    if ((end < 0 ? lines.length : end)-i > 4 && (!next || next.marker || next.alone || next.joined || /^(?:抄送|抄报|印发|主送):|印发$/.test(next.t))) for (const x of lines.slice(i,end < 0 ? undefined : end)) x.remark = true;
+  // 会议纪要写完以后，出席、列席的人一行写一个，一直写到文末或者抄送，不是正文。
+  const roll = /^(?:出席|列席|参会|参加|请假|缺席)[^:]{0,6}:/, copied = /^(?:抄送|抄报|印发|主送):|印发$/;
+  for (let i = 0, k; i < lines.length; i = k) {
+    k = i+1;
+    if (!lines[i].afterBody || lines[i].cell || lines[i].remark || !roll.test(lines[i].t)) continue;
+    const ends = f => f.marker || f.alone || f.joined || copied.test(f.t);
+    while (k < lines.length && !lines[k].cell && !lines[k].punct && !lines[k].heading && lines[k].t.length <= 40 && !ends(lines[k])) k++;
+    if (k-i > 4 && (k === lines.length || ends(lines[k]))) for (const f of lines.slice(i,k)) f.remark = true;
   }
   let more = false, signed = false;
   for (const f of lines.toReversed()) {
