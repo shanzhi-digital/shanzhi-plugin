@@ -910,6 +910,9 @@ test('附注、落款自带的分隔线跟着那一段留下，旧附件上的�
   assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:'（此件依申请公开）'}).body),1);
   assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:''}).body),0);
   assert.equal(count(write(drop(parseDocx(sample(head+closing+para('附件')+para('一、逐项列出旧任务和旧责任人。',{...first,inner:line}))),'附件')).body),0);
+  // 上下两条线组合在一起的也一样。
+  const pair = para('（此件公开发布）',{...first,inner:'<w:r><w:pict><v:group style="position:absolute;width:420pt;height:24pt" coordorigin="0,0" coordsize="8400,480"><v:line style="position:absolute;left:0;top:0;width:8400;height:1"/><v:line style="position:absolute;left:0;top:480;width:8400;height:1"/></v:group></w:pict></w:r>'});
+  assert.deepEqual(['（此件依申请公开）',''].map(note => count(write(parseDocx(sample(head+closing+pair)),{note}).body)),[2,0]);
   // Word 自带的水平线，宽度写 0 就是通栏。
   const rule = para('',{inner:'<w:r><w:pict xmlns:o="urn:schemas-microsoft-com:office:office"><v:rect style="width:0;height:1.5pt" o:hr="t" o:hralign="center" fillcolor="#808080" stroked="f"/></w:pict></w:r>'});
   assert.equal(write(parseDocx(sample(head+closing+rule+para('（此件公开发布）',first))),{note:'（此件依申请公开）'}).body.flatMap(n => all(n,'v:rect')).length,1);

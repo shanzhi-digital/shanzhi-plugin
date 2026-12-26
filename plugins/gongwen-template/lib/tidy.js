@@ -1,5 +1,5 @@
 import { all, child, el, textOf, walk } from './xml.js';
-import { containers, hasRedLine, isPlainLine } from './graphics.js';
+import { containers, hasRedLine, isPlainLine, strokes } from './graphics.js';
 import { setProp } from './adjust.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
@@ -102,8 +102,10 @@ export function leadTest(stylesDoc) {
 export const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 /** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
 const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
+// 几条直线组合在一起的也算。
+const lined = n => isPlainLine(n) || containers.some(name => all(n,name).length) && !containers.some(name => all(n,name).some(c => !strokes(c).length));
 /** 没有字，至多画着排版用的直线。 */
-export const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
+export const hollow = n => bare(n) || n.name === 'w:p' && lined(n) && !all(n,'w:t').some(t => textOf(t).trim());
 // 下面两个只给以前保存的母版用：那里的版记还是来样原来的画法。现在的版记由 imprint.js 收拾。
 /**
  * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。版头里的抄送不算，它下面常是红线。

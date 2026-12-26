@@ -86,7 +86,7 @@ test('封面照来样单独一页：换页写在后一样东西上，封面下�
     assert.deepEqual([made.sections.length,turns(made).length],[sections,at]);
     assert.deepEqual(made.texts.slice(0,4-at),[fields.title,'',...at ? [] : [''],fields.addressee].slice(0,4-at));
   }
-  // 目录和标题在同一页上：目录去掉以后，它后面的换页也不要。目录自己一页的，标题那一页还是封面。
+  // 目录和标题在同一页上：目录去掉以后，它后面的换页也不要。目录自己一页的，不管是分页分开的还是空行撑开的，标题那一页还是封面。
   const contents = para('目录',{props:center})+para('一、历史情况……………1')+para('二、历史措施……………3'), decide = b => /目录|……/.test(b.text) ? gone : !b.text && b.disposition === 'FLOW' ? {disposition:'KEEP',role:'body',slots:[]} : named(b);
-  assert.deepEqual([contents+turn,turn+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1]);
+  assert.deepEqual([contents+turn,turn+contents+turn,para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1,1]);
 });

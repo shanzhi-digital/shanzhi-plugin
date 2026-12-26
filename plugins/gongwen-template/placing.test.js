@@ -130,6 +130,29 @@ test('正文的样式写着和下一段排在一起时，新正文不跟着连�
   const styles = '<w:style w:type="paragraph" w:styleId="b"><w:name w:val="b"/><w:pPr><w:keepNext/></w:pPr></w:style>', styled = text.replaceAll('<w:ind w:firstLine="640"/>','<w:pStyle w:val="b"/><w:ind w:firstLine="640"/>');
   assert.equal(child(child(write(title+styled+closing,{styles}).find('新正文第一段'),'w:pPr'),'w:keepNext').attrs['w:val'],'0');
 });
+test('来样标题只有一行、行距写得很大时，新标题折成几行也不散开，只有一行的还在原处；来样本来就有几行的照来样',()=>{
+  const at = (words,props,styles) => { const p = write(para(words,{props:props+center,fmt:size(44)})+text+closing,{styles}).find(fields.title); return child(child(p,'w:pPr'),'w:spacing')?.attrs || {}; };
+  const pick = s => [s['w:before'],s['w:line'],s['w:lineRule']], loose = '<w:spacing w:line="600" w:lineRule="auto"/>', long = '关于印发示例市推进城乡供水一体化和农村饮水安全巩固提升三年行动实施方案的通知';
+  // 22 磅的字 2.5 倍行距，一行高 71.5 磅；改成 33 磅，多出来的 38.5 磅在段前。
+  assert.deepEqual(pick(at('关于历史事项的通知',loose)),['770','660','exact']);
+  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:before="200" w:line="600" w:lineRule="auto"/>')),['970','660','exact']);
+  assert.deepEqual(pick(at(long,loose)),[undefined,'600','auto']);
+  // 平常的行距不动。
+  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:line="700" w:lineRule="exact"/>')),[undefined,'700','exact']);
+});
+test('标题前面垫着的空格是小号字的，按空格自己的字号量，摆在中间的照样改成真正的居中',()=>{
+  // 9 磅的空格，按标题的 22 磅量会以为偏在右边。
+  const words = '关于历史事项的通知', half = Math.round((area-words.length*440)/2/90), p = write('<w:p>'+spaces(half,size(18))+run(words,size(44))+'</w:p>'+text+closing).find(fields.title);
+  assert.equal(align(p),'center');
+  assert.equal(textOf(p),fields.title);
+});
+test('标题前面清掉了一整页封面、没有分页的，垫着的空行一起不要；只清掉上面一行文号的，空行照留',()=>{
+  const at = body => write(body+title+text+closing,{decide:b => /^旧/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined}).list.findIndex(n => textOf(n) === fields.title), blank = n => para('',{props:'<w:spacing w:line="560" w:lineRule="exact"/>'}).repeat(n);
+  assert.deepEqual([at(blank(3)+para('旧封面标题')+blank(18)+para('旧编制单位')+blank(3)),at(blank(5)+para('旧文号')+blank(1))],[0,6]);
+  // 前面还有别的页的，也看这一页上清掉了多少。
+  const cover = para('示教发〔2026〕6号',{props:center})+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  assert.deepEqual([at(cover+para('旧前言')+blank(20)+para('旧起草单位')+blank(3)),at(cover+blank(3)+para('旧编号')+blank(1))].map(n => n-1),[0,4]);
+});
 test('标题顶格写满一整行的，换上长标题后各行居中',()=>{
   const wide = t => align(write(para(t,{fmt:size(36)})+text+closing).find(fields.title));
   assert.equal(wide('关于开展全市历史事项专项检查和整改落实工作的通知'),'center');

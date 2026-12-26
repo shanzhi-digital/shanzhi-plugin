@@ -250,6 +250,8 @@ function readTable(table, byNode, owned, keep) {
   }
   return { rows:left, cells };
 }
+// 一段算一行；表格一行一行，每格几段。
+const rowsIn = n => n.name === 'w:tbl' ? rowsOf(n).map(row => cellsOf(row).map(cell => all(cell,'w:p'))) : [[[n]]];
 /**
  * 正文部分从上到下有主的东西。每样写明归哪一块（head 红头，title 标题区，body 新正文的位置，closing 落款附注，imprint 版记，other 保留的附件和别的栏目）、
  * 在来样的哪一节、是不是另起一页、前面隔几行，rule 是要在这一段下面画的线。stray 是要去掉的图形，emptied 是正文前面内容全部清掉的大表格有几张。
@@ -283,8 +285,10 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const claimed = (n, i) => n.name === 'w:tbl' ? !!tables.get(n) : of(n).some(b => b.node === n && stays(b)) || i === flow || drawn(n) || !(i > flow && i <= last) && line(n,i);
   // 从上往下走一遍。between 是上一样有主的东西以后遇到的：空行、清掉的东西、换页。
   const parts = [], spans = new Set();
-  let between = [], place = 0;
-  const turn = () => between.push('turn');
+  // tall 是上一样有主的东西、或者最近一次换页以后，到这里为止有多高；half 是半页。
+  let between = [], place = 0, tall = 0;
+  const half = (Number(child(sections[0],'w:pgSz')?.attrs['w:h']) || 16838)*0.5;
+  const turn = () => { between.push('turn'); tall = 0; };
   // 红头是浮动的文本框时，它下面的字清掉以后，文号上移会被它盖住，也算位置固定。
   let fixed = pinned;
   list.forEach((n,i) => {
@@ -294,14 +298,21 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     if (b?.disposition === 'FLOW' && b.text.trim()) spans.add(sections[place]);
     if (claimed(n,i)) {
       const region = i < titled ? 'head' : i < front ? 'title' : i <= last ? 'body' : imprint(n) ? 'imprint' : of(n).filter(stays).every(tailing) ? 'closing' : 'other';
-      parts.push({ node:n, region, table:tables.get(n), section:sections[place], between, closes:region === 'closing' && of(n).some(b => stays(b) && closes(b)), host:i === flow, titled:i === titled, spans, rule:rules.get(n) });
+      parts.push({ node:n, region, table:tables.get(n), section:sections[place], between, closes:region === 'closing' && of(n).some(b => stays(b) && closes(b)), host:i === flow, titled:i === titled, spans, rule:rules.get(n), tall });
       between = [];
+      tall = 0;
       if (i < titled && all(n,'w:txbxContent').some(x => all(x,'w:p').some(p => byNode.get(p) && stays(byNode.get(p)))) && (all(n,'wp:anchor').length || all(n,'v:rect').concat(all(n,'v:shape')).some(x => /position:absolute/.test(x.attrs.style || '')))) fixed = true;
     } else if (continued(b || {role:''}) && parts.length && i > titled) between = [];
     else if (flow >= 0 && i > flow && i <= last) between = [];
     else if (b?.disposition === 'FLOW' && !b.text.trim() && !breaks.only) ;
-    else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text) ? 'toc' : fixed && i < titled && n.name === 'w:p' ? n : 'gone');
-    else if (!breaks.only && !(section && turnsPage(section,sections[place+1]))) between.push(!drawn(n) && all(n,'w:r').some(r => r.children.some(c => stray.has(c) && !(i < front && unwanted(c,approved)))) ? 'gone' : n);
+    else if (b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text)) {
+      // 前面隔着大半页空白的，目录其实在下一页上。
+      if (tall > half) turn();
+      between.push('toc');
+    // 红头那里的图形和框去掉以后，原来的位置留着给人补。
+    } else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(i < titled && n.name === 'w:p' && (fixed || containers.some(name => all(n,name).length)) ? n : 'gone');
+    else if (!breaks.only && !(section && turnsPage(section,sections[place+1]))) between.push(!drawn(n) && all(n,'w:r').some(r => r.children.some(c => stray.has(c) && i >= titled && !(i < front && unwanted(c,approved)))) ? 'gone' : n);
+    if (i < front && !claimed(n,i)) tall += rowsIn(n).reduce((sum,cells) => sum+Math.max(0,...cells.map(list => list.reduce((x,p) => x+heightOf(p,look,sections[place]),0))),0);
     if (breaks.after || breaks.only) turn();
     const count = section ? 1 : n.name === 'w:tbl' ? all(n,'w:sectPr').length : 0;
     if (count && turnsPage(sections[place+count-1],sections[place+count])) turn();
@@ -328,10 +339,11 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     const fresh = part.turn || !i, cut = fresh ? part.between.lastIndexOf('turn')+1 : 0, between = part.between.slice(cut), align = val(child(parts[i-1]?.section,'w:vAlign')), lines = between.filter(x => typeof x !== 'string');
     part.foot = part.turn && align && align !== 'top' ? part.between.slice(0,part.between.indexOf('turn')).filter(x => typeof x !== 'string') : [];
     const stops = between.map((x,k) => typeof x === 'string' ? k : -1).filter(k => k >= 0), above = between.slice(0,stops[0]), below = between.slice(stops.at(-1)+1), long = below.length > above.length ? below : above;
-    // 红头和标题上面清掉一行文号、单位的，空行都留着：位置是照着版头摆的。
+    // 一页上最前面清掉的占了大半页以上的，是封面、前言这些，后面垫着的空行也不要。红头和标题上面清掉一行文号、单位的，空行都留着：位置是照着版头摆的。
     // 别处中间清掉了东西的，上下两处空行只留一处，太多的是在把后面的内容往下推；原来隔着分页的，照前面那一处。贴着页底的版记前面不用空。
     const upper = part.region === 'head' || part.titled, few = [above,below].filter(list => list.length < 5), sunk = part.region === 'imprint' && child(child(part.node,'w:tblPr'),'w:tblpPr');
-    part.gap = sunk ? lines.slice(-1) : upper || !stops.length ? lines : part.region === 'title' ? long : between.includes('turn') ? few[0] || [] : few.sort((a,b) => b.length-a.length)[0] || [];
+    const cover = fresh && stops.length && part.tall > half;
+    part.gap = cover ? [] : sunk ? lines.slice(-1) : upper || !stops.length ? lines : part.region === 'title' ? long : between.includes('turn') ? few[0] || [] : few.sort((a,b) => b.length-a.length)[0] || [];
     if (!part.gap.length && !fresh && !['head','title'].includes(part.region)) part.gap = lines.slice(-1);
   }
   const emptied = list.filter((n,i) => n.name === 'w:tbl' && i < flow && said[i] === 'gone' && !tables.get(n) && rowsOf(n).length > 2).length;

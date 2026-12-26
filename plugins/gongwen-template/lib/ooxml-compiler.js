@@ -15,7 +15,7 @@ import { readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { aimOf, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { aimOf, areaWidths, blankLead, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -541,7 +541,11 @@ export function compileTemplate(parsed) {
       if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
       replaceSpans(p,spans);
       const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
-      if (lines[0] === b) centerTitle(lines,paragraph,areaWidths(main)(p));
+      if (lines[0] === b) {
+        const width = areaWidths(main)(p), grid = child(parts.find(x => x.titled)?.section,'w:docGrid')?.attrs;
+        closeTitle(lines,look,width,/^(?:lines|snapToChars)/.test(grid?.['w:type']) ? Number(grid['w:linePitch']) || 0 : 0);
+        centerTitle(lines,look,width);
+      }
       continue;
     }
     if (b.disposition === 'FLOW') {
