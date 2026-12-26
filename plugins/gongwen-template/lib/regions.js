@@ -36,9 +36,9 @@ function edgeOf(table, row, cell, side, inner, styles) {
 export function readImprint(main, blocks, formatter, stylesDoc) {
   const list = bodyOf(main).children, byNode = new Map(blocks.map(b => [b.node,b])), top = p => list.findIndex(n => n === p || n.name === 'w:tbl' && all(n,'w:p').includes(p));
   const written = n => (n.name === 'w:p' ? [n] : all(n,'w:p')).map(p => byNode.get(p)).filter(used), stays = n => written(n).some(b => b.disposition !== 'REMOVE');
-  // 版头里的抄送不算：要在正文后面，没有正文的要在标题后面，两样都没有的不限。
+  // 版头里的抄送不算：要在正文后面，没有正文的要在标题后面。两样都没有的分不出前后，只从印发一行认起。
   const flow = blocks.findLastIndex(b => b.disposition === 'FLOW'), start = flow < 0 ? blocks.findLastIndex(b => b.slots.some(s => s.key === 'title')) : flow;
-  const at = blocks.slice(start+1).filter(b => b.part === MAIN && !b.box && b.text.trim() && imprinted(b)).map(b => top(b.node));
+  const at = blocks.slice(start+1).filter(b => b.part === MAIN && !b.box && b.text.trim() && imprinted(b) && (start >= 0 || b.slots.some(s => s.key === 'print_info'))).map(b => top(b.node));
   let from = Math.min(...at), to = Math.max(...at);
   const last = top(blocks[start]?.node);
   if (!at.length || from < 0 || to-from > 12) return null;
