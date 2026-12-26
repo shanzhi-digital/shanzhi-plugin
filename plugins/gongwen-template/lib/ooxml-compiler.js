@@ -7,7 +7,7 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
-import { onlyLabels } from './structure.js';
+import { onlyLabels, openLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, lineRuns, lostGraphics, typeShapes } from './graphics.js';
@@ -752,7 +752,7 @@ export function compileTemplate(parsed) {
       const rest = [...spans].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
       check(!column,'RESIDUE','「'+column+'」后面还有具体姓名，会留在模板里。请在来样中把姓名换成 {{'+column+'}} 后重新导入，或清除这一段。');
       // 自动认出的字段，旁边只能留下栏目名。来样里自己写的标记，旁边的文字由用户核对。
-      check(b.given || onlyLabels(rest),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
+      check(b.given || onlyLabels(rest) || openLabels(rest),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
       const {problem,ask} = judge(rest,true);
       check(!problem,'RESIDUE','字段旁边的文字会留在模板里：'+problem+'。请在来样中改好后重新导入，或清除这一段。');
       beside.push(...ask);

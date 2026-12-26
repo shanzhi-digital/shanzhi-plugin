@@ -278,7 +278,7 @@ export function overview(parsed) {
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
-      const rows = own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); return clip(s ? b.text.slice(s.start,s.end) : b.text,40); });
+      const rows = own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); const own = s ? b.text.slice(s.start,s.end) : ''; return clip(own.trim() ? own : b.text,40); });
       text = [...rows.slice(0,4),...(count > 4 ? ['等 '+count+' 行'] : [])].join('\n');
     }
     // at 是提醒所指的那一头，点「改」时直接打开它。

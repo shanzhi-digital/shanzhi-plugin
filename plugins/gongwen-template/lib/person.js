@@ -14,3 +14,7 @@ export function personIn(text) {
 export const isSurname = char => new RegExp('^'+surname+'$').test(char || '');
 /** 开头是不是常见姓氏，含复姓。 */
 export const startsWithSurname = text => new RegExp('^(?:'+surname+'|欧阳|司马|上官|诸葛|皇甫|尉迟|公孙|慕容|令狐|司徒|夏侯)').test(text || '');
+// 上面只收了最常见的姓氏。这里补上较少见、又很少用来开头组词的，只用来多拦一些，不影响识别。
+const rarer = /^[邢樊葛庞颜倪庄聂鲁岳翟殷詹耿焦俞柳甘舒阮柯梅凌裴霍涂苗翁冉骆辛靳柴鲍喻祁蒲滕屈饶牟尤穆卓缪芦褚娄窦戚岑卜晏柏瞿佟臧闵苟邬卞姬栾隋刁寇桑郎甄丛虞敖巩佘苑邝]/;
+/** 开头像不像姓氏，少见的也算。 */
+export const named = t => startsWithSurname(t) || rarer.test(t);

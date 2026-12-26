@@ -4,7 +4,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline } from './outline.js';
-import { startsWithSurname } from './person.js';
+import { named, startsWithSurname } from './person.js';
 
 const val = n => n?.attrs?.['w:val'];
 function heading(text, props, inherited, level) {
@@ -297,16 +297,19 @@ function columnsIn(text) {
 }
 // 附注里的几栏换成 note_ 开头，一栏都没填时整行跟着附注一起去掉。
 const noteKey = key => key.replace(/^field_/,'note_');
+// 「日期」「主送」在这里只是一个栏目，不是全文的那一项。
+function columnSlot(label, start = 0, end = 0) {
+  const own = slot(label,start,end), person = own.key === 'issuer_person';
+  return {...own,label,key:person || own.key.startsWith('field_') ? own.key : 'field_'+sha256('栏目'+label).slice(0,12),required:person,policy:'user_only'};
+}
 /** 每一栏各填各的，栏目名都留下。number 是这一行里写着文号的那一栏。 */
 function bindColumns(b, role, number) {
   const list = columnsIn(b.text);
   if (!list || number && !list.some(x => number.test(x.label))) return false;
   Object.assign(b,{disposition:'FIELD',role,slots:list.map(({label,start,end}) => {
     if (number?.test(label)) return slot('doc_no',start,end);
-    const own = slot(label,start,end), person = own.key === 'issuer_person';
-    // 「日期」「主送」在这里只是一个栏目，不是全文的那一项。
-    const key = person || own.key.startsWith('field_') ? own.key : 'field_'+sha256('栏目'+label).slice(0,12);
-    return {...own,label,key:role === 'note' ? noteKey(key) : key,required:person,policy:'user_only'};
+    const own = columnSlot(label,start,end);
+    return role === 'note' ? {...own,key:noteKey(own.key)} : own;
   })});
   return true;
 }
@@ -400,15 +403,59 @@ const blankColumns = text => {
 // 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
 const sides = '(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收)(?:人|方|单位)|(?:法定|授权|委托)?代表人?)';
 const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(normal(text));
-/** 用户指明是落款的段落。留下「公告单位：」这样的栏目名，只换后面的单位。 */
+// 签字、盖章的栏目叫什么的都有，「考生签名」「供应商名称（盖章）」「辅导员或班主任签字」，词表收不全，按结构认：
+// 冒号前面以签字盖章收尾，或者是一类人、一类单位。写着具体地名、单位名的，像人名的，不算。
+const signing = /(?:签字|签名|签章|盖章|公章|手签|指印|手印|章)\)?$/;
+// 「负责人：（签字）」的括号写在冒号后面，也是栏目名的一部分。
+const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)[)）]/, hintAfter = new RegExp('[:：]('+signHint.source.slice(1)+')','g');
+const kindOf = /(?:人|方|者|员|商|代表|导师|单位|企业|部门|机构|组织|名称|全称|姓名|意见|日期|时间)$/;
+const placed = /(?<!所在|所属|上级|下级)(?<=[\u4e00-\u9fa5]{2})(?:省|市|县|区|镇|乡|村|街道|局|厅|政府|法院|检察院|委员会|公司|集团|大学|学院|中学|小学|医院|银行|中心)/;
+function openLabel(text) {
+  const t = normal(text).replace(/_/g,'');
+  if (isLabel(t) || columnName.test(t) || signLine.test(t)) return true;
+  if (t.length < 2 || t.length > 40 || placed.test(t) || /\d{2}|[。;!?,《》〔〕]|年.*月.*日/.test(t)) return false;
+  const bare = t.replace(/\([^()]*\)/g,''), core = bare.replace(signing,'');
+  if (named(core)) return false;
+  // 「初雪（签名）」这样短的多半是姓名，「考生」「矿长」「党委」的最后一个字说明是身份。
+  return kindOf.test(core) || (signing.test(t) || signing.test(bare)) && (!core || core.length > 4 || /^所[在属]|[生长师委队支东记任导]$/.test(core));
+}
+/** 留在字段旁边的文字是不是只有这样的栏目名。用词不在词表里的，另外列给用户核对。 */
+export const openLabels = text => text.replace(hintAfter,'$1').split(/[:：_]+/).every(x => !normal(x) || onlyLabels(x) || openLabel(x));
+/** 签字盖章的一行里有哪几栏，每一栏的内容从哪里到哪里。空着的从冒号后面开始填。认不全的返回空，仍按整段处理。 */
+function signSpots(text) {
+  const list = [], colons = [...text.matchAll(/[:：]/g)].map(m => m.index);
+  if (!colons.length || colons.length > 6) return null;
+  for (const [k,index] of colons.entries()) {
+    const from = k ? list[k-1].start : 0, front = text.slice(from,index), hint = signHint.exec(text.slice(index+1,index+30))?.[0] || '';
+    // 上一栏的内容和这一栏的名称之间隔着空格。先看最后一段宽空格后面的，「法人 签字」中间空一格的也算；
+    // 前面是一个长词的，如「技术服务部 日期」，长词是上一栏的内容，只取最后一个词。
+    const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/.exec(front.slice(-60))?.[1] || '', last = wide.split(' ').at(-1), long = wide.split(' ').slice(0,-1).some(x => x.length > 2);
+    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && openLabel(x+hint));
+    if (!name) return null;
+    const at = front.trimEnd().length-name.length;
+    if (k) list[k-1].end = from+at;
+    list.push({label:normal(name),start:index+1+hint.length,end:text.length});
+  }
+  return list.map(x => { const own = text.slice(x.start,x.end), lead = own.length-own.trimStart().length; return {label:x.label,...(own.trim() ? {start:x.start+lead,end:x.start+own.trimEnd().length} : {start:x.start,end:x.start})}; });
+}
+// 和签名写在一行的联系电话、日期，各按各的栏目填，不算落款。
+const besideSign = new RegExp('^(?:'+contactName+'|联系人|'+dayName+')$');
+/** 归到落款以后都走这一步，自动认的和用户指的一样：栏目名留在原处，只在它后面填，一行有几栏的分开填。 */
+function leaveNames(b) {
+  b.slots = b.slots.flatMap(s => {
+    const list = s.key === 'signer' || s.label === beforeDay ? signSpots(b.text.slice(s.start,s.end)) : null;
+    if (!list) return [s];
+    const made = list.map(({label,...x},i) => ({...s,...(i && besideSign.test(label) ? columnSlot(label) : {}),start:s.start+x.start,end:s.start+x.end,required:s.required && x.end > x.start}));
+    // 日期前面空着的签名栏留给人手写，只填日期。
+    return s.key === 'signer' ? made : made.filter(x => x.end > x.start);
+  });
+}
+/** 用户指明是落款的段落。 */
 function bindSigner(b, line, dated) {
   if (blankColumns(b.text)) return void Object.assign(b,{disposition:'KEEP',role:'signer'});
-  // 后面还并排着别的栏目时，整行都换掉。
-  const names = b.text.split(/[:：]/), from = names.length === 2 && isLabel(names[0]) ? /^[^:：]*[:：]\s*/.exec(b.text)[0].length : 0;
   const day = dated ? dateIndex(b.text) : -1;
-  if (day > from && b.text.slice(from,day).trim()) return splitDay(b,'signer',from,day);
+  if (day > 0 && b.text.slice(0,day).trim()) return splitDay(b,'signer',0,day);
   bindClosing(b,line,'signer');
-  if (from) b.slots[0].start = from;
   // 联合发文把几家单位写在一段里的，一格里要能换行。只有一家的仍填一行。
   if (!b.cell && b.text.trim().split(/\s{2,}|\n/).length > 1) b.slots[0].kind = 'multi';
 }
@@ -784,6 +831,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     else if (role === 'note') bindColumns(b,'note') || bind(b,'note',false);
     else if (role === 'appendix') b.role = 'appendix';
   }
+  for (const b of blocks) if (b.part === MAIN && !b.given && b.disposition === 'FIELD' && !manual.has(b.id)) leaveNames(b);
   // 落款本来就有好几行的，每一处都允许填几行。
   const signed = blocks.filter(b => b.part === MAIN && !b.cell && b.disposition === 'FIELD' && b.role === 'signer');
   if (signed.length > 1) for (const b of signed) for (const s of b.slots) if (s.key === 'signer') s.kind = 'multi';
@@ -895,7 +943,7 @@ function clearAttachmentSamples(main) {
 }
 /** 留在母版里的文字不能含有这些历史内容。红头是机关名称，不在此列。 */
 function historicalOf(blocks) {
-  const historical = new Set();
+  const historical = new Set(), names = [];
   for (const b of blocks) {
     const text = b.original ?? b.text, normalized = normal(text);
     for (const item of fingerprints(text)) historical.add(item);
@@ -904,13 +952,14 @@ function historicalOf(blocks) {
     if (['red_head','form_name','aux'].includes(b.role) || b.role === 'signer' && b.disposition === 'KEEP') continue;
     let offset = 0;
     for (const span of [...b.slots,{start:text.length,end:text.length}]) {
-      const fixed = onlyLabels(text.slice(offset,span.start)) ? '' : normal(text.slice(offset,span.start));
+      const beside = text.slice(offset,span.start), fixed = onlyLabels(beside) || ['signer','date'].includes(b.role) && b.slots.length && openLabels(beside) ? '' : normal(beside);
+      if (!fixed && b.slots.length) names.push(normal(beside));
       for (const sentence of fixed.split(/[。!?;]/)) if (sentence.length >= 12) historical.add(sentence);
       offset = span.end;
     }
   }
-  // 红头本来就要留在母版里，别处再写一遍同样的机关名称不算残留。日期、文号等仍然不放过。
-  const kept = blocks.filter(b => ['red_head','form_name'].includes(b.role) && b.disposition === 'KEEP').map(b => normal(b.text));
+  // 红头、栏目名本来就要留在母版里，别处再写一遍同样的不算残留。日期、文号等仍然不放过。
+  const kept = names.concat(blocks.filter(b => ['red_head','form_name'].includes(b.role) && b.disposition === 'KEEP').map(b => normal(b.text)));
   for (const item of historical) if (!fingerprints(item).length && !datePattern.test(item) && kept.some(t => t.includes(item))) historical.delete(item);
   return historical;
 }

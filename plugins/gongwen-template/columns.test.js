@@ -83,3 +83,32 @@ test('the first screen says which heading units and imprint lines stay',()=>{
   assert.deepEqual(made(['示例市教育局','示例市财政局','示例市民政局文件']),[['head','红头：留下「示例市教育局」等 3 家单位和「文件」二字']]);
   assert.deepEqual(made([],imprint.slice(1)),[['imprint','版记：印发一行']]);
 });
+test('an empty line to sign keeps its name whatever it is called, the unit is written after it',()=>{
+  const day='年　　月　　日', base=(...rows)=>parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,...rows.map(t=>para(t,'right')),para(day,'right')].join('')));
+  const signers=(q,t)=>row(q,t).slots.map(s=>[s.key,s.label,t.slice(0,s.start),t.slice(s.start,s.end),s.required]);
+  // 自动认出来的和用户指的，走的是同一步。
+  for(const t of ['考生签名：','供应商名称（盖章）：','辅导员或班主任签字：','法定代表人/单位负责人或授权代表签字（加盖单位公章）：','矿长签字：','证明人：（签字）','注册建筑师：（章）','所在学院（盖章）：','签名（考生本人手写）：']){
+    const q=base(t);
+    for(const v of [q,{...q,...pick(q,'signer',[row(q,t).id])}]) assert.deepEqual(signers(v,t),[['signer','落款机关',t,'',false]],t);
+    assert.ok(write(q,label=>label==='落款机关'?'王五':null).includes(t+'王五'),t);
+    assert.ok(write(q,()=>null).includes(t),t);
+  }
+  // 用词不认识的栏目名会留在模板里，要列给用户核对。
+  assert.match(compileTemplate(base('考生签名：')).notes.join(),/请核对.*「考生签名」/);
+  // 一行两栏的分开填；写在旁边的联系电话是联系电话，不是第二个落款。
+  const two='甲方（盖公章）：　　　　乙方（签名）：', side='考生签名：　　　　联系电话：';
+  assert.deepEqual(signers(base(two),two).map(x=>x.slice(0,4)),[['signer','落款机关','甲方（盖公章）：',''],['signer_2','落款机关2',two,'']]);
+  assert.deepEqual(signers(base(side),side).map(x=>x[1]),['落款机关','联系电话']);
+});
+test('the name of a real person or unit before the seal is replaced as before',()=>{
+  // 前一栏已经填了内容的，内容不能连进后一栏的名称里留下来。
+  for(const [t,want] of [['承诺人：技术服务部  日期：',['技术服务部','']],['承诺人：技术服务部 日期：',['技术服务部','']],['考生签名：初雪　　家长签名：夏晴',['初雪','夏晴']],['盖章：　　　　法人 签字：',['','']]]){
+    const q=parse(para(t,'right')), b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
+    assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),want,t);
+  }
+  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：']){
+    const q=parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,para(t,'right'),para('2026年11月8日','right')].join('')));
+    const b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
+    assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[t],t);
+  }
+});
