@@ -897,6 +897,8 @@ test('旧正文里的流程图、单独的线条，不留在新正文后面',()=
   // 红头里红色的五角星每一份都该有，留着。
   const star = '<w:p><w:r><w:pict><v:shape id="s" style="position:absolute;margin-left:200pt;margin-top:10pt;width:20pt;height:20pt" fillcolor="#FF0000"/></w:pict></w:r></w:p>', {compiled,body} = write(parseDocx(sample(star+head+closing)));
   assert.deepEqual([body.flatMap(n => all(n,'v:shape')).length,compiled.dropped],[1,[]]);
+  const drawn = '<w:p><w:r><w:drawing><wp:anchor behindDoc="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>83185</wp:posOffset></wp:positionV><wp:extent cx="288290" cy="288290"/><wp:wrapNone/><wp:docPr id="3" name="s"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="288290" cy="288290"/></a:xfrm><a:prstGeom prst="star5"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>';
+  assert.equal(write(parseDocx(sample(drawn+head+closing))).body.flatMap(n => all(n,'wps:wsp')).length,1);
   assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
 });
 test('附注、落款自带的分隔线跟着那一段留下，旧附件上的线去掉',()=>{

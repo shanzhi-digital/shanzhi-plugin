@@ -389,7 +389,7 @@ function dropGraphics(main, blocks, approved) {
     if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
     const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
     // 红头里红色的图形（红线中间的五角星）每一份都该有。艺术字和框里的字另有去留，不在这里。
-    if (i <= head && hasRed(c) && !hasImage(c) && !textOf(c).trim() && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
+    if (i <= head && hasRed(c) && !hasImage(c) && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
     if (i < head) return long || hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim();
     if (b.cell && b.disposition === 'KEEP') return true;
     // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
