@@ -1,9 +1,10 @@
-// 一行里并排写着几个栏目的，每一栏各是一个字段，栏目名留下。
+// 一行里并排写着几个栏目的，每一栏各是一个字段，栏目名留下；第一屏写出原样留下的红头和版记。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
+import {overview} from './lib/review.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
 const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
@@ -52,4 +53,13 @@ test('with more than twelve fields the last rows go back to one field each, no n
   const {slots:[s]}=row(q,rows.at(-1));
   assert.equal(rows.at(-1).slice(s.start,s.end),rows.at(-1));
   compileTemplate(q);
+});
+test('the first screen says which heading units and imprint lines stay',()=>{
+  const red=t=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="FF0000"/><w:sz w:val="60"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
+  const made=(head,tail=[])=>overview(parseDocx(fixture([...head.map(red),...(head.length?[para('示例教发〔2026〕8号','center')]:[]),para('关于开展示例工作的通知','center'),blank,para('各示例单位：'),para(long,'left',640),para(long,'left',640),blank,para('示例市教育局','right'),para('2026年11月8日','right'),blank,...tail.map(t=>para(t))].join('')))).kept.map(x=>[x.id,x.text]);
+  const imprint=['抄送：示例市人大常委会办公室。','示例市教育局办公室　　　2026年11月8日印发'];
+  assert.deepEqual(made([],[]),[]);
+  assert.deepEqual(made(['示例市教育局文件'],imprint),[['head','红头：留下「示例市教育局文件」'],['imprint','版记：抄送、印发两行']]);
+  assert.deepEqual(made(['示例市教育局','示例市财政局','示例市民政局文件']),[['head','红头：留下「示例市教育局」等 3 家单位和「文件」二字']]);
+  assert.deepEqual(made([],imprint.slice(1)),[['imprint','版记：印发一行']]);
 });

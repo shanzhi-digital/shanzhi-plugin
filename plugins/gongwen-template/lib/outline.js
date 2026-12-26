@@ -111,7 +111,7 @@ const unitEnd = '(?:[局厅部委会院校处室办所站社队馆]|中心|公�
 // 「公告单位：某某中心」写明了是哪一家出的文。
 const issuing = new RegExp('^[^:。;,]{0,8}(?:单位|机关|机构):[^:。;,]{2,30}'+unitEnd+'$');
 const bracketUnit = new RegExp('^\\([^()]{2,}'+unitEnd+'\\)$');
-const names = new RegExp('^[^:。;《》\\d]{2,30}'+unitEnd+'(?:\\([^()]*\\))?$');
+export const names = new RegExp('^[^:。;《》\\d]{2,30}'+unitEnd+'(?:\\([^()]*\\))?$');
 // 联合发文的几家单位连着写在一行里。
 const manyUnits = new RegExp('^[^:。;《》\\d]{4,}'+unitEnd+'$');
 // 主送的末尾是单位或者称呼。「现郑重承诺：」「遗失补办：」末尾是一件事，不是收件的人。

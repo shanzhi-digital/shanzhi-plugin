@@ -3,6 +3,7 @@ import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
 import { noteSpare, onlyLabels, recognize, recheck, signedDay } from './structure.js';
 import { sides, signable } from './checks.js';
+import { names } from './outline.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
@@ -243,6 +244,22 @@ function besideBody(blocks, flow, told) {
   };
   return [...said(main[main.indexOf(flow[0])-1],'上面'),...said(main[main.indexOf(flow.at(-1))+1],'下面')].join('；');
 }
+const counted = ['','一','两','三','四','五','六','七','八','九'];
+/** 原样留在模板里的红头，和版记留下哪几行。每样一句，用户看一眼就能发现少了哪一家、哪一行。 */
+function keptText(blocks) {
+  const made = [], main = blocks.filter(b => b.text.trim() && b.role !== 'label');
+  // 文本框的内容在文件里常存两份，写得一样的只算一处。一行里隔开写的几家单位分开数，「大　连　大　学」是一家。
+  const pieces = new Set(main.filter(b => b.role === 'red_head' && b.disposition === 'KEEP').flatMap(b => {
+    const parts = b.text.trim().split(/\n|\t|\s{2,}/).map(normal).filter(Boolean);
+    return parts.length > 1 && parts.every(x => x.length > 3 || x === '文件') ? parts : [normal(b.text)];
+  }));
+  const wordmark = [...pieces].some(x => /文件$/.test(x)), units = [...new Set([...pieces].map(x => x.replace(/文件$/,'')).filter(Boolean))];
+  if (units.length > 2) made.push({ id:'head', text:'红头：留下「'+clip(units[0],16)+'」等 '+units.length+' '+(units.every(x => names.test(x)) ? '家单位' : '行')+(wordmark ? '和「文件」二字' : '') });
+  else if (pieces.size) made.push({ id:'head', text:'红头：留下'+[...pieces].map(x => '「'+clip(x,24)+'」').join('') });
+  const rows = main.filter(b => b.part === MAIN && ['cc','print_info'].includes(b.role) && ['FIELD','KEEP'].includes(b.disposition)), kinds = [['cc','抄送'],['print_info','印发']].filter(([role]) => rows.some(b => b.role === role)).map(x => x[1]);
+  if (rows.length) made.push({ id:'imprint', text:'版记：'+kinds.join('、')+(rows.length > kinds.length ? '，共' : '')+(counted[rows.length] || ' '+rows.length+' ')+'行' });
+  return made;
+}
 /** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。几行合成一项的分行写，note 是正文两边没有归进来的那一行。 */
 export function overview(parsed) {
   const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
@@ -268,7 +285,7 @@ export function overview(parsed) {
     const note = seen.filter(h => h.item === item || item === 'body' && h.item.startsWith('body_'));
     return { item, label, text, count, ...(beside ? {note:beside} : {}), ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
-  return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
+  return { kind:structure.kind, items, kept:keptText(blocks), cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }
 /** 版头里又宽又扁的图片多半是红头下面的横线。图片默认不保留，要告诉用户勾选。 */
 export function imageNotes({ blocks, images }) {
