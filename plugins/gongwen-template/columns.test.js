@@ -87,7 +87,7 @@ test('an empty line to sign keeps its name whatever it is called, the unit is wr
   const day='年　　月　　日', base=(...rows)=>parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,...rows.map(t=>para(t,'right')),para(day,'right')].join('')));
   const signers=(q,t)=>row(q,t).slots.map(s=>[s.key,s.label,t.slice(0,s.start),t.slice(s.start,s.end),s.required]);
   // 自动认出来的和用户指的，走的是同一步。
-  for(const t of ['考生签名：','供应商名称（盖章）：','辅导员或班主任签字：','法定代表人/单位负责人或授权代表签字（加盖单位公章）：','矿长签字：','证明人：（签字）','注册建筑师：（章）','所在学院（盖章）：','签名（考生本人手写）：']){
+  for(const t of ['考生签名：','供应商名称（盖章）：','辅导员或班主任签字：','法定代表人/单位负责人或授权代表签字（加盖单位公章）：','矿长签字：','证明人：（签字）','注册建筑师：（章）','所在学院（盖章）：','签名（考生本人手写）：','承诺单位/人：　　　　（盖章/签字）：']){
     const q=base(t);
     for(const v of [q,{...q,...pick(q,'signer',[row(q,t).id])}]) assert.deepEqual(signers(v,t),[['signer','落款机关',t,'',false]],t);
     assert.ok(write(q,label=>label==='落款机关'?'王五':null).includes(t+'王五'),t);
@@ -106,7 +106,7 @@ test('the name of a real person or unit before the seal is replaced as before',(
     const q=parse(para(t,'right')), b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),want,t);
   }
-  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：']){
+  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','服务机构法定代表人）：']){
     const q=parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,para(t,'right'),para('2026年11月8日','right')].join('')));
     const b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[t],t);

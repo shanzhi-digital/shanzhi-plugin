@@ -407,11 +407,13 @@ const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(n
 // 冒号前面以签字盖章收尾，或者是一类人、一类单位。写着具体地名、单位名的，像人名的，不算。
 const signing = /(?:签字|签名|签章|盖章|公章|手签|指印|手印|章)\)?$/;
 // 「负责人：（签字）」的括号写在冒号后面，也是栏目名的一部分。
-const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)[)）]/, hintAfter = new RegExp('[:：]('+signHint.source.slice(1)+')','g');
+const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)(?:[、/或](?:签字|签名|签章|盖章|公章|手印|指印|章))*[)）](?:\s*[:：])?/, hintAfter = new RegExp('[:：]('+signHint.source.slice(1)+')','g');
 const kindOf = /(?:人|方|者|员|商|代表|导师|单位|企业|部门|机构|组织|名称|全称|姓名|意见|日期|时间)$/;
 const placed = /(?<!所在|所属|上级|下级)(?<=[\u4e00-\u9fa5]{2})(?:省|市|县|区|镇|乡|村|街道|局|厅|政府|法院|检察院|委员会|公司|集团|大学|学院|中学|小学|医院|银行|中心)/;
 function openLabel(text) {
   const t = normal(text).replace(/_/g,'');
+  // 名称断成两行，只剩半个括号的，不留。
+  if (t.split('(').length !== t.split(')').length) return false;
   if (isLabel(t) || columnName.test(t) || signLine.test(t)) return true;
   if (t.length < 2 || t.length > 40 || placed.test(t) || /\d{2}|[。;!?,《》〔〕]|年.*月.*日/.test(t)) return false;
   const bare = t.replace(/\([^()]*\)/g,''), core = bare.replace(signing,'');
@@ -425,12 +427,15 @@ export const openLabels = text => text.replace(hintAfter,'$1').split(/[:：_]+/)
 function signSpots(text) {
   const list = [], colons = [...text.matchAll(/[:：]/g)].map(m => m.index);
   if (!colons.length || colons.length > 6) return null;
-  for (const [k,index] of colons.entries()) {
-    const from = k ? list[k-1].start : 0, front = text.slice(from,index), hint = signHint.exec(text.slice(index+1,index+30))?.[0] || '';
+  for (const index of colons) {
+    const k = list.length, from = k ? list[k-1].start : 0;
+    // 「承诺单位：　　（盖章/签字）：」括号后面的冒号不是另一栏。
+    if (index < from) continue;
+    const front = text.slice(from,index), hint = signHint.exec(text.slice(index+1,index+60))?.[0] || '';
     // 上一栏的内容和这一栏的名称之间隔着空格。先看最后一段宽空格后面的，「法人 签字」中间空一格的也算；
     // 前面是一个长词的，如「技术服务部 日期」，长词是上一栏的内容，只取最后一个词。
     const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/.exec(front.slice(-60))?.[1] || '', last = wide.split(' ').at(-1), long = wide.split(' ').slice(0,-1).some(x => x.length > 2);
-    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && openLabel(x+hint));
+    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && openLabel(x+hint.replace(/[:：]$/,'')));
     if (!name) return null;
     const at = front.trimEnd().length-name.length;
     if (k) list[k-1].end = from+at;
