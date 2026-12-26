@@ -487,3 +487,16 @@ test('lines that could belong to either side of a boundary are pointed out',()=>
   assert.ok(clue(parse(title('关于示例工作的公示'),blank,body(long),body('一、联系方式'),body('联系电话：0000-0000000')),'body_end').some(t=>/是联系方式，看看要不要算进正文/.test(t)));
   assert.ok(clue(parse(title('关于示例工作的通知'),blank,body(long),body(more),body('联系人：王小明'),closing),'body_end').some(t=>/正文下面的「联系人:王小明」没有算进正文/.test(t)));
 });
+test('the first screen shows the line just outside the body, and a title of several lines line by line',()=>{
+  const item=(q,name)=>overview(q).items.find(x=>x.item===name);
+  const q=parse(right('示民函〔2026〕75号'),blank,title('对市五届人大三次会议第285号'),title('建议的答复函'),blank,para('王小明代表：'),body(long),body(more),body('联系人：王小明'),closing);
+  assert.deepEqual([item(q,'title').text,item(q,'doc_no').text],['对市五届人大三次会议第285号\n建议的答复函','示民函〔2026〕75号']);
+  assert.equal(item(q,'body').note,'正文下面的「联系人：王小明」算作联系人一类的信息，没有归入正文');
+  const note=parse(title('示例体检工作意见'),para('患有下列疾病不宜就读的专业','center',16),blank,body('1、'+long),body('2、'+more));
+  assert.equal(item(note,'body').note,'正文上面的「患有下列疾病不宜就读的专业」算作标题下的说明，没有归入正文');
+  // 紧挨着的就是主送、落款的，第一屏已经写着。括号里的说明一看便知。
+  for(const above of [para('各示例单位：'),title('（2026年1月8日示例会议通过）',16)]) assert.ok(!('note' in item(parse(title('关于开展示例工作的通知'),above,body(long),body(more),closing),'body')));
+  // 正文没有认到时没有两边可写，落款很多时只列前几行。
+  const many=parse(title('示例协议'),blank,body(long),body(more),blank,['甲方','乙方','丙方','丁方','监督方','见证方'].map(t=>right(t+'示例局')),right('2026年11月8日'));
+  assert.match(item(many,'signer').text,/^甲方示例局\n乙方示例局\n丙方示例局\n丁方示例局\n等 6 行$/);
+});

@@ -232,16 +232,27 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
 }
 /** 已经放进提问里、等用户一次决定的段落，核对卡不再逐段列出。 */
 export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.options.flatMap(o => o.clear || [])));
-/** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。 */
+// 正文开头上面、结尾下面紧挨着的一行，第一屏别处看不到时写出来，认错了一眼就能发现。
+const besideNames = { aux:'算作联系人一类的信息，没有归入正文', note:'算作附注，没有归入正文', subtitle:'算作标题下的说明，没有归入正文' };
+function besideBody(blocks, flow, told) {
+  const main = blocks.filter(b => b.part === MAIN && !b.box && b.text.trim()), said = (b, where) => {
+    // 「（2026年1月通过）」「——在某某会上」一看就是标题下的说明。
+    const kind = b && !b.cell && !b.old && (b.disposition === 'REVIEW' ? '还没有归入哪一项' : b.role === 'subtitle' && /^\s*[（(—–]/.test(b.text) ? '' : besideNames[b.role]);
+    // 提醒里已经说到这一行的不重复。
+    return kind && !told.includes(normal(b.text).slice(0,8)) ? ['正文'+where+'的「'+clip(b.text)+'」'+kind] : [];
+  };
+  return [...said(main[main.indexOf(flow[0])-1],'上面'),...said(main[main.indexOf(flow.at(-1))+1],'下面')].join('；');
+}
+/** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。几行合成一项的分行写，note 是正文两边没有归进来的那一行。 */
 export function overview(parsed) {
   const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
   const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item)), seen = hints(parsed,doubts);
   const items = Object.entries(labels).map(([item,label]) => {
-    let text = '', count = 0, kept = false;
+    let text = '', count = 0, kept = false, beside = '';
     if (item === 'body') {
       const flow = main.filter(b => b.disposition === 'FLOW' && b.text.trim());
       count = flow.length;
-      if (count) text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : '');
+      if (count) { text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : ''); beside = besideBody(blocks,flow,normal(seen.map(h => h.reason).join())); }
     } else {
       // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
       let own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
@@ -250,11 +261,12 @@ export function overview(parsed) {
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
-      text = clip(own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
+      const rows = own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); return clip(s ? b.text.slice(s.start,s.end) : b.text,40); });
+      text = [...rows.slice(0,4),...(count > 4 ? ['等 '+count+' 行'] : [])].join('\n');
     }
     // at 是提醒所指的那一头，点「改」时直接打开它。
     const note = seen.filter(h => h.item === item || item === 'body' && h.item.startsWith('body_'));
-    return { item, label, text, count, ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
+    return { item, label, text, count, ...(beside ? {note:beside} : {}), ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
   return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }
