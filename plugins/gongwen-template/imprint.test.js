@@ -170,6 +170,19 @@ test('整份是一张表、没有标题也没有正文的，后面的版记照�
   assert.equal(imprintOf(list),'—'+PRINT+'—');
   assert.equal(all(list.findLast(n => n.name === 'w:tbl'),'w:tab').filter(n => n.attrs['w:val'] === 'right').length,1);
 });
+test('印发一行后面隔着附件还有抄送的，各是各的，印发一行照样重写',()=>{
+  const list = write(para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)})+Array.from({length:16},() => para('附件里的旧内容。')).join('')+para(cc),{},b => /旧内容/.test(b.text) ? {disposition:'REMOVE',role:'appendix',slots:[]} : undefined), table = list.find(n => n.name === 'w:tbl');
+  assert.equal(imprintOf([table]),'—'+PRINT+'—');
+  assert.ok(list.indexOf(table) < list.findIndex(n => textOf(n) === CC));
+});
+test('用很大的固定行距腾地方、两条线都画在这一段里的，行高照两条线的间距',()=>{
+  const list = write(para(print,{props:'<w:spacing w:line="980" w:lineRule="exact"/>',inner:vml(22)+vml(45)})), table = list.findLast(n => n.name === 'w:tbl');
+  assert.equal(imprintOf(list),'—'+PRINT+'—');
+  assert.deepEqual([all(table,'w:trHeight')[0].attrs['w:val'],all(table,'w:spacing')[0].attrs['w:line']],['460','460']);
+  // 表格里写的行高只是最少多高，行距照旧。
+  const own = write('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300"/></w:trPr><w:tc><w:tcPr/>'+para(print,{props:'<w:spacing w:line="560" w:lineRule="exact"/>'})+'</w:tc></w:tr></w:tbl>'+para(''));
+  assert.equal(all(own.findLast(n => n.name === 'w:tbl'),'w:spacing')[0].attrs['w:line'],'560');
+});
 test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
   const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
   assert.deepEqual(rows.map(textOf),['抄送：区委办公室，','区政协办公室。']);

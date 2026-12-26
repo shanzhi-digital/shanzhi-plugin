@@ -39,9 +39,11 @@ export function readImprint(main, blocks, formatter, stylesDoc) {
   // 版头里的抄送不算：要在正文后面，没有正文的要在标题后面。两样都没有的分不出前后，只从印发一行认起。
   const flow = blocks.findLastIndex(b => b.disposition === 'FLOW'), start = flow < 0 ? blocks.findLastIndex(b => b.slots.some(s => s.key === 'title')) : flow;
   const at = blocks.slice(start+1).filter(b => b.part === MAIN && !b.box && b.text.trim() && imprinted(b) && (start >= 0 || b.slots.some(s => s.key === 'print_info'))).map(b => top(b.node));
-  let from = Math.min(...at), to = Math.max(...at);
+  // 挨着的才是一块：隔着附件的抄报、抄送不和印发一行算在一起。
+  const core = at.findLast(i => written(list[i] || {}).some(b => b.slots.some(s => s.key === 'print_info'))) ?? at.at(-1), near = at.filter(i => Math.abs(i-core) <= 12);
+  let from = Math.min(...near), to = Math.max(...near);
   const last = top(blocks[start]?.node);
-  if (!at.length || from < 0 || to-from > 12) return null;
+  if (!at.length || from < 0) return null;
   // 上面紧挨着的「抄报」「主题词」，下面紧跟着的「共印几份」、清掉的印发机关，也是版记的一行，线常画在那一段上。
   for (let i = from-1; i > last && list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text)) from = i;
   for (let i = to+1, n; list[to].name === 'w:p' && to-from < 6 && (n = list[i]) && !turns(list[to]); i++) if (written(n).length && n.name === 'w:p' && (!stays(n) || /^\s*[（(]?\s*共\s*印/.test(written(n)[0].text)) && !written(n)[0].drop) to = i; else if (solid(n)) break;
@@ -68,17 +70,17 @@ export function readImprint(main, blocks, formatter, stylesDoc) {
   for (const [i,{row,table}] of rows.entries()) {
     const cells = readCells(row,table,byNode,formatter,width), [only] = cells, height = heightBetween(row,lines[i],lines[i+1],talls[i]), parts = cells.length === 1 && only.paras.length > 1 ? only.paras.map(p => [{...only,paras:[p],ends:only.ends?.p === p ? only.ends : undefined}]) : [cells];
     edges[split.length] = lines[i];
-    for (const part of parts) split.push({ cells:part, stays:stays(row), height:parts.length > 1 ? 0 : height });
+    for (const part of parts) split.push({ cells:part, stays:stays(row), height:parts.length > 1 ? 0 : height, tight:!table && height < talls[i] });
   }
   edges[split.length] = lines[rows.length];
   // 段落自己的边框外面留着的空白，写成表格以后还留在表格上面。
   const first = rows[0].row, outside = first.name === 'w:p' && marks.has(first) ? Number(formatter.setting(first,'w:spacing')?.attrs['w:before']) || 0 : 0;
   return { rows:split, lines:edges, outside, sides, bottom, width, section, place:from, nodes:own, marks, lost, ending:nodes.at(-1).name === 'w:p' ? sectionOf(nodes.at(-1)) : undefined };
 }
-/** 一行有多高：表格里写明的照写明的，两条线隔得比字高的照线的间距。和字一样高的不用写。 */
+/** 一行有多高：表格里写明的照写明的，两条线的间距和字高不一样的照线的间距。和字一样高的不用写。 */
 function heightBetween(row, upper, lower, tall) {
   const own = Number(val(child(child(row,'w:trPr'),'w:trHeight'))) || 0, gap = upper && lower && upper.from === lower.from ? Math.round(lower.y-upper.y) : 0;
-  return own || (gap > tall*1.15 && gap < tall*3 ? gap : 0);
+  return own || (gap < tall*0.9 || gap > tall*1.15 && gap < tall*3 ? gap : 0);
 }
 /** 一行里有几格，每格留下哪几段、占多宽。印发机关和日期分写在两格里的合成一格：填的时候是一项内容。 */
 function readCells(row, table, byNode, formatter, width) {
