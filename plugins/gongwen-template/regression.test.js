@@ -8,7 +8,7 @@ import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate,flowSamples} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
-import {refill} from './lib/layout.js';
+import {checkTemplate} from './lib/verify.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {answer,openDoubts,overview} from './lib/review.js';
 
@@ -180,9 +180,11 @@ test('copies reported upwards keep their own wording',()=>{
   const both=parse({date:lines.date+para('抄报：示例局。')+para('抄送：市法院。')});
   assert.notEqual(block(both,'抄报：示例局。').slots[0].key,block(both,'抄送：市法院。').slots[0].key);
 });
-test('text on a paragraph that carries a section break is put back for comparison',()=>{
+test('a body paragraph that carries a section break leaves neither old text nor a stray part behind',()=>{
   const section='<w:sectPr><w:pgMar w:top="2222"/></w:sectPr>', parsed=parse({b1:para(long).replace('</w:pPr>',section+'</w:pPr>'),b2:'',b3:''});
-  assert.match(plain(main(refill(compileTemplate(parsed),parsed.blocks))),/提高办理质量/);
+  const compiled=compileTemplate(parsed),{stops,notes}=checkTemplate(parsed,compiled);
+  assert.doesNotMatch(plain(main(compiled.cleanDocx)),/提高办理质量/);
+  assert.deepEqual([stops,notes],[[],[]]);
 });
 test('unusual paragraphs are recognised in time',()=>{
   const time=fn=>{const start=performance.now();fn();return performance.now()-start;};

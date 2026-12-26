@@ -1,8 +1,5 @@
 import { schema } from './ooxml-renderer.js';
 import { datePattern, normal } from './ooxml-parser.js';
-import { shownParts } from './settings.js';
-import { parseXml } from './xml.js';
-import { readZip } from './zip.js';
 
 // 正式公文应有署名和成文日期。纪要、表单、企业内部文书各有做法，不在此列。
 const formal = /(?:通知|请示|报告|批复|函|意见|决定|通报|公告|通告|决议|命令|公报|议案)$/;
@@ -37,15 +34,9 @@ export function bodyNotes({manifest,fields,bodyMarkdown,bodyLocked}) {
   const repeated = repeatedOpening(bodyMarkdown,fields), written = closingInBody(bodyMarkdown);
   return [repeated && '正文开头重复了'+repeated+'，请核对',written && '正文末尾疑似由助手写了'+written+'，请核对'].filter(Boolean);
 }
-/** 以前保存的模板里，必填字段可能只写在不再显示的页眉页脚里，填了也看不到。列出是哪几栏。 */
-export function hiddenFields({manifest,bindings}, docx) {
-  const files = readZip(docx), main = 'word/document.xml', shown = shownParts(files,parseXml(files.get(main)));
-  return schema(manifest).filter(s => s.required && !bindings.anchors.some(a => a.key === s.key && (a.part === main || shown.has(a.part)))).map(s => s.label);
-}
 /** 生成后给用户看的内容提醒。只陈述事实，不替用户判断对错。 */
-export function contentNotes({docType,manifest,fields,bodyMarkdown,bodyLocked,hidden = []}) {
+export function contentNotes({docType,manifest,fields,bodyMarkdown,bodyLocked}) {
   const notes = [], blank = blankClosing(manifest,fields).map(s => closing[s.key.toLowerCase()] || s.label);
-  if (hidden.length) notes.push('「'+hidden.join('」「')+'」写在不会显示的页眉页脚里，成品里看不到。请在成品里手工补上，或重新导入单位的文件并升级这份模板');
   if (blank.length) notes.push('成品里'+blank.join('、')+'是空的');
   if (formal.test(String(docType || '').trim())) {
     const keys = new Set(schema(manifest).map(canonical));

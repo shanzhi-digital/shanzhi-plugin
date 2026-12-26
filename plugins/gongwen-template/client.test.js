@@ -1031,25 +1031,52 @@ test('blank signature and date open for confirmation, and content notes mark the
   await card.click('确认补充并生成');
   assert.match(card.text(),/已生成 · 待核对.*内容待核对.*成品里落款机关是空的/s);
 });
-test('layout verdicts show amber issues, a plain pass, an unchecked note, and nothing for older records',async()=>{
-  const card=async layout=>{
-    const mounted=await mountCard({...result,audit:{xmlValid:true,...(layout ? {layout} : {})}});
-    return mounted.text();
-  };
-  const review=await card({status:'review',issues:['第 1 页红线偏上约 10 毫米']});
-  assert.match(review,/版式待核对.*第 1 页红线偏上约 10 毫米/s);
-  assert.match(review,/已生成 · 待核对/);
-  assert.match(await card({status:'ok',issues:[],checked:['第 1 页红线','第 1 页页码']}),/已与模板自动比对第 1 页红线、第 1 页页码，未发现错位/);
-  assert.match(await card({status:'none',issues:[],checked:[]}),/前两页没有需要比对的红线和页码/);
-  assert.match(await card({status:'unchecked',issues:[]}),/未能自动比对版式，请人工核对/);
-  assert.doesNotMatch(await card(),/比对|待核对/);
+test('the first screen keeps every line of an item, small remarks, what stays fixed and what to look at',async()=>{
+  const items=outline().items.map(x=>x.item==='title'?{...x,text:'第一行标题\n第二行标题'}:x.item==='body'?{...x,note:'来样分成 4 节，写作时按您给的提纲来'}:x);
+  const kept=['第一条','第二条','第三条'].map((t,i)=>({id:'k'+i,text:'固定保留'+t})),notes=['「电话」会和后面的旧内容一起换掉，新公文里要自己补上'];
+  const card=await mountCard(review,{folded:true,respond:()=>({...draft,metaNotes:['模板名称里有「王小明」，会跟着模板一起上传'],outline:{...outline(),items,kept,notes}})});
+  const cell=card.nodes.filter(n=>n.props?.title==='第一行标题\n第二行标题')[0];
+  assert.deepEqual([cell.props.style.whiteSpace,cell.props.style.overflowWrap,cell.props.style.textOverflow],['pre-line','anywhere',undefined]);
+  // 小字说明只是说明，不算要看一眼的事。
+  assert.match(card.text(),/来样分成 4 节/);
+  assert.match(card.text(),/固定保留第一条.*固定保留第二条/s);
+  assert.doesNotMatch(card.text(),/固定保留第三条/);
+  assert.equal(card.text().match(/建议看一眼/g).length,1);
+  assert.match(card.text(),/建议看一眼：.*「电话」会和后面的旧内容一起换掉/s);
+  assert.match(card.text(),/模板名称里有「王小明」/);
 });
-test('有必填内容在成品里看不到时，结果卡不说必填项检查通过',async()=>{
+test('what the trial drafts found is written beside its row, and a lost field keeps saving closed',async()=>{
+  for(const [status,closed] of [['review',false],['stop',true]]){
+    const layout={status,issues:[{item:'date',text:'「成文日期」不在来样的位置'}]};
+    const card=await mountCard(review,{folded:true,openFile:()=>{},respond:(method,args)=>method==='getImportDraft'?{...draft,outline:outline()}:{...preview(args),layout}});
+    await card.click('预览模板效果');
+    assert.equal(card.text().match(/「成文日期」不在来样的位置/g).length,2);
+    assert.match(card.text(),closed?/这份模板还不能保存/:/建议看一眼，不影响保存/);
+    assert.equal(!!card.button(closed?'改好上面的问题才能保存':'确认并保存模板').props.disabled,closed);
+  }
+});
+test('layout verdicts name what to look at, tell a pass from an unchecked one, and keep older records readable',async()=>{
+  const card=async layout=>(await mountCard({...result,audit:{xmlValid:true,...(layout ? {layout} : {})}})).text();
+  const review=await card({status:'review',issues:[{text:'第 2 页是空白的'},{item:'cc',text:'版记停在页面中间'}]});
+  assert.match(review,/成品里有几处建议看一眼.*第 2 页是空白的.*版记停在页面中间/s);
+  assert.match(review,/已生成 · 待核对/);
+  // 0.1.x 存下来的记录，问题是一句话，不是对象。
+  assert.match(await card({status:'review',issues:['第 1 页红线偏上约 10 毫米']}),/第 1 页红线偏上约 10 毫米/);
+  assert.match(await card({status:'ok',issues:[]}),/✓ 已自动检查版式，没有发现问题/);
+  // 太长的只看了头尾几页，照实说；有别的提醒时，版式没查成也要说。
+  assert.match(await card({status:'ok',issues:[],ends:true}),/✓ 已自动检查头尾几页的版式，没有发现问题/);
+  assert.match(await card({status:'review',issues:[{text:'甲'}],unfinished:true}),/甲.*这次没能自动检查版式/s);
+  const unchecked=await card({status:'unchecked',issues:[]});
+  assert.match(unchecked,/这次没能自动检查版式，请自己看一眼/);
+  assert.doesNotMatch(unchecked,/没有发现问题/);
+  for(const old of [undefined,{status:'none',issues:[],checked:[]}]) assert.doesNotMatch(await card(old),/自动检查|建议看一眼/);
+});
+test('自动检查有话要说时，结果卡不说必填项检查通过',async()=>{
   const text=async audit=>(await mountCard({...result,audit})).text();
-  const hidden=await text({requiredSlotsCovered:false,notes:['「登记机关」在成品里看不到']});
+  const hidden=await text({layout:{status:'review',issues:[{text:'「登记机关」写在不会显示的页眉页脚里，成品里看不到'}]}});
   assert.doesNotMatch(hidden,/必填项检查通过/);
-  assert.match(hidden,/有必填内容在成品里看不到.*「登记机关」在成品里看不到/s);
-  for(const audit of [{requiredSlotsCovered:true},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
+  assert.match(hidden,/请对照下面的提醒.*「登记机关」.*成品里看不到/s);
+  for(const audit of [{layout:{status:'ok',issues:[]}},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
 });
 test('persisted outputs need no job for encoded sidebar resources',async()=>{
   const resources=[];
