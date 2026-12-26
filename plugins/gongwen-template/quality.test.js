@@ -634,6 +634,14 @@ test('旧附件里的红线跟着附件去掉，保留下来的附件里的红�
   const kept = write(settled(parseDocx(sample(letterHead+closing+newPage+para('附件2')+para('参会回执',{jc:'center',inner:redLine(1322070)}))),b => /^(?:附件2|参会回执)$/.test(b.text) ? keep : undefined)).body;
   assert.deepEqual(lineAt(kept).map(x => x[1]),['paragraph','paragraph']);
 });
+test('附注一行里分几栏的，一栏都没填时整行去掉，填了一栏的整行留下；正文后面的联系人一行没填也留着',()=>{
+  const line = '（联系人：王某，联系电话：0000-0000）', slot = (key,label,text) => ({key,label,start:line.indexOf(text),end:line.indexOf(text)+text.length,kind:'single',required:false,policy:'user_only'});
+  const made = (names,values,role) => write(settled(parseDocx(sample(head+closing+para(line,first))),b => b.text === line ? {disposition:'FIELD',role,slots:[slot(names[0],'联系人','王某'),slot(names[1],'联系电话','0000-0000')]} : undefined),values).texts.at(-1);
+  const note = ['note_a1b2c3d4e5f6','note_f6e5d4c3b2a1'], other = ['field_a1b2c3d4e5f6','field_f6e5d4c3b2a1'];
+  assert.equal(made(note,{},'note'),fields.date);
+  assert.equal(made(note,{[note[0]]:'李某'},'note'),'（联系人：李某，联系电话：）');
+  assert.equal(made(other,{},'aux'),'（联系人：，联系电话：）');
+});
 test('附注留空时，挂在它上面的页底红线留下；表格后面必须有的那一段也留下',()=>{
   const note = para('（此件公开发布）',{...first,inner:redLine(1322070)});
   assert.equal(lineAt(write(parseDocx(sample(head+closing+note)),{note:''}).body).length,1);

@@ -248,6 +248,11 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
   p.alone = !p.under && !text.replace(/⟦GWT:\w+⟧/g,'').trim();
+  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。
+  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim())) {
+    for (const t of nodes) setText(t,'');
+    return;
+  }
   let offset = 0;
   for (const node of nodes) {
     const raw = textOf(node), parts = [];

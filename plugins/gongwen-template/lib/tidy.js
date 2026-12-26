@@ -254,7 +254,7 @@ export function closeUp(list, gone, blank) {
  */
 export function dropUnfilled(doc, blank, flow) {
   const body = bodyOf(doc), list = body.children, start = list.findLastIndex(n => n.keys?.includes('title')), end = list.findIndex(n => flow.has(n));
-  const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => key === 'note');
+  const last = list.findLastIndex(n => solid(n) && !hollow(n)), note = n => n.keys?.length && n.keys.every(key => /^note(?:_|$)/.test(key));
   // 两张表格之间、表格和文末之间按规定要有一个段落。
   const needed = i => list[i-1]?.name === 'w:tbl' && list[i+1]?.name !== 'w:p';
   const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !needed(i) && !n.keys.some(key => /^(?:doc_no|date)$/.test(key)) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n) && !hasRedLine(n)))));
