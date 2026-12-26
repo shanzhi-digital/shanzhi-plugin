@@ -138,6 +138,8 @@ function bindForm(b, t) {
 }
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
 const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
+// 版记里写给谁的几行：抄送、抄报、分送、报送、发。
+const copyName = '[抄分报发呈][送报]?', copyLine = new RegExp('^\\s*'+copyName.replace('][',']\\s*[')+'\\s*[:：]'), rowName = new RegExp('^(?:'+copyName+'|主?送|年月日)$');
 const dayPrinted = /(?:日|[】\]])\s*印\s*[发制]?$/;
 /** 「抄送：」整行填。「抄报：」「分送：」和写在括号里的，栏目名留下，只换冒号之后的机关名称，和抄送分开填写。 */
 function bindCopy(b) {
@@ -156,7 +158,7 @@ function bindPrint(lines, byId, picked) {
     bind(b,'print_info',false);
     lines[i].print = true;
     // 分送的单位多时折成几行，字和印发那一行一样大。
-    for (let k = i-1; k > i-6 && lines[k] && !lines[k].cell && !(lines[k+1].gap > 2) && lines[k].size === lines[i].size && free(byId.get(lines[k].id)); k--) if (/^\s*[抄分报发呈]\s*[送报]?\s*[:：]/.test(lines[k].text)) bindCopy(byId.get(lines[k].id));
+    for (let k = i-1; k > i-6 && lines[k] && !lines[k].cell && lines[k].size === lines[i].size && free(byId.get(lines[k].id)); k--) if (copyLine.test(lines[k].text)) bindCopy(byId.get(lines[k].id));
   }
 }
 // 有固定写法、一看便知的段落。其余交给整篇识别。
@@ -426,7 +428,7 @@ export function onlyLabels(text) {
   return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {
     // 「（抄报：……）」的括号跨在栏目两边。
     const name = x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
-    return !name || columnTitle(name) || /^(?:抄送|抄报|报|送|发|主送|年月日)$/.test(name);
+    return !name || columnTitle(name) || rowName.test(name);
   });
 }
 /** 整段只有栏目名和空白，等人手写。 */

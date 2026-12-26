@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument,schema} from './lib/ooxml-renderer.js';
+import {pick} from './lib/review.js';
 import {printRows} from './lib/outline.js';
 const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', wide='　　　　　　　　　　　　';
@@ -39,6 +42,11 @@ test('a closing written on one line and a title that ends with 印发 are not pr
     const q=read(head,blank(gap),para('示例市教育局'+wide+'2026年11月8日'));
     assert.equal(keys(q,'示例市教育局'+wide+'2026年11月8日'),'signer/date');
   }
+  // 小字的说明里也会以日期收尾，单位和日期之间没有隔开。
+  assert.equal(keys(read(head,closing,para('以上数据统计截至2026年11月9日','left',12)),'以上数据统计截至2026年11月9日')==='print_info',false);
+  // 用户说这一行就是落款的，听用户的。
+  const q=read(head,closing,blank(20),para(unit+wide+day,'left',14)), own=pick(q,'signer',[q.blocks.at(-1).id]);
+  assert.equal(own.blocks.at(-1).slots[0].key,'signer');
   // 标题分两行写，头一行以「印发」收尾；简报刊头的一行也是单位和日期。
   const titled=read(para('示例市委办公室 示例市政府办公室印发','center',22),para('《关于推动示例工作的意见》','center',22),blank(1),body,body);
   assert.equal(keys(titled,'示例市委办公室 示例市政府办公室印发'),'title');
@@ -53,4 +61,19 @@ test('rows above it that say who gets a copy belong to it, however they are word
   assert.deepEqual([row.role,row.slots[0].label,row.text.slice(0,row.slots[0].start)],['cc','分送','分送：']);
   assert.equal(q.blocks.find(b=>b.text.includes('市委各部门')).disposition,'REMOVE');
   assert.equal(keys(q,'2026年11月8日'),'date');
+  // 栏目名留在母版里，能保存，填好以后还在。
+  const c=compileTemplate(q), out=parseDocx(renderDocument({...c,fields:Object.fromEntries(schema(c.manifest).map(s=>[s.key,s.key==='date'?'2027年1月15日':'新单位'])),bodyMarkdown:long}).docx);
+  assert.ok(out.blocks.some(b=>b.text==='分送：新单位，'||b.text==='分送：新单位'));
+});
+test('the same row inside a table keeps its place, and a cover of an attached form is not a closing',()=>{
+  const cell=t=>'<w:tbl><w:tr><w:tc>'+para('抄送：示例机关。','left',14)+para(t,'left',14)+'</w:tc></w:tr></w:tbl>';
+  for(const tail of ['印发','印制','  印 发']){
+    const t=unit+wide+day+tail;
+    assert.equal(keys(read(head,closing,blank(3),cell(t)),t),'print_info',tail);
+  }
+  // 后面附着一份空白的会议记录，封面上的单位和名称居中、比正文大。真正的落款居中排、和正文一样大的照认。
+  const cover=read(head,blank(2),para('示例大学附属医院','center',26),para('会议记录','center',26),blank(1),para('时间：'));
+  assert.notEqual(keys(cover,'示例大学附属医院'),'signer');
+  const middle=read(head,blank(1),para('示例市教育局','center'),para('2026年11月8日','center'));
+  assert.equal(keys(middle,'示例市教育局'),'signer');
 });
