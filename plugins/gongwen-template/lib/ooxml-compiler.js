@@ -548,7 +548,8 @@ function checkFlow(body, blocks) {
     }
   }
 }
-export function compileTemplate(parsed) {
+/** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
+export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   for (const doc of docs.values()) dropMarks(doc);
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
@@ -557,7 +558,7 @@ export function compileTemplate(parsed) {
   plainStyles(docs,quoted);
   plainTheme(docs);
   singleNote(blocks);
-  const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'));
+  const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
   if (imprint) writeImprint(docs.get(MAIN),imprint,look);

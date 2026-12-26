@@ -59,7 +59,14 @@ export function pagesOf(docx){
   }
   for(const n of body.children){
     if(n.name==='w:p') paragraph(n);
-    if(n.name==='w:tbl'){ for(const row of all(n,'w:tr')){ rule(y-3,[20,20,20]); for(const p of all(row,'w:p')) paragraph(p); } rule(y-3,[20,20,20]); }
+    if(n.name==='w:tbl'){
+      // 贴着页底的表格不占正文的地方。
+      const rows=all(n,'w:tr'),resume=all(n,'w:tblpPr').some(x=>x.attrs['w:tblpYSpec']==='bottom') && y;
+      if(resume) y=255-10*rows.length;
+      for(const row of rows){ rule(y-3,[20,20,20]); for(const p of all(row,'w:p')) paragraph(p); }
+      rule(y-3,[20,20,20]);
+      if(resume) y=resume;
+    }
   }
   const footer=[...files].find(([part])=>/^word\/footer\d*\.xml$/.test(part));
   if(footer) for(const page of pages) for(const p of all(parseXml(footer[1]),'w:p')){

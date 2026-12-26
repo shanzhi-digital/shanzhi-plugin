@@ -24,7 +24,8 @@ export function colorOf(a, b, c) {
 const plain = new Set(['w:color','w:shd','w:highlight','w:effect','w14:textFill','w14:textOutline','w14:shadow','w14:glow','w14:reflection','w14:props3d','w14:scene3d']);
 function tint(run, color) {
   // 下划线常用来画线。只有空白的不涂，线还是原来的颜色；带字的把线的颜色写明，和字分开量。
-  if (!all(run,'w:t').map(textOf).join('').trim()) return;
+  // 域的字是引擎现算的，也要涂。
+  if (!all(run,'w:t').map(textOf).join('').trim() && !run.children.some(inField)) return;
   let props = child(run,'w:rPr');
   if (!props) run.children.unshift(props = el('w:rPr'));
   const own = child(props,'w:color')?.attrs['w:val'], line = child(props,'w:u');
@@ -35,10 +36,12 @@ const textIn = run => run.children.filter(t => t.name === 'w:t').map(textOf).joi
 const direct = p => { const found = []; walk(p,n => { if (n !== p && n.name === 'w:p') return false; if (n.name === 'w:r') found.push(n); }); return found; };
 // 底色会盖住颜色的方向，一起去掉。
 const clearShading = doc => walk(doc,n => { if (['w:pPr','w:tcPr','w:tblPr'].includes(n.name)) n.children = n.children.filter(c => c.name !== 'w:shd'); });
-// 引擎不理会 fldSimple 里的字是什么颜色，换成意思一样的分段写法。
+// 引擎不理会 fldSimple 里的字是什么颜色，整个域挤在一个 run 里的也一样，算出来的页码会沿用正文最后一段的颜色。都换成意思一样的分段写法。
+const inField = n => /^w:(?:fldChar|instrText)$/.test(n.name);
 const openFields = doc => walk(doc,n => {
-  if (!n.children?.some(c => c.name === 'w:fldSimple')) return;
+  if (!n.children?.some(c => c.name === 'w:fldSimple' || c.name === 'w:r' && c.children.some(inField))) return;
   n.children = n.children.flatMap(c => {
+    if (c.name === 'w:r' && c.children.some(inField)) { const own = child(c,'w:rPr'); return c.children.filter(x => x !== own).map(x => el('w:r',{...c.attrs},own ? [structuredClone(own),x] : [x])); }
     if (c.name !== 'w:fldSimple') return [c];
     const props = child(all(c,'w:r')[0],'w:rPr'), part = node => el('w:r',{},props ? [structuredClone(props),node] : [node]), mark = type => part(el('w:fldChar',{'w:fldCharType':type}));
     return [mark('begin'),part(el('w:instrText',{'xml:space':'preserve'},[{name:'#text',value:c.attrs['w:instr'] || ''}])),mark('separate'),...c.children,mark('end')];
