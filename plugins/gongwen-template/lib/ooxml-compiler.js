@@ -8,12 +8,13 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, runOn, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, sizeOf, strokes, styleOf, typeShapes } from './graphics.js';
-import { rebuildImprint } from './imprint.js';
-import { blankTest, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
-import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { readImprint } from './regions.js';
+import { fitImprint, rebuilt, writeImprint } from './imprint.js';
+import { blankTest, closes as breaksAfter, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail, turns } from './tidy.js';
+import { aimOf, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -376,12 +377,12 @@ function anchorFooterLine(main, blocks) {
 }
 /**
  * 旧内容里的图形默认不留：流程图、示意图、打勾的方框、随手画的线，换了内容以后会堆在新正文后面，或者单独占一页。版记的线已经改成行的边框。
- * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉了几处。
+ * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉了哪些：在哪个区域、是线还是框。
  */
 function dropGraphics(main, blocks, approved) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
   const flow = own.findIndex(b => b.disposition === 'FLOW'), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
-  if (flow < 0) return 0;
+  if (flow < 0) return [];
   const useful = (c, b, i) => {
     if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
     const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
@@ -395,20 +396,21 @@ function dropGraphics(main, blocks, approved) {
   const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
   own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
   const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
-  let count = 0;
+  const lost = [], region = (b, i) => i < head ? 'head' : i === head ? 'title' : b.disposition === 'FLOW' ? 'body' : /^(?:signer|date|note)$/.test(b.role) ? 'closing' : 'other';
   for (const [i,b] of own.entries()) if (!whole.has(b)) {
     const gone = new Set();
     walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
     if (!gone.size) continue;
     walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
     hit.add(b);
-    count += [...gone].filter(c => sizeOf(c).some(v => v > 10*mm)).length;
+    // 打勾用的小方框、小点不值得提。
+    for (const c of gone) if (sizeOf(c).some(v => v > 10*mm)) lost.push({region:region(b,i),kind:strokes(c).length ? 'line' : 'box'});
   }
   // 图形占的空行一起收走，否则会空出一大片。
   const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));
   const spare = new Set(taken.filter(b => !b.text.trim() && !['w:sectPr','w:br',...containers].some(name => all(b.node,name).length)).map(b => b.node));
   body.children = body.children.filter(n => !spare.has(n));
-  return count;
+  return lost;
 }
 // 里面有用户勾选保留的图片。
 const holdsImage = (c, approved) => { let kept = false; walk(c,n => { if (n.imageId && approved.has(n.imageId)) kept = true; }); return kept; };
@@ -553,7 +555,10 @@ export function compileTemplate(parsed) {
   plainStyles(docs,quoted);
   plainTheme(docs);
   singleNote(blocks);
-  rebuildImprint(docs.get(MAIN),blocks,createFormatter(docs.get('word/styles.xml')));
+  const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'));
+  // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
+  const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
+  if (imprint) writeImprint(docs.get(MAIN),imprint,look);
   const emptied = blocks.some(b => b.disposition === 'FLOW') && dropEmptied(docs,blocks);
   splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
@@ -674,8 +679,9 @@ export function compileTemplate(parsed) {
   for (const doc of docs.values()) typeShapes(doc);
   anchorFooterLine(main,blocks);
   const drawn = dropGraphics(main,blocks,approved);
+  dropped.push(...drawn);
   dropCleared(parsed,blocks);
-  if (drawn) notes.push('来样里有 '+drawn+' 处流程图、线条之类的图形没有保留，需要时请在成品里重新插入');
+  if (drawn.length) notes.push('来样里有 '+drawn.length+' 处流程图、线条之类的图形没有保留，需要时请在成品里重新插入');
   dropRules(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
   let touched = false;
@@ -719,10 +725,7 @@ export function compileTemplate(parsed) {
         given.push({ s, part:b.part, cell:b.cell });
       }
       if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
-      const imprint = b.part === MAIN && !b.box && spans.length === 1 && spans[0].key === 'print_info' && !rest.replace('_','').trim();
-      const host = imprint ? alignImprint(b,paragraph,main,n => byNode.get(n)?.disposition === 'REMOVE' && byNode.get(n).text.trim()) : p;
-      if (host === p) replaceSpans(p,spans);
-      else replaceSpans(host,[{key:'print_info',start:0,end:logical(host).length}]);
+      replaceSpans(p,spans);
       const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
       if (lines[0] === b) centerTitle(lines,paragraph,areaWidths(main)(p));
       continue;
@@ -856,6 +859,18 @@ export function compileTemplate(parsed) {
     child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
     if (blank(p)) list.splice(at,1);
   }
+  // 版记不另起一页：前面只隔着空行的分页去掉；自己单独成一节、后面再没有别的内容的，照正文那一节排。
+  for (;;) {
+    const list = area.children, at = list.findIndex(n => n.name === 'w:tbl' && rebuilt(n)), i = list.slice(0,Math.max(0,at)).findLastIndex(n => !(blank(n) && !turns(n))), p = list[i], section = p?.name === 'w:p' && child(child(p,'w:pPr'),'w:sectPr');
+    if (i < 0 || p.name !== 'w:p' || !section && !(blank(p) ? turns(p) : breaksAfter(p))) break;
+    if (section) {
+      const end = list.findIndex((n,k) => k > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), held = list.slice(at+1,end+1).some(n => n.name === 'w:tbl' || n.name === 'w:p' && !blank(n));
+      if (held || !turnsPage(section,sectionsOf(main)[sectionsOf(main).indexOf(section)+1])) break;
+      if (!merge(section) && !safely(section,sections => takeOver(sections,section,numbered))) { runOn(sectionsOf(main),section); break; }
+      child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
+    } else walk(p,n => { if (n.children) n.children = n.children.filter(c => c.name !== 'w:pageBreakBefore' && !(c.name === 'w:br' && c.attrs['w:type'] === 'page')); });
+    if (blank(p)) list.splice(i,1);
+  }
   // 只有附件那一节写了页码时，页码留给正文用。
   trimTail(main,blank,section => {
     const sections = sectionsOf(main), last = sections[sections.indexOf(section)+1];
@@ -866,6 +881,7 @@ export function compileTemplate(parsed) {
     return false;
   });
   settleRefs(sectionsOf(main),numbered);
+  fitImprint(main,areaWidths(main));
   if (flow) {
     const sections = sectionsOf(main);
     let at = 0;
@@ -918,6 +934,6 @@ export function compileTemplate(parsed) {
   for (const fingerprint of parsed.historical) {
     check(!contents.includes(fingerprint), 'RESIDUE','检测到历史日期、文号、联系方式、金额或原句，请检查固定保留内容。');
   }
-  return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes, notes,
+  return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes, notes, dropped,
     compileAudit:{ historicalResidue:0, unresolvedReviews:0, slotCount:anchors.length, sizeBytes:cleanDocx.length } };
 }

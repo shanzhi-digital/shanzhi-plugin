@@ -197,9 +197,8 @@ test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=
   const parsed = parseDocx(sample(head+closing+'<w:tbl><w:tblGrid><w:gridCol w:w="5400"/><w:gridCol w:w="3600"/></w:tblGrid><w:tr>'+cell('示例市教育局办公室',5400)+cell('2026年10月7日印发',3600)+'</w:tr></w:tbl>'+para('')));
   const table = write(parsed).body.findLast(n => n.name === 'w:tbl');
   assert.equal(all(table,'w:tc').length,1);
-  assert.equal(all(table,'w:gridSpan')[0].attrs['w:val'],'2');
-  assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9000');
-  assert.equal(all(table,'w:tab')[0].attrs['w:pos'],String(9000-216));
+  assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9026');
+  assert.equal(all(table,'w:tab')[0].attrs['w:pos'],'9026');
 });
 test('附件说明前空一行，第二项和第一项对齐；来样不空行的不空',()=>{
   const markdown = '新正文。\n附件：1.任务分工表\n2.联系人名单\n10.材料清单';
@@ -341,14 +340,13 @@ test('机关名里有生僻字时，缩短空格不会误删后面的字',()=>{
   const line = para('示教〔2026〕3号'+'　'.repeat(9)+'签发人：张明');
   assert.match(write(parseDocx(sample(redHead+line+head+closing)),{doc_no:'𠮷溪应急委办函〔2027〕108号',issuer_person:'欧阳明远'}).texts.find(t => t.includes('108')),/^𠮷溪应急委办函〔2027〕108号　{2,}签发人：欧阳明远$/);
 });
-test('版记两格并成一格时，宽度写法不同也占满两列；格里画的线改成行的边框',()=>{
+test('版记两格并成一格时，宽度写法不同也和版心一样宽；格里画的线改成行的边框',()=>{
   const size = (w,type) => '<w:tcW w:w="'+w+'" w:type="'+type+'"/>', names = ['示例市教育局办公室','2026年10月7日印发'];
   for (const [a,b] of [[size('60%','pct'),size('40%','pct')],['',''],[size(5400,'dxa'),size(0,'auto')]]) {
     const cells = write(settled(parseDocx(sample(head+closing+grid([[names[0],a],[names[1],b]]))))).body.flatMap(n => all(n,'w:tc'));
     assert.equal(cells.length,1);
-    assert.equal(all(cells[0],'w:gridSpan')[0]?.attrs['w:val'],'2');
-    assert.match(all(cells[0],'w:tcW')[0]?.attrs['w:w'] ?? '0',/^\d+$/);
-    assert.equal(all(cells[0],'w:tab').find(n => n.attrs['w:val'] === 'right').attrs['w:pos'],'8784');
+    assert.equal(all(cells[0],'w:tcW')[0].attrs['w:w'],'9026');
+    assert.equal(all(cells[0],'w:tab').find(n => n.attrs['w:val'] === 'right').attrs['w:pos'],'9026');
   }
   const wide = size(5400,'dxa'), narrow = size(3600,'dxa'), line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>';
   const anchor = '<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor><wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV><wp:extent cx="5400000" cy="0"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
@@ -980,9 +978,10 @@ test('落款那一节横排、分栏，或者还有保留的内容时不动，�
   assert.deepEqual(made([[main,portrait],[closing+para('附件一览')+para(''),narrow]]),[2,true]);
   // 接着排的分节不换页，不用提醒。
   assert.deepEqual(made([[main,portrait],[closing,'<w:type w:val="continuous"/>'+narrow]]),[2,false]);
-  // 落款就在正文那一节，后面只是保留的附件或自己占一页的版记，也不用提醒。
+  // 落款就在正文那一节，后面只是保留的附件，也不用提醒。
   assert.deepEqual(made([[main+closing,portrait],[para('附件一览'),landscape]]),[2,false]);
-  assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[2,false]);
+  // 自己单独成一节的版记并进正文那一节，不另占一页。
+  assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[1,false]);
 });
 test('日期那一行前面还有别的栏目，或者带着左缩进居中的，落款对着日期本身',()=>{
   const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '承诺单位：'+' '.repeat(13)+'（盖章）：', width = (11906-2880)/320;
@@ -1085,7 +1084,7 @@ test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
 });
 test('抬头中间带空格、写着「机关」的，不重复抬头，留空时整行去掉，只写抬头的不算填过',()=>{
   const compiled = text => compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para('示例局',right)+para('2026年5月1日',right)+para(text)))));
-  const last = (text,value) => { const c = compiled(text), slot = c.manifest.fields.at(-1); return all(parseXml(readZip(renderDocument({...c,fields:{...fields,[slot.key]:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)),'w:p').map(textOf).at(-1); };
+  const last = (text,value) => { const c = compiled(text), slot = c.manifest.fields.at(-1); return all(parseXml(readZip(renderDocument({...c,fields:{...fields,[slot.key]:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)),'w:p').map(textOf).filter(Boolean).at(-1); };
   for (const value of ['抄报：新单位。','新单位','抄 报 ：新单位','抄报机关：新单位。']) assert.equal(last('抄 报：旧处室。',value),'抄 报：新单位。',value);
   assert.equal(last('抄 报：旧处室。',''),fields.date);
   const slot = label => ({fields:[{key:'f1',label,required:true,policy:'model',kind:'single'}],flow:false});

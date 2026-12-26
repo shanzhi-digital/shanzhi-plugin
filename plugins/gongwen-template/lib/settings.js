@@ -196,6 +196,14 @@ export function continuePages(sections, at, first) {
  * numbered 判断一个页眉或页脚里有没有页码。borrow 表示后一节只剩空壳，只借它的页码。
  * front 表示标题就在这一节里。封面另有一节的，正文第一页不是公文的第一页，不用「首页不同」。
  */
+/** 合不成一节的，后一节改成接着排、不换页：纸张和页边距照前一节。 */
+export function runOn(sections, section) {
+  const next = sections[sections.indexOf(section)+1], page = ['w:pgSz','w:pgMar'];
+  if (!next || page.some(name => !child(section,name))) return false;
+  next.children = next.children.filter(n => n.name !== 'w:type').flatMap(n => page.includes(n.name) ? [structuredClone(child(section,n.name))] : [n]);
+  next.children.splice(next.children.findLastIndex(n => /^w:(?:header|footer)Reference$|^w:(?:footnote|endnote)Pr$/.test(n.name))+1,0,el('w:type',{'w:val':'continuous'}));
+  return true;
+}
 export function mergeSection(sections, first, numbered = () => false, borrow = false, front = true) {
   const at = sections.indexOf(first), next = sections[at+1];
   if (at < 0 || !next || !alike(first,next)) return false;

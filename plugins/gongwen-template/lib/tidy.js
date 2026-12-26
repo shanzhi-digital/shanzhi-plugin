@@ -147,7 +147,7 @@ export function dropBlankPages(doc, blank, hand, leads, written) {
   body.children = body.children.filter(n => !extra.has(n));
 }
 // 分页写在一段文字的末尾。
-const closes = p => {
+export const closes = p => {
   let last = null;
   walk(p,n => { if (pageBreak(n) || n.name === 'w:t' && textOf(n).trim() || containers.includes(n.name)) last = n; });
   return !!last && pageBreak(last);
@@ -205,6 +205,31 @@ export const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 export const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
 export const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
+// 下面两个只给以前保存的母版用：那里的版记还是来样原来的画法。现在的版记由 imprint.js 收拾。
+/**
+ * 抄送、印发都没有填时，版记只剩一个空框，整个去掉。填了其中一样就照来样留着。版头里的抄送不算，它下面常是红线。
+ * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段，flow 是新写的正文段落。
+ */
+export function dropImprint(doc, imprint, flow) {
+  const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
+  if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
+  const gone = new Set(hosts), line = n => !gone.has(n) && separator(n);
+  // 紧挨着的是版记的分隔线。
+  for (const n of hosts) for (const step of [-1,1]) for (let i = list.indexOf(n)+step; line(list[i]); i += step) gone.add(list[i]);
+  body.children = list.filter(n => !gone.has(n));
+}
+/** 版记不分在两页：第一条线到最后一条线，各段都和下一段排在一起，排成表格的各行也是。参数同 dropImprint。 */
+export function keepImprint(doc, imprint, flow, join) {
+  const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), mine = (n,i) => i > body && solid(n) && own(n).some(p => p.keys?.some(imprint));
+  let from = list.findIndex(mine), to = list.findLastIndex(mine);
+  if (body < 0 || from < 0) return;
+  while (from-1 > body && separator(list[from-1])) from--;
+  while (separator(list[to+1])) to++;
+  if (to-from < 10) for (let i = from; i <= to; i++) {
+    if (list[i].name === 'w:p') { if (i < to && !sectionOf(list[i])) join(list[i]); }
+    else if (list[i].name === 'w:tbl') for (const row of all(list[i],'w:tr').slice(0,i < to ? undefined : -1)) for (const p of all(row,'w:p')) join(p);
+  }
+}
 export const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
 export const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
