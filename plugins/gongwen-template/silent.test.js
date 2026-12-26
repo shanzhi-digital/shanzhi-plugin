@@ -407,7 +407,7 @@ test('a block of explanations at the end is cleared with the old attachments, a 
   const signed=parse(report,blank,para('注：'),...tail,blank,right('示例市教育局'),right('2026年11月8日'));
   assert.deepEqual([field(signed,'signer'),field(signed,'date')],[['示例市教育局'],['2026年11月8日']]);
   // 一两行的、整段写在括号里的仍是附注。
-  for(const t of ['（此件公开发布）','（联系人：王小明，电话：0000-0000000）','（示例市有关部门接收举报的电话'+'、来信、来访地址以及网上受理的渠道见示例市政府网站'.repeat(6)+'）']) assert.deepEqual(field(parse(...notice,closing,para(t)),'note'),[t]);
+  for(const t of ['（此件公开发布）','（示例市有关部门接收举报的电话'+'、来信、来访地址以及网上受理的渠道见示例市政府网站'.repeat(6)+'）']) assert.deepEqual(field(parse(...notice,closing,para(t)),'note'),[t]);
 });
 test('steps of an approval form are column names, not people',()=>{
   for(const step of ['初审','复审','终审','复核','审定','核稿','核准','拟稿','签批','验收','监制','填报']) for(const mark of ['（签名）','（签字）']) assert.deepEqual(judge(step+mark),{ask:[]},step);
@@ -428,4 +428,39 @@ test('small things found while checking real files that raised no reminder',()=>
   const brief=parse(...notice,para('报：示例县委办公室、示例县政府办公室'),para('发：各示例乡镇'));
   assert.deepEqual([flow(brief).at(-1),brief.blocks.slice(-2).map(b=>b.slots.map(s=>s.label+'='+b.text.slice(s.start,s.end)).join())],[more,['抄报=示例县委办公室、示例县政府办公室','发送=各示例乡镇']]);
   assert.doesNotThrow(()=>compileTemplate(brief));
+});
+test('when the runner-up placement is nearly as good, the reminder says what it would be',()=>{
+  // 识别的第二种选择只差几分，单凭这一条就提醒，并且写出来。
+  const q=parse(title('关于开展示例工作的通知'),blank,para('各示例单位：'),body(long),body(more),closing), near=(item,gap,at,rows=q)=>({...rows,structure:{...rows.structure,margins:{...rows.structure.margins,[item]:gap},doubts:[{item,lines:[],soft:true,reason:'旧说法',alternatives:[{pins:{},at}]}]}});
+  const id=t=>q.blocks.find(b=>b.text===t).id, hint=(...a)=>hints(near(...a)).map(h=>h.item+' '+h.reason);
+  assert.deepEqual(hints(q),[]);
+  assert.deepEqual(hint('body_end',9,[id(long)]),['body_end 这里认得不太有把握。正文也可能到「'+long.slice(0,24)+'…」为止']);
+  assert.deepEqual(hint('body_start',15,[id(more)]),['body_start 这里认得不太有把握。正文也可能从「'+more.slice(0,24)+'…」开始']);
+  assert.deepEqual(hint('date',30,[]),['date 这里认得不太有把握。来样里也可能没有日期']);
+  assert.deepEqual(hint('body_end',11,[id(long)]),[]);
+  // 第二种选择本身就说不通的不提醒：一句话当不了落款。
+  assert.deepEqual([hint('signer',5,[id(more)]),hint('signer',5,[id('各示例单位：'),id('示例市教育局')])],[[],['signer 这里认得不太有把握。落款也可能是「各示例单位：」＋「示例市教育局」']]);
+});
+test('lines that could belong to either side of a boundary are pointed out',()=>{
+  const plan=title('示例市林业发展规划');
+  assert.match(reason(parse(plan,title('（2026—2035年）'),blank,body(long),body(more)),'title'),/「\(2026—2035年\)」算作了标题的最后一行，也可能只是标题下的说明/);
+  assert.equal(reason(parse(plan,title('实施方案'),blank,body(long),body(more)),'title'),'');
+  // 单位名称旁边还有等人签字的空栏，落款可能只是单位名称。几栏都等着签字盖章的是一起签的。
+  assert.match(reason(parse(title('示例证明'),blank,body(long),body(more),blank,para('负责人签字：'),right('示例大学智能学院'),right('2026年11月8日')),'signer'),/「负责人签字:」也算进了落款，落款可能只是「示例大学智能学院」这一行/);
+  assert.equal(reason(parse(title('示例承诺书'),blank,body(long),body(more),blank,right('承诺单位（盖章）：'),right('法定代表人（签字）：'),right('2026年11月8日')),'signer'),'');
+  assert.ok(clue(parse(title('关于示例工作的公示'),blank,body(long),body('一、联系方式'),body('联系电话：0000-0000000')),'body_end').some(t=>/是联系方式，看看要不要算进正文/.test(t)));
+  assert.ok(clue(parse(title('关于示例工作的通知'),blank,body(long),body(more),body('联系人：王小明'),closing),'body_end').some(t=>/正文下面的「联系人:王小明」没有算进正文/.test(t)));
+});
+test('the first screen shows the line just outside the body, and a title of several lines line by line',()=>{
+  const item=(q,name)=>overview(q).items.find(x=>x.item===name);
+  const q=parse(right('示民函〔2026〕75号'),blank,title('关于市五届人大三次会议'),title('第285号建议的答复函'),blank,para('王小明代表：'),body(long),body(more),body('联系人：王小明'),closing);
+  assert.deepEqual([item(q,'title').text,item(q,'doc_no').text],['关于市五届人大三次会议\n第285号建议的答复函','示民函〔2026〕75号']);
+  assert.equal(item(q,'body').note,'正文下面的「联系人：王小明」算作联系人一类的信息，没有归入正文');
+  const note=parse(title('示例体检工作意见'),para('患有下列疾病不宜就读的专业','center',16),blank,body('1、'+long),body('2、'+more));
+  assert.equal(item(note,'body').note,'正文上面的「患有下列疾病不宜就读的专业」算作标题下的说明，没有归入正文');
+  // 紧挨着的就是主送、落款的，第一屏已经写着。括号里的说明一看便知。
+  for(const above of [para('各示例单位：'),title('（2026年1月8日示例会议通过）',16)]) assert.ok(!('note' in item(parse(title('关于开展示例工作的通知'),above,body(long),body(more),closing),'body')));
+  // 正文没有认到时没有两边可写，落款很多时只列前几行。
+  const many=parse(title('示例协议'),blank,body(long),body(more),blank,['甲方','乙方','丙方','丁方','监督方','见证方'].map(t=>right(t+'示例局')),right('2026年11月8日'));
+  assert.match(item(many,'signer').text,/^甲方示例局\n乙方示例局\n丙方示例局\n丁方示例局\n等 6 行$/);
 });

@@ -113,7 +113,7 @@ test('an option says everything it changes, and adding a title line keeps the fi
   const choice=doubt.options.findIndex(o=>o.picks.title);
   assert.match(doubt.options[choice].text,/各项工作.*根据要求.*标题/);
   const next={...source,...answer(source,doubt.id,choice)};
-  assert.deepEqual(overview(next).items[0].text,title+'根据要求：');
+  assert.deepEqual(overview(next).items[0].text,title+'\n根据要求：');
 });
 test('saying there is no signer leaves the question about the date open',()=>{
   const source=doc(title,'为落实年度工作安排，请各单位按时完成任务，并于周五下班前提交书面报告。','工作组',day+'（印）');

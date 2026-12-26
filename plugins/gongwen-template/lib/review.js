@@ -2,7 +2,8 @@ import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
 import { noteSpare, onlyLabels, recognize, recheck, signedDay } from './structure.js';
-import { sides } from './checks.js';
+import { sides, signable } from './checks.js';
+import { names } from './outline.js';
 
 // 核对卡第一屏的六项，以及需要用户点一下的疑问。
 const labels = { title:'标题', doc_no:'文号', addressee:'主送', body:'正文', signer:'落款', date:'日期' };
@@ -107,6 +108,17 @@ function describe(item, ids, byId) {
   if (item === 'body_start' || item === 'appendix') return text ? '从'+text+'开始' : item === 'appendix' ? '没有附件' : '没有正文';
   return item === 'body_end' ? text ? '到'+text+'为止' : '没有正文' : text || '来样里没有';
 }
+/** 识别时排在第二位的那一种，写给用户比一比。没有记下具体位置时返回空，本身就说不通时返回 null。 */
+function otherwise(parsed, item) {
+  const byId = new Map(parsed.blocks.map(b => [b.id,b])), now = current(parsed,item);
+  const at = parsed.structure.doubts.find(d => d.item === item)?.alternatives.find(a => a.at && a.at.join() !== now.join())?.at;
+  if (!at) return '';
+  // 不像单位也不像签字栏的一句话当不了落款，附件里的日期也不是成文日期。
+  const added = at.filter(id => !now.includes(id)).map(id => byId.get(id));
+  if (added.length && (item === 'signer' && !added.some(b => signable(b.text)) || item === 'date' && added.every(b => b.old === 'appendix'))) return null;
+  const name = labels[item] || (item === 'appendix' ? '附件' : '正文');
+  return '这里认得不太有把握。'+(at.length ? name+'也可能'+(item.startsWith('body_') || item === 'appendix' ? '' : '是')+describe(item,at,byId) : '来样里也可能没有'+name);
+}
 /** 一种改法的说明。next 是照这样改以后的结果，其他几项跟着变了的也要写出来，不能让用户不知情。 */
 function explain(parsed, next, picks, item, byId) {
   const sides = [];
@@ -202,10 +214,12 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
   // 来样自己写好标记的段落由来样负责，不提醒。
   const given = new Set(structure.tagged ? parsed.blocks.filter(b => b.given || b.text.includes('{{')).map(b => b.id) : []);
   const signs = recheck(parsed).filter(d => open(d) && !(d.lines.length && d.lines.every(id => given.has(id))));
-  for (const {items,enough,margins} of Object.values(sides)) {
+  for (const {items,enough,margins,unsure} of Object.values(sides)) {
     // 识别核心说得出「像落款，也像正文」的，和检查得来的线索放在一起比。
-    const near = Object.entries(margins).filter(([item]) => !over(item) && structure.margins?.[item] < margins[item].within)
-      .map(([item,{most,within}]) => ({ item, points:most*(within-structure.margins[item])/within, reason:structure.doubts.find(d => d.item === item && open(d))?.reason || '这里认得不太有把握，请看一眼' }));
+    const near = items.filter(item => !over(item) && structure.margins?.[item] < Math.max(margins[item]?.within || 0,unsure[item] || 0)).flatMap(item => {
+      const gap = structure.margins[item], {most,within} = margins[item] || {most:0,within:1}, other = otherwise(parsed,item);
+      return other === null ? [] : { item, points:gap < unsure[item] ? 5 : most*(within-gap)/within, reason:other || structure.doubts.find(d => d.item === item && open(d))?.reason || '这里认得不太有把握，请看一眼' };
+    });
     const all = [...signs.filter(d => items.includes(d.item)),...near];
     // 有一条就足够说明问题的，不让「这样写很正常」的负分冲掉。
     if (!all.some(d => d.points >= 5) && all.reduce((sum,d) => sum+d.points,0) < enough) continue;
@@ -219,16 +233,43 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
 }
 /** 已经放进提问里、等用户一次决定的段落，核对卡不再逐段列出。 */
 export const awaiting = parsed => new Set(openDoubts(parsed).flatMap(d => d.options.flatMap(o => o.clear || [])));
-/** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。 */
+// 正文开头上面、结尾下面紧挨着的一行，第一屏别处看不到时写出来，认错了一眼就能发现。
+const besideNames = { aux:'算作联系人一类的信息，没有归入正文', note:'算作附注，没有归入正文', subtitle:'算作标题下的说明，没有归入正文' };
+function besideBody(blocks, flow, told) {
+  const main = blocks.filter(b => b.part === MAIN && !b.box && b.text.trim()), said = (b, where) => {
+    // 「（2026年1月通过）」「——在某某会上」一看就是标题下的说明。
+    const kind = b && !b.cell && !b.old && (b.disposition === 'REVIEW' ? '还没有归入哪一项' : b.role === 'subtitle' && /^\s*[（(—–]/.test(b.text) ? '' : besideNames[b.role]);
+    // 提醒里已经说到这一行的不重复。
+    return kind && !told.includes(normal(b.text).slice(0,8)) ? ['正文'+where+'的「'+clip(b.text)+'」'+kind] : [];
+  };
+  return [...said(main[main.indexOf(flow[0])-1],'上面'),...said(main[main.indexOf(flow.at(-1))+1],'下面')].join('；');
+}
+const counted = ['','一','两','三','四','五','六','七','八','九'];
+/** 原样留在模板里的红头，和版记留下哪几行。每样一句，用户看一眼就能发现少了哪一家、哪一行。 */
+function keptText(blocks) {
+  const made = [], main = blocks.filter(b => b.text.trim() && b.role !== 'label');
+  // 文本框的内容在文件里常存两份，写得一样的只算一处。一行里隔开写的几家单位分开数，「大　连　大　学」是一家。
+  const pieces = new Set(main.filter(b => b.role === 'red_head' && b.disposition === 'KEEP').flatMap(b => {
+    const parts = b.text.trim().split(/\n|\t|\s{2,}/).map(normal).filter(Boolean);
+    return parts.length > 1 && parts.every(x => x.length > 3 || x === '文件') ? parts : [normal(b.text)];
+  }));
+  const wordmark = [...pieces].some(x => /文件$/.test(x)), units = [...new Set([...pieces].map(x => x.replace(/文件$/,'')).filter(Boolean))];
+  if (units.length > 2) made.push({ id:'head', text:'红头：留下「'+clip(units[0],16)+'」等 '+units.length+' '+(units.every(x => names.test(x)) ? '家单位' : '行')+(wordmark ? '和「文件」二字' : '') });
+  else if (pieces.size) made.push({ id:'head', text:'红头：留下'+[...pieces].map(x => '「'+clip(x,24)+'」').join('') });
+  const rows = main.filter(b => b.part === MAIN && ['cc','print_info'].includes(b.role) && ['FIELD','KEEP'].includes(b.disposition)), kinds = [['cc','抄送'],['print_info','印发']].filter(([role]) => rows.some(b => b.role === role)).map(x => x[1]);
+  if (rows.length) made.push({ id:'imprint', text:'版记：'+kinds.join('、')+(rows.length > kinds.length ? '，共' : '')+(counted[rows.length] || ' '+rows.length+' ')+'行' });
+  return made;
+}
+/** 给核对卡看的摘要。文字只在本机界面显示，不进入模型能看到的结果。几行合成一项的分行写，note 是正文两边没有归进来的那一行。 */
 export function overview(parsed) {
   const { blocks, structure, picks = {} } = parsed, main = blocks.filter(b => b.part === MAIN), doubts = openDoubts(parsed);
   const asked = new Set(doubts.flatMap(d => d.items).map(item => item.startsWith('body_') ? 'body' : item)), seen = hints(parsed,doubts);
   const items = Object.entries(labels).map(([item,label]) => {
-    let text = '', count = 0, kept = false;
+    let text = '', count = 0, kept = false, beside = '';
     if (item === 'body') {
       const flow = main.filter(b => b.disposition === 'FLOW' && b.text.trim());
       count = flow.length;
-      if (count) text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : '');
+      if (count) { text = clip(flow[0].text,18)+(count > 1 ? ' …… '+clip(flow.at(-1).text,18) : ''); beside = besideBody(blocks,flow,normal(seen.map(h => h.reason).join())); }
     } else {
       // 指定为日期的那一行整行是签名栏时，跟着签名栏一起留下。
       let own = [...new Set([...owners(blocks,item),...(item === 'date' ? main.filter(b => b.disposition === 'KEEP' && picks.date?.includes(b.id)) : [])])];
@@ -237,13 +278,14 @@ export function overview(parsed) {
       count = own.length;
       // 签名栏只有栏目名和空白，留在模板里由人手写。
       kept = count > 0 && own.every(b => b.disposition === 'KEEP');
-      text = clip(own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); return s ? b.text.slice(s.start,s.end) : b.text; }).join(''),40);
+      const rows = own.map(b => { const s = b.slots.find(x => x.key === item || item === 'date' && x.family === 'day'); const own = s ? b.text.slice(s.start,s.end) : ''; return clip(own.trim() ? own : b.text,40); });
+      text = [...rows.slice(0,4),...(count > 4 ? ['等 '+count+' 行'] : [])].join('\n');
     }
     // at 是提醒所指的那一头，点「改」时直接打开它。
     const note = seen.filter(h => h.item === item || item === 'body' && h.item.startsWith('body_'));
-    return { item, label, text, count, ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
+    return { item, label, text, count, ...(beside ? {note:beside} : {}), ...(note.length ? {hint:note.map(h => h.reason).join('；'),at:note[0].item} : {}), status:asked.has(item) ? 'ask' : kept ? 'kept' : count ? 'found' : (item === 'body' ? picks.body_start : picks[item])?.length === 0 ? 'absent' : 'missing' };
   });
-  return { kind:structure.kind, items, cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
+  return { kind:structure.kind, items, kept:keptText(blocks), cleared:swept(parsed), doubts:doubts.map(({id,item,question,reason,now,options}) => ({ id, item, reason, ...(question ? {question,now} : {}), options:options.map(o => o.text) })) };
 }
 /** 版头里又宽又扁的图片多半是红头下面的横线。图片默认不保留，要告诉用户勾选。 */
 export function imageNotes({ blocks, images }) {

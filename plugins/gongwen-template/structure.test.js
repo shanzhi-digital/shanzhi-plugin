@@ -191,7 +191,7 @@ test('pointing at a paragraph is obeyed exactly and survives later answers',()=>
   assert.equal(source.blocks.find(b=>b.text==='的通知').disposition,parseDocx(doc({title:para('关于开展示例工作','center',22)+para('的通知','center',22)})).blocks.find(b=>b.text==='的通知').disposition,'原来的结果不受影响');
 });
 test('signature columns keep only their fixed name, and a date sharing a line is split off',()=>{
-  const cases=[['公告单位：示例市登记中心','signer','公告单位：',['示例市登记中心']],['受托单位名称：','signer','受托单位名称：',null],['紧急联系人（直系亲属）：    报考人签字：','signer','',null],['承办单位：示例局  联系人：李某','signer','',['承办单位：示例局  联系人：李某']],['张三单位：示例市某某局','signer','',['张三单位：示例市某某局']],
+  const cases=[['公告单位：示例市登记中心','signer','公告单位：',['示例市登记中心']],['受托单位名称：','signer','受托单位名称：',null],['紧急联系人（直系亲属）：    报考人签字：','signer','',null],['承办单位：示例局  联系人：李某','signer','承办单位：  联系人：',['示例局','李某']],['张三单位：示例市某某局','signer','',['张三单位：示例市某某局']],
     ['公告时间：2026年11月8日','date','公告时间：',['2026年11月8日']],['检查时间：2026年11月8日','date','检查时间：',['2026年11月8日']],['张三签字日期：2026年11月8日','date','',['张三签字日期：','2026年11月8日']],['附件：示例附图 2026年11月8日','date',' ',['附件：示例附图','2026年11月8日']],['示例市某某局 2026年11月8日','date',' ',['示例市某某局','2026年11月8日']]];
   for(const [text,item,fixed,values] of cases){
     const parsed=parseDocx(doc({signer:para(text),date:''})), at=parsed.blocks.find(b=>b.text===text).id, block={...parsed,...pick(parsed,item,[at])}.blocks.find(b=>b.id===at);

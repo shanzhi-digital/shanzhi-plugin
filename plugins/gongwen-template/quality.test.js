@@ -1018,7 +1018,7 @@ test('落款那一节横排、分栏，或者还有保留的内容时不动，�
   assert.deepEqual(made([[main+closing,portrait],[para('示例市教育局办公室　　　2026年10月7日印发'),narrow]]),[1,false]);
 });
 test('日期那一行前面还有别的栏目，或者带着左缩进居中的，落款对着日期本身',()=>{
-  const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '承诺单位：'+' '.repeat(13)+'（盖章）：', width = (11906-2880)/320;
+  const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '示例市教育局'+' '.repeat(13)+'示例财政局', width = (11906-2880)/320;
   const spot = (date,props) => { const {body} = write(parseDocx(sample(head+para(pair)+para(date,props)))), p = paragraphOf(body,fields.signer), day = body.find(n => textOf(n).includes(fields.date)); return [(Number(indent(p)['w:firstLine']) || 0)/320+wide(fields.signer)/2,textOf(day)]; };
   // 「联系电话：」后面空出一大段才是日期，中点只看日期。
   const [name,text] = spot('联系电话：'+' '.repeat(18)+'2026年10月7日',{}), at = text.indexOf(fields.date);

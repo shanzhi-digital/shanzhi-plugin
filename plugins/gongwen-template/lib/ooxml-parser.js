@@ -272,36 +272,33 @@ function approvalLines(group) {
   if (name.length <= 16 && isApprovalLabel(name) && !first.slots.some(s=>s.start<prefix.length)) return 1;
   return 0;
 }
+// 签批栏里写在末尾、没有数字的「年　月　日」是印好的，等人手写。一句话中间的不算。中文数字连着两个才算年份，「张三」不算。
+const blankDay = /(?<!(?:\d|[〇○零一二三四五六七八九十]{2})[\s_＿]*)(?:^|[\s_＿]+|(?<=[:：)）]))年[\s_＿]*月[\s_＿]*日(?=[\s_＿]*$)/;
+/** 清空签批栏的一段，只清填过的内容：栏目名（前 end 个字）和空白的日期留下，手写签名、勾选符号一律去掉。整段都没填过的原样留着。 */
+function clearFilled(b, end = 0) {
+  const { text } = b, day = blankDay.exec(text.slice(end)), [from,to] = onlyLabels(text) ? [0,text.length] : day ? [end+day.index,end+day.index+day[0].length] : [0,end];
+  if (!to || !text.trim()) return clearApproval(b);
+  let at = 0;
+  const kept = i => i < end || i >= from && i < to;
+  b.node.children = b.node.children.filter(run => {
+    if (run.name === 'w:pPr') return true;
+    if (run.name !== 'w:r') { at += logical(run).length; return false; }
+    run.children = run.children.filter(n => {
+      if (n.name !== 'w:t') return n.name === 'w:rPr' || ['w:tab','w:br'].includes(n.name) && at < to;
+      const start = at, all = textOf(n), rest = all.split('').filter((_,k) => kept(start+k)).join('');
+      at += all.length;
+      n.children = [txt(rest)];
+      return !!rest;
+    });
+    return run.children.some(n => n.name !== 'w:rPr');
+  });
+  Object.assign(b,{text:logical(b.node),disposition:'KEEP',readOnly:true,role:'label',slots:[]});
+}
 function protectApproval(group, count, merged) {
   for (const [i,b] of group.entries()) {
-    if (i >= count) {
-      clearApproval(b);
-      continue;
-    }
-    Object.assign(b,{disposition:'KEEP',role:'label',slots:[]});
-    if (merged) b.readOnly = true;
-    // 同段签批只保留冒号及其之前的文字，沿用原有各 run 的格式。
-    const end = b.text.search(/[：:]/) + 1;
-    // 没有冒号时文字全部保留，只清除签名图形。
-    if (!end) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name)); });
-    if (end) {
-      // 即使冒号已经是最后一个字符，也要去除后面的勾选符号和图形签名。
-      let remaining = end;
-      b.node.children = b.node.children.filter(run=>{
-        if (run.name === 'w:pPr') return true;
-        if (!remaining || run.name !== 'w:r') return false;
-        run.children = run.children.filter(node=>{
-          if (node.name === 'w:rPr') return true;
-          if (!remaining || node.name !== 'w:t') return false;
-          const prefix = textOf(node).slice(0,remaining);
-          node.children = [txt(prefix)];
-          remaining -= prefix.length;
-          return true;
-        });
-        return !!child(run,'w:t');
-      });
-      b.text = b.text.slice(0,end);
-    }
+    // 没有冒号的整段都是栏目名。
+    clearFilled(b,i < count ? b.text.search(/[：:]/)+1 || b.text.length : 0);
+    if (i < count && !merged) delete b.readOnly;
   }
 }
 // 并排的独立栏目只在纯标签以冒号结尾时绑定，不能把右边的另一个栏目当作值覆盖。
@@ -416,11 +413,11 @@ function formRows(doc, byNode) {
         // 前后缀不是通用的词，可能写着人名，由用户决定去留。
         if (values && approvalCore.test(t) && !approvalLines(group) && !spelled(normal(t).replace(approvalCore,''),approvalExtra)) Object.assign(group[0],{disposition:'REVIEW',role:'body',readOnly:false});
         if (adjacent) protectApproval(values,approvals[i+1],true);
-        else values?.forEach(clearApproval);
+        else values?.forEach(v => clearFilled(v));
         continue;
       }
       if (!values && /^(?:审核意见|领导签字|审批意见|签章|签名)/.test(group[0]?.text.replace(/\s/g,''))) {
-        group.forEach(clearApproval);
+        group.forEach(v => clearFilled(v));
         seal(i);
         continue;
       }
