@@ -1,0 +1,56 @@
+// 版记里印发机关和日期那一行按页面上的样子认，不只看有没有「印发」两个字。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './fixtures.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {printRows} from './lib/outline.js';
+const para=(t,align='left',size=16,indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
+const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', wide='　　　　　　　　　　　　';
+const blank=n=>'<w:p/>'.repeat(n), body=para(long,'left',16,640), rule='<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8"/></w:pBdr></w:pPr></w:p>';
+const head=para('关于开展示例工作的通知','center',22)+blank(1)+para('各示例单位：')+body+body, closing=blank(1)+para('示例市教育局','right')+para('2026年11月8日','right');
+const keys=(q,t)=>q.blocks.find(b=>b.text===t).slots.map(s=>s.key).join('/'), read=(...rows)=>parseDocx(fixture(rows.join('')));
+const unit='示例市教育局办公室', day='2026年11月9日';
+test('the row that names who printed it and when is found by its place and look',()=>{
+  // 字小、隔着空行、挨着线，凑够两样；末尾的字写错、写成别的都一样。
+  for(const [name,row,...before] of [
+    ['字小，在成文日期后面',para(unit+wide+day,'left',14)],
+    ['一样大，推到了页底',para(unit+wide+day),blank(20)],
+    ['一样大，上面画着线',para(unit+wide+day),rule],
+    ['只写了「印」',para(unit+wide+day+'印','left',14)],
+    ['多打了一个字',para(unit+wide+day+'印发发','left',14)],
+    ['写成「印制」，没有别的依据',para(unit+wide+day+'印制')],
+    ['字中间有空格',para(unit+wide+day+'  印 发')],
+    ['空格很多，超过六十个字',para(unit+' '.repeat(60)+day+'印发')]
+  ]){
+    const q=read(head,closing,...before,row), t=q.blocks.at(-1).text;
+    assert.equal(keys(q,t),'print_info',name);
+    assert.equal(keys(q,'示例市教育局'),'signer',name);
+    assert.equal(keys(q,'2026年11月8日'),'date',name);
+  }
+});
+test('a print row in front of an attached file ends the letter, not the file',()=>{
+  const file=para('示例工作方案','center',22)+body+para('一、工作目标')+body, q=read(head.replace('关于开展示例工作的通知','关于印发《示例工作方案》的通知'),closing,blank(2),para(unit+wide+day,'left',14),'<w:p><w:r><w:br w:type="page"/></w:r></w:p>',file);
+  assert.equal(keys(q,unit+wide+day),'print_info');
+  assert.equal(q.blocks.find(b=>b.text==='示例工作方案').role,'appendix');
+});
+test('a closing written on one line and a title that ends with 印发 are not print rows',()=>{
+  // 单位和日期写在一行的落款：前面没有成文日期，字和正文一样大。
+  for(const gap of [1,2]){
+    const q=read(head,blank(gap),para('示例市教育局'+wide+'2026年11月8日'));
+    assert.equal(keys(q,'示例市教育局'+wide+'2026年11月8日'),'signer/date');
+  }
+  // 标题分两行写，头一行以「印发」收尾；简报刊头的一行也是单位和日期。
+  const titled=read(para('示例市委办公室 示例市政府办公室印发','center',22),para('《关于推动示例工作的意见》','center',22),blank(1),body,body);
+  assert.equal(keys(titled,'示例市委办公室 示例市政府办公室印发'),'title');
+  const line=(text,more={})=>({id:text,text,align:'left',size:16,indent:0,gap:0,rule:false,newPage:false,cell:false,...more}), many=Array.from({length:4},(_,i)=>line(long+i+'。'));
+  assert.deepEqual(printRows([line('示例简报'),line(unit+wide+day,{size:14,rule:true}),line('标题'),...many]),[]);
+  assert.deepEqual(printRows([...many,line('示例市教育局关于印发',{gap:3}),line('《示例办法》的通知'),...many]),[]);
+  assert.deepEqual(printRows([]),[]);
+});
+test('rows above it that say who gets a copy belong to it, however they are worded',()=>{
+  const q=read(head,closing,blank(20),para('分送：示例县人民政府，市政府各部门，','left',14),para('　　　市委各部门，示例军分区。','left',14),para(unit+wide+day+'印发','left',14));
+  const row=q.blocks.find(b=>b.text.startsWith('分送'));
+  assert.deepEqual([row.role,row.slots[0].label,row.text.slice(0,row.slots[0].start)],['cc','分送','分送：']);
+  assert.equal(q.blocks.find(b=>b.text.includes('市委各部门')).disposition,'REMOVE');
+  assert.equal(keys(q,'2026年11月8日'),'date');
+});

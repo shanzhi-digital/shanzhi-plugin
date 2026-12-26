@@ -3,7 +3,7 @@ import { humanOnly, sha256 } from './common.js';
 import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fingerprints, flowSpacer, headPattern, normal, optionalHeadKey, placeholder, slot } from './blocks.js';
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
-import { dateIndex, outline } from './outline.js';
+import { dateIndex, outline, printRows } from './outline.js';
 import { startsWithSurname } from './person.js';
 
 const val = n => n?.attrs?.['w:val'];
@@ -138,6 +138,27 @@ function bindForm(b, t) {
 }
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
 const headline = /(?:纪要|公报|报告|公告|通告|通报|决定|命令|[府部局会院署]令)$/;
+const dayPrinted = /(?:日|[】\]])\s*印\s*[发制]?$/;
+/** 「抄送：」整行填。「抄报：」「分送：」和写在括号里的，栏目名留下，只换冒号之后的机关名称，和抄送分开填写。 */
+function bindCopy(b) {
+  const [,inside,name] = /^\s*([（(]?)\s*(\S\s*\S?)\s*[:：]/.exec(b.text), own = name.replace(/\s/g,''), start = b.text.search(/[:：]/)+1;
+  const value = b.text.slice(start).replace(inside ? /(?<!\s)\s*[）)]\s*$/ : /(?<![。.\s])[。.\s]+$/,'');
+  if (!inside && /^抄?送$/.test(own)) bind(b,'cc',false);
+  else bind(b,{抄送:'cc',报:'抄报',发:'发送'}[own] || own,false,[start+value.length-value.trimStart().length,start+value.length]);
+  b.role = 'cc';
+}
+/** 整篇看过版式才认得出的印发机关和日期。它上面的「分送：」「发：」也是版记的一行。 */
+function bindPrint(lines, byId, picked) {
+  const free = b => b && !picked.has(b.id) && !b.slots.length && !b.readOnly && b.role !== 'label' && b.disposition !== 'FLOW';
+  for (const i of printRows(lines)) {
+    const b = byId.get(lines[i].id);
+    if (!free(b)) continue;
+    bind(b,'print_info',false);
+    lines[i].print = true;
+    // 分送的单位多时折成几行，字和印发那一行一样大。
+    for (let k = i-1; k > i-6 && lines[k] && !lines[k].cell && !(lines[k+1].gap > 2) && lines[k].size === lines[i].size && free(byId.get(lines[k].id)); k--) if (/^\s*[抄分报发呈]\s*[送报]?\s*[:：]/.test(lines[k].text)) bindCopy(byId.get(lines[k].id));
+  }
+}
 // 有固定写法、一看便知的段落。其余交给整篇识别。
 function bindKnown(blocks, styles, formatter) {
   const hasPlaceholders = blocks.some(b => b.part === MAIN && !b.box && placeholder.test(b.text));
@@ -145,7 +166,6 @@ function bindKnown(blocks, styles, formatter) {
   let afterCc = false, opening = true, position = 0, told = false;
   // 简报、纪要最后几行写着「报：」「发：」，和抄送一样属于版记。
   const last = new Set(blocks.filter(b => b.part === MAIN && !b.box && b.text.trim()).slice(-4));
-  const below = b => blocks.slice(blocks.indexOf(b)+1).find(x => x.text.trim())?.text.trim() || '';
   for (const b of blocks) {
     const t = b.text.trim();
     if (b.part !== MAIN) {
@@ -163,35 +183,25 @@ function bindKnown(blocks, styles, formatter) {
     if (!t || b.readOnly || b.role === 'label') continue;
     describeHeading(b,styles);
     // 版记画在文本框里的，写明了印发日期的那一行同样每份都要填。
-    if (b.box && b.role === 'banji' && /(?:日|[】\]])\s*印发$/.test(t)) { bind(b,'print_info',false); continue; }
+    if (b.box && b.role === 'banji' && dayPrinted.test(t)) { bind(b,'print_info',false); continue; }
     if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bindColumns(b,'note') || bind(b,'note',false);
     else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) b.disposition = 'REMOVE';
     else if (/^(?:抄\s*送|抄\s*报|送)\s*[:：]/.test(t) || /^[（(](?:抄\s*送|抄\s*报)\s*[:：].*[）)]$/.test(t)) {
-      // 「抄报」和写在括号里的，只替换冒号之后的机关名称。抄报和抄送分开填写。
-      const upward = /^[（(]?抄\s*报/.test(t), inside = /^[（(]/.test(t);
-      if (upward || inside) {
-        const start = b.text.search(/[:：]/)+1, value = b.text.slice(start).replace(inside ? /(?<!\s)\s*[）)]\s*$/ : /(?<![。.\s])[。.\s]+$/,'');
-        bind(b,upward ? '抄报' : 'cc',false,[start+value.length-value.trimStart().length,start+value.length]);
-        b.role = 'cc';
-      } else bind(b,'cc',false);
+      bindCopy(b);
       afterCc = true;
       continue;
     } else if (last.has(b) && open && /^[报发]\s*[:：]\s*\S/.test(t)) {
-      const start = b.text.search(/[:：]/)+1, value = b.text.slice(start);
-      bind(b,t[0] === '报' ? '抄报' : '发送',false,[start+value.length-value.trimStart().length,start+value.replace(/(?<![。.\s])[。.\s]+$/,'').length]);
-      b.role = 'cc';
+      bindCopy(b);
       continue;
     } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
       b.disposition = 'REMOVE';
       continue;
-    // 标题分几行写时，头一行「某某办公室印发」居中排，下面还有「关于……的通知」，不是版记。
-    } else if (/印发$/.test(t) && !/关于印发$/.test(t) && t.length <= 60 && !(!b.cell && formatter.paragraph(b.node).align === 'center' && /^关于/.test(below(b)))) {
-      // 旧范文表格里仅有机关名的印记仍按原规则清除。
-      // 日期还没填的写成「【待补：印发日期】印发」「X月X日印发」。
-      if (!b.cell || afterCc || hasPlaceholders || /(?:日|[】\]])\s*印发$/.test(t)) bind(b,'print_info',false);
+    // 表格里只写着机关名和「印发」的仍按原规则清除，写明日期的才要填。日期还没填的写成「【待补：印发日期】印发」「X月X日印发」。不在表格里的看整篇版式，由 bindPrint 认。
+    } else if (b.cell && t.length <= 60 && (dayPrinted.test(t) || (afterCc || hasPlaceholders) && /印发$/.test(t) && !/关于印发$/.test(t))) {
+      bind(b,'print_info',false);
     } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
     else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
     else if (open && !told && /^(?:center|distribute)$/.test(formatter.paragraph(b.node).align) && formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) bindForm(b,t.replace(/\s/g,''));
@@ -1023,6 +1033,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
       behind = false;
     }
   }
+  bindPrint(lines,byId,picked);
   const only = allowed(lines,picks);
   // 单位和日期同在一行，用户只指了日期时，前面的单位仍是落款。
   if (!picks.signer) for (const id of picks.date || []) if (unitFront(byId.get(id).text)) picked.set(id,'signer');
