@@ -429,3 +429,39 @@ test('small things found while checking real files that raised no reminder',()=>
   assert.deepEqual([flow(brief).at(-1),brief.blocks.slice(-2).map(b=>b.slots.map(s=>s.label+'='+b.text.slice(s.start,s.end)).join())],[more,['抄报=示例县委办公室、示例县政府办公室','发送=各示例乡镇']]);
   assert.doesNotThrow(()=>compileTemplate(brief));
 });
+test('a reply names the proposal number in its title, only the first number is the document number',()=>{
+  const reply=n=>parse(right('示民函〔2026〕75号'),blank,title('对市五届人大三次会议第285号'),title('建议的答复函'),blank,para('王小明代表：'),body(long),body(more),closing);
+  const q=reply();
+  assert.deepEqual([field(q,'doc_no'),field(q,'title'),state(q,'建议的答复函'),told(q)],[['示民函〔2026〕75号'],['对市五届人大三次会议第285号'],'REMOVE title_continuation',[]]);
+  // 整行只有机关代字、年份和数字的，漏写了「号」也是文号。
+  assert.deepEqual(field(parse(para('示政字〔2026〕46','center'),title('关于开展示例工作的通知'),blank,para('各有关单位：'),body(long),body(more),closing),'doc_no'),['示政字〔2026〕46']);
+});
+test('the line of codes above a listed company notice is its number, not the body',()=>{
+  const code='证券代码：600000　　　证券简称：示例银行　　　公告编号：2026-037', q=parse(para(code,'left',12),title('示例农村商业银行股份有限公司'),title('关于董事长变动的公告'),blank,body(long),body(more),body('特此公告。'),blank,right('示例农村商业银行股份有限公司董事会'),right('2026年8月21日'));
+  assert.deepEqual([q.structure.kind,field(q,'doc_no'),field(q,'title'),flow(q)[0],flow(q).at(-1),field(q,'date')],['single',[code],['示例农村商业银行股份有限公司'],long,'特此公告。',['2026年8月21日']]);
+});
+test('a file saved from a website starts at the title below the description table',()=>{
+  const dots='.'.repeat(46), cell=t=>'<w:tc>'+para(t,'left',12)+'</w:tc>', row=(a,b)=>'<w:tr>'+cell(a)+cell(b)+'</w:tr>';
+  const card='<w:tbl>'+row('索 引 号：','000000000/2026-00648')+row('发文单位：','示例部')+row('发文日期：','2026-07-25')+row('实施日期：','2026-09-01')+'</w:tbl>';
+  const to='各省、自治区示例建设厅，直辖市示例建设委，示例兵团示例建设局，示例银行上海总部，各省、自治区、直辖市及计划单列市分行，各有关单位示例中心，各示例金融机构：';
+  const q=parse(para(dots,'left',12),card,para(dots,'left',12),title('示例部　示例银行关于印发'),title('《示例从业机构工作管理办法》'),title('的通知'),para(to,'left',12),para(long+more,'left',12),right('示例部示例银行　2026年7月25日'));
+  assert.deepEqual([q.structure.kind,field(q,'title'),field(q,'addressee'),flow(q),field(q,'date').length],['single',['示例部　示例银行关于印发'],[to],[long+more],1]);
+  assert.ok(!told(q).includes('other_text'));
+});
+test('minutes: the unit and signer line below the number and the roll at the end are not the body',()=>{
+  const people=['列　席：王小明　示例县发展和改革局局长','赵一　示例县公安局政委','钱二　示例县法院副院长','孙三　示例县司法局局长','李四　示例县财政局局长','周五　示例县科技局局长'];
+  const q=parse(title('专题会议纪要'),para('（2026第98次）','center'),para('示例自治区财政厅办公室　　　　签发人：王小明'),body(long),body(more),body('会议还研究了其他事项。'),people.map(t=>para(t)));
+  assert.deepEqual([flow(q)[0],flow(q).at(-1)],[long,'会议还研究了其他事项。']);
+  const head=q.blocks.find(b=>b.text.includes('签发人'));
+  assert.deepEqual(head.slots.map(s=>s.label+'='+head.text.slice(s.start,s.end)),['编印单位=示例自治区财政厅办公室','签发人=王小明']);
+  for(const t of people) assert.match(state(q,t),/^REMOVE/,t);
+  // 开头写的参加人员后面还有正文，不算名单。
+  const early=parse(title('示例会议方案'),blank,body(long),body('参加人员：各科室负责人'),body('示例科　王小明'),body('示例室　赵一'),body('示例办　钱二'),body('示例队　孙三'),body('示例站　李四'),body(more),closing);
+  assert.equal(flow(early).at(-1),more);
+});
+test('a list of figures and a signing table under a contact line end the body',()=>{
+  const drawn=parse(title('关于示例规划方案的公示'),blank,body(long),body(more),para('附图：'),para('图1　示例规划分区图（调整前）','center',12),para('图2　示例规划分区图（调整后）','center',12));
+  assert.equal(flow(drawn).at(-1),more);
+  const cell=t=>'<w:tc>'+para(t,'center')+'</w:tc>', q=parse(title('关于申请示例经费的请示'),blank,body(long),body(more),body('联系人：王小明，示例科干部，00000000'),'<w:tbl><w:tr>'+cell('示例市教育局')+'</w:tr><w:tr>'+cell('2026年10月16日')+'</w:tr></w:tbl>');
+  assert.deepEqual([field(q,'signer'),field(q,'date')],[['示例市教育局'],['2026年10月16日']]);
+});
