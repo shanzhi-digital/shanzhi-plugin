@@ -261,7 +261,8 @@ const columnWords = [
   '电话','手机','固话','传真','邮箱','电子邮件','电子邮箱','电子信箱','邮件','邮编','邮政编码','编码','地址','地点','时间','日期','方式','号码','号','证','账号','账户','户名','开户','银行',
   '居民','考生','学生','导师','复试','报考','所在','班级','年级','学历','学位','答复','办理','类别','类型','密级','份号','编号','序号','文号','期号','出席','列席','请假','缺席','参会','参加','主持','记录','发送','主送','抄送','备注','页数','份数','性别','岗位','专业','学号',
   '证券','股票','债券','转债','代码','简称','公告','网址','领导',
-  '及','和','与','或','的','[、/()]'].join('|');
+  // 「和」是姓氏，不收。
+  '及','或','[、/()]'].join('|');
 // 「公司联系人」是栏目，「邮政公司联系人」「技术服务部经办人」带着具体单位，所以这些字眼只能出现在最前面。
 const columnShape = new RegExp('^(?:公司|企业|学院|学校|院校|院|校|系|部|处|科|室)?(?:'+columnWords+')+$');
 const columnName = { test:text => text.length <= 24 && columnShape.test(text) };
@@ -438,10 +439,10 @@ function signSpots(text) {
     // 「承诺单位：　　（盖章/签字）：」括号后面的冒号不是另一栏。
     if (index < from) continue;
     const front = text.slice(from,index), hint = signHint.exec(text.slice(index+1,index+60))?.[0] || '';
-    // 上一栏的内容和这一栏的名称之间隔着空格。先看最后一段宽空格后面的，「法人 签字」中间空一格的也算；
-    // 前面是一个长词的，如「技术服务部 日期」，长词是上一栏的内容，只取最后一个词。
-    const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/.exec(front.slice(-60))?.[1] || '', last = wide.split(' ').at(-1), long = wide.split(' ').slice(0,-1).some(x => x.length > 2);
-    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && columnTitle(x+hint.replace(/[:：]$/,'')));
+    // 上一栏的内容和这一栏的名称之间隔着空格。先看最后一段宽空格后面的，「法人 签字」中间空一格的也算，
+    // 「技术服务部 日期」这样连着不是栏目名的，只取最后一个词。
+    const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/.exec(front.slice(-60))?.[1] || '';
+    const name = (k ? [wide,wide.split(' ').at(-1)] : [front.trim()]).find(x => x && columnTitle(x+hint.replace(/[:：]$/,'')));
     if (!name) return null;
     const at = front.trimEnd().length-name.length;
     if (k) list[k-1].end = from+at;

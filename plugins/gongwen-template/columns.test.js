@@ -109,7 +109,7 @@ test('the name of a real person or unit before the seal is replaced as before',(
     const q=parse(para(t,'right')), b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),want,t);
   }
-  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','承诺人张三签字：','李明辅导员签字：','学生王小明（签字）：','王老师签名：','青禾县教育局（盖章）：','仝伟辅导员签字：','腾飞科技供应商（盖章）：','负责人（张三）签字：','和人签字：']){
+  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','承诺人张三签字：','李明辅导员签字：','学生王小明（签字）：','王老师签名：','青禾县教育局（盖章）：','仝伟辅导员签字：','腾飞科技供应商（盖章）：','负责人（张三）签字：','盖处长签字：','章主任签字：','授权代表（盖医生）签字：','和人签字：','所在和人院系：']){
     const q=parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,para(t,'right'),para('2026年11月8日','right')].join('')));
     const b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[t],t);
