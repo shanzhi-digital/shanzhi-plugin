@@ -5,6 +5,7 @@ import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {overview} from './lib/review.js';
+import {recognize} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
 const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
@@ -41,8 +42,13 @@ test('what is not a row of columns is handled as a whole line',()=>{
 });
 test('each column keeps its own name and settings',()=>{
   const t='联系人：李四　　电话：0000-1234567', q=parse(para(t,'left',640)), b=row(q,t);
-  const {blocks}=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'值班电话',required:true}]}]);
-  assert.deepEqual(blocks.find(x=>x.id===b.id).slots.map(s=>[s.label,s.required]),[['联系人',false],['值班电话',true]]);
+  const first=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'值班电话',required:true}]}]);
+  assert.deepEqual(row(first,t).slots.map(s=>[s.label,s.required]),[['联系人',false],['值班电话',true]]);
+  // 再改另一栏，先改的那一栏不变；从头识别一遍以后也都还在。
+  const both={...q,...first}, next={...both,...change(both,[{id:b.id,disposition:'FIELD',slots:[{key:row(both,t).slots[0].key,label:'值班人员'}]}])};
+  assert.deepEqual(row(next,t).slots.map(s=>[s.label,s.required]),[['值班人员',false],['值班电话',true]]);
+  const again=recognize(next.base,next.docs,{picks:next.picks,manual:new Map(),edits:next.edits});
+  assert.deepEqual(row(again,t).slots.map(s=>[s.label,s.required]),[['值班人员',false],['值班电话',true]]);
 });
 test('the same column written twice gets a number, columns in a remark keep their own prefix',()=>{
   const slots=(...rows)=>{const q=parse(...rows.map(t=>para(t,'left',640)));return rows.map(t=>row(q,t).slots.map(s=>[s.label,s.key.split('_')[0]]));};
