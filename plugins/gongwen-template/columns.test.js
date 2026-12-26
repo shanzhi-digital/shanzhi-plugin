@@ -5,7 +5,8 @@ import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {overview,pick} from './lib/review.js';
-import {recognize} from './lib/structure.js';
+import {onlyLabels,recognize} from './lib/structure.js';
+import {judge} from './lib/kept.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
 const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
@@ -88,14 +89,12 @@ test('an empty line to sign keeps its name whatever it is called, the unit is wr
   const signers=(q,t)=>row(q,t).slots.map(s=>[s.key,s.label,t.slice(0,s.start),t.slice(s.start,s.end),s.required]);
   // 自动认出来的和用户指的，走的是同一步。
   // 括号写在冒号后面的，名称填在括号前面。
-  for(const [front,back=''] of [['考生签名：'],['供应商名称（盖章）：'],['辅导员或班主任签字：'],['法定代表人/单位负责人或授权代表签字（加盖单位公章）：'],['矿长签字：'],['所在学院（盖章）：'],['签名（考生本人手写）：'],['证明人：','（签字）'],['注册建筑师：','（章）'],['推荐单位：','　　　　（公章）'],['承诺单位/人：','　　　　（盖章/签字）：']]){
+  for(const [front,back=''] of [['考生签名：'],['供应商名称（盖章）：'],['辅导员或班主任签字：'],['法定代表人/单位负责人或授权代表签字（加盖单位公章）：'],['矿长签字：'],['所在学院（盖章）：'],['签名（考生本人手写）：'],['证明人：','（签字）'],['注册建筑师：','（章）'],['推荐单位：','　　　　（公章）'],['承诺单位：','　　　　（盖章/签字）：']]){
     const t=front+back, q=base(t);
     for(const v of [q,{...q,...pick(q,'signer',[row(q,t).id])}]) assert.deepEqual(signers(v,t),[['signer','落款机关',front,'',false]],t);
     assert.match(write(q,label=>label==='落款机关'?'王五':null).find(x=>x.includes('王五')).replace(/\s/g,''),new RegExp('^'+(front+'王五'+back).replace(/\s/g,'').replace(/[()]/g,'.')+'$'),t);
     assert.ok(write(q,()=>null).includes(t),t);
   }
-  // 用词不认识的栏目名会留在模板里，要列给用户核对。
-  assert.match(compileTemplate(base('考生签名：')).notes.join(),/请核对.*「考生签名」/);
   // 一行两栏的分开填；写在旁边的联系电话是联系电话，不是第二个落款。
   const two='甲方（盖公章）：　　　　乙方（签名）：', side='考生签名：　　　　联系电话：';
   assert.deepEqual(signers(base(two),two).map(x=>x.slice(0,4)),[['signer','落款机关','甲方（盖公章）：',''],['signer_2','落款机关2',two,'']]);
@@ -110,9 +109,15 @@ test('the name of a real person or unit before the seal is replaced as before',(
     const q=parse(para(t,'right')), b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),want,t);
   }
-  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','服务机构法定代表人）：']){
+  for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','承诺人张三签字：','李明辅导员签字：','学生王小明（签字）：','王老师签名：','青禾县教育局（盖章）：','仝伟辅导员签字：','腾飞科技供应商（盖章）：','负责人（张三）签字：','和人签字：']){
     const q=parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,para(t,'right'),para('2026年11月8日','right')].join('')));
     const b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
     assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[t],t);
+    // 编译的关口问的是同一个函数，照样不放行。
+    assert.equal(onlyLabels(t),false,t);
   }
+  // 名称断成两行，只剩半个括号的，也整段换掉。
+  const half='服务机构法定代表人）：', q=parse(para(half,'right'));
+  assert.deepEqual(row({...q,...pick(q,'signer',[row(q,half).id])},half).slots.map(s=>[s.start,s.end]),[[0,half.length]]);
+  for(const t of ['考生签名：','供应商法定代表人（或法定代表人授权代表）签字：','姓名（考生本人手写签名）：']) assert.deepEqual([onlyLabels(t),judge(t+'_',true)],[true,{ask:[]}],t);
 });

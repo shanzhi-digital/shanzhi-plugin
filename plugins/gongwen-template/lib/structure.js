@@ -4,7 +4,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline } from './outline.js';
-import { named, startsWithSurname } from './person.js';
+import { startsWithSurname } from './person.js';
 
 const val = n => n?.attrs?.['w:val'];
 function heading(text, props, inherited, level) {
@@ -380,6 +380,30 @@ const dayName = '(?:(?:公告|公示|承诺|申请|申报|填报|填表|签订|�
 const nameMark = '(?:\\((?:单位|主要负责人|负责人|直系亲属|承租方|手写|亲笔)?(?:公章|盖章|签章|签字|签名|盖单位章|单位章|手印|签)?\\)|手写签名|签字|手签|签名|签章|盖章|公章)?';
 const labelName = new RegExp('^(?:(?:'+[unitName,personName,contactName].join('|')+')'+nameMark+'|'+dayName+')$');
 export const isLabel = text => { const t = normal(text).replace(/_/g,''); return t.length <= 30 && labelName.test(t); };
+// 签字、盖章的栏目叫什么的都有，「考生签名」「供应商名称（盖章）」「法人代表或经营者（签名）」，一个个收不全，拆成词来认：
+// 整个名称都由下面的通用词拼成，去掉签字盖章和括号以后，末尾落在一类人、一类单位或者「名称」「意见」上。
+// 人名、单位的字号拆不出通用词，不管姓氏多少见、夹在哪里都过不了。认不出的整段换掉，由自检提醒，这里宁可少认。
+const word = {
+  who:'代表人?|负责人|法人(?:代表)?|[代受委]托?(?:理|托)人|被?委托人|受委托人|执行人|经[办手]人|联系人|申请人|承诺人|声明人|证明人|见证人|担保人|保证人|监护人|责任人|当事人|被?调查人|询问人|记录人|介绍人|推荐人|邀请人|[出受转]让人|挂牌人|竞得人|[投招]标人|采购人|[发承]包人|[出承]租人|借款人|[收付领]款人|领取人|签收人|收件人|(?:受)?送达人|报名人|填[表报]人|制表人|[审复]核人|审批人|批准人|签发人|验收人|检查人|移交人|接收人|完成人|供应商|生产商|经销商|代理商|承包商|获?资助者|举办者|研究者|参与者|参加者|受[试检]者|患者|志愿者|经营者|管理者|使用者|作者|译者|考生|学生|研究生|家长|教师|导师|辅导员|班主任|运动员|教练员|裁判员|领队|队长|组长|班长|科长|处长|校长|院长|矿长|厂长|站长|所长|书记|主任|主席|总?经理|董事长?|监事|会计|出纳|股东|专家|评委|委员|会员|职工|员工|职员|人员|个人|本人|人才|领导|家属|工程师|建筑师|设计师|医[师生]|律师|厨师|[甲乙丙双]方|(?:出租|承租|采购|供货|鉴证|委托|受托|合作|建设|施工|监理)方',
+  unit:'单位|企业|公司|机构|组织|部门|科室|处室|院系|学院|学校|党委|党组|党组织|党支部|党总支|支部|工会|团委|小组|团队|委员会|理事会|董事会|业主(?:大会)?',
+  name:'名称|全称|简称|姓名|意见|日期|时间|职务|职称|联系电话|联系方式|电话|手机号?码?|身份证号码?',
+  kind:'所在|所属|上级|下级|主管|分管|直属|主体|主要|第[一二三]|全体|所有|共同|授权|委托|受托|代理|代为|法定|响应|报价|投标|招标|供应|采购|销售|生产|施工|建设|监理|设计|勘察|评审|评估|审计|审核|审批|鉴证|检测|检验|教学|科研|学术|研究|培养|实习|用人|聘用|录用|应聘|应征|劳务|派遣|社会|人事|财务|后勤|行政|技术|质量|安全|管理|工作|公示|起草|编制|捐资|捐赠|实施|合作|推荐|申报|申请|承诺|项目|课题|校外|校内|集体|获得|知情|同意|职能|业务|联合|牵头|参与|调查|注册|成员',
+  sign:'签字|签名|签章|盖(?:公|印)?章|公章|印章|手签|手写|亲笔|打印|印刷体|[按捺]?(?:指印|手印)|加盖',
+  // 「盖」「章」「和」「须」都是姓氏，单字不收，免得「盖处长」「和主任」拼得出来。
+  link:'或者?|及|其|并|需|[、/]'
+};
+const ending = word.who+'|'+word.unit+'|'+word.name, plainWords = new RegExp('^(?!'+word.link+')(?:'+[ending,word.kind,word.sign,word.link].join('|')+')+$');
+const endsWell = new RegExp('(?:'+ending+')$'), signTail = new RegExp('(?:'+word.sign+'|'+word.link+')+$');
+/** 是不是栏目名。识别时决定留不留、编译时核对留下的字，都只问这一个函数。 */
+export function columnTitle(text) {
+  const t = normal(text).replace(/_/g,'').replace(/\(章\)/g,'(盖章)');
+  // 名称断成两行，只剩半个括号的，不算。
+  if (t.split('(').length !== t.split(')').length) return false;
+  if (labelName.test(t) && t.length <= 30 || columnName.test(t) || signLine.test(t)) return true;
+  if (t.length < 2 || t.length > 40 || !plainWords.test(t.replace(/[()]/g,''))) return false;
+  const core = t.replace(/\([^()]*\)/g,'').replace(signTail,'');
+  return endsWell.test(core) || !core;
+}
 /** 开头「承诺日期：」一类栏目名的长度，没有时为 0。 */
 function dayLabel(text) {
   const m = /^\s*([^:：]{2,10})[:：]/.exec(text);
@@ -391,7 +415,7 @@ export function onlyLabels(text) {
   return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {
     // 「（抄报：……）」的括号跨在栏目两边。
     const name = x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
-    return !name || labelName.test(name) || columnName.test(name) || /^(?:抄送|抄报|报|送|发|主送|年月日)$/.test(name);
+    return !name || columnTitle(name) || /^(?:抄送|抄报|报|送|发|主送|年月日)$/.test(name);
   });
 }
 /** 整段只有栏目名和空白，等人手写。 */
@@ -403,26 +427,8 @@ const blankColumns = text => {
 // 「代表：」「竞得人：」「甲方（盖章）：」和整行的下划线，是空着等人签的位置。
 const sides = '(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收)(?:人|方|单位)|(?:法定|授权|委托)?代表人?)';
 const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(normal(text));
-// 签字、盖章的栏目叫什么的都有，「考生签名」「供应商名称（盖章）」「辅导员或班主任签字」，词表收不全，按结构认：
-// 冒号前面以签字盖章收尾，或者是一类人、一类单位。写着具体地名、单位名的，像人名的，不算。
-const signing = /(?:签字|签名|签章|盖章|公章|手签|指印|手印|章)\)?$/;
 // 「负责人：（签字）」的括号写在冒号后面，也是栏目名的一部分。
-const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)(?:[、/或](?:签字|签名|签章|盖章|公章|手印|指印|章))*[)）](?:\s*[:：])?/, hintAfter = new RegExp('[:：]_*('+signHint.source.slice(1)+')','g');
-const kindOf = /(?:人|方|者|员|商|代表|导师|单位|企业|部门|机构|组织|名称|全称|姓名|意见|日期|时间)$/;
-const placed = /(?<!所在|所属|上级|下级)(?<=[\u4e00-\u9fa5]{2})(?:省|市|县|区|镇|乡|村|街道|局|厅|政府|法院|检察院|委员会|公司|集团|大学|学院|中学|小学|医院|银行|中心)/;
-function openLabel(text) {
-  const t = normal(text).replace(/_/g,'');
-  // 名称断成两行，只剩半个括号的，不留。
-  if (t.split('(').length !== t.split(')').length) return false;
-  if (isLabel(t) || columnName.test(t) || signLine.test(t)) return true;
-  if (t.length < 2 || t.length > 40 || placed.test(t) || /\d{2}|[。;!?,《》〔〕]|年.*月.*日/.test(t)) return false;
-  const bare = t.replace(/\([^()]*\)/g,''), core = bare.replace(signing,'');
-  if (named(core)) return false;
-  // 「初雪（签名）」这样短的多半是姓名，「考生」「矿长」「党委」的最后一个字说明是身份。
-  return kindOf.test(core) || (signing.test(t) || signing.test(bare)) && (!core || core.length > 4 || /^所[在属]|[生长师委队支东记任导]$/.test(core));
-}
-/** 留在字段旁边的文字是不是只有这样的栏目名。用词不在词表里的，另外列给用户核对。 */
-export const openLabels = text => text.replace(hintAfter,'$1:').split(/[:：_]+/).every(x => !normal(x) || onlyLabels(x) || openLabel(x));
+const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)(?:[、/或](?:签字|签名|签章|盖章|公章|手印|指印|章))*[)）](?:\s*[:：])?/;
 /** 签字盖章的一行里有哪几栏，每一栏的内容从哪里到哪里。空着的从冒号后面开始填。认不全的返回空，仍按整段处理。 */
 function signSpots(text) {
   const list = [], colons = [...text.matchAll(/[:：]/g)].map(m => m.index);
@@ -435,7 +441,7 @@ function signSpots(text) {
     // 上一栏的内容和这一栏的名称之间隔着空格。先看最后一段宽空格后面的，「法人 签字」中间空一格的也算；
     // 前面是一个长词的，如「技术服务部 日期」，长词是上一栏的内容，只取最后一个词。
     const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/.exec(front.slice(-60))?.[1] || '', last = wide.split(' ').at(-1), long = wide.split(' ').slice(0,-1).some(x => x.length > 2);
-    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && openLabel(x+hint.replace(/[:：]$/,'')));
+    const name = (k ? [long ? '' : wide,last] : [front.trim()]).find(x => x && columnTitle(x+hint.replace(/[:：]$/,'')));
     if (!name) return null;
     const at = front.trimEnd().length-name.length;
     if (k) list[k-1].end = from+at;
@@ -958,7 +964,7 @@ function historicalOf(blocks) {
     if (['red_head','form_name','aux'].includes(b.role) || b.role === 'signer' && b.disposition === 'KEEP') continue;
     let offset = 0;
     for (const span of [...b.slots,{start:text.length,end:text.length}]) {
-      const beside = text.slice(offset,span.start), fixed = onlyLabels(beside) || ['signer','date'].includes(b.role) && b.slots.length && openLabels(beside) ? '' : normal(beside);
+      const beside = text.slice(offset,span.start), fixed = onlyLabels(beside) ? '' : normal(beside);
       if (!fixed && b.slots.length) names.push(normal(beside));
       for (const sentence of fixed.split(/[。!?;]/)) if (sentence.length >= 12) historical.add(sentence);
       offset = span.end;

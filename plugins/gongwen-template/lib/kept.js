@@ -1,12 +1,15 @@
 import { normal } from './blocks.js';
 import { spelled } from './carry.js';
-import { isSurname, named, personIn, startsWithSurname } from './person.js';
-import { isLabel, onlyLabels, openLabels } from './structure.js';
+import { isSurname, personIn, startsWithSurname } from './person.js';
+import { isLabel, onlyLabels } from './structure.js';
 
 // 原样留在母版里的文字，全部由这里判断。上传以后收不回来，所以只放行说得清的，拿不准的都列出来请用户核对。
 const general = /^(?:各|本|贵|我|该|你|有关|相关|上级|下级|所属|直属)|^.{0,2}(?:单位|机关|部门|公司|领导|同志)$/;
+// person.js 只收了最常见的姓氏。这里补上较少见、又很少用来开头组词的，只用来多拦一些，不影响识别。
+const rarer = /^[邢樊葛庞颜倪庄聂鲁岳翟殷詹耿焦俞柳甘舒阮柯梅凌裴霍涂苗翁冉骆辛靳柴鲍喻祁蒲滕屈饶牟尤穆卓缪芦褚娄窦戚岑卜晏柏瞿佟臧闵苟邬卞姬栾隋刁寇桑郎甄丛虞敖巩佘苑邝]/;
 // 其中几乎只当姓氏用的，两个字也能认出是姓名。
 const only = /^[邢樊倪聂翟詹耿俞阮裴翁冉骆靳鲍喻祁牟尤缪褚娄戚岑晏瞿佟臧闵苟邬卞栾隋甄虞佘邝郭冯潘蒋崔谭姚薛闫阎邱郝龚覃][\u4e00-\u9fa5]$/;
+const named = t => startsWithSurname(t) || rarer.test(t);
 const gaps = /[_\s，,。；;、：:（）()]+/;
 /** 单独写着的词像不像姓名或单位名称。识别不全，只用来提醒。 */
 const namesOne = t => !general.test(t) && (/^[\u4e00-\u9fa5]{2,3}$/.test(t) && named(t) && !/[年月日号份期次项元]$/.test(t) ||
@@ -74,8 +77,7 @@ export function takenFromText(name, inside) {
 export function judge(text, loose = false) {
   const t = normal(text).replace(/_/g,'');
   if (!t || onlyLabels(text)) return { ask:[] };
-  // 「考生签名：」「姓名（需手写签名）：」整段是栏目名，开头又不是姓氏的，不算姓名。留下时照样列给用户核对。
-  const pieces = text.split(gaps).filter(Boolean), titled = openLabels(text), name = [text.replace(/_/g,''),...pieces].find(x => nameAlone(normal(x)) && (!titled || named(normal(x))));
+  const pieces = text.split(gaps).filter(Boolean), name = [text.replace(/_/g,''),...pieces].find(x => nameAlone(normal(x)));
   if (name) return { problem:'「'+name.trim()+'」像是姓名' };
   if (loose) {
     if (someone(t)) return { problem:'「'+t.slice(0,20)+'」写的是具体某个人的事' };
