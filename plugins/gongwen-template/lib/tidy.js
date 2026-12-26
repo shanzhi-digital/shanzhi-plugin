@@ -258,8 +258,9 @@ export function dropUnfilled(doc, blank, flow) {
   // 两张表格之间、表格和文末之间按规定要有一个段落。
   const needed = i => list[i-1]?.name === 'w:tbl' && list[i+1]?.name !== 'w:p';
   const gone = new Set(list.filter((n,i) => n.keys && !turns(n) && !needed(i) && !n.keys.some(key => /^(?:doc_no|date)$/.test(key)) && (start >= 0 && i > start && i < end && blank(n) || note(n) && (blank(n) || i > last && hollow(n) && !hasRedLine(n)))));
-  // 文末的附注去掉以后，它上面的分隔线也没有了用处。
-  for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && separator(list[i]); i--) gone.add(list[i]);
+  // 文末的附注去掉以后，它上面的分隔线也没有了用处，边框、下划线、图形画的都一样。
+  const line = n => separator(n) || n.name === 'w:p' && !n.keys && !bare(n) && hollow(n) && !hasRedLine(n) && !turns(n);
+  for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && line(list[i]); i--) gone.add(list[i]);
   if (gone.size) body.children = closeUp(list,gone,blank);
 }
 /** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文到版记之间连着的空行太多时只留几行。分页以后、最后一处填写内容以后的不动。 */

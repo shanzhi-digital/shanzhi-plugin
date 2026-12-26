@@ -383,6 +383,8 @@ function dropGraphics(main, blocks, approved) {
   const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
   const flow = own.findIndex(b => b.disposition === 'FLOW'), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
   if (flow < 0) return [];
+  // 还要写的内容：要填的，和固定保留的文字。
+  const stays = b => b?.disposition === 'FIELD' || b?.disposition === 'KEEP' && !!b.text.trim(), spoken = b => b.disposition === 'FIELD' || !!b.text.trim();
   const useful = (c, b, i) => {
     if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
     const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
@@ -390,8 +392,8 @@ function dropGraphics(main, blocks, approved) {
     if (b.cell && b.disposition === 'KEEP') return true;
     // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
     if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
-    // 附注、落款这些还要写的段落，自带的分隔线跟着那一段走。
-    if (long && (b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.text.trim())) return true;
+    // 附注、落款这些还要写的段落，自带的分隔线跟着那一段走。单独占一段的，上面紧挨着的和下面都有还要写的内容才留。
+    if (long && (stays(b) || !b.cell && b.disposition === 'KEEP' && stays(own.slice(0,i).findLast(spoken)) && own.slice(i+1).some(stays))) return true;
     return hasRedLine(c) && lines.some(l => l.y > (l.from ? height*0.7 : 2000));
   };
   // 标题以后连着的几段没有字的，图形多半是一张图。框里的字留着的，整张图都不动。

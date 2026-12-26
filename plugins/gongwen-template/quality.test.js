@@ -902,6 +902,14 @@ test('附注、落款自带的分隔线跟着那一段留下，旧附件上的�
   assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:'（此件依申请公开）'}).body),1);
   assert.equal(count(write(parseDocx(sample(head+closing+note)),{note:''}).body),0);
   assert.equal(count(write(drop(parseDocx(sample(head+closing+para('附件')+para('一、逐项列出旧任务和旧责任人。',{...first,inner:line}))),'附件')).body),0);
+  // Word 自带的水平线，宽度写 0 就是通栏。
+  const rule = para('',{inner:'<w:r><w:pict xmlns:o="urn:schemas-microsoft-com:office:office"><v:rect style="width:0;height:1.5pt" o:hr="t" o:hralign="center" fillcolor="#808080" stroked="f"/></w:pict></w:r>'});
+  assert.equal(write(parseDocx(sample(head+closing+rule+para('（此件公开发布）',first))),{note:'（此件依申请公开）'}).body.flatMap(n => all(n,'v:rect')).length,1);
+  // 单独占一段的，夹在日期和附注中间就留下；附注没填，或者下面只有旧附件，就去掉。
+  const alone = para('',{inner:line}), open = para('（此件公开发布）',first);
+  assert.equal(count(write(parseDocx(sample(head+closing+alone+open)),{note:'（此件依申请公开）'}).body),1);
+  assert.equal(count(write(parseDocx(sample(head+closing+alone+open)),{note:''}).body),0);
+  assert.equal(count(write(drop(parseDocx(sample(head+closing+alone+para('附件')+para('一、逐项列出旧任务和旧责任人。',first))),'附件')).body),0);
 });
 test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{
   const box = '<w:p><w:r><w:pict><v:rect id="top" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:120pt"><v:textbox><w:txbxContent>'+para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="52"/>'})+'</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>';
