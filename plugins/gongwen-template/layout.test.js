@@ -12,7 +12,8 @@ import {createLayoutChecker,decodePng,DAMAGED,isDamaged} from './lib/layout.js';
 import {colors,lookAt,paintSample} from './lib/paint.js';
 import {checkTemplate as real} from './lib/verify.js';
 import {drawing,fill,H,pack,paintPage,png,W} from './draw.js';
-import {readZip} from './lib/zip.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {sha256} from './lib/common.js';
 import {el,txt} from './lib/xml.js';
 
 const xml=(bytes,part=MAIN)=>readZip(bytes).get(part).toString();
@@ -186,6 +187,40 @@ test('a template that lost something cannot be saved, and the reason says where 
   assert.deepEqual(seen.layout,unchecked);
   assert.equal((await g.rpc.confirmImportDraft(g.draftId,g.revision,seen.cleanHash,'s')).status,'SAVED');
 });
+test('whatever stops the save names the words, and doing what it says always lets the person save',async t=>{
+  // 假设编译每一次都弄丢同一样东西、都留下同一句旧话：照提示改完，也必须存得了，不能改不了也存不了。
+  const drop=text=>x=>x.replace(new RegExp('<w:p>(?:(?!</w:p>).)*'+text+'(?:(?!</w:p>).)*</w:p>'),''),leave=text=>x=>x.replace('<w:sectPr','<w:p>'+run(text)+'</w:p><w:sectPr');
+  const broken=alter=>(parsed,compiled)=>{
+    const files=readZip(compiled.cleanDocx),after=alter(files.get(MAIN).toString(),parsed);
+    files.set(MAIN,Buffer.from(after));
+    const cleanDocx=writeZip(files);
+    // 弄丢的字段，清单和锚点里也一起没有，和编译时就没写进去一样。
+    const kept=f=>after.includes('⟦GWT:'+f.key+'⟧') || f.key==='BODY_FLOW';
+    return real(parsed,{...compiled,cleanDocx,cleanHash:sha256(cleanDocx),manifest:{...compiled.manifest,fields:compiled.manifest.fields.filter(kept)},bindings:{anchors:compiled.bindings.anchors.filter(kept)}});
+  };
+  const form=(extra='')=>fixture(head+p('示政〔2023〕17号')+tail+p('旧正文第一段，说明有关情况。')+extra+p('联系人：张三')+p('示例市教育局','<w:pPr><w:jc w:val="right"/></w:pPr>'));
+  const cases=[
+    [drop('示例市人民政府文件'),/「示例市人民政府文件」.*清除/,b=>b.text==='示例市人民政府文件'],
+    [x=>x.replace('联系人：',''),/「联系人：」.*清除/,b=>b.text.startsWith('联系人')],
+    [drop('⟦GWT:signer⟧'),/「落款机关」.*清除/,b=>b.slots.some(s=>s.key==='signer')]
+  ];
+  for(const [alter,words,which] of cases){
+    const h=await imported(t,drawing(),form(),{checkTemplate:broken(alter)}),{layout}=await h.preview();
+    assert.equal(layout.status,'stop',String(words));
+    assert.match(layout.issues[0].text,words);
+    assert.match(layout.issues[0].text,/「逐段查看和修改」/);
+    const {blocks}=await h.rpc.getImportDraft(h.draftId,1,100),{draftRevision}=await h.rpc.updateImportDraft(h.draftId,h.revision,{blocks:[{id:blocks.find(which).id,disposition:'REMOVE'}]});
+    const next=await h.rpc.previewImportDraft(h.draftId,draftRevision,'clean');
+    assert.notEqual(next.layout.status,'stop',next.layout.issues.map(n=>n.text).join());
+    assert.equal((await h.rpc.confirmImportDraft(h.draftId,draftRevision,next.cleanHash,'s')).status,'SAVED');
+  }
+  // 旧文字本来就清掉了还留着，逐段改没有用，最后一条路是在来样里删掉再导入。
+  const left=broken(leave('旧附注内容')),stuck=await imported(t,drawing(),form(p('旧附注内容')),{checkTemplate:left}),{layout}=await stuck.preview();
+  assert.match(layout.issues[0].text,/「旧附注内容」.*在来样里删掉这几个字.*重新导入/);
+  const again=await imported(t,drawing(),form(),{checkTemplate:left}),seen=await again.preview();
+  assert.notEqual(seen.layout.status,'stop');
+  assert.equal((await again.rpc.confirmImportDraft(again.draftId,again.revision,seen.cleanHash,'s')).status,'SAVED');
+});
 test('a failed measurement is tried again, a cancelled one is not',async t=>{
   const h=await imported(t,drawing((pages,who,time)=>{if(who && time===1) throw Error('busy');return pages;}));
   assert.deepEqual((await h.preview()).layout,unchecked);
@@ -215,6 +250,13 @@ test('an occasional missing footer is measured again, a lasting one is reported,
   // 三次三个样，拿哪一次当结论都不对。
   const drifting=drawing((pages,who,time)=>who===1 ? pages.map(b=>footless(b).map(([l,y,r,d,c])=>[l,y+time,r,d+time,c])) : pages);
   assert.deepEqual((await (await imported(t,drifting)).preview()).layout,unchecked);
+});
+test('measuring again really draws again, although the host keeps finished pictures by content and settings',async t=>{
+  // 小智办公按「文件内容＋渲染参数」留着最近几份结果，原样再要一遍，拿到的还是上一次那张图。
+  const kit=drawing((pages,who,time)=>who===1 && time===1 ? pages.map(footless) : pages),kept=new Map(),draw=kit.renderImages.bind(kit);
+  kit.renderImages=(request,signal)=>{const {source,...settings}=request,key=source.version+JSON.stringify(settings);if(!kept.has(key)) kept.set(key,draw(request,signal));return kept.get(key);};
+  assert.deepEqual((await (await imported(t,kit)).preview()).layout,fine);
+  assert.ok([...kit.counts.values()].some(n=>n>1));
 });
 test('long documents are measured by their first and last pages, whether or not the length was known',async()=>{
   const bytes=fixture(Array.from({length:12},(_,i)=>'<w:p><w:pPr><w:pageBreakBefore/></w:pPr>'+run('第'+i+'段')+'</w:p>').join('')),asked=[];
