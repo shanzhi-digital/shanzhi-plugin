@@ -70,8 +70,10 @@ export function decodePng(input) {
  */
 export function createLayoutChecker(ctx, options = {}) {
   const measured = new Map();
+  let round = 0;
   async function render(kit, docx, signal, long) {
-    const version = sha256(docx);
+    // 小智办公按内容和参数留着最近几份结果。每一遍的上限差一个字节，逼它真的重画，不然「再量一遍」拿到的还是上次那张图。
+    const version = sha256(docx), maxBytes = LIMIT.bytes-(round++%4096);
     let bytes = docx;
     signal.addEventListener('abort',() => { bytes = null; },{once:true});
     const source = { key:JSON.stringify(['gongwen-template',version]), version, bytes:docx.length, async read() {
@@ -84,7 +86,7 @@ export function createLayoutChecker(ctx, options = {}) {
       // 引擎可能不理会取消信号，到时间就不再等它。
       signal.addEventListener('abort',() => reject(signal.reason),{once:true});
       Promise.resolve(kit.renderImages({ extension:'docx', dpi:DPI, source, maxImages:LIMIT.images,
-        maxPixels:LIMIT.pixels, maxDimension:LIMIT.dimension, maxBytes:LIMIT.bytes, ...(pages ? {pages} : {}) },signal)).then(resolve,reject);
+        maxPixels:LIMIT.pixels, maxDimension:LIMIT.dimension, maxBytes, ...(pages ? {pages} : {}) },signal)).then(resolve,reject);
     });
     const measure = async (result, pages) => {
       need(Array.isArray(result?.images) && result.images.length && result.images.length <= LIMIT.images);
