@@ -1064,7 +1064,7 @@ test('layout verdicts name what to look at, tell a pass from an unchecked one, a
   assert.match(await card({status:'review',issues:['第 1 页红线偏上约 10 毫米']}),/第 1 页红线偏上约 10 毫米/);
   assert.match(await card({status:'ok',issues:[]}),/✓ 已自动检查版式，没有发现问题/);
   // 太长的只看了头尾几页，照实说；有别的提醒时，版式没查成也要说。
-  assert.match(await card({status:'ok',issues:[],ends:true}),/✓ 已自动检查头尾几页的版式，没有发现问题/);
+  assert.match(await card({status:'ok',issues:[],ends:true}),/✓ 已自动检查版式，没有发现问题。这份比较长，只看了头两页和末两页，中间没查/);
   assert.match(await card({status:'review',issues:[{text:'甲'}],unfinished:true}),/甲.*这次没能自动检查版式/s);
   const unchecked=await card({status:'unchecked',issues:[]});
   assert.match(unchecked,/这次没能自动检查版式，请自己看一眼/);
