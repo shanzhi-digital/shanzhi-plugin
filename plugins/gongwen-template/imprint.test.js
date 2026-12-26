@@ -165,6 +165,11 @@ test('正文最后一段是「抄送：…」的，不并进下面的版记',()=
   assert.equal(imprintOf(list),CC+PRINT);
   assert.ok(list.some(n => textOf(n) === '新正文第一段。'));
 });
+test('整份是一张表、没有标题也没有正文的，后面的版记照样重写',()=>{
+  const list = write('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>'+para('检查事项')+'</w:tc></w:tr></w:tbl>'+para('')+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)}),{},b => b.role === 'print_info' || /印发$/.test(b.text) ? undefined : b.text === '检查事项' ? {disposition:'KEEP',role:'body',slots:[]} : {disposition:'REMOVE',role:'body',slots:[]});
+  assert.equal(imprintOf(list),'—'+PRINT+'—');
+  assert.equal(all(list.findLast(n => n.name === 'w:tbl'),'w:tab').filter(n => n.attrs['w:val'] === 'right').length,1);
+});
 test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
   const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
   assert.deepEqual(rows.map(textOf),['抄送：区委办公室，','区政协办公室。']);
