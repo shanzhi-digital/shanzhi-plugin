@@ -407,7 +407,7 @@ const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(n
 // 冒号前面以签字盖章收尾，或者是一类人、一类单位。写着具体地名、单位名的，像人名的，不算。
 const signing = /(?:签字|签名|签章|盖章|公章|手签|指印|手印|章)\)?$/;
 // 「负责人：（签字）」的括号写在冒号后面，也是栏目名的一部分。
-const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)(?:[、/或](?:签字|签名|签章|盖章|公章|手印|指印|章))*[)）](?:\s*[:：])?/, hintAfter = new RegExp('[:：]('+signHint.source.slice(1)+')','g');
+const signHint = /^\s*[（(](?:本人|手写|亲笔|加盖)*(?:签字|签名|签章|盖章|公章|手印|指印|章)(?:[、/或](?:签字|签名|签章|盖章|公章|手印|指印|章))*[)）](?:\s*[:：])?/, hintAfter = new RegExp('[:：]_*('+signHint.source.slice(1)+')','g');
 const kindOf = /(?:人|方|者|员|商|代表|导师|单位|企业|部门|机构|组织|名称|全称|姓名|意见|日期|时间)$/;
 const placed = /(?<!所在|所属|上级|下级)(?<=[\u4e00-\u9fa5]{2})(?:省|市|县|区|镇|乡|村|街道|局|厅|政府|法院|检察院|委员会|公司|集团|大学|学院|中学|小学|医院|银行|中心)/;
 function openLabel(text) {
@@ -422,13 +422,13 @@ function openLabel(text) {
   return kindOf.test(core) || (signing.test(t) || signing.test(bare)) && (!core || core.length > 4 || /^所[在属]|[生长师委队支东记任导]$/.test(core));
 }
 /** 留在字段旁边的文字是不是只有这样的栏目名。用词不在词表里的，另外列给用户核对。 */
-export const openLabels = text => text.replace(hintAfter,'$1').split(/[:：_]+/).every(x => !normal(x) || onlyLabels(x) || openLabel(x));
+export const openLabels = text => text.replace(hintAfter,'$1:').split(/[:：_]+/).every(x => !normal(x) || onlyLabels(x) || openLabel(x));
 /** 签字盖章的一行里有哪几栏，每一栏的内容从哪里到哪里。空着的从冒号后面开始填。认不全的返回空，仍按整段处理。 */
 function signSpots(text) {
   const list = [], colons = [...text.matchAll(/[:：]/g)].map(m => m.index);
   if (!colons.length || colons.length > 6) return null;
   for (const index of colons) {
-    const k = list.length, from = k ? list[k-1].start : 0;
+    const k = list.length, from = k ? list[k-1].start+list[k-1].hint : 0;
     // 「承诺单位：　　（盖章/签字）：」括号后面的冒号不是另一栏。
     if (index < from) continue;
     const front = text.slice(from,index), hint = signHint.exec(text.slice(index+1,index+60))?.[0] || '';
@@ -439,9 +439,10 @@ function signSpots(text) {
     if (!name) return null;
     const at = front.trimEnd().length-name.length;
     if (k) list[k-1].end = from+at;
-    list.push({label:normal(name),start:index+1+hint.length,end:text.length});
+    list.push({label:normal(name),start:index+1,hint:hint.length,end:text.length});
   }
-  return list.map(x => { const own = text.slice(x.start,x.end), lead = own.length-own.trimStart().length; return {label:x.label,...(own.trim() ? {start:x.start+lead,end:x.start+own.trimEnd().length} : {start:x.start,end:x.start})}; });
+  // 「推荐单位：　　（公章）」空着的，名称写在冒号后面、括号前面。
+  return list.map(({label,start,hint,end}) => { const own = text.slice(start+hint,end), lead = own.length-own.trimStart().length; return {label,...(own.trim() ? {start:start+hint+lead,end:start+hint+own.trimEnd().length} : {start,end:start})}; });
 }
 // 和签名写在一行的联系电话、日期，各按各的栏目填，不算落款。
 const besideSign = new RegExp('^(?:'+contactName+'|联系人|'+dayName+')$');

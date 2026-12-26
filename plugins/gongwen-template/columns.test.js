@@ -87,10 +87,11 @@ test('an empty line to sign keeps its name whatever it is called, the unit is wr
   const day='年　　月　　日', base=(...rows)=>parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,...rows.map(t=>para(t,'right')),para(day,'right')].join('')));
   const signers=(q,t)=>row(q,t).slots.map(s=>[s.key,s.label,t.slice(0,s.start),t.slice(s.start,s.end),s.required]);
   // 自动认出来的和用户指的，走的是同一步。
-  for(const t of ['考生签名：','供应商名称（盖章）：','辅导员或班主任签字：','法定代表人/单位负责人或授权代表签字（加盖单位公章）：','矿长签字：','证明人：（签字）','注册建筑师：（章）','所在学院（盖章）：','签名（考生本人手写）：','承诺单位/人：　　　　（盖章/签字）：']){
-    const q=base(t);
-    for(const v of [q,{...q,...pick(q,'signer',[row(q,t).id])}]) assert.deepEqual(signers(v,t),[['signer','落款机关',t,'',false]],t);
-    assert.ok(write(q,label=>label==='落款机关'?'王五':null).includes(t+'王五'),t);
+  // 括号写在冒号后面的，名称填在括号前面。
+  for(const [front,back=''] of [['考生签名：'],['供应商名称（盖章）：'],['辅导员或班主任签字：'],['法定代表人/单位负责人或授权代表签字（加盖单位公章）：'],['矿长签字：'],['所在学院（盖章）：'],['签名（考生本人手写）：'],['证明人：','（签字）'],['注册建筑师：','（章）'],['推荐单位：','　　　　（公章）'],['承诺单位/人：','　　　　（盖章/签字）：']]){
+    const t=front+back, q=base(t);
+    for(const v of [q,{...q,...pick(q,'signer',[row(q,t).id])}]) assert.deepEqual(signers(v,t),[['signer','落款机关',front,'',false]],t);
+    assert.match(write(q,label=>label==='落款机关'?'王五':null).find(x=>x.includes('王五')).replace(/\s/g,''),new RegExp('^'+(front+'王五'+back).replace(/\s/g,'').replace(/[()]/g,'.')+'$'),t);
     assert.ok(write(q,()=>null).includes(t),t);
   }
   // 用词不认识的栏目名会留在模板里，要列给用户核对。
@@ -99,6 +100,9 @@ test('an empty line to sign keeps its name whatever it is called, the unit is wr
   const two='甲方（盖公章）：　　　　乙方（签名）：', side='考生签名：　　　　联系电话：';
   assert.deepEqual(signers(base(two),two).map(x=>x.slice(0,4)),[['signer','落款机关','甲方（盖公章）：',''],['signer_2','落款机关2',two,'']]);
   assert.deepEqual(signers(base(side),side).map(x=>x[1]),['落款机关','联系电话']);
+  const proof='证明人：（签字）　　　　联系电话：';
+  assert.deepEqual(signers(base(proof),proof).map(x=>x.slice(1,4)),[['落款机关','证明人：',''],['联系电话',proof,'']]);
+  compileTemplate(base(proof));
 });
 test('the name of a real person or unit before the seal is replaced as before',()=>{
   // 前一栏已经填了内容的，内容不能连进后一栏的名称里留下来。
