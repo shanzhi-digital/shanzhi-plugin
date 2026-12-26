@@ -382,11 +382,9 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     });
     return found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
   };
-  let main;
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
-    if (part === 'word/document.xml') main = doc;
     // 以前保存的模板里可能还带着。
     dropMarks(doc);
     if (preview) preparePreview(doc);
@@ -430,8 +428,6 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   }
   const docx = writeZip(files);
   auditPackage(docx);
-  // 以前保存的模板里，字段可能写在不再显示的页眉页脚里。
-  const shown = shownParts(files,main), covered = new Set(bindings.anchors.filter(a => a.part === 'word/document.xml' || shown.has(a.part)).map(a => a.key));
-  return { docx, audit:{ xmlValid:true, requiredSlotsCovered:slots.every(s => !s.required || covered.has(s.key)), unresolvedAnchors:0, comments:0, revisions:0, visualPagination:'pending_preview' } };
+  return { docx, audit:{ xmlValid:true, unresolvedAnchors:0, comments:0, revisions:0, visualPagination:'pending_preview' } };
 }
 export const previewDocument = (compiled,mode = 'annotated') => renderDocument(compiled,true,mode).docx;

@@ -353,7 +353,7 @@ test('repeated fields share edits across pages, keeping cell kind and manual res
   assert.deepEqual(server.uploads[0].metadata.manifest.fields,[{key:'title',...attributes,label:'发　文 单 位 ：'}]);
 });
 
-test('template names prefer a sanitized stem, clean fixed masthead, type then default',async t=>{
+test('template names come from the unit and the type, never from the file name',async t=>{
   const {call,rpc,dir}=await rpcHarness(t);
   async function name(filename,content){
     const filePath=dir+'/'+filename;
@@ -362,11 +362,21 @@ test('template names prefer a sanitized stem, clean fixed masthead, type then de
     return (await rpc.getImportDraft(draftId,1,10)).name;
   }
   const notice=p('有关事项的通知')+p('安排如下。');
-  assert.equal(await name('工作安排（2026版）-V2.1（1）.docx',notice),'工作安排');
-  assert.equal(await name('【工作安排】_2026年5月1日_〔2026〕12号_13900002222_50万元_v2.1.DOCX',notice),'工作安排');
+  assert.equal(await name('王小明同志处分通知（2026版）-V2.1（1）.docx',notice),'通知模板');
   assert.equal(await name('20261219.docx',p('滨海市人民政府文件')+notice),'滨海市人民政府通知模板');
+  // 单位那一行带着手机号的，不用。
   assert.equal(await name('〔2026〕1号.docx',p('13900002222文件')+notice),'通知模板');
-  assert.equal(await name('很'.repeat(41)+'.docx',p('{{标题}}')),'新公文模板');
+  assert.equal(await name('工作安排.docx',p('{{标题}}')),'新公文模板');
+});
+
+test('a typed name is kept as it is, and flagged when it carries a person or a number',async t=>{
+  const {call,rpc,filePath}=await rpcHarness(t);
+  await writeFile(filePath,fixture(p('关于开展工作的通知')+p('安排如下。')));
+  const {draftId}=await call('gwt_import',{filePath});
+  assert.deepEqual((await rpc.getImportDraft(draftId,1,10)).metaNotes,[]);
+  const {draftRevision}=await rpc.updateImportDraft(draftId,1,{name:'王小明同志任职通知13900002222'}),draft=await rpc.getImportDraft(draftId,1,10);
+  assert.deepEqual([draft.draftRevision,draft.name],[draftRevision,'王小明同志任职通知13900002222']);
+  assert.match(draft.metaNotes[0],/模板名称里.*王小明/);
 });
 
 test('editing a signer leaves its unchanged optional date and a separate required date intact',async t=>{

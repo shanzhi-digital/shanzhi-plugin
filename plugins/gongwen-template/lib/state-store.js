@@ -14,9 +14,10 @@ import { flowEligible } from './blocks.js';
 import { compileTemplate } from './ooxml-compiler.js';
 import { answer, awaiting, clearable, imageNotes, openDoubts, overview, pick, pickList } from './review.js';
 import { change } from './edit.js';
-import { checkSample } from './sample-check.js';
-import { createLayoutChecker, hasPageNumber, isDamaged, refill, sampleDocument, withoutControls } from './layout.js';
-import { blankClosing, bodyNotes, contentNotes, hiddenFields } from './content.js';
+import { createLayoutChecker, DAMAGED, isDamaged } from './layout.js';
+import { paintSample } from './paint.js';
+import { checkTemplate, judge, nameNotes, paintProduct, placeSample, sourceNotes } from './verify.js';
+import { blankClosing, bodyNotes, contentNotes } from './content.js';
 import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
@@ -77,16 +78,9 @@ function openExternally(filePath) {
   if (process.platform === 'win32') return launch('rundll32.exe',['url.dll,FileProtocolHandler',filePath],options);
   return launch(process.platform === 'darwin' ? 'open' : 'xdg-open',[filePath],options);
 }
-function templateName(filePath, {blocks,docType}) {
+/** 单位＋文种＋「模板」。不用原文件名，里面常有具体的人和事，会跟着模板一起上传。 */
+function templateName({blocks,docType}) {
   const clean = s => s.length >= 2 && s.length <= 40 && !fingerprints(s).length && !/[{}⟦⟧]/.test(s);
-  let stem = basename(filePath,extname(filePath)).normalize('NFKC').replace(/\s+/g,'')
-    .replace(/(?:19|20)\d{2}版|[(（]\d{1,3}[）)]$/g,'');
-  for (const mark of fingerprints(stem)) stem = stem.replace(mark,'');
-  stem = stem.replace(/(?:19|20)\d{2}(?:[-._年]?\d{1,2}(?:[-._月]?\d{1,2}日?)?月?)?年?|\d+号/g,'')
-    .replace(/[()[\]【】〔〕《》「」]/g,'')
-    .replace(/(?:v(?:ersion)?\d+(?:\.\d+)*|第?\d+版|最终版|修订版|定稿版?|副本|[-_.])+$/i,'')
-    .replace(/^[-_.]+|[-_.]+$/g,'').replace(/[-_.]{2,}/g,'-');
-  if (clean(stem)) return stem;
   const type = docType && docType !== '公文' ? docType : '';
   const head = blocks.find(b => b.role === 'red_head' && b.disposition === 'KEEP')?.text.replace(/\s+/g,'') || '';
   if (head) {
@@ -231,6 +225,18 @@ function mergeFields(job, input, human) {
   }
   return {fields,locked,given:seen};
 }
+/** 核对卡上的六项，加上从来样就看得出来的提醒。对得上某一项的写在那一行，其余单列。 */
+function reviewed(parsed) {
+  const outline = overview(parsed), notes = [];
+  for (const {item,text} of sourceNotes(parsed)) {
+    const row = outline.items.find(x => x.item === item);
+    if (row) row.hint = [row.hint,text].filter(Boolean).join('；');
+    else notes.push(text);
+  }
+  return {...outline,notes};
+}
+// 超过八页左右的，不必先试着画全部页。
+const lengthy = ({blocks}) => blocks.reduce((sum,b) => sum+b.text.length,0) > 6000;
 function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
@@ -364,13 +370,13 @@ export function createStore(ctx, options = {}) {
     env.client.verify();
     room();
     const draftId = randomUUID(), draftRevision = 1;
-    const meta = {name:templateName(filePath,parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
-    // 后台量好来样的红线和页码位置，草稿里只留下测量数字。
-    const measuring = new AbortController();
-    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,sent:new Map(),numbered:attempt(() => hasPageNumber(sample),true),
-      sampleLayout:attempt(() => layout.measure(withoutControls(sample),measuring.signal,{sure:true}),null) });
+    const meta = {name:templateName(parsed),docType:parsed.docType,summary:'',overwriteTemplateId:null,expectedVersion:null};
+    // 后台量好来样里每一段的位置，草稿里只留下测量数字。
+    const measuring = new AbortController(), painted = attempt(() => paintSample(parsed),null);
+    drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,sent:new Map(),order:painted?.order,
+      sampleLook:painted && layout.measure(painted.docx,measuring.signal,{long:lengthy(parsed)}) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
-    const {items,doubts,cleared} = overview(parsed), asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length, imageCount = parsed.images.filter(img => img.supported).length;
+    const outline = reviewed(parsed), {items,doubts,cleared} = outline, asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length+(outline.notes?.length || 0), imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
     const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
     // 默认清除的旧内容不用用户处理，只说一声有这回事。
@@ -403,23 +409,42 @@ export function createStore(ctx, options = {}) {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(Error('版式比对太久')),options.layoutLimitMs ?? 45000);
     try { return await run(AbortSignal.any([signal,stop.signal])); } finally { clearTimeout(timer); }
   }
-  // 导入时把来样内容填回母版，与来样比对，只在本机进行。按填回后的内容缓存，切换预览模式不重复渲染。
-  async function checkMaster(d,compiled,signal) {
-    const rest = {damaged:isDamaged(compiled.cleanDocx),notes:[...compiled.notes,...checkSample(compiled,d.parsed)],numbered:d.numbered,
-      removed:d.parsed.blocks.some(b => b.part === MAIN && b.disposition === 'REMOVE' && (b.text.trim() || b.toc) && !b.readOnly)};
+  /** 量好的几份稿子逐份看，有问题时各自再量一遍确认。look(sure) 返回 [[稿子, 位置]…]，没查成的位置是 null。 */
+  async function examine(signal, look) {
     try {
-      const docx = refill(compiled,d.parsed.blocks);
-      return await timed(signal,live => layout.compare(() => until(live,d.sampleLayout),sure => layout.measure(docx,live,{cache:true,sure}),rest));
-    } catch { return layout.verdict(null,null,rest); }
+      return await timed(signal,async live => {
+        const run = async sure => {
+          const {sample,papers} = await look(live,sure);
+          return { done:papers.length > 0 && papers.every(([,look]) => look) && sample !== null, ends:papers.some(([,look]) => look?.pages.length < look?.count), issues:papers.flatMap(([paper,look]) => look ? judge({...paper,look},sample || undefined) : []) };
+        };
+        const first = await run(false);
+        return first.issues.length ? run(true) : first;
+      });
+    } catch { return { done:false, issues:[] }; }
   }
-  // 来样不留存，生成时改与母版的示例稿比对。旧版母版丢失的位置直接从文件结构判断。
-  async function checkProduct(template,docx,signal) {
-    if (isDamaged(template.cleanDocx)) return layout.verdict(null,null,{damaged:true});
-    try {
-      const reference = sampleDocument(template);
-      return await timed(signal,live => layout.compare(sure => layout.measure(reference,live,{cache:true,sure}),sure => layout.measure(docx,live,{sure}),
-        {firstPageLines:true,numbered:hasPageNumber(template.cleanDocx)}));
-    } catch { return layout.verdict(null,null); }
+  // 三种结论分清楚：没问题、有问题、没查成。有别的问题要说时，版式没查成也要带上（unfinished）；太长只看了头尾几页的，记在 ends 里。
+  const verdict = (issues, {done,ends}, stops = []) => {
+    const status = stops.length ? 'stop' : issues.length ? 'review' : done ? 'ok' : 'unchecked';
+    return { status, issues:[...new Map([...stops,...issues].map(x => [x.text,x])).values()], ...(!done && status !== 'unchecked' ? {unfinished:true} : {}), ...(ends ? {ends:true} : {}) };
+  };
+  /** 保存前按正式写作的路径试写几份，再渲染短的和长的两份，和来样比。只在本机进行。 */
+  async function checkMaster(d,compiled,signal) {
+    // 检查本身出错也算没查成，不挡着预览。
+    const { stops, notes, papers } = attempt(() => (options.checkTemplate ?? checkTemplate)(d.parsed,compiled),{stops:[],notes:[],papers:{}}), known = [...(isDamaged(compiled.cleanDocx) ? [DAMAGED] : []),...compiled.notes].map(text => ({text}));
+    const seen = await examine(signal,async (live,sure) => {
+      const again = () => layout.measure(paintSample(d.parsed).docx,live,{sure,long:lengthy(d.parsed)}), list = Object.values(papers);
+      // 导入时没量成的，这时再试一次。
+      const [look,...found] = await Promise.all([sure ? again() : until(live,Promise.resolve(d.sampleLook)).then(look => look || again()),...list.map(p => layout.measure(p.docx,live,{sure}))]);
+      return { sample:look && placeSample(look,d.order,d.parsed.blocks), papers:list.map((p,i) => [p,found[i]]) };
+    });
+    return verdict([...known,...notes,...seen.issues],seen,stops);
+  }
+  /** 成品没有来样可比，只看它自己。旧版母版丢失的位置直接从文件结构判断。 */
+  async function checkProduct(template,fields,bodyMarkdown,signal) {
+    const paper = attempt(() => paintProduct(template,fields,bodyMarkdown),null), known = [...(isDamaged(template.cleanDocx) ? [{text:DAMAGED}] : []),...(paper?.notes || [])];
+    if (!paper || known[0]?.text === DAMAGED) return verdict(known,{});
+    const seen = await examine(signal,async (live,sure) => ({ papers:[[paper,await layout.measure(paper.docx,live,{sure})]] }));
+    return verdict([...known,...seen.issues],seen);
   }
   // 断网时反复点也算在操作，别让内容过期被清掉。已经过期的，不能再说内容还在。
   function keep(x, error, note) {
@@ -517,9 +542,8 @@ export function createStore(ctx, options = {}) {
         const product = renderDocument({...template,fields:edits.fields,bodyMarkdown});
         sound = true;
         audit = product.audit;
-        audit.layout = await checkProduct(template,product.docx,env.client.signal);
-        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown'),
-          hidden:audit.requiredSlotsCovered ? [] : hiddenFields(template,product.docx)});
+        audit.layout = await checkProduct(template,edits.fields,bodyMarkdown,env.client.signal);
+        audit.notes = contentNotes({docType:detail.docType,manifest:job.manifest,fields:edits.fields,bodyMarkdown,bodyLocked:edits.locked.has('bodyMarkdown')});
         const dir = [chosen,options.outputDir,job.workspace].find(path => typeof path === 'string' && isAbsolute(path)) || join(homedir(),'Documents','小智办公');
         await mkdir(dir,{recursive:true});
         outputPath = join(await located(dir),'公文-'+randomUUID()+'.docx');
@@ -563,7 +587,7 @@ export function createStore(ctx, options = {}) {
     d.saved = {draftId:d.draftId,kind:'gongwen-template-saved',status:'SAVED',...summary(saved),version:saved.version ?? saved.currentVersion,cleanHash:saved.cleanHash};
     endMeasuring(d);
     discard(d.preview?.previewPath);
-    for (const key of ['sent','parsed','sampleLayout','preview']) delete d[key];
+    for (const key of ['sent','parsed','sampleLook','order','preview']) delete d[key];
     record(d,d.saved);
     return d.saved;
   }
@@ -700,7 +724,7 @@ export function createStore(ctx, options = {}) {
         const {blocks,warnings} = d.parsed, asked = awaiting(d.parsed), notes = imageNotes(d.parsed), images = d.parsed.images.map(img => notes[img.id] ? {...img,note:notes[img.id]} : img);
         check(Number.isSafeInteger(page) && page>0 && Number.isSafeInteger(pageSize) && pageSize>0 && pageSize<=100);
         return {draftId,draftRevision:d.draftRevision,...d.meta,...(d.earlier ? {notice:d.earlier.notice} : {}),templates:env.items.map(summary),total:blocks.length,images,warnings,
-          ...draftSummary(blocks),askedCount:asked.size,outline:overview(d.parsed),
+          ...draftSummary(blocks),askedCount:asked.size,outline:reviewed(d.parsed),metaNotes:nameNotes(d.meta),
           blocks:blocks.slice((page-1)*pageSize,page*pageSize).map(b => ({...reviewBlock(b),...(asked.has(b.id) ? {asked:true} : {})}))};
       },{quick:quick === true});
     },
@@ -734,6 +758,7 @@ export function createStore(ctx, options = {}) {
         try { validate(d,env); } catch (e) { discard(previewPath); throw e; }
         discard(d.preview?.previewPath);
         d.preview = {previewPath,draftRevision:d.draftRevision,cleanHash:compiled.cleanHash,compileAudit:compiled.compileAudit};
+        d.stop = checked.status === 'stop' ? checked.issues[0].text : '';
         return {...d.preview,mode:previewMode,layout:checked};
       },{quick:true});
     },
@@ -798,6 +823,7 @@ export function createStore(ctx, options = {}) {
         if (d.saved) return d.saved;
         const open = openDoubts(d.parsed).length;
         check(!open,'DOUBTS','还有 '+open+' 处识别没有把握，请先在核对卡上方逐项确认。');
+        check(!d.stop,'VERIFY','这份模板还不能保存。'+d.stop+'。');
         const compiled = compileTemplate(d.parsed);
         check(expectedCleanHash === compiled.cleanHash,'HASH_MISMATCH','预览已变化，请重新核对。');
         const {name,docType,summary:description,overwriteTemplateId,expectedVersion} = d.meta;
