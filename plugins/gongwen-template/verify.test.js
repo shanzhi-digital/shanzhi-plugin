@@ -96,6 +96,11 @@ test('headers that the sample itself never shows are not missed, headers it show
   const {parsed,compiled}=build('first','<w:titlePg/>'),part=[...readZip(compiled.cleanDocx).keys()].find(k=>/^word\/header/.test(k));
   assert.match(checkTemplate(parsed,tamper(compiled,x=>x.replace('示例市教育局文件',''),part)).stops[0].text,/^要固定保留的文字「示例市教育局文件」/);
 });
+test('a template that cannot even be written with is reported, not passed over in silence',()=>{
+  const {parsed,compiled}=make(usual),{stops,notes,papers}=checkTemplate(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:signer⟧'),'')));
+  assert.deepEqual([stops,papers],[[],{}]);
+  assert.match(notes[0].text,/试写公文没有写成/);
+});
 test('losing the whole body area stops the save even when the manifest agrees that there is none',()=>{
   const {parsed,compiled}=make(usual),lost=tamper(compiled,x=>x.replace(paragraph('⟦GWT:BODY_FLOW⟧'),''));
   Object.assign(lost,{manifest:{...lost.manifest,flow:false,maxHeadingLevel:0},bindings:{anchors:lost.bindings.anchors.filter(a=>a.key!=='BODY_FLOW')},prototypes:'{}'});

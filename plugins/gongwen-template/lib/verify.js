@@ -134,24 +134,28 @@ const droppedNotes = dropped => (dropped || []).map(({region,kind,text}) => ({te
  */
 export function checkTemplate(parsed, compiled) {
   // 上传的不只是母版里的字，字段名、编号和正文样板也一起查。
-  const packed = normal(JSON.stringify([compiled.manifest,compiled.bindings,compiled.prototypes])), stale = [...parsed.historical].find(mark => packed.includes(mark));
-  const { kept, fields, body } = expected(parsed), { template, ids } = paintTemplate(compiled), stops = stale ? [{text:'模板的字段名或样式里还带着来样的「'+clip(stale)+'」，请在「逐段查看和修改」里改掉对应的字段名'}] : [], notes = droppedNotes(compiled.dropped), papers = {};
+  const packed = normal(JSON.stringify([compiled.manifest,compiled.bindings,compiled.prototypes])), stale = [...parsed.historical].find(mark => packed.includes(mark)), named = stale && compiled.manifest.fields.find(f => normal(f.label).includes(stale));
+  const { kept, fields, body } = expected(parsed), { template, ids } = paintTemplate(compiled), // 每一条都要写明是哪几个字、去哪里改，而且照着改完一定存得了：不要了就清除，清不掉的从来样里删。
+    stops = stale ? [{text:(named ? '字段名「'+clip(named.label)+'」' : '正文的样式')+'里还带着来样的「'+clip(stale)+'」。请在「逐段查看和修改」里'+(named ? '改掉这个字段名' : '把带这几个字的段落清除')}] : [], notes = droppedNotes(compiled.dropped), papers = {};
   const was = shells(parsed.docs.get(MAIN)), foot = compiled.manifest.fields.filter(s => inImprint(s.key,s.label)), written = drafts(compiled.manifest), leftover = new Set();
   const stamped = parsed.blocks.some(b => b.role === 'imprint' && b.disposition === 'KEEP' && b.text.trim());
   for (const [name,values] of Object.entries(written)) {
-    const docx = renderDocument({...template,...values}).docx, draft = name === 'full' ? read(docx,ids) : {main:parseXml(readZip(docx).get(MAIN))}, now = shells(draft.main), emptied = name === 'bare' && foot.length && !stamped && foot.every(s => !s.required);
+    let docx;
+    try { docx = renderDocument({...template,...values}).docx; }
+    catch { notes.push({text:'用这份模板试写公文没有写成，保存以后可能也写不了。请核对改动过的段落'}); break; }
+    const draft = name === 'full' ? read(docx,ids) : {main:parseXml(readZip(docx).get(MAIN))}, now = shells(draft.main), emptied = name === 'bare' && foot.length && !stamped && foot.every(s => !s.required);
     if (name === 'short' || name === 'full') papers[name] = {docx,ids,body,manifest:compiled.manifest,fields:values.fields};
     for (const kind of ['table','box','line']) if (now[kind] > (kind === 'line' && emptied ? 0 : was[kind])) leftover.add(kind);
     if (name !== 'full') continue;
     const fixed = draft.lines.map(l => tight(l.pieces.filter(p => PLACES.includes(p.name)).map(p => p.text).join(''))), text = fixed.join('\n'), old = [];
     const missing = kept.filter(k => !text.includes(tight(k.text)));
-    for (const k of missing.slice(0,3)) stops.push({text:(k.key ? '栏目名' : '要固定保留的文字')+'「'+clip(k.text)+'」没有放进模板。请在「逐段查看和修改」里找到这一段，改成字段或清除后再试'});
-    for (const [key,{label}] of fields) if (!draft.lines.some(l => l.pieces.some(p => p.name === key))) stops.push({item:itemOf(key),text:'「'+label+'」的填写位置没有放进模板。请在「逐段查看和修改」里重新指定这一段'});
+    for (const k of missing.slice(0,3)) stops.push({text:(k.key ? '栏目名' : '要固定保留的文字')+'「'+clip(k.text)+'」没有放进模板。请在「逐段查看和修改」里找到这一段，改成字段；用不上就清除'});
+    for (const [key,{label}] of fields) if (!draft.lines.some(l => l.pieces.some(p => p.name === key))) stops.push({item:itemOf(key),text:'「'+label+'」的填写位置没有放进模板。请在「逐段查看和修改」里重新指定这一段；用不上就清除'});
     // 要留的字不管用户能不能改，都不算旧文字。
-    if (body && !draft.lines.some(l => l.pieces.some(p => p.name === 'BODY_FLOW'))) stops.push({item:'body',text:'正文的填写位置没有放进模板。请在上面重新指定正文从哪里开始、到哪里结束'});
+    if (body && !draft.lines.some(l => l.pieces.some(p => p.name === 'BODY_FLOW'))) stops.push({item:'body',text:'正文的填写位置没有放进模板。请点「正文」旁边的「改」，重新指定从哪一段开始、到哪一段结束'});
     const wanted = [...kept,...parsed.blocks.filter(b => b.disposition === 'KEEP')].map(k => tight(k.text)), cleared = tight(parsed.blocks.flatMap(b => b.disposition === 'REMOVE' || b.disposition === 'FLOW' ? [b.text] : b.disposition === 'FIELD' ? b.slots.map(s => b.text.slice(s.start,s.end)) : []).join('\n'));
     for (const l of draft.lines) for (const p of l.pieces) { const t = tight(p.text); if (PLACES.includes(p.name) && t.length > 1 && /[^\d\-—–―第页共/]/.test(t) && !wanted.some(w => w.includes(t)) && cleared.includes(t)) old.push(p.text); }
-    if (old.length) stops.push({text:'来样的旧文字「'+clip(old[0])+'」还留在模板里。请在「逐段查看和修改」里把这一段设为字段或清除'});
+    if (old.length) stops.push({text:'来样的旧文字「'+clip(old[0])+'」还留在模板里。请在「逐段查看和修改」里把这一段设为字段；已经清除了还在的，请在来样里删掉这几个字，再重新导入'});
     // 栏目名和它后面的字段要在同一行，先后也要和来样一样。
     for (const [key,{label,places}] of fields) for (const {before} of places) if (tight(before) && !draft.lines.some(l => {
       const at = l.pieces.findIndex(p => p.name === key);

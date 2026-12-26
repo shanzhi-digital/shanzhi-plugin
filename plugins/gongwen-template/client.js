@@ -920,11 +920,11 @@ body[data-ds-dark-theme] .gwt {
     function LayoutNote({layout,done}) {
       // 旧记录里的 none 是当时没有可比的线和页码。
       if (!layout || layout.status==="none") return null;
-      const {status,issues = [],unfinished,ends} = layout, checked = ends ? "已自动检查头尾几页的版式" : done ? "已自动检查版式" : "已试写几份和来样比对", missed = "这次没能自动检查版式，请自己看一眼红线、版记和页码";
+      const {status,issues = [],unfinished,ends} = layout, checked = done ? "已自动检查版式" : "已试写几份和来样比对", partly = ends ? "这份比较长，只看了头两页和末两页，中间没查" : "", missed = "这次没能自动检查版式，请自己看一眼红线、版记和页码";
       if (status==="review" || status==="stop") return h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
         h("strong",null,status==="stop" ? "这份模板还不能保存" : done ? "成品里有几处建议看一眼" : "建议看一眼，不影响保存"),
-        issues.map((x,i)=>h("div",{key:i},"· "+(x.text ?? x))),unfinished && h("div",null,missed));
-      return h("div",{style:muted},status==="unchecked" ? missed : "✓ "+checked+"，没有发现问题");
+        issues.map((x,i)=>h("div",{key:i},"· "+(x.text ?? x))),(unfinished || ends) && h("div",null,unfinished ? missed : partly));
+      return h("div",{style:muted},status==="unchecked" ? missed : "✓ "+checked+"，没有发现问题"+(partly && "。"+partly));
     }
     function NoteList({notes}) {
       return notes?.length ? h("div",{role:"alert",style:{...tones.amber,padding:8,borderRadius:8,margin:"6px 0"}},
