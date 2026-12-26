@@ -280,12 +280,13 @@ function columnsIn(text) {
   const list = [];
   let from = open;
   for (const {index} of text.slice(0,end).matchAll(/[:：]/g)) {
-    const front = text.slice(from,index).trimEnd(), run = /[^\s，,、；;。（）()]*$/.exec(front)[0];
+    // 栏目名都很短，只看冒号前面一小截，一段特别长也不会拖慢。
+    const near = Math.max(from,index-40), front = text.slice(near,index).trimEnd(), run = /[^\s，,、；;。（）()]*$/.exec(front)[0];
     // 「联 系 人」字中间隔着空格的，从最长的开始往后试。
     const spaced = run.length === 1 ? /(?:(?<![^\s，,、；;])[^\s，,、；;]\s+){1,7}[^\s，,、；;]$/.exec(front)?.[0] : '';
     let name = spaced || run;
     while (spaced && name && !columnName.test(name.replace(/\s/g,''))) name = name.replace(/^\S\s*/,'');
-    const label = name.replace(/\s/g,''), at = from+front.length-name.length;
+    const label = name.replace(/\s/g,''), at = near+front.length-name.length;
     if (label.length < 2 || !columnName.test(label) || !list.length && at !== open) { if (list.length) continue; return null; }
     list.push({label,at,start:index+1});
     from = index+1;
@@ -318,11 +319,11 @@ function mergeColumns(blocks, manual, edits) {
     leaveBlank(trial,manual);
     return new Set(trial.flatMap(b => b.disposition === 'FIELD' ? b.slots.map(s => s.key) : [])).size > 12;
   };
-  const rows = blocks.filter(b => b.part === MAIN && !b.given && !manual.has(b.id) && b.disposition === 'FIELD' && b.slots.length > 1 && ['aux','note','pre'].includes(b.role) && columnsIn(b.text));
+  const rows = blocks.filter(b => b.part === MAIN && !b.given && !manual.has(b.id) && b.disposition === 'FIELD' && b.slots.length > 1 && ['aux','note','pre','doc_no'].includes(b.role) && columnsIn(b.text));
   while (rows.length && over()) {
     const b = rows.pop(), list = columnsIn(b.text), label = list.map(x => x.label).join('、');
-    Object.assign(b.slots[0],slot(label,list[0].at,list.at(-1).end),{required:false,policy:'user_only'});
-    b.slots.length = 1;
+    const number = b.slots.find(s => s.key === 'doc_no');
+    b.slots = [{...slot(number ? 'doc_no' : label,list[0].at,list.at(-1).end),label,required:!!number,policy:'user_only'}];
   }
 }
 // 「联系人：张三」「类别：A」只留栏目名，后面的内容每次由用户填写。

@@ -53,6 +53,10 @@ test('with more than twelve fields the last rows go back to one field each, no n
   const {slots:[s]}=row(q,rows.at(-1));
   assert.equal(rows.at(-1).slice(s.start,s.end),rows.at(-1));
   compileTemplate(q);
+  // 公告编号那一行在最前面，最后才轮到它，合回去以后仍是文号。
+  const codes='证券代码：600000　证券简称：示例股份　公告编号：2026-037　转债代码：110000　转债简称：示例转债';
+  const p=parseDocx(fixture([para(codes),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right'),blank,...rows.map(t=>para(t,'left',640))].join('')));
+  assert.deepEqual(row(p,codes).slots.map(s=>[s.key,s.label]),[['doc_no','证券代码、证券简称、公告编号、转债代码、转债简称']]);
 });
 test('the first screen says which heading units and imprint lines stay',()=>{
   const red=t=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="FF0000"/><w:sz w:val="60"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
