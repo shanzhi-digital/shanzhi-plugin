@@ -160,6 +160,9 @@ test('版记不另起一页：前面的分页、单独成节的都去掉，宽�
   // 正文分栏，合不成一节的，版记那一节接着排，不换页。
   const columns = write(cut(page(1440),'<w:cols w:num="2" w:space="425"/>')+para(print,line));
   assert.deepEqual([breaks(columns),all(columns.at(-1),'w:type')[0]?.attrs['w:val']],[1,'continuous']);
+  // 前面是横放的纸、版记在竖放的纸上，照来样分开，不挤到横放的那一页上。
+  const turned = write(cut('<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>')+para(print,line));
+  assert.deepEqual([breaks(turned),all(turned.at(-1),'w:pgSz')[0].attrs['w:w'],all(turned.at(-1),'w:type').length,width(turned)],[1,'11906',0,'9026']);
 });
 test('「抄报」在版记最上面一行；「共印几份」清掉以后，下面那条线归印发一行',()=>{
   const line = {inner:anchor('paragraph',12700)}, decide = b => /^抄报/.test(b.text) ? field('field_1','抄报机关',b) : /^（共印/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;

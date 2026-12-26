@@ -861,13 +861,15 @@ export function compileTemplate(parsed) {
     child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
     if (blank(p)) list.splice(at,1);
   }
-  // 版记不另起一页：前面只隔着空行的分页去掉；自己单独成一节、后面再没有别的内容的，照正文那一节排。
+  // 版记不另起一页：前面只隔着空行的分页去掉；自己单独成一节、后面再没有别的内容的，照正文那一节排。前面是横放的附件、版记在竖放的纸上，这样的照来样分开。
+  const across = s => { const page = child(s,'w:pgSz')?.attrs; return Number(page?.['w:w']) > Number(page?.['w:h']); };
   for (;;) {
     const list = area.children, at = list.findIndex(n => n.name === 'w:tbl' && rebuilt(n)), i = list.slice(0,Math.max(0,at)).findLastIndex(n => !(blank(n) && !turns(n))), p = list[i], section = p?.name === 'w:p' && child(child(p,'w:pPr'),'w:sectPr');
     if (i < 0 || p.name !== 'w:p' || !section && !(blank(p) ? turns(p) : breaksAfter(p))) break;
     if (section) {
       const end = list.findIndex((n,k) => k > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), held = list.slice(at+1,end+1).some(n => n.name === 'w:tbl' || n.name === 'w:p' && !blank(n));
-      if (held || !turnsPage(section,sectionsOf(main)[sectionsOf(main).indexOf(section)+1])) break;
+      const next = sectionsOf(main)[sectionsOf(main).indexOf(section)+1];
+      if (held || !turnsPage(section,next) || across(section) !== across(next)) break;
       if (!merge(section) && !safely(section,sections => takeOver(sections,section,numbered))) { runOn(sectionsOf(main),section); break; }
       child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
     } else walk(p,n => { if (n.children) n.children = n.children.filter(c => c.name !== 'w:pageBreakBefore' && !(c.name === 'w:br' && c.attrs['w:type'] === 'page')); });
