@@ -407,7 +407,7 @@ test('a block of explanations at the end is cleared with the old attachments, a 
   const signed=parse(report,blank,para('注：'),...tail,blank,right('示例市教育局'),right('2026年11月8日'));
   assert.deepEqual([field(signed,'signer'),field(signed,'date')],[['示例市教育局'],['2026年11月8日']]);
   // 一两行的、整段写在括号里的仍是附注。
-  for(const t of ['（此件公开发布）','（联系人：王小明，电话：0000-0000000）','（示例市有关部门接收举报的电话'+'、来信、来访地址以及网上受理的渠道见示例市政府网站'.repeat(6)+'）']) assert.deepEqual(field(parse(...notice,closing,para(t)),'note'),[t]);
+  for(const t of ['（此件公开发布）','（示例市有关部门接收举报的电话'+'、来信、来访地址以及网上受理的渠道见示例市政府网站'.repeat(6)+'）']) assert.deepEqual(field(parse(...notice,closing,para(t)),'note'),[t]);
 });
 test('steps of an approval form are column names, not people',()=>{
   for(const step of ['初审','复审','终审','复核','审定','核稿','核准','拟稿','签批','验收','监制','填报']) for(const mark of ['（签名）','（签字）']) assert.deepEqual(judge(step+mark),{ask:[]},step);

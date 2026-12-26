@@ -1,0 +1,55 @@
+// 一行里并排写着几个栏目的，每一栏各是一个字段，栏目名留下。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './fixtures.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {change} from './lib/edit.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument,schema} from './lib/ooxml-renderer.js';
+const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
+const blank='<w:p/>', long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
+const parse=(...rows)=>parseDocx(fixture([para('关于开展示例工作的通知','center'),blank,para('各示例单位：'),para(long,'left',640),para(long,'left',640),blank,para('示例市教育局','right'),para('2026年11月8日','right'),...rows].join('')));
+const row=(q,t)=>q.blocks.find(b=>b.text===t), columns=(q,t)=>row(q,t).slots.map(s=>[s.label,t.slice(s.start,s.end)]);
+const write=(q,value)=>{const c=compileTemplate(q);return parseDocx(renderDocument({...c,fields:Object.fromEntries(schema(c.manifest).map(s=>[s.key,value(s.label)??(s.required?'示例内容':'')])),bodyMarkdown:long}).docx).blocks.map(b=>b.text)};
+test('columns side by side are separate fields, their names stay in the copy',()=>{
+  for(const [t,want,filled] of [
+    ['联系人：李四　　电话：0000-1234567',[['联系人','李四'],['电话','0000-1234567']],'联系人：新联系人　　电话：新电话'],
+    ['（联系人：李四，联系电话：0000-1234567）',[['联系人','李四'],['联系电话','0000-1234567']],'（联系人：新联系人，联系电话：新联系电话）'],
+    ['联 系 人：李  四     联系方式：0000-1234567',[['联系人','李  四'],['联系方式','0000-1234567']],'联 系 人：新联系人     联系方式：新联系方式'],
+    ['联系人：                   联系电话：',[['联系人',''],['联系电话','']],'联系人：新联系人               联系电话：新联系电话'],
+    ['联系人：示例市职业中心　李某某，联系电话：1234567。',[['联系人','示例市职业中心　李某某'],['联系电话','1234567']],'联系人：新联系人，联系电话：新联系电话。']
+  ]){
+    const q=parse(para(t,'left',640));
+    assert.deepEqual(columns(q,t),want,t);
+    assert.ok(row(q,t).slots.every(s=>s.policy==='user_only'&&!s.required),t);
+    assert.ok(write(q,label=>/^(?:联系|电话)/.test(label)?'新'+label:null).includes(filled),t);
+  }
+  // 只填一栏时，另一栏的名称留着等人写。
+  assert.ok(write(parse(para('联系人：李四　　电话：0000-1234567','left',640)),label=>label==='联系人'?'王五':null).includes('联系人：王五　　电话：'));
+});
+test('the number on a listed company notice is one column among the codes',()=>{
+  const t='证券代码：600000      证券简称：示例股份       公告编号：2026-037';
+  const q=parseDocx(fixture([para(t),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right')].join('')));
+  assert.deepEqual(row(q,t).slots.map(s=>[s.key==='doc_no',s.label,t.slice(s.start,s.end)]),[[false,'证券代码','600000'],[false,'证券简称','示例股份'],[true,'发文字号','2026-037']]);
+});
+test('what is not a row of columns is handled as a whole line',()=>{
+  // 同名的两栏分不清是谁的，冒号前面不是栏目名的不拆，钟点里的冒号也不是。
+  for(const t of ['日期：　　　　　　日期：','（来信请寄示例市教育局：示例路2号，电话：1234567）']) assert.ok(row(parse(para(t,'left',640)),t).slots.length<2,t);
+  const t='联系人：李四，时间：上午9:00至11:30';
+  assert.deepEqual(columns(parse(para(t,'left',640)),t),[['联系人','李四'],['时间','上午9:00至11:30']]);
+});
+test('each column keeps its own name and settings',()=>{
+  const t='联系人：李四　　电话：0000-1234567', q=parse(para(t,'left',640)), b=row(q,t);
+  const {blocks}=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'值班电话',required:true}]}]);
+  assert.deepEqual(blocks.find(x=>x.id===b.id).slots.map(s=>[s.label,s.required]),[['联系人',false],['值班电话',true]]);
+});
+test('with more than twelve fields the last rows go back to one field each, no name is lost',()=>{
+  const rows=['联系人：李四　　电话：0000-1234567','填表人：王五　　填表时间：2026年1月','经办人员：赵六　　手机：0000-1111111','地址：示例路2号　　邮编：000000','项目负责人：孙七　　传真：0000-2222222'], q=parse(...rows.map(t=>para(t,'left',640)));
+  const shown=rows.map(t=>row(q,t).slots.map(s=>s.label));
+  assert.ok(new Set(q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.map(s=>s.key):[])).size<=12);
+  assert.deepEqual([shown[0],shown.at(-1)],[['联系人','电话'],['项目负责人、传真']]);
+  // 合回一项的，连栏目名一起换。
+  const {slots:[s]}=row(q,rows.at(-1));
+  assert.equal(rows.at(-1).slice(s.start,s.end),rows.at(-1));
+  compileTemplate(q);
+});
