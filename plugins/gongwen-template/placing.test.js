@@ -160,12 +160,13 @@ test('旧内容里的图形默认不留，只留红头里的字和线、标题�
   const framed = para('',{inner:v('shape','width:200pt;height:90pt','','<v:textbox><w:txbxContent><w:p><w:r><w:pict><v:shape style="width:12pt;height:12pt"><v:imagedata r:id="none"/></v:shape></w:pict></w:r></w:p></w:txbxContent></v:textbox>')});
   assert.equal(left(title+text+closing+framed),0);
 });
-test('正文前面的大表格内容全部清掉时，不留一页空格子，并提醒用户；一两行的版头和留着栏目名的不动',()=>{
+test('正文前面的大表格内容全部清掉时，空表格不进模板，大的提醒用户；留着栏目名的只留那一行',()=>{
   const rows = n => table(Array.from({length:n},(_,i) => [para('旧设备名称'+i),para('旧参数说明'+i)])), made = (n,decide) => write(title+rows(n)+text+closing,{decide:b => decide(b) || (b.text === '关于历史事项的通知' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'公文标题',start:0,end:9,kind:'single',required:true,policy:'model'}]} : /为做好|各单位要/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)});
   const clear = b => b.cell ? {disposition:'REMOVE',slots:[]} : undefined, tables = m => m.list.filter(n => n.name === 'w:tbl').length;
-  assert.deepEqual([tables(made(5,clear)),tables(made(2,clear))],[0,1]);
+  assert.deepEqual([tables(made(5,clear)),tables(made(2,clear))],[0,0]);
   assert.ok(made(5,clear).compiled.notes.some(n => /1 张表格的内容全部清除/.test(n)));
-  assert.equal(tables(made(5,b => b.cell ? /名称0/.test(b.text) ? {disposition:'KEEP',role:'label',slots:[]} : {disposition:'REMOVE',slots:[]} : undefined)),1);
+  const one = made(5,b => b.cell ? /名称0/.test(b.text) ? {disposition:'KEEP',role:'label',slots:[]} : {disposition:'REMOVE',slots:[]} : undefined).list.filter(n => n.name === 'w:tbl');
+  assert.deepEqual([one.length,all(one[0],'w:tr').length],[1,1]);
 });
 test('清掉「□初次申请」这类选项时，符号字体写的勾选框一起清掉；本来只有勾选框的格子不动',()=>{
   const sym = '<w:r><w:sym w:font="Wingdings" w:char="00A8"/></w:r>', option = '<w:p>'+sym+run('首次申请旧选项')+sym+run('再次申请旧选项')+'</w:p>';

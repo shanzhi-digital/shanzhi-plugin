@@ -424,7 +424,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       if (!settled) keepImprint(doc,inImprint,flow,join);
       // 可选字段留空后，文末可能只剩空段落。
       // 空出来的最后一节，页眉页脚里有别处没有的文字、图片或填好的字段时留下。
-      trimTail(doc,blank,undefined,section => {
+      trimTail(doc,blank,section => {
         const rest = new Set([...shownParts(files,doc,section)].map(speaks));
         return [...shownParts(files,doc)].map(speaks).some(x => x && !rest.has(x));
       });

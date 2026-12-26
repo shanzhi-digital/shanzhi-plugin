@@ -1,0 +1,88 @@
+// 写母版时正文从空的开始：来样里有主的东西一样一样搬进来，没人认领的不进来。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,ns,run} from './fixtures.js';
+import {parseDocx,MAIN} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument} from './lib/ooxml-renderer.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {all,child,parseXml,textOf} from './lib/xml.js';
+import {imprintOf} from './test-support.js';
+
+const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
+const center = '<w:jc w:val="center"/>', right = '<w:jc w:val="right"/>', first = '<w:ind w:firstLine="640"/>', edge = (...sides) => '<w:pBdr>'+sides.map(side => '<w:'+side+' w:val="single" w:sz="8"/>').join('')+'</w:pBdr>';
+const upright = left => '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="'+left+'"/>', page = upright(1440), wide = '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>';
+const cut = inner => '<w:p><w:pPr><w:sectPr>'+inner+'</w:sectPr></w:pPr></w:p>', turn = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+const title = para('关于历史事项的通知',{props:center,fmt:size(44)}), text = para('各有关单位：')+para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',{props:first})+para('各单位要对照任务清单逐项推进，确保按期完成。',{props:first});
+const closing = para('示例市教育局',{props:right})+para('2026年10月7日',{props:right}), print = para('示例市教育局办公室　　　2026年10月7日印发',{props:edge('top','bottom')});
+const grid = rows => '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single"/><w:bottom w:val="single"/><w:insideH w:val="single"/></w:tblBorders></w:tblPr>'+rows.map(row => '<w:tr>'+row.map(cell => '<w:tc>'+cell+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+const line = '<w:r><w:pict><v:line style="position:absolute" from="0,0" to="440pt,0"/></w:pict></w:r>';
+const keep = {disposition:'KEEP',role:'label',slots:[]}, gone = {disposition:'REMOVE',slots:[]};
+const flow = {disposition:'FLOW',role:'body',slots:[]}, named = b => b.text === '关于历史事项的通知' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'公文标题',start:0,end:9,kind:'single',required:true,policy:'model'}]} : b.text === '各有关单位：' ? {disposition:'FIELD',role:'addressee',slots:[{key:'addressee',label:'主送机关',start:0,end:6,kind:'single',required:true,policy:'model'}]} : /为做好|各单位要/.test(b.text) ? flow : undefined;
+const fields = {title:'关于开展冬季安全检查的通知',addressee:'各镇人民政府：',signer:'云溪区应急管理局',date:'2027年1月15日',print_info:'云溪区应急管理局办公室　2027年1月15日印发'};
+function write(body,{last = page,decide = () => undefined,values = {},extra = {},rels = ''} = {}) {
+  const zip = readZip(fixture(body,extra,rels));
+  zip.set(MAIN,zip.get(MAIN).toString().replace(/(?:<w:headerReference[^>]*>)?<w:pgMar w:top="2222"\/>/,last));
+  const parsed = parseDocx(writeZip(zip)), blocks = parsed.blocks.map(b => ({...b,...(decide(b) || (b.disposition === 'REVIEW' ? gone : {}))})), compiled = compileTemplate({...parsed,blocks});
+  const files = readZip(renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown:'新正文第一段。\n新正文第二段。'}).docx), list = child(child(parseXml(files.get(MAIN)),'w:document'),'w:body').children.filter(n => n.attrs);
+  return {compiled,files,list,texts:list.map(textOf),sections:list.flatMap(n => all(n,'w:sectPr')).concat(list.filter(n => n.name === 'w:sectPr' && !all(n,'w:sectPr').length))};
+}
+const pagesOf = made => made.sections.map(s => [child(s,'w:pgSz').attrs['w:w'],child(s,'w:pgMar').attrs['w:left']].join()), turns = made => made.list.filter(n => all(n,'w:pageBreakBefore').some(b => b.attrs['w:val'] !== '0') || all(n,'w:br').some(b => b.attrs['w:type'] === 'page'));
+
+test('没人认领的不进母版：清空的表格、边框、线、空节、空页一样都不留，有主的次序不变',()=>{
+  const box = para('本公告内容真实准确，不存在虚假记载。',{props:edge('top','left','bottom','right')}), shell = grid([[para('旧设备名称')],[para('旧参数说明')]]), clear = b => named(b) || (/真实准确|^旧/.test(b.text) ? gone : undefined);
+  const want = [fields.title,fields.addressee,'新正文第一段。','新正文第二段。',fields.signer,fields.date,''];
+  for (const [name,body] of Object.entries({
+    标题下面的框:title+box+text+closing, 标题下面的表格:title+shell+text+closing, 落款后面的表格:title+text+closing+shell, 另一页上的表格:title+text+closing+turn+shell+turn, 单独一节的表格:title+text+closing+cut(page)+shell+cut(wide)+para('旧附注说明'),
+    落款后面的线:title+text+closing+para('',{props:edge('bottom')})+para('旧印发机关'), 封面:shell+turn+title+text+closing, 封面一节:para('旧封面')+shell+cut(wide)+title+text+closing
+  })) {
+    const made = write(body,{decide:clear});
+    assert.deepEqual(made.texts,want,name);
+    assert.deepEqual([pagesOf(made),turns(made).length,all(made.list[1],'w:pBdr').length],[['11906,1440'],0,0],name);
+  }
+});
+test('表格只留有主的几行：清掉的行整行不进来，等人手写的空行跟着上面一行，竖着合并的格子由剩下的第一格起头',()=>{
+  const merged = (text,how) => '<w:tcPr><w:vMerge'+(how ? ' w:val="restart"' : '')+'/></w:tcPr>'+para(text), form = grid([[para('旧编号'),para('旧说明')],[merged('旧类别',true),para('旧内容')],[merged(''),para('单位名称')],[merged(''),para('')],[para('旧备注'),para('旧数量')]]);
+  const {list} = write(title+text+closing+turn+para('附件')+form,{decide:b => b.text === '附件' ? {...keep,role:'aux'} : b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b)}), rows = all(list.find(n => n.name === 'w:tbl'),'w:tr');
+  assert.deepEqual(rows.map(row => textOf(row)),['单位名称','']);
+  assert.deepEqual(rows.map(row => all(row,'w:vMerge')[0].attrs['w:val']),['restart',undefined]);
+  // 一格里清掉一大篇的，只留一处空行，要填的位置还在。
+  const cell = write(title+text+closing+turn+grid([[para('事迹材料')+para('')+Array.from({length:30},(_,i) => para('旧事迹第'+i+'段。')).join('')+para('')+para('')+para('盖章')]]),{decide:b => /材料|盖章/.test(b.text) ? keep : /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
+  assert.deepEqual(all(cell,'w:p').map(textOf),['事迹材料','','','盖章']);
+});
+test('正文和落款只有一节，照正文那一节的纸张；纸张方向不同的附件和它后面的版记照来样分开',()=>{
+  assert.deepEqual(pagesOf(write(title+text+cut(page)+closing,{last:upright(2000)})),['11906,1440']);
+  // 横放的附件保留：附件自己一节；版记原来在竖放的纸上，还回到竖放的纸上，不压在表格上。
+  const form = para('附件')+grid([[para('单位名称'),para('联系电话')]]), decide = b => /^(?:单位名称|联系电话)$/.test(b.text) ? keep : b.text === '附件' ? {...keep,role:'aux'} : named(b);
+  const kept = write(title+text+closing+cut(page)+form+cut(wide)+print,{decide});
+  assert.deepEqual(pagesOf(kept),['11906,1440','16838,1440','11906,1440']);
+  assert.equal(imprintOf(kept.list),'—'+'云溪区应急管理局办公室2027年1月15日印发—');
+  // 附件清掉以后，横放的一节不留，跟着它排的版记回到正文那一节。
+  assert.deepEqual(pagesOf(write(title+text+closing+cut(page)+form+print,{last:wide,decide:b => /^(?:单位名称|联系电话|附件)$/.test(b.text) ? gone : named(b)})),['11906,1440']);
+});
+test('线跟着它挨着的内容走：旁边的内容清掉了就不留，紧接着旧正文的填空横线也不留',()=>{
+  const under = '<w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr>', blank = '<w:p><w:r>'+under+'<w:t xml:space="preserve">'+' '.repeat(40)+'</w:t></w:r></w:p>', lines = made => made.list.filter(n => all(n,'w:pBdr').length || all(n,'v:line').length || all(n,'w:u').length).length;
+  assert.equal(lines(write(title+text+blank+blank+closing)),0);
+  // 落款里签名用的横线留着。
+  assert.equal(lines(write(title+text+para('示例市教育局',{props:right})+blank+para('2026年10月7日',{props:right}))),1);
+  // 红头里黑色的横线，上下的字都清掉了的不留，挨着文号的留。
+  const head = (above,below) => write(para(above,{props:center})+para('',{inner:line})+para(below,{props:center})+title+text+closing,{decide:b => /^旧/.test(b.text) ? gone : undefined,values:{doc_no:'云应急发〔2027〕8号'}});
+  assert.deepEqual([lines(head('旧单位名称','旧发布日期')),lines(head('示教发〔2026〕6号','旧发布日期'))],[0,1]);
+});
+test('红头下面用扁图片画的红线：图片不带走，照样画一条红线',()=>{
+  const picture = cy => '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="5581650" cy="'+cy+'"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="im"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+  const made = cy => write(para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{values:{doc_no:'云应急发〔2027〕8号'},rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}});
+  const thin = made(38100), at = thin.texts.indexOf(fields.title);
+  assert.deepEqual(all(thin.list[at-1],'w:pBdr').flatMap(n => n.children.map(c => [c.name,c.attrs['w:color']])),[['w:bottom','FF0000']]);
+  assert.ok(![...thin.files.keys()].some(name => name.startsWith('word/media/')));
+  // 不是线的图片只空出原来的位置。
+  assert.equal(made(900000).list.flatMap(n => all(n,'w:pBdr')).length,0);
+});
+test('封面照来样单独一页：换页写在后一样东西上，封面下面的空行不带走，正文第一页另起',()=>{
+  const cover = title+para('').repeat(8);
+  for (const [step,sections,at] of [[turn,1,1],[cut(page),2,0]]) {
+    const made = write(cover+step+para('')+text+closing);
+    assert.deepEqual([made.sections.length,turns(made).length],[sections,at]);
+    assert.deepEqual(made.texts.slice(0,4-at),[fields.title,'',...at ? [] : [''],fields.addressee].slice(0,4-at));
+  }
+});

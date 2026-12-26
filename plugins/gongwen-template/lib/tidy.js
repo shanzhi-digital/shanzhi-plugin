@@ -1,7 +1,6 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { containers, hasRedLine, isPlainLine } from './graphics.js';
 import { setProp } from './adjust.js';
-import { typeOf } from './settings.js';
 
 // 清掉旧附件、或可选字段留空以后，原来的分节、分页和空段落没有了用处，留着只会多出空白页。
 const visible = new Set([...containers,'w:tbl','w:object','w:fldChar','w:fldSimple','w:instrText','w:sym','m:oMath','m:oMathPara']);
@@ -11,10 +10,10 @@ export const edged = props => (child(props,'w:pBdr')?.children || []).some(n => 
 export const sectionOf = p => child(child(p,'w:pPr'),'w:sectPr');
 const without = (p, section) => { const props = child(p,'w:pPr'); props.children = props.children.filter(n => n !== section); };
 const pageBreak = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
-/** 里面没有文字，也没有图形、公式和域。 */
-function bare(node) {
+/** 里面没有文字，也没有图形、公式和域。skip 里的是打算去掉的图形，不算。 */
+function bare(node, skip) {
   let seen = false;
-  walk(node,n => { if (seen) return false; if (n !== node && visible.has(n.name) || n.name === 'w:t' && textOf(n).trim()) seen = true; });
+  walk(node,n => { if (seen || skip?.has(n)) return false; if (n !== node && visible.has(n.name) || n.name === 'w:t' && textOf(n).trim()) seen = true; });
   return !seen;
 }
 /** 段落里没有任何看得见的东西。带边框的空段落常是红线或版记线，不算空。 */
@@ -34,7 +33,7 @@ export function blankTest(stylesDoc) {
     if (lined.has(at)) for (const x of passed) lined.add(x);
   }
   // 段落自己写了边框的，以自己的为准：写明不要边框的，样式里有也不画。
-  return p => { const props = child(p,'w:pPr'); return p.name === 'w:p' && !(child(props,'w:pBdr') ? edged(props) : lined.has(val(child(props,'w:pStyle')))) && bare(p); };
+  return (p, skip) => { const props = child(p,'w:pPr'); return p.name === 'w:p' && !(child(props,'w:pBdr') ? edged(props) : lined.has(val(child(props,'w:pStyle')))) && bare(p,skip); };
 }
 /** 字段写好以后，原来一字一块的文字块大多空了，没有用处，去掉。 */
 export function dropHollow(p) {
@@ -56,154 +55,53 @@ export function flatten(p) {
   setProp(p,el('w:spacing',{'w:before':'0','w:beforeAutospacing':'0','w:after':'0','w:afterAutospacing':'0','w:line':'1','w:lineRule':'exact'}));
   setProp(p,el('w:rPr',{},[el('w:sz',{'w:val':'2'})]));
 }
-/** 文末的空段落和空节看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。merge 把一节并进后一节，并不了时返回 false。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动。 */
-export function trimTail(doc, blank, merge, stay) {
+/** 文末的空段落看不见，却会把成品多撑出一页。表格后面按规定要留一个段落。stay 判断最后一节的页眉页脚里有没有别处没有的内容，有就不动：以前保存的母版里落款会单独成节。 */
+export function trimTail(doc, blank, stay) {
   const list = bodyOf(doc)?.children;
   if (list?.at(-1)?.name !== 'w:sectPr') return;
   for (;;) {
-    const at = list.findLastIndex(solid), p = list[at], section = p && sectionOf(p);
-    if (!p) return;
-    if (section) {
-      if (stay?.(list.at(-1))) return;
-      // 最后一节是空的，改由前一节收尾。
-      const merged = merge?.(section);
-      without(p,section);
-      if (!merged) list[list.length-1] = section;
-      continue;
-    }
-    const previous = list.slice(0,at).findLast(solid);
-    if (!blank(p) || ruled(p) || !previous) return;
+    const at = list.findLastIndex(solid), p = list[at], previous = p && list.slice(0,at).findLast(solid);
+    if (!previous || !blank(p) || ruled(p)) return;
+    if (sectionOf(p) && stay(list.at(-1))) return;
+    if (sectionOf(p)) { list[list.length-1] = sectionOf(p); without(p,sectionOf(p)); continue; }
     if (previous.name === 'w:tbl') return flatten(p);
     list.splice(at,1);
   }
 }
-/**
- * 旧封面、旧目录、旧附件拿掉以后，一节里没有任何要留下或要填写的内容，留着就是一张空白页：整节去掉，版面设置由 hand 交给后一节。
- * written 判断一节原来有没有字。
- * 连着的几处分页也只留一处。leads 判断一段是不是自己就另起一页。
- */
-export function dropBlankPages(doc, blank, hand, leads, written) {
-  const body = bodyOf(doc), sections = all(doc,'w:sectPr'), empty = n => n.name === 'w:p' && idle(sectionOf(n) ? {...n,children:n.children.filter(c => c.name !== 'w:pPr')} : withoutBreaks(n),blank);
-  const gone = new Set();
-  let at = 0, from = 0;
-  body.children.forEach((n,i) => {
-    const count = all(n,'w:sectPr').length + (n.name === 'w:sectPr' ? 1 : 0);
-    if (!count) return;
-    const held = body.children.slice(from,i+1), next = sections[at+count];
-    // 来样的第一节原来就没有字、又和后面接着排在同一页上的，空着的位置是留给红头的。
-    if (n.name === 'w:p' && sectionOf(n) && next && held.every(x => mark(x) || empty(x)) && (at > 0 || typeOf(next) !== 'continuous' || written(sections[at]))) {
-      hand(sections[at]);
-      for (const x of held) if (!mark(x)) gone.add(x);
-    }
-    at += count;
-    from = i+1;
+/** 段落里的分页在字的前面还是后面。only 表示除了分页什么都没有，edges 是字前、字后的那几处。 */
+export function breakAt(p) {
+  let before = [], after = [], content = false;
+  walk(p,n => {
+    if (pageBreak(n)) { (content ? after : before).push(n); return; }
+    if (n === p || !visible.has(n.name) && !(n.name === 'w:t' && textOf(n).trim())) return;
+    content = true;
+    after = [];
+    return false;
   });
-  body.children = body.children.filter(n => !gone.has(n));
-  // fresh 表示这里已经是一页的开头，waiting 是这一页上到目前为止的空行，turned 是最近一处分页。
-  const cut = (p, only) => walk(p,n => { if (n.children) n.children = n.children.filter(c => !only.has(c)); }), extra = new Set(), left = all(doc,'w:sectPr');
-  let fresh = true, waiting = [], turned = null, place = 0, spare = [];
-  // 换页前面的空行看不见，封面的旧文字清掉、标题变长以后却会溢出，多撑出一页空白。整页垂直居中的，空行也占位置，不动。
-  const drain = () => { if (['top',undefined].includes(val(child(left[place],'w:vAlign')))) for (const x of spare) extra.add(x); spare = []; };
-  for (const n of body.children) {
-    if (mark(n)) continue;
-    const breaks = n.name === 'w:p' ? all(n,'w:br').filter(pageBreak) : [], section = n.name === 'w:p' && sectionOf(n), hollow = empty(n);
-    if (hollow && breaks.length) {
-      if (fresh) {
-        for (const x of waiting) extra.add(x);
-        if (section) cut(n,new Set(breaks)); else extra.add(n);
-      } else {
-        cut(n,new Set(breaks.slice(1)));
-        drain();
-        turned = n;
-        fresh = true;
-      }
-      waiting = [];
-    } else if (hollow && !section) {
-      (fresh ? waiting : spare).push(n);
-    } else if (!hollow) {
-      if (!fresh && leads(n)) drain();
-      spare = [];
-      // 段落自己就另起一页的，前面空着的几行、紧挨着的分页都会多占一页。
-      if (fresh && leads(n)) {
-        for (const x of waiting) extra.add(x);
-        if (turned && empty(turned)) extra.add(turned);
-      }
-      fresh = breaks.length > 0 && closes(n);
-      waiting = [];
-      turned = fresh ? n : null;
-    }
-    const count = all(n,'w:sectPr').length;
-    if (section && left[place+count] && typeOf(left[place+count]) !== 'continuous') drain();
-    place += count;
-    if (!section || !left[place] || typeOf(left[place]) === 'continuous') continue;
-    // 分节本来就换页，紧挨着它前面的分页多余了。
-    if (fresh && turned) {
-      if (empty(turned) && turned !== n) extra.add(turned);
-      else cut(turned,new Set(all(turned,'w:br').filter(pageBreak).slice(-1)));
-    }
-    fresh = true;
-    turned = null;
-    waiting = [];
-  }
-  body.children = body.children.filter(n => !extra.has(n));
+  return { before:content && before.length > 0, after:after.length > 0, only:!content && before.length > 0, edges:new Set([...before,...after]) };
 }
-// 分页写在一段文字的末尾。
-export const closes = p => {
-  let last = null;
-  walk(p,n => { if (pageBreak(n) || n.name === 'w:t' && textOf(n).trim() || containers.includes(n.name)) last = n; });
-  return !!last && pageBreak(last);
-};
-const withoutBreaks = p => ({...p,children:p.children.map(function strip(n) { return n.children ? {...n,children:n.children.filter(c => !pageBreak(c)).map(strip)} : n; })});
-/** 清理之前先记下正文后面有哪些内容。old 判断一个节点是不是用户整批清除的旧附件，slotted 判断里面有没有要填的字段：空着的控件看上去和空段落一样。 */
-export function markTail(doc, blank, isFlow, old, slotted) {
-  const list = bodyOf(doc).children.filter(solid), start = list.findLastIndex(isFlow);
-  return start < 0 ? [] : list.slice(start).map(node => ({ node, written:!blank(node) || slotted(node), old:old(node) }));
-}
-/** 旧附件拿掉以后，它前后的分节、分页和空段落一起收走，后面的版记接在落款之后。apart 判断后面的内容是不是要另起一页，如保留下来的另一个附件。merge 把一节并进后一节。 */
-export function closeGaps(doc, tail, blank, apart, merge) {
-  const body = bodyOf(doc), present = new Set(body.children), stays = x => x.written && present.has(x.node) && !blank(x.node), removed = new Set();
-  for (let i = 1; i < tail.length; i++) {
-    if (stays(tail[i])) continue;
-    let end = i;
-    while (end < tail.length && !stays(tail[end])) end++;
-    const run = tail.slice(i,end), above = tail[i-1], before = above.node, next = tail[end];
-    i = end;
-    const first = run.findIndex(x => x.old && x.written);
-    if (first < 0) continue;
-    // 旧附件前面的空行保留到第一个分页、分节为止，后面的不要。中间没有分页的，以挨着后文的空行为准，太多的是在把后文推到页底。
-    const left = run.filter(x => present.has(x.node)), breaks = x => all(x.node,'w:br').some(pageBreak) || all(x.node,'w:pageBreakBefore').length > 0, cut = run.findIndex(x => sectionOf(x.node) || breaks(x));
-    const below = run.slice(run.findLastIndex(x => x.old && x.written)+1).filter(x => present.has(x.node)).map(x => x.node);
-    const spaced = cut < 0 && next && below.length && below.length < 5 ? below : run.slice(0,cut < 0 ? first : Math.min(cut,first)).filter(x => present.has(x.node)).map(x => x.node);
-    const split = next && apart(next.node), turned = split && [above,...run].some(breaks);
-    if (!spaced.length && next) spaced.push(...left.filter(x => !sectionOf(x.node)).slice(-1).map(x => x.node));
-    // 前一节在哪里结束。它后面的各节都只装着旧附件，整节去掉。
-    const own = [before,...left.map(x => x.node)].find(sectionOf);
-    for (const x of left) if (x.node !== own && !spaced.includes(x.node)) removed.add(x.node);
-    for (const p of spaced) walk(p,n => { if (n.children) n.children = n.children.filter(c => !pageBreak(c)); });
-    trailingBreak(before);
-    body.children = body.children.filter(n => !removed.has(n));
-    // 后面是另一个附件时，留一处分节或分页。
-    if (turned && !own) {
-      if (next.node.name === 'w:p') setProp(next.node,el('w:pageBreakBefore'));
-      else body.children.splice(body.children.indexOf(next.node),0,el('w:p',{},[el('w:r',{},[el('w:br',{'w:type':'page'})])]));
+/** 段落自己、或它的样式写着另起一页。表格看第一行。 */
+export function leadTest(stylesDoc) {
+  const styles = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n])), known = new Map(), read = props => { const n = child(props,'w:pageBreakBefore'); return n && !['0','false','off'].includes(val(n)); };
+  // 样式一层层往上找，找到写了的为止；路过的都记下。
+  const styled = id => {
+    const passed = [];
+    let found;
+    for (let at = id; found === undefined && styles.has(at); at = val(child(styles.get(at),'w:basedOn'))) {
+      if (known.has(at)) { found = known.get(at); break; }
+      known.set(at,false);
+      passed.push(at);
+      found = read(child(styles.get(at),'w:pPr'));
     }
-    // 前后版面相同就并成一节，版记不必另起一页。版面不同时保留，由后面的内容自己起一节。
-    const section = own && next && !split && sectionOf(own);
-    if (!section || !merge(section,next.node)) continue;
-    without(own,section);
-    if (own !== before) body.children = body.children.filter(n => n !== own);
-  }
-}
-// 落款或附注自己末尾带的分页符，原本是给附件另起一页用的。
-function trailingBreak(p) {
-  let text = false;
-  const parts = [];
-  walk(p,n => { if (n.name === 'w:t' && textOf(n).trim()) { text = true; parts.length = 0; } else if (pageBreak(n)) parts.push(n); });
-  if (text && parts.length) walk(p,n => { if (n.children) n.children = n.children.filter(c => !parts.includes(c)); });
+    for (const at of passed) known.set(at,!!found);
+    return !!found;
+  };
+  const leads = p => read(child(p,'w:pPr')) ?? styled(val(child(child(p,'w:pPr'),'w:pStyle')));
+  return n => n.name === 'w:tbl' ? all(child(n,'w:tr'),'w:p').some(leads) : n.name === 'w:p' && leads(n);
 }
 export const own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
 /** 空边框段、一串带下划线的空格，是画出来的分隔线。 */
-export const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
+const separator = n => n?.name === 'w:p' && !n.keys && (edged(child(n,'w:pPr')) || ruled(n)) && bare(n) && !sectionOf(n);
 /** 没有字，至多画着排版用的直线。 */
 export const hollow = n => bare(n) || n.name === 'w:p' && isPlainLine(n) && !all(n,'w:t').some(t => textOf(t).trim());
 // 下面两个只给以前保存的母版用：那里的版记还是来样原来的画法。现在的版记由 imprint.js 收拾。
@@ -235,7 +133,7 @@ export const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
 export const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
 /** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
-export function closeUp(list, gone, blank) {
+function closeUp(list, gone, blank) {
   const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || idle(n,blank));
   for (let i = 0; i < list.length; i++) {
     if (!loose(list[i])) continue;

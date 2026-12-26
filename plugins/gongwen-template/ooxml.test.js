@@ -239,12 +239,14 @@ test('a section break inside the body no longer pushes the signature onto a new 
   const right='<w:pPr><w:jc w:val="right"/></w:pPr>';
   const rels=['ft1','ft2'].map((id,i)=>'<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer'+(i+1)+'.xml"/>').join('');
   const footers={'word/footer1.xml':'<w:ftr '+ns+'>'+p('1')+'</w:ftr>','word/footer2.xml':'<w:ftr '+ns+'>'+p('2')+'</w:ftr>'};
-  // 夹具末尾自带一节，比较时去掉。
   const read=(one,two)=>{
-    const parsed=parseDocx(fixture(p('关于历史事项的函','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各单位：')+p('第一段。')+'<w:p><w:pPr><w:sectPr>'+one+'</w:sectPr></w:pPr></w:p>'+p('第二段。')+
+    const zip=readZip(fixture(p('关于历史事项的函','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各单位：')+p('第一段。')+'<w:p><w:pPr><w:sectPr>'+one+'</w:sectPr></w:pPr></w:p>'+p('第二段。')+
       p('示例单位',right)+p('2024年XX月XX日',right)+'<w:sectPr>'+two+'</w:sectPr>',footers,rels));
+    // 夹具末尾自带一节，去掉。
+    zip.set('word/document.xml',Buffer.from(zip.get('word/document.xml').toString().replace(/<w:sectPr>(?:(?!<w:sectPr>).)*<\/w:sectPr><\/w:body>/,'</w:body>')));
+    const parsed=parseDocx(writeZip(zip));
     const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：',signer:'新单位'},bodyMarkdown:'新正文。'}).docx);
-    return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g).slice(0,-1),out};
+    return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g),out};
   };
   // 第一页没有页码、第二节起有：合成一节，首页留空，其余页沿用第二节页脚，页码从头连续。
   const plain=read(size+'<w:pgNumType w:start="1"/>'+grid,ref('footer','ft1')+size+'<w:pgNumType w:start="2"/>'+grid);
@@ -263,12 +265,12 @@ test('a section break inside the body no longer pushes the signature onto a new 
     ['<w:sectPr>'+ref('footer','ft2')+ref('footer','ft1','first')+'<w:type w:val="continuous"/>'+size+'<w:titlePg/>'+grid+'</w:sectPr>']);
   // 属性先后不同不算版面不同。
   assert.equal(read(size+grid,'<w:pgSz w:h="16838" w:w="11906"/><w:pgMar w:top="1928"/>'+grid).sections.length,1);
-  // 版面、行号、装订方向不同，或后一节另有首页页脚时不能合并，保留原样并提醒。
+  // 版面、行号、装订方向不同，或后一节另有首页页脚时，都照正文那一节。
   for(const [one,two] of [[size+grid,size.replace('w:w="11906"','w:w="16838"')+grid],[size+'<w:lnNumType w:countBy="1"/>'+grid,size+grid],[size+'<w:rtlGutter/>'+grid,size+grid],
     [ref('footer','ft1')+size+grid,ref('footer','ft2')+ref('footer','ft2','first')+size+'<w:titlePg/>'+grid]]){
     const kept=read(one,two);
-    assert.deepEqual(kept.sections,['<w:sectPr>'+one+'</w:sectPr>','<w:sectPr>'+two+'</w:sectPr>']);
-    assert.match(kept.notes[0],/落款会另起一页/);
+    assert.deepEqual(kept.sections,['<w:sectPr>'+one+'</w:sectPr>']);
+    assert.deepEqual(kept.notes,[]);
   }
 });
 test('the settings relationship never reuses an id from the sample',()=>{
@@ -594,9 +596,9 @@ test('table masthead, split title, compound number and signer, one body and opti
   const {docx}=renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：'},bodyMarkdown:'新正文'});
   assert.match(xml(docx),/  新号.*<w:tab\/>.*签发人： .*<w:b\/>.*李四  /);
   assert.equal(textOf(parseXml(xml(docx))).replace(/\s/g,''),'新机关新号签发人：李四新标题各部门：新正文');
-  // 落款和版记都没填，后面那一节没有内容，跟着空的版记框一起收走。填了就照来样分节。
+  // 正文、落款、版记只有一节，填没填都一样。
   assert.equal(xml(docx).match(/<w:sectPr/g).length,1);
-  assert.equal(xml(renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：',print_info:'新机关 2027年1月15日印发'},bodyMarkdown:'新正文'}).docx).match(/<w:sectPr/g).length,2);
+  assert.equal(xml(renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：',print_info:'新机关 2027年1月15日印发'},bodyMarkdown:'新正文'}).docx).match(/<w:sectPr/g).length,1);
   assert.doesNotMatch(data(c.cleanDocx),/XXX|2024|张 三|第二份材料/);
 });
 
@@ -952,7 +954,8 @@ test('only standalone non-cell addressees gain a missing full-width colon',()=>{
 test('inline recipients and shared paragraph and table addressees use occurrence punctuation',()=>{
   const c=compileTemplate(parseDocx(fixture(p('{{addressee}}、{{cc}}')+p('{{addressee}}')+table(p('{{addressee}}')))));
   const {docx}=renderDocument({...c,fields:{addressee:'各单位',cc:'市财政局'}});
-  assert.deepEqual(all(parseXml(xml(docx)),'w:p').map(textOf),['各单位、市财政局','各单位：','各单位']);
+  // 表格后面按规定留一个空段落。
+  assert.deepEqual(all(parseXml(xml(docx)),'w:p').map(textOf),['各单位、市财政局','各单位：','各单位','']);
 });
 
 test('empty optional cc clears only dedicated wrappers across runs',()=>{

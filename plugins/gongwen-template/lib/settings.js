@@ -54,75 +54,24 @@ export function layoutSettings(doc) {
   return kept.length ? serializeXml(el('w:settings',{'xmlns:w':W},kept)) : '';
 }
 
-// 两节的其余属性必须完全一致才能合并。属性先后和修订编号不算差异，页眉页脚、页码起点和首页设置另行处理。
-const handled = ['w:type','w:pgNumType','w:titlePg','w:formProt','w:printerSettings','w:sectPrChange'];
-// 纸张和页边距差不到 1 毫米看不出来。页眉页脚到纸边的距离、只有一栏时的栏距，都不影响正文，也不算两种版面。
-const measured = { 'w:pgSz':['w:w','w:h'], 'w:pgMar':['w:top','w:right','w:bottom','w:left','w:gutter'] };
-const single = n => n.name === 'w:cols' && !(Number(n.attrs['w:num']) > 1) && n.children.filter(c => c.attrs).length < 2;
-const plainNode = n => [n.name,Object.entries(n.attrs).filter(([key]) => !/rsid|^xmlns/.test(key)).sort(([a],[b]) => a < b ? -1 : 1),n.children.filter(c => c.attrs).map(plainNode)];
-const shape = (section, skip = []) => JSON.stringify(section.children.filter(n => n.attrs && !isRef(n) && !handled.includes(n.name) && !measured[n.name] && !single(n) && !skip.includes(n.name) && !(/^w:(?:rtlGutter|bidi|noEndnote)$/.test(n.name) && !on(n))).map(plainNode));
-const alike = (a, b, skip = []) => shape(a,skip) === shape(b,skip) && Object.entries(measured).every(([name,keys]) => {
-  if (skip.includes(name)) return true;
-  const [x,y] = [a,b].map(s => child(s,name)?.attrs || {});
-  return keys.every(key => Math.abs((Number(x[key]) || 0)-(Number(y[key]) || 0)) <= 57);
-});
+// 一节写明的东西分成两半：纸张、页边距、分栏这些是版面，页眉页脚和页码是另一半，各定各的。
 const isRef = n => /^w:(?:header|footer)Reference$/.test(n.name);
 const refKey = n => n.name+' '+(n.attrs['w:type'] || 'default');
 const on = n => !!n && !['0','false','off'].includes(n.attrs['w:val']);
-const tail = ['w:textDirection','w:bidi','w:rtlGutter','w:docGrid','w:printerSettings','w:sectPrChange'];
-const order = ['w:footnotePr','w:endnotePr','w:type','w:pgSz','w:pgMar','w:paperSrc','w:pgBorders','w:lnNumType','w:pgNumType','w:cols','w:formProt','w:vAlign','w:noEndnote','w:titlePg',...tail];
-/** 按规范的先后放进一个设置，原来有的换掉。 */
-const put = (section, n) => {
-  const rest = section.children.filter(c => c.name !== n.name), at = rest.findIndex(c => order.indexOf(c.name) > order.indexOf(n.name));
-  rest.splice(at < 0 ? rest.length : at,0,n);
-  section.children = rest;
-};
-const paged = (section, numbered) => section.children.some(n => /Reference default$/.test(refKey(n)) && numbered(n.attrs['r:id']));
-const startOf = section => child(section,'w:pgNumType')?.attrs['w:start'];
+const order = ['w:headerReference','w:footerReference','w:footnotePr','w:endnotePr','w:type','w:pgSz','w:pgMar','w:paperSrc','w:pgBorders','w:lnNumType','w:pgNumType','w:cols','w:formProt','w:vAlign','w:noEndnote','w:titlePg','w:textDirection','w:bidi','w:rtlGutter','w:docGrid'];
+const FOOT = 'w:footerReference default', HEAD = 'w:headerReference default', kinds = ['w:headerReference','w:footerReference'];
 /** 从哪里开始：另起一页、接着排、从单数页起。 */
-export const typeOf = section => child(section,'w:type')?.attrs['w:val'] || 'nextPage';
-/** 后一节只剩版记时不必自成一节：版面照前一节，只在前一节没有页码时借它的页码。 */
-export function takeOver(sections, section, numbered) {
-  // 正文分栏排的，版记跟着分栏会排到页面外面。
-  if (section.children.some(n => n.name === 'w:cols' && !single(n))) return false;
-  const next = sections[sections.indexOf(section)+1], own = {children:next.children};
-  next.children = section.children.map(n => structuredClone(n));
-  next.at = section.at;
-  lendPages(next,own,numbered);
-  return true;
-}
-/**
- * 后一节只剩落款、日期这些收尾内容的，照正文那一节排，否则页边距差得多、并不成一节时，落款会单独占一页。
- * 只有页边距、行网格、页眉页脚这些不同才这样做。纸张、分栏、行号不同，或后一节另有首页页眉页脚的不动，返回 false。
- */
-export function takeClosing(sections, section, numbered) {
-  const next = sections[sections.indexOf(section)+1], firsts = s => s.children.filter(n => isRef(n) && n.attrs['w:type'] === 'first').map(n => refKey(n)+n.attrs['r:id']).sort().join();
-  // 正文那一节没写页边距的，没法照着排。
-  if (!child(section,'w:pgMar') || !alike(section,next,['w:pgMar','w:docGrid','w:paperSrc','w:vAlign','w:footnotePr','w:endnotePr','w:noEndnote']) || on(child(next,'w:titlePg')) && firsts(next) !== firsts(section)) return false;
-  return takeOver(sections,section,numbered);
-}
-/** 从正文到落款之间的分节会不会换页。接着排的分节，纸张一样时不换页。 */
-export const turnsPage = (section, next) => typeOf(next) !== 'continuous' || ['w:w','w:h'].some(key => child(section,'w:pgSz')?.attrs[key] !== child(next,'w:pgSz')?.attrs[key]);
-/** 前面的旧封面、旧目录清掉以后，单数页、双数页对不上，正文改成另起一页，免得中间空出一页。 */
-export function turnPage(section) {
-  if (/^(?:odd|even)Page$/.test(typeOf(section))) put(section,el('w:type',{'w:val':'nextPage'}));
-}
-/** 空出来的一节去掉以前，把版面设置交给后一节：沿用它的页眉页脚，从它写的那一页数起。后一节原来接着排的，改成和它一样另起一页。 */
-export function handOver(sections, section, numbered) {
-  const next = sections[sections.indexOf(section)+1];
-  // 后面几节沿用的也是这一节的，改记到后一节名下。
-  for (const s of sections) for (const n of s.children) if (n.from === section.at) if (s === next) delete n.from; else n.from = next.at;
-  if (typeOf(next) === 'continuous') put(next,el('w:type',{'w:val':typeOf(section)}));
-  // 从 0 数起的那一页是不显示页码的封面，封面去掉以后从 1 数。
-  const start = startOf(section);
-  if (start !== undefined && startOf(next) === undefined && paged(section,numbered) && paged(next,numbered)) put(next,el('w:pgNumType',{...child(next,'w:pgNumType')?.attrs,'w:start':String(Math.max(1,Number(start) || 0))}));
-}
-/** 每一节真正会显示的页眉页脚。首页的要开着「首页不同」，偶数页的要开着「奇偶页不同」，没写的沿用上一节。opening 只要这一节第一页上一定有的。 */
-export function shownRefs(sections, even, opening) {
+const typeOf = section => child(section,'w:type')?.attrs['w:val'] || 'nextPage';
+/** 两节之间会不会换页。接着排的分节，纸张一样时不换页。 */
+export const turnsPage = (section, next) => !!next && (typeOf(next) !== 'continuous' || ['w:w','w:h'].some(key => child(section,'w:pgSz')?.attrs[key] !== child(next,'w:pgSz')?.attrs[key]));
+export const across = section => { const page = child(section,'w:pgSz')?.attrs; return Number(page?.['w:w']) > Number(page?.['w:h']); };
+export const columnsOf = section => Math.max(1,Number(child(section,'w:cols')?.attrs['w:num']) || child(section,'w:cols')?.children.filter(n => n.attrs).length || 1);
+/** 每一节真正会显示的页眉页脚。首页的要开着「首页不同」，偶数页的要开着「奇偶页不同」，没写的沿用上一节。 */
+export function shownRefs(sections, even) {
   const seen = new Map();
   return new Map(sections.map(s => {
     for (const n of s.children.filter(isRef)) seen.set(refKey(n),n.attrs['r:id']);
-    const titled = on(child(s,'w:titlePg')), usable = { default:!opening || !titled, first:titled, even:even && !opening };
+    const usable = { default:true, first:on(child(s,'w:titlePg')), even };
     return [s,[...seen].filter(([key]) => usable[key.split(' ')[1]]).map(([,id]) => id)];
   }));
 }
@@ -134,116 +83,58 @@ export function shownParts(files, doc, without) {
   const links = linksOf(files,MAIN), sections = sectionsOf(doc).filter(s => s !== without);
   return new Set([...shownRefs(sections,oddEven(files.get('word/settings.xml')?.toString())).values()].flat().map(id => links.get(id)?.path));
 }
-/** 这一节引用哪些页眉页脚、首页是否不同。前后两节一样时，合起来不会丢东西。 */
-export const refsOf = section => section?.children.filter(n => isRef(n) || n.name === 'w:titlePg').map(n => refKey(n)+' '+(n.attrs['r:id'] ?? n.attrs['w:val'])).sort().join('|');
-export const footOf = section => section?.children.find(n => refKey(n) === 'w:footerReference default')?.attrs['r:id'];
-/** 某一节没有写的页眉页脚沿用上一节。中间的分节会被拿掉，所以先逐节写明，并在 from 里记下是从第几节沿用的，免得页码跟着一起丢。 */
-export function carryRefs(sections) {
+/** 各节的页眉页脚和页码。refs 里没写的沿用上一节，borrowed 记下哪些是沿用的；num 是页码的样式和起点；titled 表示首页不同。 */
+export function readPages(sections) {
   const seen = new Map();
-  sections.forEach((s,i) => {
-    s.at = i;
-    const own = s.children.filter(isRef), missing = [...seen].filter(([key]) => !own.some(n => refKey(n) === key)).map(([,n]) => ({...structuredClone(n),from:n.from ?? n.at}));
-    for (const n of own) seen.set(refKey(n),{...n,at:i});
-    s.children = [...missing,...s.children];
+  return sections.map(s => {
+    const own = new Map(s.children.filter(isRef).map(n => [refKey(n),n.attrs['r:id']])), refs = new Map([...seen,...own]);
+    for (const [key,id] of own) seen.set(key,id);
+    return { refs, borrowed:new Set([...refs.keys()].filter(key => !own.has(key))), num:{...child(s,'w:pgNumType')?.attrs}, titled:on(child(s,'w:titlePg')), type:typeOf(s), stated:!!child(s,'w:type') };
   });
 }
-/** 分节都整理完以后，沿用来的页眉页脚去掉，照常接着上一节。原来那一节已经拿掉、上一节又没有页码的，留下带页码的页脚。 */
-export function settleRefs(sections, numbered) {
-  const alive = new Set(sections.map(s => s.at));
-  let above;
-  for (const s of sections) {
-    const paged = numbered(above);
-    s.children = s.children.filter(n => n.from === undefined || !alive.has(n.from) && !paged && refKey(n) === 'w:footerReference default' && numbered(n.attrs['r:id']));
-    above = footOf(s) ?? above;
-  }
-}
+/** 会显示哪些页眉页脚。opening 只要第一页上一定有的。 */
+export const shownIn = (pages, even, opening) => [...pages.refs].filter(([key]) => ({ default:!opening || !pages.titled, first:pages.titled, even:even && !opening })[key.split(' ')[1]]).map(([,id]) => id);
+/** numbered 判断一个页眉或页脚里有没有页码。 */
+export const paged = (pages, numbered) => [FOOT,HEAD].some(key => numbered(pages.refs.get(key)));
 /**
- * 版记单独成一节、只有那一节带页码的，正文写长以后第二页就没有页码。把那一节的页脚也用到正文这一节，首页照来样不显示。
- * whole 表示后一节整节清空、马上就要去掉，正文这一节已经写了「首页不同」的也借。
- */
-export function lendPages(section, next, numbered, whole) {
-  const own = kind => section.children.find(n => refKey(n) === kind), foot = next?.children.find(n => refKey(n) === 'w:footerReference default');
-  if (!foot || !numbered(foot.attrs['r:id']) || on(child(section,'w:titlePg')) && !whole || ['w:headerReference default','w:footerReference default'].some(kind => numbered(own(kind)?.attrs['r:id']))) return;
-  // 奇偶页不同时，第二页用的是偶数页的页脚。
-  const lent = next.children.filter(n => /^w:footerReference (?:default|even)$/.test(refKey(n)) && numbered(n.attrs['r:id']));
-  const refs = section.children.filter(n => isRef(n) && !lent.some(x => refKey(x) === refKey(n))), rest = section.children.filter(n => !isRef(n) && n.name !== 'w:titlePg');
-  for (const kind of ['w:headerReference','w:footerReference']) {
-    const usual = own(kind+' default');
-    if (usual && !own(kind+' first')) refs.push(el(kind,{...usual.attrs,'w:type':'first'}));
-  }
-  const i = rest.findIndex(n => tail.includes(n.name));
-  rest.splice(i < 0 ? rest.length : i,0,el('w:titlePg'));
-  refs.push(...lent.map(n => el(n.name,{...n.attrs})));
-  section.children = [...refs.filter(n => n.name === 'w:headerReference'),...refs.filter(n => n.name === 'w:footerReference'),...rest];
-}
-/**
- * 页码从头连续数。来样后面几节常写着从第几页起，前面的内容换掉以后就对不上了。
- * at 是正文所在的那一节，first 是来样第一节写的起始页码。
- * 前面还有封面的，正文第一页写着 0 就改成 1。
- */
-export function continuePages(sections, at, first) {
-  sections.forEach((s,i) => {
-    const n = child(s,'w:pgNumType');
-    if (n && i === at && i > 0 && Number(n.attrs['w:start']) === 0 && !on(child(s,'w:titlePg'))) n.attrs['w:start'] = '1';
-    if (!n || i <= at && !(Number(n.attrs['w:start']) > 1)) return;
-    const {'w:start':_,...kept} = n.attrs;
-    n.attrs = i === 0 && first !== undefined ? {...kept,'w:start':first} : kept;
-  });
-}
-/**
- * 来样常在正文中间插入分节符，让第一页不显示页码。模板的正文长短不定，分节符留着会把落款强行推到新的一页。
- * 前后两节版面相同时合并成一节，第一页的不同之处改用「首页不同」表示。版面不同，或后一节另有自己的首页页眉页脚时不动，返回 false。
- * numbered 判断一个页眉或页脚里有没有页码。borrow 表示后一节只剩空壳，只借它的页码。
+ * 前后两节合成一节以后，页眉页脚和页码怎么排。来样常在正文中间分节，让第一页不显示页码：第一页照前一节，用「首页不同」表示，后面各页照后一节。
+ * 后一节另有自己的首页页眉页脚、合不起来时返回空。spare 表示后一节的内容都清掉了，只借它的页码。
  * front 表示标题就在这一节里。封面另有一节的，正文第一页不是公文的第一页，不用「首页不同」。
  */
-/** 合不成一节的，后一节改成接着排、不换页：纸张和页边距照前一节。 */
-export function runOn(sections, section) {
-  const next = sections[sections.indexOf(section)+1], page = ['w:pgSz','w:pgMar'];
-  if (!next || page.some(name => !child(section,name))) return false;
-  next.children = next.children.filter(n => n.name !== 'w:type').flatMap(n => page.includes(n.name) ? [structuredClone(child(section,n.name))] : [n]);
-  next.children.splice(next.children.findLastIndex(n => /^w:(?:header|footer)Reference$|^w:(?:footnote|endnote)Pr$/.test(n.name))+1,0,el('w:type',{'w:val':'continuous'}));
-  return true;
-}
-export function mergeSection(sections, first, numbered = () => false, borrow = false, front = true) {
-  const at = sections.indexOf(first), next = sections[at+1];
-  if (at < 0 || !next || !alike(first,next)) return false;
-  // 某一节没有写的页眉页脚沿用上一节。
-  const inherited = sections.slice(0,at+1).reduce((map,s) => {
-    for (const n of s.children.filter(isRef)) map.set(refKey(n),n);
-    return map;
-  },new Map());
-  const later = new Map(inherited), id = (map, key) => map.get(key)?.attrs['r:id'], foot = 'w:footerReference default';
-  // 从已经拿掉的附件那一节沿用来的，不是后一节自己的：只在前一节没有页码时借它的页脚，页眉不借。
-  const theirs = next.children.filter(isRef).map(n => [refKey(n),n]), written = theirs.filter(([,n]) => n.from === undefined && !borrow), lent = theirs.find(([key]) => key === foot)?.[1];
-  const merged = new Map([...inherited,...written]), shown = map => ['w:footerReference default','w:headerReference default'].some(key => numbered(id(map,key)));
+export function joinPages(first, next, numbered, { spare = false, front = true } = {}) {
+  const own = spare ? [] : [...next.refs].filter(([key]) => !next.borrowed.has(key)), both = {refs:new Map([...first.refs,...own])}, later = new Map(first.refs), foot = next.refs.get(FOOT);
   // 前一节有页码、后一节没有的，后一节多半只放版记，页眉页脚都照前一节。
-  if (!shown(inherited) || shown(merged)) for (const [key,n] of written) later.set(key,n);
-  if (lent && !shown(later) && numbered(lent.attrs['r:id'])) later.set(foot,lent);
-  const kinds = ['w:headerReference','w:footerReference'], own = on(child(first,'w:titlePg')), plain = !front && !own;
-  // 这时页码只看真正显示的那一节：前一节没有的，连起始页码和首页设置一起照后一节。
-  const fresh = plain && !shown(inherited) && shown(later), differs = plain ? fresh && on(child(next,'w:titlePg')) : own || on(child(next,'w:titlePg')) || kinds.some(kind => id(inherited,kind+' default') !== id(later,kind+' default'));
-  const refs = [...later.values()].filter(n => n.attrs['w:type'] !== 'first' || plain && differs), firstOf = kind => kind+(own ? ' first' : ' default');
+  if (!paged(first,numbered) || paged(both,numbered)) for (const [key,id] of own) later.set(key,id);
+  // 从已经拿掉的附件那一节沿用来的，只在前一节没有页码时借它的页脚，页眉不借。
+  if (!paged({refs:later},numbered) && numbered(foot)) later.set(FOOT,foot);
+  // 封面另有一节时，页码只看真正显示的那一节：前一节没有的，连起始页码和首页设置一起照后一节。
+  const plain = !front && !first.titled, fresh = !paged(first,numbered) && paged({refs:later},numbered), firstOf = kind => first.refs.get(kind+(first.titled ? ' first' : ' default'));
+  const titled = plain ? fresh && next.titled : first.titled || next.titled || [HEAD,FOOT].some(key => first.refs.get(key) !== later.get(key));
   // 前一节没有页码的，第一页照来样不显示，后一节的首页页脚用不上。
-  if (!plain && on(child(next,'w:titlePg')) && !(!own && !shown(inherited) && shown(later)) && kinds.some(kind => id(later,kind+' first') !== id(inherited,firstOf(kind)))) return false;
-  if (differs && !plain) for (const kind of kinds) {
-    const source = inherited.get(firstOf(kind));
-    if (source) refs.push(el(kind,{...source.attrs,'w:type':'first'}));
-  }
-  // 正文在前一节，页边距以前一节为准。
-  const rest = next.children.filter(n => !isRef(n) && !['w:type','w:pgNumType','w:titlePg'].includes(n.name)).map(n => {
-    const from = child(first,n.name)?.attrs, keys = (from && measured[n.name] || []).filter(key => from[key] !== undefined);
-    return keys.length ? {...n,attrs:{...n.attrs,...Object.fromEntries(keys.map(key => [key,from[key]]))}} : n;
-  });
-  const insert = (n, before) => {
-    const i = rest.findIndex(c => before.includes(c.name));
-    rest.splice(i < 0 ? rest.length : i,0,structuredClone(n));
-  };
-  if (child(first,'w:type')) insert(child(first,'w:type'),rest.map(n => n.name).filter(name => !/^w:(?:footnotePr|endnotePr)$/.test(name)));
+  if (!plain && next.titled && (first.titled || !fresh) && kinds.some(kind => later.get(kind+' first') !== firstOf(kind))) return null;
+  const refs = new Map([...later].filter(([key]) => !key.endsWith(' first') || plain && titled));
+  if (titled && !plain) for (const kind of kinds) if (firstOf(kind)) refs.set(kind+' first',firstOf(kind));
   // 页码从前一节的起点连续往下数，样式以真正显示页码的后一节为准。
-  const {'w:start':_,...style} = child(shown(inherited) && !shown(merged) ? first : next,'w:pgNumType')?.attrs || {}, start = startOf(fresh ? next : first);
-  if (start !== undefined) style['w:start'] = start;
-  if (Object.keys(style).length) insert(el('w:pgNumType',style),['w:cols','w:formProt','w:vAlign','w:noEndnote',...tail]);
-  if (differs) insert(el('w:titlePg'),tail);
-  next.children = [...refs.filter(n => n.name === kinds[0]),...refs.filter(n => n.name === kinds[1]),...rest].map(n => { const {from:_,...copy} = structuredClone(n); return copy; });
-  return true;
+  const {'w:start':_,...num} = (paged(first,numbered) && !paged(both,numbered) ? first : next).num, start = (plain && fresh ? next : first).num['w:start'];
+  return { refs, borrowed:new Set(), num:{...num,...(start !== undefined ? {'w:start':start} : {})}, titled, type:first.type, stated:first.stated };
+}
+/** 第一页也照后面各页的样子。 */
+export const evenOut = pages => ({...pages,titled:false,refs:new Map([...pages.refs].filter(([key]) => !key.endsWith(' first')))});
+/** 只有后一节带页码的，把它的页脚也用到这一节，首页照来样不显示。whole 表示后一节马上就要去掉，这一节已经写了「首页不同」的也借。 */
+export function lendPages(pages, next, numbered, whole) {
+  if (!numbered(next.refs.get(FOOT)) || pages.titled && !whole || paged(pages,numbered)) return pages;
+  const refs = new Map(pages.refs);
+  for (const kind of kinds) if (refs.has(kind+' default') && !refs.has(kind+' first')) refs.set(kind+' first',refs.get(kind+' default'));
+  // 奇偶页不同时，第二页用的是偶数页的页脚。
+  for (const [key,id] of next.refs) if (/^w:footerReference (?:default|even)$/.test(key) && numbered(id)) refs.set(key,id);
+  return {...pages,refs,titled:true};
+}
+/** 写成一节：版面照 base，页眉页脚和页码照 pages。above 是上一节的，一样的不用再写。 */
+export function writeSection(base, pages, above) {
+  const refs = [...pages.refs].filter(([key,id]) => above?.refs.get(key) !== id).map(([key,id]) => el(key.split(' ')[0],{'w:type':key.split(' ')[1],'r:id':id}));
+  const rest = base.children.filter(n => order.includes(n.name) && !isRef(n) && !['w:type','w:pgNumType','w:titlePg'].includes(n.name)).map(n => structuredClone(n));
+  if (pages.type !== 'nextPage' || pages.stated) rest.push(el('w:type',{'w:val':pages.type}));
+  if (Object.keys(pages.num).length) rest.push(el('w:pgNumType',pages.num));
+  if (pages.titled) rest.push(el('w:titlePg'));
+  return el('w:sectPr',{},[...refs,...rest].sort((a,b) => order.indexOf(a.name)-order.indexOf(b.name)));
 }
