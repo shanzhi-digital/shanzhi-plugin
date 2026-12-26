@@ -152,12 +152,10 @@ test('a required field that only sits in an unused header is named on the result
     return (await rpc.submitSupplementAndRender(jobId,1,{title:'标题',[key]:'新办公室',bodyMarkdown:'正文。'},'','s')).audit;
   };
   const audit=await generate(old);
-  assert.equal(audit.requiredSlotsCovered,false);
   // 本机没有渲染引擎时照样查得出来。
   assert.equal(audit.layout.status,'review');
   assert.match(audit.layout.issues.map(n=>n.text).join(),/「登记机关」.*成品里看不到.*重新导入/);
   const fine=await generate(made.cleanDocx);
-  assert.equal(fine.requiredSlotsCovered,true);
   assert.deepEqual(fine.layout,{status:'unchecked',issues:[]});
 });
 

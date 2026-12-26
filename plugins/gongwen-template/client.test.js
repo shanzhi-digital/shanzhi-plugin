@@ -1071,12 +1071,12 @@ test('layout verdicts name what to look at, tell a pass from an unchecked one, a
   assert.doesNotMatch(unchecked,/没有发现问题/);
   for(const old of [undefined,{status:'none',issues:[],checked:[]}]) assert.doesNotMatch(await card(old),/自动检查|建议看一眼/);
 });
-test('有必填内容在成品里看不到时，结果卡不说必填项检查通过',async()=>{
+test('自动检查有话要说时，结果卡不说必填项检查通过',async()=>{
   const text=async audit=>(await mountCard({...result,audit})).text();
-  const hidden=await text({requiredSlotsCovered:false,notes:['「登记机关」在成品里看不到']});
+  const hidden=await text({layout:{status:'review',issues:[{text:'「登记机关」写在不会显示的页眉页脚里，成品里看不到'}]}});
   assert.doesNotMatch(hidden,/必填项检查通过/);
-  assert.match(hidden,/有必填内容在成品里看不到.*「登记机关」在成品里看不到/s);
-  for(const audit of [{requiredSlotsCovered:true},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
+  assert.match(hidden,/请对照下面的提醒.*「登记机关」.*成品里看不到/s);
+  for(const audit of [{layout:{status:'ok',issues:[]}},undefined]) assert.match(await text(audit),/结构和必填项检查通过/);
 });
 test('persisted outputs need no job for encoded sidebar resources',async()=>{
   const resources=[];
