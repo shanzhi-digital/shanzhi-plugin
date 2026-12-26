@@ -486,8 +486,8 @@ test('函的页底红线固定在第一页页底，不跟着正文往后跑',()=
   // WPS 存的老式画法，位置写在 style 里。
   const wps = '<w:r><w:pict><v:line style="position:absolute;left:0pt;margin-left:-8.4pt;margin-top:104.1pt;height:0pt;width:446.6pt" strokecolor="#FF0000"/></w:pict></w:r>';
   assert.match(write(settled(parseDocx(letter(wps)))).body.flatMap(n => all(n,'v:line'))[0].attrs.style,/margin-top:785\.2pt.*mso-position-vertical-relative:page/);
-  // 紧挨着文字的红线不是页底那条，不动。
-  assert.equal(write(settled(parseDocx(letter(redLine(127000))))).body.filter(n => all(n,'wp:anchor').length).length,2);
+  // 紧挨着旧正文的红线不是页底那条，跟旧正文一起去掉。
+  assert.equal(write(settled(parseDocx(letter(redLine(127000))))).body.filter(n => all(n,'wp:anchor').length).length,1);
 });
 const footers = (sections,pages) => {
   const names = Object.keys(pages), zip = readZip(sample(sections,'<w:footerReference w:type="default" r:id="'+names.at(-1)+'"/>'+portrait,Object.fromEntries(names.map((id,i) => ['word/footer'+(i+1)+'.xml','<w:ftr '+ns+'>'+pages[id]+'</w:ftr>'])),
@@ -624,9 +624,9 @@ test('页底红线搬家时，同一处的文字留在原来的段落，两条�
   const {body,texts} = write(settled(parseDocx(sample(letterHead+closing+drawnLine(joined))),b => /王五/.test(b.text) ? remove : undefined));
   assert.ok(!texts.join('').includes('王五'));
   assert.deepEqual(lineAt(body).map(([i,...x]) => x),[['paragraph',60000],['page',9972130],['page',9972130+38100]]);
-  // 红框不是线。
+  // 红框不是线，不留。
   const box = redLine(1322070).replace('cy="0"','cy="1800000"').replace('prst="line"','prst="rect"');
-  assert.deepEqual(lineAt(write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,box+'</w:p>')+closing)))).body).map(x => x[1]),['paragraph','paragraph']);
+  assert.deepEqual(lineAt(write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,box+'</w:p>')+closing)))).body).map(x => x[1]),['paragraph']);
   // 老式画法只写了起点的，不出错。
   write(settled(parseDocx(sample(letterHead.replace(/<\/w:p>$/,vmlLine(104).replace(/ to="[^"]*"/,'')+'</w:p>')+closing))));
 });
@@ -875,14 +875,13 @@ test('几家单位分两行并排写的落款，第二行填了也对着日期',
   const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => { const p = paragraphOf(body,text); return (Number(indent(p)?.['w:firstLine']) || 0)/320+[...textOf(p).trim()].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0)/2; };
   assert.ok(Math.abs(middle('云溪区消防救援大队')-middle(fields.date)) <= 0.6,[middle('云溪区消防救援大队'),middle(fields.date)].join());
 });
-test('旧正文里的流程图去掉文字以后，箭头和空框不留在新正文后面；红线和单独的线条照留',()=>{
+test('旧正文里的流程图、单独的线条，不留在新正文后面',()=>{
   const line = (id,extra='') => '<w:p><w:r><w:pict><v:line id="'+id+'" from="0,0" to="20,40" style="position:absolute"'+(extra ? '>'+extra+'</v:line>' : '/>')+'</w:pict></w:r></w:p>';
   const arrow = id => line(id,'<v:stroke endarrow="block"/>'), made = drawing => write(settled(parseDocx(sample(head+drawing+para('图示说明了各环节的先后次序，请参照执行。',first)+closing)),b => b.text ? undefined : {disposition:'FLOW',role:'body',slots:[]}));
   const chart = made(arrow('a')+line('b')+arrow('c'));
   assert.equal(chart.body.flatMap(n => all(n,'v:line')).length,0);
   assert.ok(chart.compiled.notes.some(n => /流程图/.test(n)));
-  // 只有一条普通线条的不是流程图，照旧排在正文后面，并提醒用户。
-  assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,1);
+  assert.equal(made(line('b')).body.flatMap(n => all(n,'v:line')).length,0);
 });
 test('红头是浮动的文本框时，文号上面的旧文字清掉后留着空行，文号不会被红头盖住',()=>{
   const box = '<w:p><w:r><w:pict><v:rect id="top" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:120pt"><v:textbox><w:txbxContent>'+para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="52"/>'})+'</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>';

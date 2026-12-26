@@ -83,8 +83,8 @@ const gone = {disposition:'REMOVE',drop:true,slots:[]}, lines = made => made.lis
 test('回执、旧附件清掉以后，它上面的横线一起去掉，不单独占一页',()=>{
   const receipt = para('')+para('回　执',{props:center})+para('是否接受邀请：□是　□否');
   for (const line of [para('',{inner:rule}),edge]) assert.equal(lines(write(title+text+closing+line+receipt,{decide:b => /回　执|是否接受/.test(b.text) ? gone : undefined})),0);
-  // 线下面本来就没有别的内容的，照来样留着。
-  assert.equal(lines(write(title+text+closing+para('',{inner:rule}))),1);
+  // 落款下面孤零零的一条线，看不出用途，也不留。
+  assert.equal(lines(write(title+text+closing+para('',{inner:rule}))),0);
 });
 test('清掉「共印几份」时，版记下面那条线留着；再往下的旧文字和线照旧去掉',()=>{
   const imprint = para('示例市教育局办公室　　　2026年10月7日印发'), copies = inner => para('（共印2份）',{inner}), decide = b => /共印|旧说明/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
@@ -145,6 +145,20 @@ test('旧附件和标题下面的流程图，框里的字清掉后箭头也去�
   assert.deepEqual([drawn(below),imprintOf(below.list)],[0,'—'+'云溪区应急管理局办公室2027年1月15日印发']);
   // 用户留着框里字的图，整张都不动。
   assert.equal(drawn(write(title+text+closing+chart,{decide:b => b.box ? {disposition:'KEEP',role:'label',slots:[]} : undefined})),3);
+});
+test('旧内容里的图形默认不留，只留红头里的字和线、标题下面的长横线、函件页底的红线和写着要保留的字的框',()=>{
+  const v = (name,style,extra='',inner='') => '<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:'+name+' style="position:absolute;'+style+'"'+extra+'>'+inner+'</v:'+name+'></w:pict></w:r>', flat = 'width:440pt;height:0pt', left = body => write(body).list.flatMap(n => all(n,'w:pict')).length, told = body => write(body).compiled.notes.some(n => /图形没有保留/.test(n));
+  const masthead = para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>'}), black = para('',{inner:v('line',flat)}), blue = para('',{inner:v('line','width:60pt;height:0pt')}), empty = para('',{inner:v('rect','width:150pt;height:80pt')});
+  // 红线的颜色有的写在里面一层。
+  const red = para('',{inner:v('line','margin-top:0;'+flat,'','<v:stroke color="#FF0000" weight="1.75pt"/>')});
+  assert.deepEqual([left(masthead+red+title+text+closing),told(masthead+red+title+text+closing)],[1,false]);
+  assert.deepEqual([left(title+black+text+closing),told(title+black+text+closing)],[1,false]);
+  for (const stray of [title+blue+text+closing,title+empty+text+closing,title+text+empty+closing,title+text+closing+black,title+text+closing+red]) assert.deepEqual([left(stray),told(stray)],[0,true]);
+  // 离所在段落很远的红线在页底。
+  assert.equal(left(title+text+para('示例市教育局',{props:right,inner:v('line','margin-top:300pt;'+flat,' strokecolor="red"')})+para('2026年10月7日',{props:right})),1);
+  // 图片放在文本框里、图又没有保留的，框也不留。
+  const framed = para('',{inner:v('shape','width:200pt;height:90pt','','<v:textbox><w:txbxContent><w:p><w:r><w:pict><v:shape style="width:12pt;height:12pt"><v:imagedata r:id="none"/></v:shape></w:pict></w:r></w:p></w:txbxContent></v:textbox>')});
+  assert.equal(left(title+text+closing+framed),0);
 });
 test('正文前面的大表格内容全部清掉时，不留一页空格子，并提醒用户；一两行的版头和留着栏目名的不动',()=>{
   const rows = n => table(Array.from({length:n},(_,i) => [para('旧设备名称'+i),para('旧参数说明'+i)])), made = (n,decide) => write(title+rows(n)+text+closing,{decide:b => decide(b) || (b.text === '关于历史事项的通知' ? {disposition:'FIELD',role:'title',slots:[{key:'title',label:'公文标题',start:0,end:9,kind:'single',required:true,policy:'model'}]} : /为做好|各单位要/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)});

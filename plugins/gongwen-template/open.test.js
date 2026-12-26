@@ -398,7 +398,7 @@ test('换了前缀、省略前缀和“严格”格式的文件都能读，尺�
 });
 test('图形用了少见的前缀时，红线和位置照样留下',()=>{
   const line='<w:p><w:r><w:drawing><d:anchor xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><d:positionH relativeFrom="page"><d:posOffset>120</d:posOffset></d:positionH>'+
-    '<d:positionV relativeFrom="page"><d:posOffset>360</d:posOffset></d:positionV><d:extent cx="99" cy="0"/><graphic xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"><graphicData uri="x"><wps:wsp/></graphicData></graphic></d:anchor></w:drawing></w:r></w:p>';
+    '<d:positionV relativeFrom="page"><d:posOffset>360</d:posOffset></d:positionV><d:extent cx="5600000" cy="0"/><graphic xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"><graphicData uri="x"><wps:wsp/></graphicData></graphic></d:anchor></w:drawing></w:r></w:p>';
   const {made}=whole(fixture(head+line+p(words)+tail));
   // 没有声明的前缀写在「可忽略」名单里，Word 会打不开，要去掉。
   const loose=whole(main(x=>x.replace('<w:document ','<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14 w15 wp14" ')));

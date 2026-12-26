@@ -109,6 +109,13 @@ const mm = 36000, twip = 635;
 export const length = text => { const m = /^(-?[\d.]+)(pt|mm|cm|in)?$/.exec((text || '').trim()); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt']*12700 : NaN; };
 /** 老式画法写在 style 里的位置和大小。 */
 export const styleOf = n => Object.fromEntries((n.attrs.style || '').split(';').filter(x => x.includes(':')).map(x => [x.slice(0,x.indexOf(':')).trim(),x.slice(x.indexOf(':')+1).trim()]));
+/** 图形多宽、多高，单位是 EMU。读不出来的算 0。 */
+export function sizeOf(c) {
+  const size = all(child(c,'mc:Choice') || c,'wp:extent')[0]?.attrs;
+  if (size) return [Number(size.cx) || 0,Number(size.cy) || 0];
+  const found = all(c,'v:group').concat(['v:line','v:shape','v:rect','v:roundrect','v:oval'].flatMap(name => all(c,name)))[0], style = found && styleOf(found), at = [found?.attrs.from,found?.attrs.to].map(p => (p || '').split(',').map(length));
+  return ['width','height'].map((key,i) => length(style?.[key]) || Math.abs(at[1][i]-at[0][i]) || 0);
+}
 /**
  * 图形里的横线，每条给出高度 y（二十分之一磅）和画成边框要的 attrs。扁的矩形、扁的图片也是线。几条线组合在一起的逐条给出；还画着别的东西的不算，返回空。
  * from 为空的，y 从所在段落算起；是 page 或 margin 的，从页面顶端或版心顶端算起。
@@ -145,7 +152,7 @@ export function strokes(c) {
   return other ? [] : found.map(line => ({...line,from:/^(?:text|line)?$/.test(rel) ? '' : /page/.test(rel) ? 'page' : 'margin'}));
 }
 /** 图形里有没有红色的直线，多半是红头下面或函的页底的红线。 */
-export const hasRedLine = root => some(root,n => lineShape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))));
+export const hasRedLine = root => some(root,n => lineShape.test(n.name) && isPlainLine(n) && [n.attrs.strokecolor,n.attrs.fillcolor,child(n,'v:stroke')?.attrs.color,...all(n,'a:srgbClr').map(c => c.attrs.val)].some(v => isRed(colour(v))));
 // 手写墨迹和签名栏一律不进模板。整个图形只有它们时连同外框一起去掉，避免留下空壳。
 const signing = /^(?:o:(?:ink|signatureline)|v:signatureline|w14:contentPart)$/;
 // 与其他图形组合在一起时，只去掉直接带有墨迹或签名标记的那个形状。
@@ -156,25 +163,23 @@ export const isFreehand = n => n.name === 'a:custGeom' || /^v:(?:polyline|curve)
   n.name === 'v:shape' && !!n.attrs.path;
 /**
  * 取出段落里的排版线条，连同所在 run 的格式和局部命名空间声明，供移到新的段落。
- * 返回 runs 和被放弃的其他图形数量。
  */
 export function lineRuns(p) {
   const runs = [];
-  let dropped = 0;
   walk(p,(n,parents) => {
     if (n !== p && n.name === 'w:p') return false;
     if (!containers.includes(n.name)) return;
     const run = parents.findLast(a => a.name === 'w:r');
     // 正文首段不保留图片，先去掉图片再看剩下的是不是单纯的线条。
     const kept = withoutPictures(n);
-    if (!isPlainLine(kept)) { if (!hasImage(n) || hasShape(n)) dropped++; return false; }
+    if (!isPlainLine(kept)) return false;
     const spaces = Object.fromEntries(parents.slice(parents.indexOf(p)).flatMap(a =>
       Object.entries(a.attrs || {}).filter(([key]) => key.startsWith('xmlns'))));
     const props = child(run,'w:rPr');
     runs.push({ name:'w:r',attrs:spaces,children:[...(props ? [structuredClone(props)] : []),kept] });
     return false;
   });
-  return { runs,dropped };
+  return runs;
 }
 function withoutPictures(n) {
   const copy = structuredClone(n);

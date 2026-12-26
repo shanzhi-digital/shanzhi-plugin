@@ -10,7 +10,7 @@ import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainN
 import { onlyLabels } from './structure.js';
 import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
-import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
+import { containers, graphicItems, graphics, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, sizeOf, strokes, styleOf, typeShapes } from './graphics.js';
 import { rebuildImprint } from './imprint.js';
 import { blankTest, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail } from './tidy.js';
 import { aimOf, alignImprint, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
@@ -375,64 +375,53 @@ function anchorFooterLine(main, blocks) {
   }
 }
 /**
- * 流程图框里的字清掉以后只剩箭头和空框，会堆在新正文后面，或者单独占一页。有箭头的才算，红线和用户勾选保留的图片不动。返回有没有去掉。
- * 正文以外的，只看连着的一段里从第一个到最后一个箭头、空框为止，后面的版记线不算在内。
+ * 旧内容里的图形默认不留：流程图、示意图、打勾的方框、随手画的线，换了内容以后会堆在新正文后面，或者单独占一页。版记的线已经改成行的边框。
+ * 只留认得出用途的：红头里的字和线；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。返回去掉了几处。
  */
-function dropCharts(main, blocks, approved) {
-  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
-  const itemsOf = b => { const found = []; walk(b.node,n => { if (!containers.includes(n.name)) return; found.push(n); return false; }); return found.filter(c => hasShape(c) && !hasRedLine(c) && !all(c,'w:p').some(p => written.has(p))); };
-  const pointed = c => ['a:headEnd','a:tailEnd'].some(name => all(c,name).some(n => !['none',undefined].includes(n.attrs.type))) || all(c,'v:stroke').some(n => ['startarrow','endarrow'].some(key => !['none',undefined].includes(n.attrs[key]))) || all(c,'a:prstGeom').some(n => /(?:Connector[2-5]|Arrow)$/.test(n.attrs.prst)) || all(c,'v:shape').some(n => /_t(?:13|6[6-9]|70)$/.test(n.attrs.type || ''));
-  const groups = [own.filter(b => b.disposition === 'FLOW').map(itemsOf)];
-  let open = null;
-  for (const b of own) {
-    if (b.disposition === 'FLOW' || b.disposition !== 'REMOVE' && b.text.trim()) { open = null; continue; }
-    if (!open) groups.push(open = []);
-    open.push(Object.assign(itemsOf(b),{host:b,used:all(b.node,'w:p').some(p => written.has(p))}));
+function dropGraphics(main, blocks, approved) {
+  const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
+  const flow = own.findIndex(b => b.disposition === 'FLOW'), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
+  if (flow < 0) return 0;
+  const useful = (c, b, i) => {
+    if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
+    const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
+    if (i < head) return long || hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim();
+    if (b.cell && b.disposition === 'KEEP') return true;
+    // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
+    if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
+    return hasRedLine(c) && lines.some(l => l.y > (l.from ? height*0.7 : 2000));
+  };
+  // 标题以后连着的几段没有字的，图形多半是一张图。框里的字留着的，整张图都不动。
+  const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
+  own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
+  const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
+  let count = 0;
+  for (const [i,b] of own.entries()) if (!whole.has(b)) {
+    const gone = new Set();
+    walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
+    if (!gone.size) continue;
+    walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
+    hit.add(b);
+    count += [...gone].filter(c => sizeOf(c).some(v => v > 10*mm)).length;
   }
-  const spare = new Set();
-  const chart = new Set(groups.flatMap((list,i) => {
-    const part = items => items.some(c => pointed(c) || all(c,'w:p').some(p => textOf(p).trim())), range = i ? list.slice(Math.max(0,list.findIndex(part)),list.findLastIndex(part)+1) : list, items = range.flat();
-    // 框里的字留着的，整张图都不动。
-    if (!items.some(pointed) || i && list.some(x => x.used)) return [];
-    // 图占的空行一起收走，否则正文前面空出一大片。
-    if (i) for (const x of range) spare.add(x.host);
-    return items.filter(c => !holdsImage(c,approved));
-  }));
-  for (const b of own) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !chart.has(c)); });
-  const body = child(child(main,'w:document'),'w:body'), gone = new Set([...spare].filter(b => !b.text.trim() && !all(b.node,'w:sectPr').length && !all(b.node,'w:br').length && !containers.some(name => all(b.node,name).length)).map(b => b.node));
-  body.children = body.children.filter(n => !gone.has(n));
-  return chart.size > 0;
+  // 图形占的空行一起收走，否则会空出一大片。
+  const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));
+  const spare = new Set(taken.filter(b => !b.text.trim() && !['w:sectPr','w:br',...containers].some(name => all(b.node,name).length)).map(b => b.node));
+  body.children = body.children.filter(n => !spare.has(n));
+  return count;
 }
 // 里面有用户勾选保留的图片。
 const holdsImage = (c, approved) => { let kept = false; walk(c,n => { if (n.imageId && approved.has(n.imageId)) kept = true; }); return kept; };
-/** 正文里让人打勾的小方框，常是画上去的空文本框。旧正文换掉以后没有了用处，留着会堆在新正文后面。 */
-function dropTicks(blocks) {
-  const size = text => { const m = /^([\d.]+)(pt|mm|cm|in)?$/.exec(text || ''); return m ? Number(m[1])*{pt:1,mm:72/25.4,cm:720/25.4,in:72}[m[2] || 'pt'] : NaN; };
-  const tick = c => {
-    const sizes = [];
-    walk(c,n => {
-      if (n.name === 'wp:extent') sizes.push(Number(n.attrs.cx)/12700,Number(n.attrs.cy)/12700);
-      else if (shape.test(n.name) && n.name !== 'wps:wsp') for (const key of ['width','height']) sizes.push(size(new RegExp('(?:^|;)\\s*'+key+':([^;]+)').exec(n.attrs.style || '')?.[1].trim()));
-    });
-    return sizes.length > 0 && sizes.every(v => v > 0 && v <= 24) && !textOf(c).trim() && !isPlainLine(c) && hasShape(c);
-  };
-  for (const b of blocks) if (b.disposition === 'FLOW' && !b.cell && !b.box && b.text.trim()) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || !tick(c)); });
-}
 /** 清掉一段文字。跟着文字的勾选框有的是用符号字体写的，一起清；本来就只有勾选框的格子不动。 */
 function clear(p, b) {
   for (const t of runs(p)) setText(t,'');
   if (b.text.trim()) walk(p,n => { if (n.name === 'w:txbxContent') return false; if (n.name === 'w:r') n.children = n.children.filter(c => c.name !== 'w:sym'); });
 }
-/** 版记、回执这些收尾内容的文字全部清除、后面也没有别的内容时，画的线没有了用处，留着会单独占一页。 */
-function dropBareLines(main, blocks) {
-  const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE');
+/** 版记、回执这些收尾内容的文字全部清除、后面也没有别的内容时，用边框、下划线画的分隔线没有了用处，留着会单独占一页。 */
+function dropRules(main, blocks) {
+  const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE'), rest = own.slice(last+1);
   if (!own.some(b => b.disposition === 'FLOW')) return;
-  const body = child(child(main,'w:document'),'w:body');
-  const rest = own.slice(last+1), end = rest.findLastIndex(b => b.text.trim()), gone = new Set();
-  for (const b of rest.slice(0,end+1)) if (!b.cell && !b.readOnly) {
-    if (isPlainLine(b.node)) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name) || hasRedLine(c)); });
-    else if (separator(b.node)) gone.add(b.node);
-  }
+  const body = child(child(main,'w:document'),'w:body'), gone = new Set(rest.slice(0,rest.findLastIndex(b => b.text.trim())+1).filter(b => !b.cell && !b.readOnly && separator(b.node)).map(b => b.node));
   body.children = body.children.filter(n => !gone.has(n));
 }
 /** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
@@ -683,11 +672,11 @@ export function compileTemplate(parsed) {
   const area = child(child(main,'w:document'),'w:body'), before = [...area.children];
   dropOld(docs,parsed,blocks);
   for (const doc of docs.values()) typeShapes(doc);
-  dropTicks(blocks);
-  if (dropCharts(main,blocks,approved)) notes.push('来样里的流程图没有保留，需要时请在成品里重新插入');
-  dropCleared(parsed,blocks);
   anchorFooterLine(main,blocks);
-  dropBareLines(main,blocks);
+  const drawn = dropGraphics(main,blocks,approved);
+  dropCleared(parsed,blocks);
+  if (drawn) notes.push('来样里有 '+drawn+' 处流程图、线条之类的图形没有保留，需要时请在成品里重新插入');
+  dropRules(main,blocks);
   const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
   let touched = false;
   for (const b of blocks) {
@@ -771,10 +760,9 @@ export function compileTemplate(parsed) {
         removeTint(anchor);
         // 锚在正文首段的红线随占位段落保留，成稿时移到新正文的第一段。
         const lines = lineRuns(p);
-        if (lines.dropped) notes.push('正文首段有 '+lines.dropped+' 个组合图形或非线条图形没有保留，需要时请在 Word 中移到单独的空段落');
-        p.children = [...p.children.filter(n => n.name === 'w:pPr'),...lines.runs,anchor];
+        p.children = [...p.children.filter(n => n.name === 'w:pPr'),...lines,anchor];
         exempt.add(p);
-        expected.push(...lines.runs.flatMap(r => graphics(r)).map(item => b.part+'|'+item));
+        expected.push(...lines.flatMap(r => graphics(r)).map(item => b.part+'|'+item));
         continue;
       }
     }
@@ -793,7 +781,7 @@ export function compileTemplate(parsed) {
   }
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名、单位、编号或金额：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
-  if (inside) notes.push('正文中间有 '+inside+' 处图形，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
+  if (inside) notes.push('正文中间有 '+inside+' 处图片，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
   // 标题分成几段的，中间的空行跟着旧标题一起去掉。
   const heads = titles.map(b => area.children.indexOf(b.node));
   if (heads.length > 1 && heads.every(i => i >= 0)) area.children = area.children.filter((n,i) => i <= heads[0] || i >= heads.at(-1) || !blank(n) || all(n,'w:sectPr').length || all(n,'w:br').length);

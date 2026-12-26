@@ -90,7 +90,7 @@ test('an approval table between the body and the signature is not part of the ol
   const text=plain(main(compileTemplate(parsed).cleanDocx));
   assert.match(text,/领导签字：[\s\S]*经办人签字：/);
 });
-test('graphics next to old text survive when only the text is replaced',()=>{
+test('pictures the user keeps survive when the old text is replaced, loose lines and boxes do not',()=>{
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64');
   const picture='<w:p><w:r><w:pict><v:shape id="i" style="width:12pt;height:12pt"><v:imagedata r:id="logo"/></v:shape></w:pict></w:r></w:p>';
   const box=inner=>'<w:r><w:pict><v:shape id="b" style="width:90pt;height:40pt"><v:textbox><w:txbxContent>'+inner+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r>';
@@ -101,11 +101,9 @@ test('graphics next to old text survive when only the text is replaced',()=>{
   kept.images=kept.images.map(i=>({...i,keep:true}));
   const files=readZip(compileTemplate(kept).cleanDocx);
   assert.ok(files.has('word/media/image1.png'));
-  assert.match(files.get('word/document.xml').toString(),/v:line/);
-  // 清除批注框的文字时，框一起拿掉，旁边的线条留下。
+  assert.doesNotMatch(files.get('word/document.xml').toString(),/v:line/);
   const noted=change(sample(para('旧批注')),'旧批注',{disposition:'REMOVE'}), xml=main(compileTemplate(noted).cleanDocx);
-  assert.match(xml,/v:line/);
-  assert.doesNotMatch(xml,/txbxContent|旧批注/);
+  assert.doesNotMatch(xml,/v:line|txbxContent|旧批注/);
 });
 test('keeping an attachment restores its fields and their locks',()=>{
   const parsed=parse({date:lines.date+para('附件1')+table([['文号','{{编号}}'],['金额','金额：{{金额}} 元']])});
