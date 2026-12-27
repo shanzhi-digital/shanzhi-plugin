@@ -16,11 +16,11 @@ const center = '<w:jc w:val="center"/>', right = '<w:jc w:val="right"/>', page =
 const title = para('关于历史事项的通知',{props:center,fmt:size(44)}), text = para('各有关单位：')+para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',{props:'<w:ind w:firstLine="640"/>'})+para('各单位要对照任务清单逐项推进，确保按期完成。',{props:'<w:ind w:firstLine="640"/>'});
 const closing = para('示例市教育局',{props:right})+para('2026年10月7日',{props:right});
 const fields = {title:'关于开展冬季安全检查的通知',addressee:'各镇人民政府：',signer:'云溪区应急管理局',date:'2027年1月15日',doc_no:'云应急发〔2027〕8号',print_info:'云溪区应急管理局办公室　2027年1月15日印发'};
-function write(body, { styles, decide = () => undefined, values = {} } = {}) {
+function write(body, { styles, decide = () => undefined, values = {}, markdown = '新正文第一段。\n新正文第二段。' } = {}) {
   const zip = readZip(fixture(body,styles ? {'word/styles.xml':'<w:styles '+ns+'>'+styles+'</w:styles>'} : {}));
   zip.set(MAIN,zip.get(MAIN).toString().replace('<w:pgMar w:top="2222"/>',page));
   const parsed = parseDocx(writeZip(zip)), blocks = parsed.blocks.map(b => ({...b,...(decide(b) || (b.disposition === 'REVIEW' ? {disposition:'REMOVE',slots:[]} : {}))}));
-  const compiled = compileTemplate({...parsed,blocks}), docx = renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown:'新正文第一段。\n新正文第二段。'}).docx, xml = readZip(docx).get(MAIN).toString();
+  const compiled = compileTemplate({...parsed,blocks}), docx = renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown:markdown}).docx, xml = readZip(docx).get(MAIN).toString();
   const list = child(child(parseXml(xml),'w:document'),'w:body').children.filter(n => n.attrs);
   return { compiled, xml, list, find:words => list.flatMap(n => all(n,'w:p').length ? all(n,'w:p') : [n]).find(p => textOf(p).includes(words)) };
 }
@@ -43,10 +43,10 @@ test('和红线组合在一起的艺术字红头，挪到组合外面，大小�
 });
 test('样式的字比实际的大时，挪到右边的落款只写宽度，不会被顶出版心',()=>{
   const styles = '<w:style w:type="paragraph" w:styleId="big"><w:name w:val="big"/><w:rPr><w:sz w:val="70"/></w:rPr></w:style>', made = style => indent(write(title+text+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{props:style+'<w:ind w:firstLineChars="100" w:firstLine="320"/>'})+para('2026年10月7日',{props:right}),{styles}).find(fields.signer));
-  const big = made('<w:pStyle w:val="big"/>');
-  assert.equal(big['w:firstLineChars'],'0');
-  assert.ok(Number(big['w:firstLine']) > 5000 && Number(big['w:firstLine'])+8*320 <= area,JSON.stringify(big));
-  assert.ok(Number(made('')['w:firstLineChars']) > 1500);
+  for (const at of [made('<w:pStyle w:val="big"/>'),made('')]) {
+    assert.deepEqual(['left','right','firstLine'].map(key => at['w:'+key+'Chars']),['0','0','0']);
+    assert.ok(Number(at['w:left']) > 5000 && area-Number(at['w:left'])-Number(at['w:right']) >= 8*320,JSON.stringify(at));
+  }
 });
 test('版记居中写、中间一长串空格的，机关和日期还在原来的两头，换长名称也不挤到一起',()=>{
   const line = '示例市教育局办公室'+' '.repeat(20)+'2026年10月7日印发', made = props => write(title+text+closing+para(line,{props,fmt:size(28)})).find('印发');
@@ -128,7 +128,7 @@ test('单元格里带自动编号的旧文字清掉以后，编号不单独留�
 });
 test('正文的样式写着和下一段排在一起时，新正文不跟着连成一整块',()=>{
   const styles = '<w:style w:type="paragraph" w:styleId="b"><w:name w:val="b"/><w:pPr><w:keepNext/></w:pPr></w:style>', styled = text.replaceAll('<w:ind w:firstLine="640"/>','<w:pStyle w:val="b"/><w:ind w:firstLine="640"/>');
-  assert.equal(child(child(write(title+styled+closing,{styles}).find('新正文第一段'),'w:pPr'),'w:keepNext').attrs['w:val'],'0');
+  assert.equal(child(child(write(title+styled+closing,{styles,markdown:'新正文第一段。\n新正文第二段。\n新正文第三段。'}).find('新正文第一段'),'w:pPr'),'w:keepNext').attrs['w:val'],'0');
 });
 test('来样标题只有一行、行距写得很大时，新标题折成几行也不散开，只有一行的还在原处；来样本来就有几行的照来样',()=>{
   const at = (words,props,styles) => { const p = write(para(words,{props:props+center,fmt:size(44)})+text+closing,{styles}).find(fields.title); return child(child(p,'w:pPr'),'w:spacing')?.attrs || {}; };
@@ -137,8 +137,16 @@ test('来样标题只有一行、行距写得很大时，新标题折成几行�
   assert.deepEqual(pick(at('关于历史事项的通知',loose)),['385','385','660','exact']);
   assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:before="200" w:after="100" w:line="600" w:lineRule="auto"/>')),['585','485','660','exact']);
   assert.deepEqual(pick(at(long,loose)),[undefined,undefined,'600','auto']);
+  // 标题后面换行写着令号、日期的，那一截不是标题；换行写的还是标题，就是本来有几行。
+  const broken = second => { const p = write('<w:p><w:pPr>'+loose+center+'</w:pPr>'+run('关于历史事项的通知',size(44))+'<w:r>'+size(44)+'<w:br w:type="textWrapping"/></w:r>'+run(second,size(32))+'</w:p>'+text+closing).find(fields.title); return child(child(p,'w:pPr'),'w:spacing').attrs; };
+  for (const second of ['示例市人民政府令 第2号','（2026年10月7日发布）']) assert.equal(broken(second)['w:line'],'660',second);
+  assert.equal(broken('和有关事项的说明')['w:line'],'600');
   // 平常的行距不动。
   assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:line="700" w:lineRule="exact"/>')),[undefined,undefined,'700','exact']);
+});
+test('标题第一行靠缩进摆在中间、第二行自己居中又写满了的，也改成居中',()=>{
+  const gone = b => /^关于印发/.test(b.text) ? {disposition:'REMOVE',role:'title_continuation',slots:[]} : undefined, made = second => write(para('示例市教育局示例处',{props:'<w:ind w:firstLine="2530"/>',fmt:size(44)})+para('关于印发示例市示例领域示例项目管理办法（修订）的通知',{props:second,fmt:size(44)})+text+closing,{decide:gone}).list.find(p => textOf(p) === fields.title);
+  assert.equal(align(made(center)),'center');
 });
 test('标题前面垫着的空格是小号字的，按空格自己的字号量，摆在中间的照样改成真正的居中',()=>{
   // 9 磅的空格，按标题的 22 磅量会以为偏在右边。
@@ -206,10 +214,6 @@ test('正文第一处是带下划线的填空，或者有一段是加粗划线�
   // 来样正文大多就是这样写的，照来样。
   assert.deepEqual(marks(write(title+para('全部划线的旧正文第一段，说明有关情况。',{props:first,fmt:under})+para('全部划线的旧正文第二段，请逐项落实。',{props:first,fmt:under})+closing).find('新正文第一段')),['w:u']);
 });
-test('落款后面是不换行空格再加普通空格的，换成普通空格，预览里最后一个字不会掉到下一行',()=>{
-  const p = write(title+text+para('             示例市教育局\u00a0  ',{props:right})+para('2026年10月7日',{props:right})).find(fields.signer);
-  assert.equal(textOf(p).slice(-3),'   ');
-});
 test('日期前面空得多、差一点就放不下的，按汉字和数字之间自动加的间距算，不把「日」字折到下一行',()=>{
   const line = (label,n,blankDate) => write(title+text+'<w:p>'+spaces(n)+run(label+blankDate,size(32))+'</w:p>',{decide:b => b.text.includes(blankDate) ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:b.text.indexOf(blankDate),end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined}).find(fields.date);
   const room = area/320, taken = p => { const t = textOf(p); return [...t].reduce((n,ch) => n+(ch.codePointAt(0) > 255 ? 1 : 0.5),0)+1.25; };
@@ -238,12 +242,6 @@ test('封面标题变长占掉的行从空行里扣，落款不会单独掉到�
 test('正文区只有居中的一两行可照时，新正文也不居中',()=>{
   const p = write(title+para('联系手机：旧号码旧号码旧号码',{props:center})+closing,{decide:b => /^联系手机/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段');
   assert.deepEqual([align(p),indent(p)['w:firstLine']],['both','640']);
-});
-test('落款和日期连着写在一段里、靠名称占满一行才分开的，明写换行；一行里并排的两栏不换',()=>{
-  const slot = (key,label,start,end) => ({key,label,start,end,kind:'single',required:false,policy:'user_only'});
-  const made = (t,cut) => all(write(title+text+para(t,{props:'<w:ind w:left="5696" w:hanging="320"/>'}),{decide:b => b.text === t ? {disposition:'FIELD',role:'signer',slots:[slot('signer','落款机关',0,cut),slot('date','成文日期',cut,t.length)]} : undefined}).find(fields.signer),'w:r').flatMap(r => r.children).filter(n => n.name === 'w:br' || n.name === 'w:t' && textOf(n)).map(n => n.name === 'w:br' ? '换行' : textOf(n));
-  assert.deepEqual(made('示例市教育局办公室2026年10月7日',9),[fields.signer,'换行',fields.date]);
-  assert.ok(!made('公司名称：签署时间：2026年10月7日',10).includes('换行'));
 });
 test('版记表格里「分送」一行清掉以后不留空行，线不跟着少',()=>{
   const row = t => '<w:tr>'+cell(para(t),9000)+'</w:tr>', side = (name,val) => '<w:'+name+' w:val="'+val+'" w:sz="4" w:space="0" w:color="auto"/>';

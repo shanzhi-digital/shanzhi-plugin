@@ -12,11 +12,12 @@ import { lostNames } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
-import { keptIn, readImprint, readParts, unwanted } from './regions.js';
+import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
+import { keepPoints, readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { aimOf, areaWidths, blankLead, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, leadIn, livePageNumber, markOf, numberingOf, partsOf, pitchOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -364,7 +365,7 @@ function oddMarks(run, blocks) {
 }
 const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.indent/20+lead*f.size)].join('|');
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
-const leading = (b,f) => { const n = blankLead(b)+f.tabs*21/f.size; return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
+const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
 /**
  * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
  * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
@@ -393,8 +394,8 @@ export function flowSamples(blocks, stylesDoc) {
     const list = [...groups[key].values()].sort((a,b) => b.weight-a.weight), sums = new Map(), total = x => sums.get(x.plain);
     for (const x of list) sums.set(x.plain,(sums.get(x.plain) || 0)+x.weight);
     let best = list.reduce((a,b) => total(b) > total(a) ? b : a);
-    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，整篇正文不能跟着居中。
-    const plain = key === 'body' && (best.format.align === 'center' ? list.find(x => x.format.align !== 'center') : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
+    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，首行空出四个多字的是对着别处排的名单、签字，整篇正文不能跟着它们。
+    const aside = x => x.format.align === 'center' || x.format.first > x.format.size*90, plain = key === 'body' && (aside(best) ? list.find(x => !aside(x)) : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
     if (plain) best = plain;
     return {...best,total:total(best)};
   };
@@ -408,6 +409,14 @@ export function flowSamples(blocks, stylesDoc) {
     const format = paragraph(opening.node), own = groups.body?.get(looks(format,leading(opening,format))+'|'+opening.numbering);
     // 顶格的多出太多时，是第一段例外，不是续行。
     if (own && inset(own) && own.plain === picked.plain && (samples.body === spare || picked.weight <= own.weight*6)) samples.body = {...own,total:picked.total};
+  }
+  // 样板取自「会议时间：」「备注：」这样顶格的几行，或者整段往里缩的少数几段，长段落多数只空首行两个字的，照长段落。
+  const shifted = samples.body?.format.left > samples.body?.format.size*10;
+  if (samples.body && (!inset(samples.body) || shifted) && samples.body.format.align === 'left' && samples.body.block.numbering !== 'auto') {
+    const two = (f, lead) => (!shifted || f.left <= 0) && f.first+lead*f.size*20 > f.size*24;
+    const long = flow.filter(b => b.text.trim().length >= 30 && b.numbering !== 'auto' && !/\s{5,}|[_＿]{4,}/.test(b.text)).map(b => ({b,f:paragraph(b.node)})).filter(({f}) => f.align === 'left'), indented = long.filter(({b,f}) => two(f,leadIn(b,f))).length;
+    const own = shifted ? [...groups.body?.values() || []].filter(x => x.plain === samples.body.plain && two(x.format,x.lead)).sort((a,b) => b.weight-a.weight)[0] : {...samples.body,lead:2};
+    if (own && indented > (long.length-indented)*1.5) samples.body = {...own,total:samples.body.total};
   }
   // 正文只有几个短条目时，借附件说明或条目的样子，总好过没有字号和缩进。
   if (!samples.body) {
@@ -462,7 +471,10 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
+  const headLost = countHead(docs.get(MAIN),blocks,approved,look);
   if (imprint) writeImprint(docs.get(MAIN),imprint,look);
+  unwrapClosing(docs.get(MAIN),blocks);
+  const closing = readClosing(docs.get(MAIN),blocks,look);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   const fields = new Map(), given = [], anchors = [], styles = {}, was = {};
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
@@ -498,11 +510,11 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
-  const titles = titleLines(blocks), placedAt = key => blocks.find(b => b.part === MAIN && !b.cell && !b.box && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === key);
+  const titles = titleLines(blocks);
+  const titleParts = titles.length ? partsOf(titles[0].node) : [];
   // 标题拆成几行、只有头一行画着下划线或压了字距的，新标题不照着来。
   const opener = titles.length > 1 && all(titles[0].node,'w:r').find(r => textOf(r).trim()), odd = opener ? oddMarks(opener,titles) : [];
   if (odd.length) for (const own of all(titles[0].node,'w:rPr')) own.children = own.children.filter(n => !odd.includes(n.name));
-  const aim = aimOf(placedAt('signer'),placedAt('date'),createFormatter(stylesDoc),placedAt('signer') ? areaWidths(main)(placedAt('signer').node) : 0);
   // 有主的几样里，说不出用途的图形先去掉，剩下的都要在母版里原样找到。
   const taken = new Set(parts.flatMap(x => all(x.node,'w:p'))), items = (part, root) => graphicItems(root).map(x => ({...x,part})), placed = [];
   for (const {node} of parts) walk(node,n => { if (n.children) n.children = n.children.filter(c => !stray.has(c)); });
@@ -550,8 +562,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       replaceSpans(p,spans);
       const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
       if (lines[0] === b) {
-        const width = areaWidths(main)(p), grid = child(parts.find(x => x.titled)?.section,'w:docGrid')?.attrs;
-        closeTitle(lines,look,width,/^(?:lines|snapToChars)/.test(grid?.['w:type']) ? Number(grid['w:linePitch']) || 0 : 0);
+        const width = areaWidths(main)(p);
+        closeTitle(lines,titleParts,look,width,pitchOf(parts.find(x => x.titled)?.section));
         centerTitle(lines,look,width);
       }
       continue;
@@ -612,8 +624,10 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
   });
   const upto = blocks.findIndex(b => b.disposition === 'FLOW');
-  const unshown = assemble(main,parts,leads,{numbered,matter,even,cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
-  dropped.push(...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
+  const unshown = assemble(main,parts,leads,{numbered,matter,even,typed:blocks.some(b => b.part === MAIN && /^[-—–－]\s*1\s*[-—–－]$/.test(b.text.trim())),cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
+  dropped.push(...headLost(),...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
+  writeClosing(main,closing);
+  keepPoints(blocks,look);
   for (const doc of docs.values()) for (const n of all(doc,'w:pPr')) sortProps(n);
   fitImprint(main,areaWidths(main));
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
@@ -633,7 +647,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
-  if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,...(aim ? {aim} : {})});
+  if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const bindings = { anchors }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
