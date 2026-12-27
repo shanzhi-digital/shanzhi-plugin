@@ -291,16 +291,19 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   };
   if (inside(look,here) && !inside(sample.look,source)) add('正文里多出一条线','body');
   if (was.length && foot.length) {
-    const around = (look, texts) => look.pages.flatMap(page => {
-      const own = texts.filter(t => t.page === page.page), top = Math.min(...own.map(t => t.top))-9, bottom = Math.max(...own.map(t => t.bottom))+9;
-      return page.lines.filter(l => l.top > top && l.top < bottom && l.right-l.left > 60);
+    // 最上面那条线常离字很远（格子高、字靠下），中间没有别的字的也可能是版记的：wide 为真时一起数，两种数法都对不上才算多了、少了。
+    const around = (look, texts, wide) => look.pages.flatMap(page => {
+      const own = texts.filter(t => t.page === page.page), first = Math.min(...own.map(t => t.top)), above = Math.max(22,...page.texts.filter(t => t.bottom < first).map(t => t.bottom));
+      const top = wide ? Math.min(first-9,above) : first-9, bottom = Math.max(...own.map(t => t.bottom))+9;
+      return own.length ? page.lines.filter(l => l.top > top && l.top < bottom && l.right-l.left > 60) : [];
     });
     // 函的页底红线位置是固定的，稿子写短了会挨着版记，不算版记的线。
     const own = around(sample.look,was), fixed = sample.look.pages.flatMap(p => p.lines).filter(l => l.red && !own.includes(l)), same = (a, b) => near(a.top,b.top,2) && near(a.left,b.left,3) && near(a.right,b.right,3);
     // 来样的版记有哪一行没找到位置，或者正好从新一页开头、上面的线留在了前一页，就没法比。跨了页的，断开的地方会多画两条线，也没法比。
     const cut = sample.look.pages.some(p => p.page === was[0].page && p.texts.every(t => t.color === EDGE || t.top >= was[0].top) && !p.lines.some(l => l.bottom < was[0].top+1 && l.top > was[0].top-9));
     const whole = texts => texts.every(t => t.page === texts[0].page);
-    const by = !cut && whole(was) && whole(foot) && imprint.every(k => source.has(k)) ? around(look,foot).filter(l => !l.red || !fixed.some(k => same(k,l))).length-own.length : 0;
+    const made = wide => around(look,foot,wide).filter(l => !l.red || !fixed.some(k => same(k,l))).length, few = made(false)-around(sample.look,was,true).length, many = made(true)-own.length;
+    const by = cut || !whole(was) || !whole(foot) || !imprint.every(k => source.has(k)) ? 0 : few > 0 ? few : many < 0 ? many : 0;
     if (by) add('版记的线'+(by < 0 ? '少' : '多')+'了 '+Math.abs(by)+' 条');
     if (sample.atBottom && footGap(look,foot) > 90) add('版记停在页面中间，来样的在页底');
   }

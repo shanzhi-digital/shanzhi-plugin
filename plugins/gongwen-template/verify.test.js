@@ -188,6 +188,9 @@ test('an imprint that a page break cut in half in the sample is not compared lin
   assert.deepEqual(run(page([title,body,cc],[line(258)])),['版记的线多了 1 条']);
   // 版记自己跨了页，断开的地方引擎多画两条线。
   assert.deepEqual(run(page([title,body,cc],[line(247),line(258)]),page([text(3,30)],[line(28),line(38)],2)),[]);
+  // 来样版记第一行很高、字靠下，上面那条线离字二十毫米，中间没有别的字，也是版记的线。隔着别的字的不是。
+  assert.deepEqual(run(page([title,body,cc],[line(230),line(258)])),[]);
+  assert.deepEqual(run(page([title,body,text(9,235),cc],[line(230),line(258)])),['版记的线多了 1 条']);
   // 函的页底红线位置固定：来样的版记在第二页，稿子写短了排在第一页，正好挨着它。
   const red=top=>({...line(top),red:true});look.pages[0].lines.push(red(262));
   assert.deepEqual(run(page([title,body],[red(262)]),page([text(3,200)],[line(197),line(208)],2)),[]);
