@@ -1,6 +1,6 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { MAIN, runs } from './ooxml-parser.js';
-import { areaWidths, isBreak, setProp } from './adjust.js';
+import { areaWidths, isBreak, setIndent, setProp } from './adjust.js';
 import { columnsOf } from './settings.js';
 import { containers } from './graphics.js';
 
@@ -21,8 +21,7 @@ function cutAt(list, limit) {
  * 写满一行自己折下去的也算一行。返回的每行是 { from, to, text, chars }，chars 是每个字在整段文字里的次序和左右位置。slip 是照算放不下、往左收了多少。wide 是半角空格按几个字宽算，不写的照字体。
  */
 export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width, wide) {
-  const f = paragraph(p), usual = styleSize(p) || f.size, own = child(child(p,'w:pPr'),'w:ind')?.attrs || {};
-  const right = Math.max(0,Number(own['w:right'] ?? own['w:end']) || (Number(own['w:rightChars']) || 0)*f.size/5), stops = (setting(p,'w:tabs')?.children || []).filter(n => n.attrs && !/^(?:clear|bar)$/.test(val(n))).map(n => ({x:Number(n.attrs['w:pos']) || 0,kind:val(n)})).sort((a,b) => a.x-b.x);
+  const f = paragraph(p), usual = styleSize(p) || f.size, stops = (setting(p,'w:tabs')?.children || []).filter(n => n.attrs && !/^(?:clear|bar)$/.test(val(n))).map(n => ({x:Number(n.attrs['w:pos']) || 0,kind:val(n)})).sort((a,b) => a.x-b.x);
   const lines = [], marks = [];
   walk(p,(n,parents) => {
     if (n !== p && n.name === 'w:p') return false;
@@ -55,7 +54,7 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
     at += m.ch.length;
     before = m;
   }
-  const limit = width-right, first = Math.max(0,f.left+f.first);
+  const limit = width-f.right, first = Math.max(0,f.left+f.first);
   rows.forEach((row,i) => {
     let origin = i ? Math.max(0,f.left) : first, rest = row.filter(c => c.ch.trim());
     while (rest.length) {
@@ -80,7 +79,7 @@ const simple = b => {
   return !all(b.node,'w:r').some(r => !textOf(r).trim() && all(r,'w:t').length && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
 };
 /** 只用来摆落款的小表格：没有线，每行至多一格有字，都是落款、日期。换成一段一行，格子离版心左右多远写成缩进。浮动的说不准在哪儿，不动。 */
-export function unwrapClosing(main, blocks) {
+export function unwrapClosing(main, blocks, { paragraph }) {
   const body = child(child(main,'w:document'),'w:body'), width = areaWidths(main), byNode = new Map(blocks.map(b => [b.node,b])), drawn = n => (n?.children || []).some(c => c.attrs && !['none','nil',undefined].includes(val(c)) && !/^ffffff$/i.test(c.attrs['w:color'] || ''));
   body.children = body.children.flatMap(table => {
     const props = child(table,'w:tblPr'), side = val(child(props,'w:jc'));
@@ -93,7 +92,7 @@ export function unwrapClosing(main, blocks) {
       let at = 0;
       for (const cell of row.children.filter(n => n.name === 'w:tc')) {
         const from = start+sum(0,at), to = start+sum(0,at += Number(val(child(child(cell,'w:tcPr'),'w:gridSpan'))) || 1);
-        for (const p of all(cell,'w:p')) { const ind = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, add = (key, by) => ({[key]:String(Math.round((Number(ind[key]) || 0)+Math.max(0,by))),[key+'Chars']:'0'}); setProp(p,el('w:ind',{...ind,...add('w:left',from),...add('w:right',area-to)})); }
+        for (const p of all(cell,'w:p')) { const f = paragraph(p); setIndent(p,{left:f.left+Math.max(0,from),right:f.right+Math.max(0,area-to)}); }
       }
     }
     for (const b of list) b.cell = false;
@@ -154,16 +153,8 @@ export function readClosing(main, blocks, formatter) {
 /** 对着竖线写。中线两边留得一样宽，字才会居中在它上面。 */
 function place(p, side, left, right) {
   if (turned(p)) setProp(p,el('w:bidi',{'w:val':'0'}));
-  setProp(p,el('w:ind',{'w:left':String(Math.round(left)),'w:leftChars':'0','w:right':String(Math.round(right)),'w:rightChars':'0','w:firstLine':'0','w:firstLineChars':'0'}));
+  setIndent(p,{left,right,first:0});
   setProp(p,el('w:jc',{'w:val':{left:'left',mid:'center',right:'right'}[side]}));
-}
-/** 正文后面的栏目名、附注，往右推了好几个字的，缩进照磅值，字数写 0：有的软件按样式的字号算字数，会和落款对不齐。不写的话，样式里的字数会顶上来。 */
-export function keepPoints(blocks, { paragraph }) {
-  const last = blocks.findLastIndex(b => b.disposition === 'FLOW' && b.text.trim());
-  for (const b of blocks.slice(last+1)) if (b.part === MAIN && !b.cell && !b.box) {
-    const ind = child(child(b.node,'w:pPr'),'w:ind')?.attrs || {}, u = paragraph(b.node).size/5, both = ['w:left','w:firstLine','w:hanging'].filter(key => Number(ind[key+'Chars']));
-    if (both.some(key => Number(ind[key+'Chars']) > 300) && both.every(key => Math.abs(Number(ind[key])-Number(ind[key+'Chars'])*u) < u*50)) for (const key of both) ind[key+'Chars'] = '0';
-  }
 }
 const none = name => ({[name]:'0',[name+'Lines']:'0',[name+'Autospacing']:'0'});
 /** 文字已经换成填写的位置以后，把读出来的几行写回去。 */
@@ -187,9 +178,9 @@ export function writeClosing(main, closing) {
 /** 填好以后，名称太长、在这条竖线上放不下的，整组一起往左让，对得齐才好看。list 是填好的落款和日期。 */
 export function fitClosing(list, formatter, widthOf) {
   const groups = new Map();
-  for (const p of list) { const f = formatter.paragraph(p), id = [f.align,JSON.stringify(child(child(p,'w:pPr'),'w:ind')?.attrs),widthOf(p)].join(); groups.set(id,[...groups.get(id) || [],{p,align:f.align,size:f.size}]); }
+  for (const p of list) { const f = formatter.paragraph(p), id = [f.align,JSON.stringify(child(child(p,'w:pPr'),'w:ind')?.attrs),widthOf(p)].join(); groups.set(id,[...groups.get(id) || [],{p,...f}]); }
   for (const group of groups.values()) {
-    const [{ p, align, size }] = group, ind = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, area = widthOf(p), left = Number(ind['w:left']) || 0, right = Number(ind['w:right']) || 0, wide = Math.max(...group.map(x => wideOf(x.p,formatter)))+size*2;
+    const [{ p, align, size, left, right }] = group, area = widthOf(p), wide = Math.max(...group.map(x => wideOf(x.p,formatter)))+size*2;
     if (left+right+wide <= area) continue;
     const spare = Math.max(0,area-wide), side = {center:'mid',right:'right',left:'left'}[align];
     for (const x of group) if (side) place(x.p,side,side === 'right' ? 0 : left ? spare : 0,side === 'left' ? 0 : right ? spare : 0);

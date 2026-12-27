@@ -8,6 +8,7 @@ import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
 import {createFormatter} from './lib/format.js';
+import {inPoints} from './lib/adjust.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
 import {imprintOf,sunk} from './test-support.js';
@@ -106,7 +107,7 @@ test('标题在来样里用换行分成几行，换上新标题后不留多余�
 test('来样正文首行靠打空格缩进时，新正文同样空两个字',()=>{
   const body = ['　　为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','　　一、工作安排','　　各单位要对照任务清单逐项推进，确保按期完成。'].map(t => para(t)).join('');
   const {body:out} = write(parseDocx(sample(para('关于历史事项的通知',{jc:'center',fmt:'<w:sz w:val="44"/>'})+para('各有关单位：')+body+closing)),{},'新正文第一段。\n# 时间安排\n新正文第二段。');
-  for (const text of ['新正文第一段','一、时间安排','新正文第二段']) assert.deepEqual([indent(paragraphOf(out,text))['w:firstLine'],indent(paragraphOf(out,text))['w:firstLineChars']],['640','200'],text);
+  for (const text of ['新正文第一段','一、时间安排','新正文第二段']) assert.deepEqual([indent(paragraphOf(out,text))['w:firstLine'],indent(paragraphOf(out,text))['w:firstLineChars']],['640','0'],text);
   // 本来就设了首行缩进的不重复加。
   assert.equal(indent(paragraphOf(write(parseDocx(sample(head+closing))).body,'新正文第一段'))['w:firstLine'],'640');
 });
@@ -202,13 +203,26 @@ test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=
   assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9026');
   assert.equal(all(table,'w:tab')[0].attrs['w:pos'],'9026');
 });
+test('缩进写「几个字」的，母版和成品里一律换成磅值：字比正文样式大，看到的也还是那么宽',()=>{
+  const styles = '<w:styles '+ns+'><w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/><w:rPr><w:sz w:val="21"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="two"><w:name w:val="two"/><w:basedOn w:val="a"/><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr></w:style></w:styles>';
+  const two = {props:'<w:pStyle w:val="two"/>'}, note = '（此件公开发布）', text = ['为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','各单位要对照任务清单逐项推进，确保按期完成。'].map(t => para(t,two)).join('');
+  const {body,compiled} = write(settled(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+para('各有关单位：',{ind:'w:leftChars="100" w:left="210"'})+text+closing+para(note,{ind:'w:firstLineChars="200" w:firstLine="640"'}),portrait,{'word/styles.xml':styles})),b => b.text === note ? {...keep} : undefined));
+  // 首行按这一段的字号，左右按正文样式的字号。
+  assert.deepEqual(['各镇人民政府','新正文第一段',note].map(t => ['left','leftChars','firstLine','firstLineChars'].map(k => indent(paragraphOf(body,t))['w:'+k])),[['210','0',undefined,undefined],[undefined,undefined,'640','0'],[undefined,undefined,'640','0']]);
+  assert.doesNotMatch(JSON.stringify(all(parseXml(readZip(compiled.cleanDocx).get(MAIN)),'w:ind'))+JSON.stringify(compiled.prototypes),/Chars[\\"]*:[\\"]*-?[1-9]/);
+  // 来样这一段开头夹着一截小字，它自己只空出两个小字宽；新写的正文没有这截小字，照正文的字号空两个字。
+  const mixed = '<w:p><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr>'+run('','<w:rPr><w:sz w:val="21"/></w:rPr>')+run('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
+  assert.equal(indent(paragraphOf(write(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+mixed+mixed+closing))).body,'新正文第一段'))['w:firstLine'],'640');
+  // 自己挂着自动编号、字数是样式带来的，不写到段落上：编号的缩进压过样式。
+  const doc = own => parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr></w:p></w:body></w:document>'), points = own => { const d = doc(own); inPoints(createFormatter(parseXml(styles)),d); return all(d,'w:ind')[0]?.attrs['w:firstLine']; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>';
+  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>'].map(points),['420',undefined,'210']);
+});
 test('附件说明前空一行，第二项和第一项对齐；来样不空行的不空',()=>{
   const markdown = '新正文。\n附件：1.任务分工表\n2.联系人名单\n10.材料清单';
   const {body,texts} = write(parseDocx(sample(head+closing)),{},markdown), at = texts.indexOf('附件：1.任务分工表');
   assert.equal(texts[at-1],'');
-  // Word 里 leftChars 是首行的起点，left 是折行后的位置。
   assert.deepEqual([body[at],body[at+1],body[at+2]].map(p => ['leftChars','left','hangingChars','hanging'].map(k => indent(p)['w:'+k])),
-    [['200','1920','400','1280'],['500','1920','100','320'],['500','2080','150','480']]);
+    [['0','1920','0','1280'],['0','1920','0','320'],['0','2080','0','480']]);
   // 「附件：」单独一行时把第一项接上去。
   assert.ok(write(parseDocx(sample(head+closing)),{},'新正文。\n附件：\n1.任务分工表\n2.联系人名单').texts.includes('附件：1.任务分工表'));
   const tight = write(parseDocx(sample(head+para('附件：1.旧表',first)+closing)),{},markdown);
@@ -583,6 +597,12 @@ test('正文样子从真正的正文取：主送和正文写在一段里的，�
   // 会议纪要：「会议时间：」几行顶格、字数更多，长段落只有一段，也照长段落空两个字。
   const heads = ['会议时间：2026年10月16日上午','会议地点：总部三层第二会议室','出席人员：张三、李四、王五'].map(t => para(t)).join('');
   assert.equal(lead(heads+para(long,first),/^(?:会议|出席|为做好)/),2);
+  // 只有一段整段往里缩两个字、其余都是首行空两个字的，起点一样远也不是同一种写法，照多数。
+  const mostly = write(settled(parseDocx(sample(title+para(long,{ind:'w:left="640"'})+para(long,first).repeat(3)+closing)),b => /^为做好/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)).body;
+  assert.deepEqual(['left','firstLine'].map(k => indent(paragraphOf(mostly,'新正文第一段'))['w:'+k]),[undefined,'640']);
+  // 左边往外伸、首行又缩回来同样多的，看上去是顶格。
+  const level = ['会议时间：2026年10月16日上午','会议地点：总部三层第二会议室','出席人员：张三、李四、王五'].map(t => para(t,{ind:'w:left="-160" w:firstLine="160"'})).join('');
+  assert.equal(lead(level+para(long,first),/^(?:会议|出席|为做好)/),2);
   // 少数几段整段往里缩一个字的，长段落多数只空首行两个字，照多数；整篇都往里缩的不动。
   const inward = {ind:'w:left="640" w:firstLine="640"'}, some = Array.from({length:3},(_,i) => para(long+'第'+i+'项。'.repeat(3),inward)).join(''), most = ['300','320','340','360','380','400'].map(v => para(long,{...first,props:'<w:spacing w:line="'+v+'" w:lineRule="exact"/>'})).join('');
   assert.deepEqual([lead(some+most,/^为做好/),lead(some,/^为做好/)],[2,4]);
@@ -894,7 +914,7 @@ test('首行缩进的磅值溢出、只有字数是真的时，落款不折行',
   // 名称长短差得多的走挪动缩进，只差一个字的走缩短空格，两条路都要算对。
   for (const name of ['示例市教育局','示例市人民政府']) {
     const {body} = write(parseDocx(sample(head+para(name,odd(1450))+para('2026年10月7日',odd(1400))))), ind = child(propsOf(paragraphOf(body,fields.signer)),'w:ind').attrs;
-    assert.ok(Number(ind['w:firstLineChars']) <= 1450,name+JSON.stringify(ind));
+    assert.ok(ind['w:firstLineChars'] === '0' && Number(ind['w:left'])+Number(ind['w:firstLine']) <= 14.5*320,name+JSON.stringify(ind));
   }
 });
 test('带编号的段落顶格、正文开头几段空两字时，正文照开头几段',()=>{

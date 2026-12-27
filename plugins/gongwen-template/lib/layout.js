@@ -1,5 +1,5 @@
 import { inflateSync } from 'node:zlib';
-import { setProp } from './adjust.js';
+import { inPoints } from './adjust.js';
 import { MAIN } from './blocks.js';
 import { sha256 } from './common.js';
 import { createFormatter } from './format.js';
@@ -77,22 +77,6 @@ export function decodePng(input) {
 // 对不对得上要排完才知道，所以后面的节只要自己定了页码就算。
 export const skipsPages = main => all(main,'w:sectPr').slice(1).some(s =>
   child(s,'w:pgNumType')?.attrs['w:start'] != null || /^(?:odd|even)Page$/.test(child(s,'w:type')?.attrs['w:val']));
-/** 按字数写的缩进换成磅值。引擎一律按段落样式的字号换算，写着三号字、样式是五号的，会偏出去一大截。 */
-function inPoints({ paragraph }, doc) {
-  let changed = false;
-  for (const p of all(doc,'w:p')) {
-    const f = paragraph(p), attrs = {...child(child(p,'w:pPr'),'w:ind')?.attrs};
-    if (!f.byChars.length) continue;
-    // 样式里写的是另一种的，也要写 0 盖住。
-    const put = (name, value, other) => { for (const key of [name,other]) for (const tail of ['','Chars']) delete attrs['w:'+key+tail]; attrs['w:'+name] = String(value); attrs['w:'+name+'Chars'] = '0'; };
-    if (f.byChars.includes('left')) put('left',f.left,'start');
-    if (f.byChars.includes('right')) put('right',f.right,'end');
-    if (f.byChars.includes('first')) { put(f.first < 0 ? 'hanging' : 'firstLine',Math.abs(f.first),f.first < 0 ? 'firstLine' : 'hanging'); attrs[f.first < 0 ? 'w:firstLineChars' : 'w:hangingChars'] = '0'; }
-    setProp(p,el('w:ind',attrs));
-    changed = true;
-  }
-  return changed;
-}
 /**
  * 拿去画的那一份，来样、试写稿和成品都从这里过，绕开引擎和 Word 不一样的地方，两边才是同一把尺子。原文件不动。
  * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值。

@@ -15,9 +15,9 @@ import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition
 import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
-import { keepPoints, readClosing, unwrapClosing, writeClosing } from './closing.js';
+import { readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, leadIn, livePageNumber, markOf, numberingOf, partsOf, pitchOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, partsOf, pitchOf, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -100,7 +100,7 @@ function firstTextFormat(p) {
  * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
  * lead 是来样段首打的空格，换算成首行缩进。
  */
-function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, upright, odd = [] } = {}) {
+function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, upright, look, odd = [] } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
   if (props && !turned) props.children = props.children.filter(n => n.name !== 'w:pageBreakBefore' || /^(?:0|false|off)$/.test(n.attrs['w:val']));
   const fmt = run ? child(run,'w:rPr') : firstTextFormat(p);
@@ -108,12 +108,14 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
   for (const n of all(clean,'w:rPr')) n.children = n.children.filter(c => !odd.includes(c.name));
   if (level) {
     setProp(clean,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
-    foldIndent(clean,level,format.size);
+    foldIndent(clean,level);
   }
+  // 首行空几个字，按样板自己的字号换成磅值。来样那一段开头夹着小字号的，不能照它换。
+  if (look) inPoints(look,clean);
   // 正文区只有居中的一两行、或「时间：」这样第一行顶在外面的栏目可照时，整篇正文不能跟着，改成首行空两个字。
   if (upright && format.align === 'center') setProp(clean,el('w:jc',{'w:val':'both'}));
-  if (upright && format.first < 0) setProp(clean,el('w:ind',{'w:left':'0','w:leftChars':'0'}));
-  if (lead || upright) setFirstLine(clean,upright ? format.size*40 : format.first+lead*format.size*20,format.size);
+  if (upright && format.first < 0) setIndent(clean,{left:0});
+  if (lead || upright) setIndent(clean,{first:upright ? format.size*40 : Math.max(0,look.paragraph(clean).first+lead*format.size*20)});
   if (props) sortProps(child(clean,'w:pPr'));
   // 样式里写着「和下一段排在一起」的，整篇正文会连成一块，挪到下一页去。
   if (unlink) setProp(clean,el('w:keepNext',{'w:val':'0'}));
@@ -363,7 +365,7 @@ function oddMarks(run, blocks) {
     return mark && texts.reduce((n,x) => n+(alike(x.r) ? x.n : 0),0) < total*0.6;
   });
 }
-const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.indent/20+lead*f.size)].join('|');
+const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(f.left/20),Math.round(f.first/20+lead*f.size)].join('|');
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
 const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
 /**
@@ -404,7 +406,7 @@ export function flowSamples(blocks, stylesDoc) {
   const samples = { body:!body || spare?.total > body.total*2 ? spare : body };
   // 让人填写的来样里，一段话常被拆成几行，后面的续行没有缩进、字数却更多。正文第一段空了两个字的，照第一段。
   // 带编号的长段落有时整篇顶格，也照第一段。
-  const inset = x => x.format.first > 0 || x.lead > 0, picked = samples.body, opening = flow.find(b => !/^h[1-3]$/.test(b.role) && paragraph(b.node).align === 'left');
+  const inset = x => x.format.first > Math.max(0,-x.format.left) || x.lead > 0, picked = samples.body, opening = flow.find(b => !/^h[1-3]$/.test(b.role) && paragraph(b.node).align === 'left');
   if (picked && opening && !inset(picked) && picked.format.left <= 0 && [picked.block,opening].every(b => b.numbering !== 'auto')) {
     const format = paragraph(opening.node), own = groups.body?.get(looks(format,leading(opening,format))+'|'+opening.numbering);
     // 顶格的多出太多时，是第一段例外，不是续行。
@@ -468,12 +470,13 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainTheme(docs);
   singleNote(blocks);
   for (const b of blocks) if (b.wiped) blankOut(b);
-  const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
+  const look = createFormatter(docs.get('word/styles.xml'));
+  const imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
   const headLost = countHead(docs.get(MAIN),blocks,approved,look);
   if (imprint) writeImprint(docs.get(MAIN),imprint,look);
-  unwrapClosing(docs.get(MAIN),blocks);
+  unwrapClosing(docs.get(MAIN),blocks,look);
   const closing = readClosing(docs.get(MAIN),blocks,look);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   const fields = new Map(), given = [], anchors = [], styles = {}, was = {};
@@ -488,11 +491,13 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     if (follows) restart(level);
     // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
     const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
     const mark = !level && markOf(role,block.text);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
   }
+  // 样板取好以后，整份母版的缩进统一写成磅值。
+  for (const [part,doc] of docs) if (story.test(part)) inPoints(look,doc);
   // 来样的附件说明前面没有空行时，成品也不空。
   const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
@@ -627,7 +632,6 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const unshown = assemble(main,parts,leads,{numbered,matter,even,typed:blocks.some(b => b.part === MAIN && /^[-—–－]\s*1\s*[-—–－]$/.test(b.text.trim())),cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
   dropped.push(...headLost(),...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
   writeClosing(main,closing);
-  keepPoints(blocks,look);
   for (const doc of docs.values()) for (const n of all(doc,'w:pPr')) sortProps(n);
   fitImprint(main,areaWidths(main));
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
