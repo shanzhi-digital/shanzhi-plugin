@@ -441,6 +441,30 @@ test('namespace declarations written on the drawing or its paragraph travel with
   }
 });
 
+test('indents written in characters reach the engine as the points Word would use',async()=>{
+  const size=n=>'<w:rPr><w:sz w:val="'+n+'"/></w:rPr>',style=(id,inner,more='')=>'<w:style w:type="paragraph" '+more+'w:styleId="'+id+'"><w:name w:val="'+id+'"/>'+inner+'</w:style>',ind=x=>'<w:pPr><w:ind '+x+'/></w:pPr>';
+  const styles='<w:styles '+ns+'>'+style('a',size(21),'w:default="1" ')+style('big','<w:basedOn w:val="a"/>'+size(32))+style('indented','<w:basedOn w:val="a"/>'+ind('w:firstLineChars="200" w:firstLine="420"'))+style('hung','<w:basedOn w:val="a"/>'+ind('w:hangingChars="200" w:hanging="420"'))+style('Date','<w:basedOn w:val="a"/>'+ind('w:leftChars="2500" w:left="100"'))+'</w:styles>';
+  const sent=async props=>{
+    const bytes=fixture('<w:p>'+(props.startsWith('<')?'<w:pPr>'+props+'</w:pPr>':ind(props))+run('三号的字',size(32))+'</w:p>',{'word/styles.xml':styles}),kept=Buffer.from(bytes),kit=drawing();
+    await createLayoutChecker({get:()=>kit}).measure(bytes);
+    assert.deepEqual(bytes,kept);
+    return Object.fromEntries([...(/<w:ind [^>]*>/.exec(xml(kit.seen[0].bytes))?.[0] || '').matchAll(/w:(\w+)="(-?\d+)"/g)].map(([,k,v])=>[k,Number(v)]));
+  };
+  // 首行和悬挂按这一段自己的字号，左右按正文样式的字号。
+  assert.deepEqual(await sent('w:firstLineChars="200"'),{firstLine:640,firstLineChars:0,hangingChars:0});
+  assert.deepEqual(await sent('w:leftChars="1000" w:rightChars="400"'),{left:2100,leftChars:0,right:840,rightChars:0});
+  assert.deepEqual(await sent('<w:pStyle w:val="big"/><w:ind w:startChars="1000"/>'),{left:2100,leftChars:0});
+  // 左缩进里含着悬挂。
+  assert.deepEqual(await sent('w:leftChars="100" w:hangingChars="200"'),{left:850,leftChars:0,hanging:640,hangingChars:0,firstLineChars:0});
+  // 两样都写的：差不多的用磅值，连字距也算在里面；没更新的旧数以字数为准。
+  assert.equal((await sent('w:firstLineChars="200" w:firstLine="654"')).firstLine,654);
+  assert.equal((await sent('w:firstLineChars="200" w:firstLine="31680"')).firstLine,640);
+  // 写在样式里的也管到，段落上写了 0 的照 0。
+  assert.deepEqual(await sent('<w:pStyle w:val="indented"/>'),{firstLine:640,firstLineChars:0,hangingChars:0});
+  assert.equal((await sent('<w:pStyle w:val="Date"/>')).left,5250);
+  assert.deepEqual(await sent('<w:pStyle w:val="hung"/><w:ind w:firstLineChars="0" w:firstLine="0"/>'),{firstLineChars:0,firstLine:0});
+  assert.deepEqual(await sent('w:firstLine="600" w:firstLineChars="0"'),{firstLine:600,firstLineChars:0});
+});
 test('a sample on paper larger than A3 is measured like any other',async()=>{
   // 真引擎的规矩：一页的像素超过请求里的上限就报错，上限本身最多 16777216。
   const kit=drawing(),large={async renderImages(request,signal){
