@@ -179,3 +179,10 @@ test('a blank after the name of the closing date is filled as a whole',()=>{
   // 只填冒号后面、又把原来的空白留着，靠右的一行会被顶出去。
   assert.deepEqual(at(q,t).slots.map(s=>[s.key,t.slice(0,s.start),s.end]),[['date','承诺日期：',t.length]]);
 });
+test('a name spread out with spaces is not taken for an empty date',()=>{
+  // 「年　　级」的「年」不是空着的日期，去掉以后只剩「级」，整份就存不了。
+  for(const t of ['姓    名：                ','年    级：                '])
+    assert.ok(master(parse(body(t))).text.replace(/\s/g,'').includes(t.replace(/\s/g,'')),t);
+  assert.ok(onlyLabels('姓  名：_　　年  龄：_',['年龄']));
+  assert.ok(!onlyLabels('张三年  级：_'));
+});
