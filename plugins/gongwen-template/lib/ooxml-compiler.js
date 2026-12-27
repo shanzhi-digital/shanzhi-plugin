@@ -8,13 +8,14 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { onlyLabels } from './structure.js';
-import { carryRefs, continuePages, footOf, handOver, layoutSettings, lendPages, mergeSection, oddEven, refsOf, runOn, sectionsOf, settleRefs, shownParts, shownRefs, takeClosing, takeOver, turnPage, turnsPage } from './settings.js';
+import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
-import { containers, graphicItems, graphics, hasImage, hasRed, hasRedLine, hasShape, isPicture, isPlainLine, isPosition, length, lineRuns, lostGraphics, sizeOf, strokes, styleOf, typeShapes } from './graphics.js';
-import { readImprint } from './regions.js';
+import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
+import { keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
-import { blankTest, closes as breaksAfter, dropHollow, closeGaps, closeUp, dropBlankPages, edged, markTail, separator, trimTail, turns } from './tidy.js';
-import { aimOf, areaWidths, blankLead, centerTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
+import { assemble } from './assemble.js';
+import { blankTest, dropHollow, leadTest } from './tidy.js';
+import { aimOf, areaWidths, blankLead, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, livePageNumber, markOf, numberingOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -120,12 +121,6 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
     if (n.children) n.children = n.children.filter(c => !/^(?:w:(?:sectPr|drawing|pict|bookmark.*|t|object)|mc:AlternateContent)$/.test(c.name));
   });
   return { xml:serializeXml(clean), numbering };
-}
-/** 只有图片、又都不保留的图形。图片里和线条、文本框组合在一起的不算。 */
-function unwanted(n, approved) {
-  const refs = [];
-  walk(n,c => { if (c.imageId) refs.push(c.imageId); });
-  return (refs.length > 0 && !hasShape(n) || isPicture(n)) && !refs.some(id => approved.has(id)) && !all(n,'w:txbxContent').length;
 }
 function cleanPart(doc, approved, links, output, media, docs, part, settings) {
   const used = new Map(), named = new Map();
@@ -290,45 +285,6 @@ export function auditPackage(bytes, compiling = false, carried) {
   }
   return { texts, anchors };
 }
-/** 分节符常挂在正文最后一段上。先挪到紧跟着的空段落，正文就能照常替换。 */
-function splitSections(docs, blocks) {
-  const body = child(child(docs.get(MAIN),'w:document'),'w:body');
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i], props = child(b.node,'w:pPr'), section = child(props,'w:sectPr'), at = body.children.indexOf(b.node);
-    if (b.disposition !== 'FLOW' || !section || !b.text.trim() || at < 0) continue;
-    props.children = props.children.filter(n => n !== section);
-    const node = el('w:p',{},[el('w:pPr',{},[section])]);
-    body.children.splice(at+1,0,node);
-    blocks.splice(i+1,0,{ id:b.id+'-section', node, part:MAIN, text:'', disposition:'FLOW', slots:[], role:'body' });
-  }
-}
-/** 内容全部清除以后只剩空框的表格，当作旧附件一起拿掉。签批栏不动。正文前面的只看三行以上的，一两行的多半是版头。返回正文前面拿掉几张。 */
-function dropEmptied(docs, blocks) {
-  const byNode = new Map(blocks.map(b => [b.node,b])), list = child(child(docs.get(MAIN),'w:document'),'w:body').children, after = list.findLastIndex(n => byNode.get(n)?.disposition === 'FLOW');
-  let count = 0;
-  for (const [i,table] of list.entries()) if (table.name === 'w:tbl' && (i > after || all(table,'w:tr').length > 2)) {
-    const own = all(table,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim());
-    if (!own.length || !own.every(b => b.disposition === 'REMOVE' && !b.readOnly)) continue;
-    for (const b of own) b.drop = true;
-    // 里面还有空着等填的格子时，表格会留下，不提示。
-    if (i < after && !all(table,'w:p').some(p => byNode.get(p)?.disposition === 'FIELD')) count++;
-  }
-  return count;
-}
-/** 用户整批清除的旧正文和旧附件，连同所在的表格从文档里拿掉。分节、保留的图片和签批栏留在原处。 */
-function dropOld(docs, parsed, blocks) {
-  const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.blockId)), byNode = new Map(blocks.map(b => [b.node,b]));
-  const free = p => !kept.has(byNode.get(p).id) && !all(p,'w:sectPr').length;
-  const old = p => { const b = byNode.get(p); return b.drop && b.disposition === 'REMOVE' && free(p); }, written = p => old(p) && byNode.get(p).text.trim();
-  const body = child(child(docs.get(MAIN),'w:document'),'w:body');
-  body.children = body.children.filter(n => {
-    if (n.name !== 'w:p' && n.name !== 'w:tbl') return true;
-    const own = all(n,'w:p').filter(p => byNode.has(p));
-    // 表格里的空单元格和签字栏跟着整张表走。只清除了空白单元格的表格不算旧内容。
-    return !(own.some(n.name === 'w:tbl' ? written : old) && own.every(p => old(p) || free(p) && byNode.get(p).disposition !== 'FIELD' && (!byNode.get(p).text.trim() || byNode.get(p).old && byNode.get(p).readOnly)));
-  });
-}
-const shape = /^(?:wps:wsp|v:(?:line|shape|rect|roundrect|oval))$/;
 const mm = 36000, twip = 635;
 /**
  * 函的第一页页底有一条红线，来样里挂在第一页的某段正文上。换了正文以后它会跟着跑到后面，压在落款上。
@@ -375,72 +331,10 @@ function anchorFooterLine(main, blocks) {
     if (all(b.node,'w:sectPr').length || all(b.node,'w:br').some(n => n.attrs['w:type'] === 'page')) return;
   }
 }
-/**
- * 旧内容里的图形默认不留：流程图、示意图、打勾的方框、随手画的线，换了内容以后会堆在新正文后面，或者单独占一页。版记的线已经改成行的边框。
- * 只留认得出用途的：红头里的字、线和红色的图形；标题和正文之间的长横线，那是版头线；函件第一页页底的红线；里面写着要保留或要填写的字的框；用户勾选的图片。
- */
-function dropGraphics(main, blocks, approved) {
-  const own = blocks.filter(b => b.part === MAIN && !b.box), written = new Set(blocks.filter(b => b.box && b.text.trim() && b.disposition !== 'REMOVE').map(b => b.node));
-  const flow = own.findIndex(b => b.disposition === 'FLOW'), titled = own.findIndex(b => b.slots.some(s => s.key === 'title')), head = titled < 0 ? flow : titled, height = Number(child(sectionsOf(main)[0],'w:pgSz')?.attrs['w:h']) || 16838;
-  if (flow < 0) return;
-  // 还要写的内容：要填的，和固定保留的文字。
-  const stays = b => b?.disposition === 'FIELD' || b?.disposition === 'KEEP' && !!b.text.trim(), spoken = b => b.disposition === 'FIELD' || !!b.text.trim();
-  const useful = (c, b, i) => {
-    if (holdsImage(c,approved) || all(c,'w:p').some(p => written.has(p))) return true;
-    const [wide,tall] = sizeOf(c), long = wide > 60*mm && tall < 12*mm, lines = strokes(c);
-    // 红头里红色的图形（红线中间的五角星）每一份都该有。艺术字和框里的字另有去留，不在这里。
-    if (i <= head && hasRed(c) && !hasImage(c) && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
-    if (i < head) return long || hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim();
-    if (b.cell && b.disposition === 'KEEP') return true;
-    // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
-    if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
-    // 附注、落款这些还要写的段落，自带的分隔线跟着那一段走。单独占一段的，上面紧挨着的和下面都有还要写的内容才留。
-    if (long && (stays(b) || !b.cell && b.disposition === 'KEEP' && stays(own.slice(0,i).findLast(spoken)) && own.slice(i+1).some(stays))) return true;
-    return hasRedLine(c) && lines.some(l => l.y > (l.from ? height*0.7 : 2000));
-  };
-  // 标题以后连着的几段没有字的，图形多半是一张图。框里的字留着的，整张图都不动。
-  const groups = [], bare = (b, i) => i > head && !b.cell && b.disposition !== 'FLOW' && (b.disposition === 'REMOVE' || !b.text.trim());
-  own.forEach((b,i) => { if (!bare(b,i)) return; if (!i || !bare(own[i-1],i-1)) groups.push([]); groups.at(-1).push(b); });
-  const whole = new Set(groups.filter(list => list.some(b => all(b.node,'w:p').some(p => written.has(p)))).flat()), hit = new Set();
-  for (const [i,b] of own.entries()) if (!whole.has(b)) {
-    const gone = new Set();
-    walk(b.node,n => { if (!containers.includes(n.name)) return; if ((hasShape(n) || all(n,'w:txbxContent').length) && !useful(n,b,i)) gone.add(n); return false; });
-    if (!gone.size) continue;
-    walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !gone.has(c)); });
-    hit.add(b);
-  }
-  // 图形占的空行一起收走，否则会空出一大片。
-  const body = child(child(main,'w:document'),'w:body'), taken = groups.flatMap(list => list.slice(Math.max(0,list.findIndex(b => hit.has(b))),list.findLastIndex(b => hit.has(b))+1));
-  const spare = new Set(taken.filter(b => !b.text.trim() && !['w:sectPr','w:br',...containers].some(name => all(b.node,name).length)).map(b => b.node));
-  body.children = body.children.filter(n => !spare.has(n));
-}
-// 里面有用户勾选保留的图片。
-const holdsImage = (c, approved) => { let kept = false; walk(c,n => { if (n.imageId && approved.has(n.imageId)) kept = true; }); return kept; };
 /** 清掉一段文字。跟着文字的勾选框有的是用符号字体写的，一起清；本来就只有勾选框的格子不动。 */
 function clear(p, b) {
   for (const t of runs(p)) setText(t,'');
   if (b.text.trim()) walk(p,n => { if (n.name === 'w:txbxContent') return false; if (n.name === 'w:r') n.children = n.children.filter(c => c.name !== 'w:sym'); });
-}
-/** 版记、回执这些收尾内容的文字全部清除、后面也没有别的内容时，用边框、下划线画的分隔线没有了用处，留着会单独占一页。 */
-function dropRules(main, blocks) {
-  const own = blocks.filter(b => b.part === MAIN && !b.box), last = own.findLastIndex(b => b.text.trim() && b.disposition !== 'REMOVE'), rest = own.slice(last+1);
-  if (!own.some(b => b.disposition === 'FLOW')) return;
-  const body = child(child(main,'w:document'),'w:body'), gone = new Set(rest.slice(0,rest.findLastIndex(b => b.text.trim())+1).filter(b => !b.cell && !b.readOnly && separator(b.node)).map(b => b.node));
-  body.children = body.children.filter(n => !gone.has(n));
-}
-/** 批注框里的文字已由用户清除、也没有要保留的图片时，连框拿掉，免得空框盖在标题和正文上。同一段里的其他图形和签批栏不动。 */
-function dropCleared(parsed, blocks) {
-  const kept = new Set(parsed.images.filter(i => i.keep).map(i => i.id)), byNode = new Map(blocks.map(b => [b.node,b]));
-  const cleared = box => {
-    const inside = all(box,'w:txbxContent').flatMap(n => all(n,'w:p')), written = inside.filter(p => byNode.get(p)?.text.trim());
-    let picture = false;
-    walk(box,n => { picture ||= kept.has(n.imageId); });
-    return !picture && written.length > 0 && written.every(p => byNode.get(p).disposition === 'REMOVE' && !byNode.get(p).readOnly);
-  };
-  // 和红线组合在一起的，只拿掉文本框那一个形状。批注的引线、流程图的箭头跟着框一起拿掉。
-  for (const b of blocks) if (b.part === MAIN && !b.box) walk(b.node,n => {
-    if (n.children) n.children = n.children.filter(c => !(containers.includes(c.name) && !hasRedLine(c) || shape.test(c.name)) || !cleared(c));
-  });
 }
 /** 标题所在的几段：第一段填新标题，其余是它的后续行。 */
 function titleLines(blocks) {
@@ -562,10 +456,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
   if (imprint) writeImprint(docs.get(MAIN),imprint,look);
-  const emptied = blocks.some(b => b.disposition === 'FLOW') && dropEmptied(docs,blocks);
-  splitSections(docs,blocks);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
-  const fields = new Map(), given = [], anchors = [], styles = {}, was = {}, deleted = new Set();
+  const fields = new Map(), given = [], anchors = [], styles = {}, was = {};
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
   const { setting } = createFormatter(stylesDoc);
@@ -588,87 +480,15 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
   if (wanted.length > approved.size) notes.push('有 '+(wanted.length-approved.size)+' 张图片的内容读不出来，没法去掉里面的附带信息，所以没有保留。需要时请在 Word 里另存成 PNG 再插入');
-  if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
-  const byNode = new Map(blocks.map(b => [b.node,b]));
-  let flow = false, inside = 0;
-  const beside = [], unmerged = [];
-  // 红线画在页眉里时位置是固定的，标题上面的旧文字清掉后要留着空行，否则标题上移会压到线上。
-  const pinned = [...docs].some(([part,doc]) => part !== MAIN && story.test(part) && /header/.test(part) && hasRedLine(doc));
-  const titled = Math.max(0,blocks.findIndex(b => b.slots.some(s => s.key === 'title')));
-  // 红头是浮动文本框的也一样，它下面的旧文字清掉后文号上移，会被文本框盖住。
-  const floats = blocks.slice(0,titled).findIndex(b => b.part === MAIN && !b.cell && !b.box && b.disposition !== 'REMOVE' && all(b.node,'w:txbxContent').some(n => textOf(n).trim()) && (all(b.node,'wp:anchor').length || all(b.node,'v:rect').concat(all(b.node,'v:shape')).some(n => /position:absolute/.test(n.attrs.style || ''))) && blocks.some(x => x.box && x.disposition !== 'REMOVE' && x.text.trim() && all(b.node,'w:p').includes(x.node)));
-  const upper = new Set(pinned ? blocks.slice(0,titled) : floats >= 0 ? blocks.slice(floats+1,titled) : []);
-  const live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
-  const main = docs.get(MAIN), blank = blankTest(docs.get('word/styles.xml')), own = n => n.name === 'w:tbl' ? all(n,'w:p') : [n];
-  carryRefs(sectionsOf(main));
-  // 哪几节原来有字。旧目录的字在读取时就去掉了。
-  const worded = new Set();
-  let words = false;
-  walk(main,n => {
-    const b = byNode.get(n);
-    if (b && !b.box && (b.toc || b.text.trim())) words = true;
-    if (n.name === 'w:sectPr') { if (words) worded.add(n); words = false; }
-  });
-  // 几百处分节常共用一个页眉，看过的先记着，页眉页脚的内容变了再重看。
-  const known = new Map(), once = (key, look) => { if (!known.has(key)) known.set(key,look()); return known.get(key); };
-  // 页脚里有会变的页码，或者像页码的数字。
-  const numbered = id => once('页码 '+id,() => {
-    const doc = docs.get(parsed.rels.get(MAIN)?.get(id)?.path);
-    return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
-  });
-  // 标题是不是就在这一节里。封面另有一节时，正文第一页照常显示页码。
-  let titleHost;
-  const heading = section => {
-    const list = child(child(main,'w:document'),'w:body').children, title = titles[0]?.node;
-    titleHost ??= list.find(n => n === title || all(n,'w:p').includes(title));
-    const end = list.findIndex(n => n === section || child(child(n,'w:pPr'),'w:sectPr') === section), start = list.findLastIndex((n,i) => i < end && child(child(n,'w:pPr'),'w:sectPr'));
-    return start < 0 || list.slice(start+1,end+1).includes(titleHost);
-  };
-  const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path;
-  // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
-  const matter = id => once('内容 '+id,() => {
-    const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
-    if (doc) walk(doc,n => { if (approved.has(n.imageId)) for (const id of Object.values(n.imageIds)) images.push(parsed.images.find(i => i.id === id).path); });
-    return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
-  });
-  /** 整理完以后，各节的页眉页脚里会显示哪些不能丢的内容。有字段的另记一条「第一页就看得到」：正文写得短，后面几页不一定有。 */
-  const showing = sections => {
-    const copies = sections.map(s => ({...s})), fielded = id => blocks.some(b => b.part === partOf(id) && b.disposition === 'FIELD');
-    settleRefs(copies,numbered);
-    const shown = shownRefs(copies,even), opening = shownRefs(copies,even,true);
-    return copies.map(s => [...shown.get(s).map(matter),...opening.get(s).map(id => once('首页 '+id,() => fielded(id) ? '首页 '+matter(id) : ''))].filter(Boolean));
-  };
-  /** 还有内容的几节。 */
-  const lively = () => {
-    const found = new Set();
-    let full = false;
-    for (const n of child(child(main,'w:document'),'w:body').children) {
-      const section = n.name === 'w:sectPr' ? n : child(child(n,'w:pPr'),'w:sectPr');
-      if (n.name === 'w:tbl' || n.name === 'w:p' && !blank(n)) full = true;
-      if (!section) continue;
-      if (full) found.add(section);
-      full = false;
-    }
-    return found;
-  };
-  /** 去掉 section 这处分节。页眉页脚里不能丢的内容会跟着丢时，退回原样，返回 false。 */
-  const safely = (section, act) => {
-    const sections = sectionsOf(main);
-    if (refsOf(section) === refsOf(sections[sections.indexOf(section)+1])) return act(sections);
-    const was = sections.map(s => [s,s.children,s.at]), before = showing(sections);
-    if (!act(sections)) return false;
-    const after = new Set(showing(sections.filter(s => s !== section)).flat()), gone = before.map(list => list.some(x => !after.has(x)));
-    if (!gone.includes(true)) return true;
-    const alive = lively();
-    if (!sections.some((s,i) => gone[i] && alive.has(s))) return true;
-    for (const [s,children,at] of was) Object.assign(s,{children,at});
-    return false;
-  };
-  const merge = (section, borrow) => safely(section,sections => mergeSection(sections,section,numbered,borrow,heading(section)));
-  // 第一页本来就不显示页码的，起始页码多半是给后面附件写的。
+  const byNode = new Map(blocks.map(b => [b.node,b])), main = docs.get(MAIN), blank = blankTest(stylesDoc), leads = leadTest(stylesDoc);
+  const beside = [], live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   check(sectionsOf(main).length <= 1000,'LIMIT','来样里有 '+sectionsOf(main).length+' 处分节，超过上限 1000 处。请在 Word 中删掉不需要的分节符，另存后再导入。');
-  const lead = sectionsOf(main)[0], opening = numbered(footOf(lead)) ? child(lead,'w:pgNumType')?.attrs['w:start'] : undefined;
-  const tail = markTail(main,blank,n => byNode.get(n)?.disposition === 'FLOW',n => own(n).some(p => byNode.get(p)?.drop),n => own(n).some(p => byNode.get(p)?.disposition === 'FIELD'));
+  for (const doc of docs.values()) typeShapes(doc);
+  anchorFooterLine(main,blocks);
+  // 红线画在页眉里时位置是固定的，标题上面的旧文字清掉后要留着空行，否则标题上移会压到线上。
+  const pinned = [...docs].some(([part,doc]) => part !== MAIN && /header/.test(part) && hasRedLine(doc));
+  const { parts, stray, emptied } = readParts(main,blocks,{approved,blank,leads,rebuilt,pinned,look});
+  if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
   const { paragraph } = createFormatter(stylesDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
   const titles = titleLines(blocks), placedAt = key => blocks.find(b => b.part === MAIN && !b.cell && !b.box && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === key);
@@ -676,20 +496,14 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const opener = titles.length > 1 && all(titles[0].node,'w:r').find(r => textOf(r).trim()), odd = opener ? oddMarks(opener,titles) : [];
   if (odd.length) for (const own of all(titles[0].node,'w:rPr')) own.children = own.children.filter(n => !odd.includes(n.name));
   const aim = aimOf(placedAt('signer'),placedAt('date'),createFormatter(stylesDoc),placedAt('signer') ? areaWidths(main)(placedAt('signer').node) : 0);
-  // 目录在下一步就会拿掉，先记下标题和正文之间原来有哪些段落。
-  const area = child(child(main,'w:document'),'w:body'), before = [...area.children];
-  dropOld(docs,parsed,blocks);
-  for (const doc of docs.values()) typeShapes(doc);
-  anchorFooterLine(main,blocks);
-  dropGraphics(main,blocks,approved);
-  dropCleared(parsed,blocks);
-  dropRules(main,blocks);
-  const placed = new Map([...docs].filter(([part]) => story.test(part)).map(([part,doc]) => [part,graphicItems(doc)]));
-  let touched = false;
+  // 有主的几样里，说不出用途的图形先去掉，剩下的都要在母版里原样找到。
+  const taken = new Set(parts.flatMap(x => all(x.node,'w:p'))), items = (part, root) => graphicItems(root).map(x => ({...x,part})), placed = [];
+  for (const {node} of parts) walk(node,n => { if (n.children) n.children = n.children.filter(c => !stray.has(c)); });
+  for (const [part,doc] of docs) if (story.test(part)) for (const root of part === MAIN ? parts.flatMap(keptIn) : [doc]) for (const x of items(part,root)) placed.push(x);
+  const deleted = new Set();
+  let flow = false, inside = 0;
   for (const b of blocks) {
     const p = b.node;
-    if (touched) known.clear();
-    touched = b.part !== MAIN;
     if (b.disposition === 'KEEP' || b.disposition === 'FLOW') {
       check(!b.text.includes('⟦GWT:'), 'BAD_BINDINGS','来样含内部标记，请先清理来样。');
     }
@@ -728,36 +542,22 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
       replaceSpans(p,spans);
       const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
-      if (lines[0] === b) centerTitle(lines,paragraph,areaWidths(main)(p));
+      if (lines[0] === b) {
+        const width = areaWidths(main)(p), grid = child(parts.find(x => x.titled)?.section,'w:docGrid')?.attrs;
+        closeTitle(lines,look,width,/^(?:lines|snapToChars)/.test(grid?.['w:type']) ? Number(grid['w:linePitch']) || 0 : 0);
+        centerTitle(lines,look,width);
+      }
       continue;
     }
-    let hasContainer = all(p,'w:sectPr').length || all(p,'w:txbxContent').length || all(p,'w:drawing').length || all(p,'w:pict').length;
-    // 正文里不保留的图片，连所在的段落一起去掉，否则每张图都会在正文后面留一个空行。标题以上的留着位置，方便补红头。
-    if (flow && hasContainer && !b.cell && !b.box && !all(p,'w:sectPr').length && !all(p,'w:object').length && !all(p,'w:br').some(n => n.attrs['w:type'] === 'page')) {
-      let kept = false;
-      walk(p,n => { if (!containers.includes(n.name)) return; kept ||= !unwanted(n,approved); return false; });
-      if (!kept) hasContainer = false;
-    }
     if (b.disposition === 'FLOW') {
-      // 正文中间的空分节段不充当正文原型或第二个锚点。能并入下一节就并入，否则落款总会另起一页。
-      const props = child(p,'w:pPr'), section = child(props,'w:sectPr');
-      if (flow && section && !b.text.trim() && b.part === MAIN && !b.cell && !b.box && !all(p,'w:txbxContent').length) {
-        if (merge(section)) {
-          props.children = props.children.filter(n => n !== section);
-          if (!all(p,'w:drawing').length && !all(p,'w:pict').length) deleted.add(p);
-        } else unmerged.push(p);
-        continue;
-      }
       const boxes = all(p,'w:txbxContent').flatMap(n => all(n,'w:p'));
-      check(b.part === MAIN && !b.cell && !b.box && !all(p,'w:sectPr').length, 'BAD_FLOW','正文区仅支持主文档内无分节符的普通段落。');
-      check(!boxes.some(n => textOf(n).trim()), 'BAD_FLOW','正文段落上有文本框，请清除框里的文字，或在 Word 中把文本框移到单独的空段落。');
-      if (flow && hasContainer && (all(p,'wp:anchor').length || all(p,'v:line').length)) inside++;
+      check(b.part === MAIN && !b.cell && !b.box, 'BAD_FLOW','正文区仅支持主文档内的普通段落。');
+      check(!boxes.some(n => byNode.get(n)?.text.trim() && byNode.get(n).disposition !== 'REMOVE'), 'BAD_FLOW','正文段落上有文本框，请清除框里的文字，或在 Word 中把文本框移到单独的空段落。');
+      if (flow && taken.has(p)) inside++;
       if (!flow) {
         flow = true;
-        if (hasContainer) {
-          const inside = new Set([b.id,...boxes.map(n => byNode.get(n)?.id)]);
-          check(!parsed.images.some(i=>i.keep && inside.has(i.blockId)), 'BAD_FLOW','正文首段含保留图片，请单独放置图片。');
-        }
+        const own = new Set([b.id,...boxes.map(n => byNode.get(n)?.id)]);
+        check(!parsed.images.some(i => i.keep && own.has(i.blockId)), 'BAD_FLOW','正文首段含保留图片，请单独放置图片。');
         anchors.push({ part:MAIN,key:'BODY_FLOW' });
         const fmt = firstTextFormat(p);
         const anchor = el('w:r',{},[...(fmt ? [fmt] : []),el('w:t',{},[txt(token('BODY_FLOW'))])]);
@@ -770,14 +570,12 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
         continue;
       }
     }
+    if (b.part === MAIN && !taken.has(p)) continue;
     // 文字清掉、段落留着的，自动编号不跟着留下。
-    if (b.text.trim() && (b.cell || hasContainer || b.box || upper.has(b)) && Number(child(setting(p,'w:numPr'),'w:numId')?.attrs['w:val']) > 0) setProp(p,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
-    if (b.cell || hasContainer || b.box) {
+    if (b.text.trim() && Number(child(setting(p,'w:numPr'),'w:numId')?.attrs['w:val']) > 0) setProp(p,el('w:numPr',{},[el('w:ilvl',{'w:val':'0'}),el('w:numId',{'w:val':'0'})]));
+    if (b.part === MAIN || b.cell || b.box || ['w:txbxContent','w:drawing','w:pict'].some(name => all(p,name).length)) {
       clear(p,b);
       if (b.readOnly) p.children = p.children.filter(n => n.name === 'w:pPr');
-    // 简报的版头红线常画在编印单位那一行下面，清掉文字以后线还要留着。
-    } else if (b.part === MAIN && !b.drop && (upper.has(b) || blocks.indexOf(b) < titled && edged(child(p,'w:pPr')))) {
-      clear(p,b);
     } else deleted.add(p);
   }
   if (!flow && parsed.structure?.kind !== 'form' && blocks.filter(b => b.part === MAIN && !b.cell && b.text.trim().length >= 25).length > 1) {
@@ -786,124 +584,34 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名、单位、编号或金额：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图片，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
-  // 标题分成几段的，中间的空行跟着旧标题一起去掉。
-  const heads = titles.map(b => area.children.indexOf(b.node));
-  if (heads.length > 1 && heads.every(i => i >= 0)) area.children = area.children.filter((n,i) => i <= heads[0] || i >= heads.at(-1) || !blank(n) || all(n,'w:sectPr').length || all(n,'w:br').length);
-  const head = list => list.slice(list.findIndex(n => titles[0]?.node === n)+1,Math.max(0,list.findIndex(n => byNode.get(n)?.disposition === 'FLOW'))), opened = head(area.children);
-  // 标题下面的旧单位、旧日期、旧目录清掉以后，前后的空行只留一处。
-  if (titles.length && opened.length) {
-    const present = new Set(opened), was = head(before), left = new Set(closeUp(was,new Set(was.filter(n => !present.has(n) || deleted.has(n) && byNode.get(n)?.text.trim())),blank));
-    area.children = area.children.filter(n => !present.has(n) || left.has(n) || !was.includes(n));
-  }
-  for (const doc of docs.values()) walk(doc,n => {
+  for (const [part,doc] of docs) if (part !== MAIN) walk(doc,n => {
     if (n.children) n.children = n.children.filter(c => !deleted.has(c));
-    if (n.name === 'w:pPr') sortProps(n);
-    // 整篇旧正文放在一格里的，清空以后只留几行，否则光空行就占好几页。
-    if (n.name === 'w:tc') {
-      const idle = n.children.filter(c => byNode.get(c)?.disposition === 'REMOVE' && byNode.get(c).text.trim() && blank(c));
-      if (idle.length > 8) n.children = n.children.filter(c => !idle.slice(8).includes(c));
-    }
+    // 页眉页脚里一段都不剩时，软件会自己补一段页眉样式的，样式里带的横线就露出来了。
+    if (/^w:(?:hdr|ftr)$/.test(n.name) && !n.children.some(c => c.attrs)) n.children.push(el('w:p'));
   });
-  // 保留下来的另一个附件照样另起一页，版记和落款接着排。
-  known.clear();
-  closeGaps(main,tail,blank,n => own(n).some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim() && !/^(?:cc|print_info|signer|date|note|page)$/.test(b.role); }),(section,node) => {
-    if (merge(section)) return true;
-    // 版面不同，但后面一直到这一节末尾只剩版记的，照正文那一节排。
-    const rest = area.children.slice(area.children.indexOf(node)), end = rest.findIndex(n => all(n,'w:sectPr').length || n.name === 'w:sectPr'), held = (end < 0 ? rest : rest.slice(0,end+1)).flatMap(own).map(p => byNode.get(p)).filter(b => b?.text.trim() && !deleted.has(b.node));
-    if (!held.length || !held.every(b => b.disposition === 'FIELD' && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)) || b.disposition === 'REMOVE' || b.role === 'cc' || b.role === 'print_info')) return false;
-    return safely(section,sections => takeOver(sections,section,numbered));
+  const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path, known = new Map(), once = (key, look) => { if (!known.has(key)) known.set(key,look()); return known.get(key); };
+  // 页脚里有会变的页码，或者像页码的数字。几百处分节常共用一个页眉，看过的先记着。
+  const numbered = id => once('页码 '+id,() => {
+    const doc = docs.get(partOf(id));
+    return !!doc && (['w:fldSimple','w:instrText'].some(name => all(doc,name).some(n => /\bPAGE\b/.test(n.attrs['w:instr'] || textOf(n)))) || all(doc,'w:p').some(p => /^[\s—–―-]*\d+[\s—–―-]*$/.test(logical(p))));
   });
-  // 段前分页可以写在段落上，也可以来自样式。
-  const looks = new Map(all(stylesDoc,'w:style').map(n => [n.attrs['w:styleId'],n]));
-  const leads = p => {
-    const seen = new Set();
-    for (let n = p; n && !seen.has(n) && seen.size < 50; n = looks.get(child(p === n ? child(n,'w:pPr') : n,p === n ? 'w:pStyle' : 'w:basedOn')?.attrs['w:val'])) {
-      seen.add(n);
-      const own = child(child(n,'w:pPr'),'w:pageBreakBefore');
-      if (own) return !/^(?:0|false|off)$/.test(own.attrs['w:val']);
-    }
-    return false;
-  };
-  dropBlankPages(main,blank,section => handOver(sectionsOf(main),section,numbered),leads,section => worded.has(section));
-  // 正文原来靠第一章自带的段前分页另起一页的，记在正文的位置上：新正文不一定从标题写起。
-  const host = flow && all(main,'w:p').find(p => logical(p).includes(token('BODY_FLOW')));
-  if (host && leads(host)) setProp(host,el('w:pageBreakBefore'));
-  // 夹在正文中间的横排一节去掉以后，前后两节往往就能合上。
-  for (const p of unmerged) {
-    const section = all(main,'w:p').includes(p) && child(child(p,'w:pPr'),'w:sectPr');
-    if (!section || !merge(section)) continue;
-    child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
-    if (blank(p)) walk(main,n => { if (n.children) n.children = n.children.filter(c => c !== p); });
-  }
-  // 正文后面的一节，清理以后只剩落款、日期这些收尾内容的，接着正文排。
-  const held = n => own(n).map(p => byNode.get(p)).filter(b => b && b.text.trim() && b.disposition !== 'REMOVE'), closes = b => /^(?:signer|date)$/.test(b.role) || b.slots.some(s => /^(?:signer|date)$/.test(s.key));
-  const ending = nodes => nodes.flatMap(held).some(closes) && nodes.every(n => {
-    if (containers.some(name => all(n,name).some(c => !isPlainLine(c)))) return false;
-    const inside = held(n), imprint = inside.length > 0 && inside.every(b => /^(?:cc|print_info)$/.test(b.role) || b.slots.length > 0 && b.slots.every(s => /^(?:cc|print_info)$/.test(s.key)));
-    return imprint || n.name !== 'w:tbl' && inside.every(b => closes(b) || /^(?:note|cc|print_info|page)$/.test(b.role));
+  // 页眉页脚里不能丢的内容：字段、保留的文字和勾选的图片。只有页码的，或者空着的，返回空串。
+  const matter = (id, fielded) => once(!!fielded+' '+id,() => {
+    if (fielded) return blocks.some(b => b.part === partOf(id) && b.disposition === 'FIELD') ? '首页 '+matter(id) : '';
+    const doc = docs.get(partOf(id)), here = blocks.filter(b => b.part === partOf(id)), images = [];
+    if (doc) walk(doc,n => { if (approved.has(n.imageId)) for (const id of Object.values(n.imageIds)) images.push(parsed.images.find(i => i.id === id).path); });
+    return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
   });
-  // 从正文往后找到落款为止，返回会换页的那处分节。
-  const turning = () => {
-    const sections = sectionsOf(main), list = area.children;
-    for (let i = host ? list.findIndex(n => all(n,'w:p').includes(host)) : list.length; i < list.length; i++) {
-      const section = child(child(list[i],'w:pPr'),'w:sectPr');
-      if (held(list[i]).some(closes)) return null;
-      if (section && turnsPage(section,sections[sections.indexOf(section)+1])) return { at:i, section };
-    }
-    return null;
-  };
-  for (let found; found = turning();) {
-    const list = area.children, { at, section } = found, end = list.findIndex((n,i) => i > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), p = list[at];
-    // 版面一样的，后面另有保留的内容也能合，只要紧挨着正文的是落款。
-    const nodes = list.slice(at+1,end+1), ready = ending(nodes), next = nodes.flatMap(held)[0];
-    if (!ready && !(next && closes(next)) || !merge(section) && !(ready && safely(section,sections => takeClosing(sections,section,numbered)))) break;
-    child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
-    if (blank(p)) list.splice(at,1);
-  }
-  // 版记不另起一页：前面只隔着空行的分页去掉；自己单独成一节、后面再没有别的内容的，照正文那一节排。前面是横放的附件、版记在竖放的纸上，这样的照来样分开。
-  const across = s => { const page = child(s,'w:pgSz')?.attrs; return Number(page?.['w:w']) > Number(page?.['w:h']); };
-  for (;;) {
-    const list = area.children, at = list.findIndex(n => n.name === 'w:tbl' && rebuilt(n)), i = list.slice(0,Math.max(0,at)).findLastIndex(n => !(blank(n) && !turns(n))), p = list[i], section = p?.name === 'w:p' && child(child(p,'w:pPr'),'w:sectPr');
-    if (i < 0 || p.name !== 'w:p' || !section && !(blank(p) ? turns(p) : breaksAfter(p))) break;
-    if (section) {
-      const end = list.findIndex((n,k) => k > at && (n.name === 'w:sectPr' || all(n,'w:sectPr').length)), held = list.slice(at+1,end+1).some(n => n.name === 'w:tbl' || n.name === 'w:p' && !blank(n));
-      const next = sectionsOf(main)[sectionsOf(main).indexOf(section)+1];
-      if (held || !turnsPage(section,next) || across(section) !== across(next)) break;
-      if (!merge(section) && !safely(section,sections => takeOver(sections,section,numbered))) { runOn(sectionsOf(main),section); break; }
-      child(p,'w:pPr').children = child(p,'w:pPr').children.filter(n => n !== section);
-    } else walk(p,n => { if (n.children) n.children = n.children.filter(c => c.name !== 'w:pageBreakBefore' && !(c.name === 'w:br' && c.attrs['w:type'] === 'page')); });
-    if (blank(p)) list.splice(i,1);
-  }
-  // 只有附件那一节写了页码时，页码留给正文用。
-  trimTail(main,blank,section => {
-    const sections = sectionsOf(main), last = sections[sections.indexOf(section)+1];
-    if (!numbered(footOf(last)) || numbered(footOf(section))) return false;
-    if (merge(section,true)) return true;
-    // 页边距不同并不进来的，只借页码。横排的页码是按横排的宽度摆的，不借。
-    if (Math.abs(child(last,'w:pgSz')?.attrs['w:w']-child(section,'w:pgSz')?.attrs['w:w']) < 50) lendPages(section,last,numbered,true);
-    return false;
-  });
-  settleRefs(sectionsOf(main),numbered);
+  const upto = blocks.findIndex(b => b.disposition === 'FLOW');
+  const unshown = assemble(main,parts,leads,{numbered,matter,even,cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
+  dropped.push(...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
+  for (const doc of docs.values()) for (const n of all(doc,'w:pPr')) sortProps(n);
   fitImprint(main,areaWidths(main));
-  if (flow) {
-    const sections = sectionsOf(main);
-    let at = 0;
-    walk(main,n => { if (n === host) at = -at-1; if (n.name === 'w:sectPr' && at >= 0) at++; });
-    const body = at < 0 ? -at-1 : 0;
-    // 后一节是保留下来的附件时，正文没有页码是来样的意思，不改。
-    let place = 0;
-    const later = [];
-    walk(main,n => { if (n.name === 'w:p' && place === body+1) later.push(n); if (n.name === 'w:sectPr') place++; });
-    if (later.length && !later.some(p => { const b = byNode.get(p); return b?.disposition === 'KEEP' && b.text.trim(); })) lendPages(sections[body],sections[body+1],numbered);
-    const upto = blocks.findIndex(b => b.disposition === 'FLOW');
-    if (blocks.slice(0,upto).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))) for (const s of sections.slice(0,body+1)) turnPage(s);
-    continuePages(sections,body,sections[0] === lead ? opening : undefined);
-  }
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。
   const visible = new Set([...shownRefs(sectionsOf(main),even).values()].flat().map(partOf)), hidden = [...docs.keys()].filter(part => /^word\/(?:header|footer)\d*\.xml$/.test(part) && !visible.has(part));
   const unseen = wanted.filter(i => approved.has(i.id) && hidden.includes(i.part)).length;
   if (unseen) notes.push('有 '+unseen+' 张图片只在不会显示的页眉页脚里，没有放进模板');
-  for (const part of hidden) { docs.delete(part); placed.delete(part); }
+  for (const part of hidden) docs.delete(part);
   anchors.splice(0,anchors.length,...anchors.filter(a => !hidden.includes(a.part)));
   // 同一个字段写在几处时合在一起看，去掉的页眉页脚不算。
   for (const {s,part,cell} of given) if (!hidden.includes(part)) {
@@ -912,8 +620,6 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   }
   const gone = new Map(given.filter(({s}) => !fields.has(s.key)).map(({s}) => [s.key,s.label]));
   if (gone.size) notes.push('这些栏目只写在不会显示的页眉页脚里，没有放进模板：'+[...gone.values()].map(label => '「'+label+'」').join(''));
-  const apart = turning();
-  if (apart && area.children.slice(apart.at+1).flatMap(held).some(closes)) notes.push('正文中间有分节，且前后版面或页眉页脚不同，落款会另起一页。不需要时请在 Word 中删掉正文里的分节符后重新导入');
   check(anchors.length,'SLOT_COUNT','没有识别到需要填写的位置。请把标题、正文等段落设为字段或正文区后再保存。');
   check(fields.size <= 12,'SLOT_COUNT','可填字段有 '+fields.size+' 项，最多 12 项，请将多余项改为固定保留或清除。');
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
@@ -926,9 +632,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);
   check(cleanDocx.length <= MASTER_LIMIT, 'LIMIT','母版超过 5 MiB，请减少图片。');
-  for (const [part,items] of placed) {
-    for (const {item,owners} of items) if (!owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
-  }
+  for (const {part,item,owners} of placed) if (!hidden.includes(part) && !owners.some(p => exempt.has(p))) expected.push(part+'|'+item);
   const lost = [...parsed.lostGraphics,...lostGraphics(expected,packageGraphics(cleanDocx))];
   check(!lost.length,'LAYOUT','有 '+lost.length+' 处线条或文本框在整理后丢失或移位，模板未保存。请在 Word 中把它移到单独的空段落后重新导入。');
   const { texts, anchors:found } = auditPackage(cleanDocx,true,{media,anchors});

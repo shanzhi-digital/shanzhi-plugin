@@ -106,14 +106,45 @@ const spotOf = (p, f) => {
   const chars = Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']);
   return f.first >= 31680 && chars > 0 ? {...f,first:chars*f.size/5} : f;
 };
+/** 一行有多高，单位是二十分之一磅。pitch 是行网格的行高，没有网格的是 0。 */
+export function lineHeight(p, { paragraph, setting }, pitch = 0) {
+  const space = setting(p,'w:spacing')?.attrs, line = Number(space?.['w:line']) || 240, own = paragraph(p).size*26, snap = pitch && !['0','false','off'].includes(val(setting(p,'w:snapToGrid')));
+  return space?.['w:lineRule'] === 'exact' ? line : space?.['w:lineRule'] === 'atLeast' ? Math.max(line,own) : line/240*(snap ? Math.ceil(own/pitch)*pitch : own);
+}
+/**
+ * 来样标题只有一行时，行距写多大都看不出来，新标题一折行就散得很开。行距改成字高的一倍半，多出来的挪到段前段后，只有一行的标题还在原处。
+ * 来样标题自己就有几行的，照来样。
+ */
+export function closeTitle(lines, formatter, width, pitch) {
+  const [{ node:p, text }] = lines, { size, indent } = formatter.paragraph(p), want = size*30, tall = Math.round(lineHeight(p,formatter,pitch));
+  if (lines.length > 1 || all(p,'w:br').length || indent+textWidth(text.trim(),size) > width || tall <= want*1.2) return;
+  const space = formatter.setting(p,'w:spacing')?.attrs || {}, more = (tall-want)/2;
+  // 字在一行的正中间，多出来的上下各分一半。
+  const edge = side => {
+    const auto = space['w:'+side+'Autospacing'], rows = Number(space['w:'+side+'Lines']);
+    const own = auto && !['0','false','off'].includes(auto) ? 280 : rows > 0 ? rows/100*(pitch || 240) : Number(space['w:'+side]) || 0;
+    return {['w:'+side]:String(Math.round(own+more)),['w:'+side+'Lines']:'0',['w:'+side+'Autospacing']:'0'};
+  };
+  setProp(p,el('w:spacing',{...space,...edge('before'),...edge('after'),'w:line':String(want),'w:lineRule':'exact'}));
+}
+/** 段首的空格有多宽。空格常是另外一种字号，按它自己的算；没写字号的照样式。 */
+function leadWidth(p, usual) {
+  let sum = 0;
+  for (const run of all(p,'w:r')) {
+    const text = all(run,'w:t').map(textOf).join('');
+    sum += leadOf(text)*(Number(val(child(child(run,'w:rPr'),'w:sz')))/2 || usual)*20;
+    if (text.trim()) break;
+  }
+  return sum;
+}
 /** 标题没有设居中、靠空格或缩进摆在中间的，改成真正的居中。几行标题要都在中间才算。 */
-export function centerTitle(lines, format, width) {
-  const first = lines[0]?.node, looks = lines.map(b => ({b,f:spotOf(b.node,format(b.node))}));
+export function centerTitle(lines, { paragraph, styleSize }, width) {
+  const first = lines[0]?.node, looks = lines.map(b => ({b,f:spotOf(b.node,paragraph(b.node))}));
   if (!first) return;
   const spots = looks.map(({b,f}) => {
     // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
     const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
-    const offset = left+f.first+leadOf(b.text)*f.size*20+f.tabs*420, u = f.size*20;
+    const offset = left+f.first+leadWidth(b.node,styleSize(b.node) || f.size)+f.tabs*420, u = f.size*20;
     // 占位的 × 有的软件按一个字宽排，有的按半个，两种都量，取更像居中的那种。
     return [b.text.trim(),b.text.trim().replace(/×/g,'一')].map(text => {
       const own = textWidth(text,f.size);

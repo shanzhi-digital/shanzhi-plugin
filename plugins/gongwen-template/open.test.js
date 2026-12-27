@@ -211,7 +211,7 @@ test('转成普通文字的旧目录，只要用着目录样式、末尾是页�
   assert.doesNotMatch(made,/过去/);
 });
 test('去掉目录后不留空白页：前后都有分页或分节时并成一处，下一节原来的页眉和起页方式不变',()=>{
-  const breaks=bytes=>all(parseXml(readZip(bytes).get(MAIN)),'w:br').filter(n=>n.attrs['w:type']==='page').length;
+  const breaks=bytes=>{ const doc=parseXml(readZip(bytes).get(MAIN)); return all(doc,'w:br').filter(n=>n.attrs['w:type']==='page').length+all(doc,'w:pageBreakBefore').filter(n=>n.attrs['w:val']!=='0').length; };
   const make=body=>whole(fixture(body,styles)).docx;
   assert.equal(breaks(make(cover+brk+toc()+brk+letter())),1);
   assert.equal(breaks(make(toc()+brk+letter())),0);
