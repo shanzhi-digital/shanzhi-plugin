@@ -11,7 +11,7 @@ import {lostGraphics,missingPosition,positionValue} from './lib/graphics.js';
 import {createLayoutChecker,decodePng,DAMAGED,isDamaged} from './lib/layout.js';
 import {colors,lookAt,paintSample} from './lib/paint.js';
 import {checkTemplate as real} from './lib/verify.js';
-import {drawing,fill,H,pack,paintPage,png,W} from './draw.js';
+import {drawing,fill,H,pack,paintPage,png,px,W} from './draw.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {sha256} from './lib/common.js';
 import {el,txt} from './lib/xml.js';
@@ -269,6 +269,26 @@ test('long documents are measured by their first and last pages, whether or not 
   // 估得太长、其实只有一页的，照样量得成。
   assert.equal((await createLayoutChecker({get:()=>drawing()}).measure(lined(),undefined,{long:true}))?.count,1);
 });
+test('when a later section sets its own page number, the copy to draw carries a paragraph count so that the engine lays out every page',async()=>{
+  const sect=inner=>'<w:p><w:pPr><w:sectPr>'+inner+'</w:sectPr></w:pPr></w:p>',pages=Array.from({length:4},(_,i)=>'<w:p><w:pPr><w:pageBreakBefore/></w:pPr>'+run('第'+i+'段')+'</w:p>').join('');
+  const start='<w:pgNumType w:start="1"/>',type=v=>'<w:type w:val="'+v+'"/>',own={'docProps/app.xml':'<Properties><Pages>9</Pages></Properties>'},link='<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>';
+  // 真引擎见不到段落数，就只画到新一节的头一页。
+  const stops=()=>{
+    const kit=drawing(),draw=kit.renderImages;
+    kit.renderImages=async(request,signal)=>{const all=await draw(request,signal);return /<Paragraphs>\d/.test(readZip(kit.seen.at(-1).bytes).get('docProps/app.xml') ?? '') ? all : {images:all.images.slice(0,2),pageCount:2};};
+    return kit;
+  };
+  for(const [first,last,count,extra] of [['',start,5],['',type('oddPage'),5],['',type('evenPage'),5],['',start,5,own],[start,'',2],['',type('nextPage'),2]]){
+    const files=readZip(fixture(p('封面')+sect(first)+pages+sect(last),extra));
+    if(extra) files.set('_rels/.rels',Buffer.from(files.get('_rels/.rels').toString().replace('</Relationships>',link+'</Relationships>')));
+    const bytes=writeZip(files),kept=Buffer.from(bytes),kit=stops(),look=await createLayoutChecker({get:()=>kit}).measure(bytes),sent=kit.seen[0].bytes;
+    assert.equal(look.count,count,first+'|'+last);
+    // 正文一个字都没动，本来画得全的原样送去。
+    assert.equal(xml(sent),xml(bytes));
+    assert.ok(bytes.equals(kept) && (count===2)===sent.equals(bytes));
+    if(count===5) assert.deepEqual(['_rels/.rels','[Content_Types].xml'].map(part=>xml(sent,part).match(/docProps\/app\.xml/g).length),[1,1]);
+  }
+});
 test('a finished document is measured by itself, once when nothing is wrong',async t=>{
   const kit=drawing(),h=await generated(t,kit,lined()),{status,audit}=await h.write();
   assert.equal(status,'GENERATED');
@@ -421,6 +441,38 @@ test('namespace declarations written on the drawing or its paragraph travel with
   }
 });
 
+test('indents written in characters reach the engine as the points Word would use',async()=>{
+  const size=n=>'<w:rPr><w:sz w:val="'+n+'"/></w:rPr>',style=(id,inner,more='')=>'<w:style w:type="paragraph" '+more+'w:styleId="'+id+'"><w:name w:val="'+id+'"/>'+inner+'</w:style>',ind=x=>'<w:pPr><w:ind '+x+'/></w:pPr>';
+  const styles='<w:styles '+ns+'>'+style('a',size(21),'w:default="1" ')+style('big','<w:basedOn w:val="a"/>'+size(32))+style('indented','<w:basedOn w:val="a"/>'+ind('w:firstLineChars="200" w:firstLine="420"'))+style('hung','<w:basedOn w:val="a"/>'+ind('w:hangingChars="200" w:hanging="420"'))+style('Date','<w:basedOn w:val="a"/>'+ind('w:leftChars="2500" w:left="100"'))+'</w:styles>';
+  const sent=async props=>{
+    const bytes=fixture('<w:p>'+(props.startsWith('<')?'<w:pPr>'+props+'</w:pPr>':ind(props))+run('三号的字',size(32))+'</w:p>',{'word/styles.xml':styles}),kept=Buffer.from(bytes),kit=drawing();
+    await createLayoutChecker({get:()=>kit}).measure(bytes);
+    assert.deepEqual(bytes,kept);
+    return Object.fromEntries([...(/<w:ind [^>]*>/.exec(xml(kit.seen[0].bytes))?.[0] || '').matchAll(/w:(\w+)="(-?\d+)"/g)].map(([,k,v])=>[k,Number(v)]));
+  };
+  // 怎么换算在 format.test.js 里管，这里只看换好的写进了送给引擎的那一份。
+  assert.deepEqual(await sent('w:firstLineChars="200"'),{firstLine:640,firstLineChars:0,hangingChars:0});
+  assert.deepEqual(await sent('w:leftChars="1000" w:rightChars="400"'),{left:2100,leftChars:0,right:840,rightChars:0});
+  assert.deepEqual(await sent('<w:pStyle w:val="big"/><w:ind w:startChars="1000"/>'),{left:2100,leftChars:0});
+  // 左缩进里含着悬挂。
+  assert.deepEqual(await sent('w:leftChars="100" w:hangingChars="200"'),{left:850,leftChars:0,hanging:640,hangingChars:0,firstLineChars:0});
+  // 两样都写的只看字数。
+  assert.equal((await sent('w:firstLineChars="200" w:firstLine="31680"')).firstLine,640);
+  // 写在样式里的也管到，段落上写了 0 的照 0。
+  assert.deepEqual(await sent('<w:pStyle w:val="indented"/>'),{firstLine:640,firstLineChars:0,hangingChars:0});
+  assert.equal((await sent('<w:pStyle w:val="Date"/>')).left,5250);
+  assert.deepEqual(await sent('<w:pStyle w:val="hung"/><w:ind w:firstLineChars="0" w:firstLine="0"/>'),{firstLineChars:0,firstLine:0});
+  assert.deepEqual(await sent('w:firstLine="600" w:firstLineChars="0"'),{firstLine:600,firstLineChars:0});
+});
+test('a sample on paper larger than A3 is measured like any other',async()=>{
+  // 真引擎的规矩：一页的像素超过请求里的上限就报错，上限本身最多 16777216。
+  const kit=drawing(),large={async renderImages(request,signal){
+    assert.ok(request.maxPixels<=16777216);
+    if(px(420)*px(594)>request.maxPixels) throw Object.assign(Error('too large'),{code:'output-too-large'});
+    return kit.renderImages(request,signal);
+  }};
+  assert.equal((await createLayoutChecker({get:()=>large}).measure(fixture(p('关于示例的通知')))).count,1);
+});
 test('the sample is released and unreadable once the draft is cancelled, saved or the account changes',async t=>{
   for(const end of ['cancel','switch','timeout']){
     const asked=[];

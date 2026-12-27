@@ -9,7 +9,7 @@ import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {decodePng} from './lib/layout.js';
-import {colorOf,colors,lookAt,paintSample,paintTemplate} from './lib/paint.js';
+import {colorOf,colors,EDGE,lookAt,paintSample,paintTemplate} from './lib/paint.js';
 import {checkTemplate,judge,nameNotes,paintProduct,placeSample,sourceNotes} from './lib/verify.js';
 import {all,parseXml,textOf} from './lib/xml.js';
 import {readZip,writeZip} from './lib/zip.js';
@@ -34,6 +34,7 @@ function examine(parsed,compiled,alter=x=>x){
   const seen=Object.values(papers).flatMap(paper=>judge({...paper,look:lookOf(null,alter(pagesOf(paper.docx),paper.ids))},sample));
   return {stops:stops.map(x=>x.text),notes:[...new Set([...notes,...seen].map(x=>x.text))],items:[...notes,...seen].map(x=>x.item)};
 }
+const emptied=name=>'来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上';
 const clean={stops:[],notes:[]},result=({stops,notes})=>({stops,notes}),paragraph=text=>new RegExp('<w:p>(?:(?!</w:p>).)*'+text+'(?:(?!</w:p>).)*</w:p>');
 
 test('good templates raise nothing, with or without an imprint, short or long',()=>{
@@ -126,8 +127,8 @@ test('a stray line, an empty box or table, and an extra page are all reported',(
   assert.ok(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:cc⟧'),m=>'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'.repeat(2)+m))).notes.some(t=>/^第 \d 页是空白的$/.test(t)));
 });
 test('what the compiler reports as dropped reaches the user in plain words',()=>{
-  const {parsed,compiled}=make(usual),dropped=[{region:'imprint',kind:'line'},{region:'head',kind:'text',text:'内部资料'},{region:'other',kind:'table'}];
-  assert.deepEqual(checkTemplate(parsed,{...compiled,dropped}).notes.map(n=>n.text),['版记里有一条线没有放进模板，需要时请在成品里补上','红头里有文字「内部资料」没有放进模板，需要时请在成品里补上','别处里有一个表格没有放进模板，需要时请在成品里补上']);
+  const {parsed,compiled}=make(usual),dropped=[{region:'imprint',kind:'line'},{region:'head',kind:'text',text:'内部资料'},{region:'other',kind:'table'},{region:'closing',kind:'label',text:'传真'},{region:'closing',kind:'label',text:'联系人'}];
+  assert.deepEqual(checkTemplate(parsed,{...compiled,dropped}).notes.map(n=>n.text),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','版记里有一条线没有放进模板，需要时请在成品里补上','红头里有文字「内部资料」没有放进模板，需要时请在成品里补上','别处里有一个表格没有放进模板，需要时请在成品里补上']);
 });
 test('column names that would go with the old content, and lines cleared above the title, show before anything is compiled',()=>{
   const {parsed}=make(usual),set=(text,slots)=>({...parsed,blocks:[...parsed.blocks,{id:'x',part:MAIN,text,disposition:'FIELD',role:'aux',slots}]});
@@ -153,19 +154,19 @@ test('drafts are measured on the page: hidden text, moved items, lost lines, unc
   const notes=alter=>examine(parsed,compiled,alter).notes,each=change=>(pages,ids)=>pages.map(boxes=>change(boxes,ids));
   assert.deepEqual(notes(each(b=>b)),[]);
   assert.ok(notes(each((b,ids)=>b.filter(x=>!is('cc',ids)(x)))).includes('「抄送机关」填了以后看不见，可能被排到纸面外面去了'));
-  assert.ok(notes(each((b,ids)=>b.map(x=>is('signer',ids)(x)?[x[0]-100,x[1],x[2]-100,x[3],x[4]]:x))).includes('「落款机关」不在来样的位置'));
-  assert.ok(notes(each((b,ids)=>b.map(x=>is('title',ids)(x)?[x[0]-20,x[1],x[2]-20,x[3],x[4]]:x))).includes('标题不在中间，来样的标题是居中的'));
+  assert.ok(notes(each((b,ids)=>b.map(x=>is('signer',ids)(x)?[x[0]-100,x[1],x[2]-100,x[3],x[4]]:x))).includes('「落款机关」不在来样的位置，来样是靠右的'));
+  assert.ok(notes(each((b,ids)=>b.map(x=>is('title',ids)(x)?[x[0]-20,x[1],x[2]-20,x[3],x[4]]:x))).includes('「公文标题」不在来样的位置，来样是居中的'));
   assert.ok(notes(each(b=>{const at=b.findIndex(black);return at<0?b:b.filter((_,i)=>i!==at);})).some(t=>/^版记的线少了 1 条$/.test(t)));
   const flat=(b,ids)=>{const own=b.filter(is('BODY_FLOW',ids)),left=y=>Math.min(...own.filter(x=>x[1]===y).map(x=>x[0]))-28;return b.map(x=>own.includes(x)?[x[0]-left(x[1]),x[1],x[2]-left(x[1]),x[3],x[4]]:x);};
   assert.ok(notes(each(flat)).includes('正文每段开头没有空两格，来样是空的'));
-  assert.ok(notes(each((b,ids)=>b.filter(x=>!is('edge',ids)(x)))).some(t=>/^第 1 页的页脚是空的/.test(t)));
+  assert.ok(notes(each((b,ids)=>b.filter(x=>!is('edge',ids)(x)))).includes(emptied('页脚')));
   assert.ok(notes((pages,ids)=>[...pages,[[175,272,181,275,hue('edge',ids)]]]).some(t=>/页是空白的$/.test(t)));
 });
 test('red lines are compared with the title beside them, and the line at the foot of a letter belongs to the paper',()=>{
   const ids=new Map([['title',0],['BODY_FLOW',1],['edge',2]]),manifest={fields:[{key:'title',label:'标题'}]},text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),line=(top,red=true)=>({top,bottom:top+0.4,left:28,right:182,red,crossed:false});
   const look=(...pages)=>({count:pages.length,pages:pages.map(({texts,lines=[]},i)=>({page:i+1,width:210,height:297,texts,lines}))});
   const source=look({texts:[text(5,60),text(0,100),text(1,120)],lines:[line(80),line(268)]}),by=new Map([['title',[{page:1,...text(0,100)}]],['BODY_FLOW',[{page:1,...text(1,120)}]]]);
-  const notes=(...pages)=>judge({look:look(...pages),ids,manifest,fields:{title:'关于示例的通知'},body:'正文'},{look:source,by,shared:new Set()}).map(n=>n.text);
+  const notes=(...pages)=>judge({look:look(...pages),ids,manifest,fields:{title:'关于示例的通知'},body:'正文'},{look:source,by,how:new Map()}).map(n=>n.text);
   const first=(title,red,...more)=>({texts:[text(0,title),text(1,title+20),text(1,250)],lines:[line(red),line(268),...more]}),second={texts:[text(1,40)]};
   // 红线上面清掉一行字，红线和标题一起往上走；只有红线动了才算偏。
   assert.deepEqual(notes(first(90,70)),[]);
@@ -187,7 +188,7 @@ test('only lines the imprint lost are reported, never where a page break or the 
   const page=(texts,lines,n=1)=>({page:n,width:210,height:297,texts,lines}),title=text(0,60),body=text(1,80),cc=text(3,250);
   const look={count:1,pages:[page([title,body,cc],[line(247),line(258)])]},run=(...pages)=>{
     const by=new Map([['title',[{page:1,...title}]],['BODY_FLOW',[{page:1,...body}]],['cc',pages.flatMap(p=>p.texts.filter(t=>t.color===3).map(t=>({page:p.page,...t})))]]);
-    return judge({look,ids,manifest,fields:{title:'关于示例的通知',cc:'抄送：示例市财政局。'},body:true},{look:{count:pages.length,pages},by,foot:by.get('cc'),shared:new Set()}).map(n=>n.text);
+    return judge({look,ids,manifest,fields:{title:'关于示例的通知',cc:'抄送：示例市财政局。'},body:true},{look:{count:pages.length,pages},by,foot:by.get('cc'),how:new Map()}).map(n=>n.text);
   };
   assert.deepEqual(run(page([title,body],[]),page([text(3,30)],[line(28),line(33),line(38)],2)),['版记的线少了 1 条']);
   // 来样的线留在了前一页，或者文件里写着、引擎没有画出来。
@@ -198,11 +199,136 @@ test('only lines the imprint lost are reported, never where a page break or the 
   // 函的页底红线在来样里正好挨着版记。
   assert.deepEqual(run(page([title,body,cc],[line(247),line(258),line(262,true)])),[]);
 });
-test('a value written after its column name is not judged by where the whole line sat',()=>{
-  const rows=[...usual.slice(0,-1),p('日　　期：')],{parsed}=make(rows),line=parsed.blocks.find(b=>b.text.startsWith('日'));
-  Object.assign(line,{disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:line.text.length,end:line.text.length}]});
-  const {docx,order}=paintSample(parsed);
-  assert.deepEqual([...placeSample(lookOf(docx),order,parsed.blocks).shared],['date']);
+// 一段一行，按先后写：'t' 标题、'a' 主送、'b' 正文、's' 落款机关、'p' 印发机关及日期、'e' 页眉页脚。每行是 [哪一样, 上边, 左边, 右边]。
+const drawnPages=(edge,pages)=>({count:pages.length,pages:pages.map((rows,i)=>({page:i+1,width:210,height:297,lines:[],texts:rows.map(([name,top,left=28,right=182])=>({color:name==='e'?edge:'tabsp'.indexOf(name),top,bottom:top+5,left,right}))}))});
+const parts=[['t','title','公文标题','关于示例的通知'],['a','addressee','主送机关','（某某单位）：'],['b'],['s','signer','落款机关','示例市教育局'],['p','print_info','印发机关及日期','示例市教育局办公室          2023年11月8日印发']];
+function compare(before,after,{print=parts[4][3],width=210,signer={},line,pages,values={}}={}){
+  const blocks=parts.map(([id,key,label,text],i)=>({id,part:MAIN,text:i===4?print:text||long,disposition:key?'FIELD':'FLOW',slots:key?[{key,label,start:0,end:5}]:[],...(i===3?signer:{})})),look=drawnPages(EDGE,before);
+  if(pages) look.pages=pages;
+  for(const page of look.pages) page.width=width;
+  if(line) look.pages[0].lines.push({top:line,bottom:line+0.4,left:28,right:182,red:false,crossed:false});
+  const sample=placeSample(look,blocks.map(b=>b.id),blocks);
+  const manifest={fields:parts.filter(x=>x[1]).map(([,key,label])=>({key,label}))},ids=new Map([['title',0],['addressee',1],['BODY_FLOW',2],['signer',3],['print_info',4],['edge',5]]);
+  return judge({look:drawnPages(5,after),ids,manifest,fields:values,body:false},sample).map(n=>n.text);
+}
+const letter=[['t',60,60,150],['b',90,39],['b',100],['b',110],['s',150,120,170],['p',255],['e',272,170,182]],swap=(name,...row)=>letter.map(r=>r[0]===name?[name,...row]:r);
+test('every item is compared with where it sat in the sample, whichever end the words grow from',()=>{
+  assert.deepEqual(compare([letter],[letter]),[]);
+  // 只是字数变了：左边、右边、中间有一样没动。
+  for(const [left,right] of [[120,150],[90,170],[130,160]]) assert.deepEqual(compare([letter],[swap('s',150,left,right)]),[],left+'');
+  assert.deepEqual(compare([letter],[swap('s',150,40,90)]),['「落款机关」不在来样的位置，来样是靠右的']);
+  // 表格里的跟着格子走；来样空着等人填的，看不出是靠哪边；两个单位并排写一行，成品只写一个，也没法比。
+  for(const signer of [{cell:{}},{text:'单位名称：      ',slots:[{key:'signer',label:'落款机关',start:5,end:11}]},{text:'示例市教育局        示例市财政局',slots:[{key:'signer',label:'落款机关',start:0,end:20}]}]) assert.deepEqual(compare([letter],[swap('s',150,40,90)],{signer}),[]);
+  // 用一串半角空格推过去的，引擎画的空格宽窄说不准；空得少的、用全角空格的照比。
+  const pushed=lead=>compare([letter],[swap('s',150,40,90)],{signer:{text:lead+'示例市教育局',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+6}]}});
+  assert.deepEqual(pushed(' '.repeat(30)),[]);
+  for(const lead of ['    ','\u3000'.repeat(12)]) assert.equal(pushed(lead).length,1);
+  assert.deepEqual(compare([letter],[swap('t',60,28,100)]),['「公文标题」不在来样的位置，来样是居中的']);
+  // 来样的标题没摆在正中间，成品摆正了，不算毛病。写满一整行的看不出对齐。
+  assert.deepEqual(compare([swap('t',60,40,110)],[letter]),[]);
+  assert.deepEqual(compare([swap('s',150,100,155)],[swap('s',150,28,182)]),[]);
+  // 折成两行的，头一行、末一行有一样对得上就行。
+  assert.deepEqual(compare([swap('s',150,45,100)],[[...swap('s',150,45,182),['s',160,28,60]]]),[]);
+  assert.deepEqual(compare([letter],[[...swap('s',150,28,182),['s',160,130,170]]]),[]);
+  // 来样的主送用空格推到中间等人填，成品顶格写是对的。
+  assert.deepEqual(compare([[...letter,['a',75,80,130]]],[[...letter,['a',75,28,99]]]),[]);
+  assert.deepEqual(compare([[...letter,['a',75,80,130]]],[[...letter,['a',75,40,60]]]),['「主送机关」不在来样的位置，来样是居中的']);
+  // 来样这一页是横放的，左右没法比。
+  assert.deepEqual(compare([letter],[swap('s',150,40,90)],{width:297}),[]);
+});
+test('an item written in several paragraphs is compared with any of them, a title with its last',()=>{
+  const run=(key,before,after)=>{
+    // 最上面是标题，最下面垫一行写满的，量得出版心有多宽。
+    const page=(color,rows)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[[0,60,150],...rows,[color,28,182]].map(([color,left,right],i)=>({color,top:60+10*i,bottom:65+10*i,left,right}))}]});
+    const field=key=>({disposition:'FIELD',slots:[{key,label:'这一项',start:0,end:4}]}),more={role:'title_continuation',disposition:'REMOVE',slots:[]};
+    const blocks=[field('title'),...before.map(()=>key==='title'?more:field(key)),{disposition:'KEEP',slots:[]}].map((b,i)=>({id:'b'+i,part:MAIN,text:'示例文字',...b}));
+    const sample=placeSample(page(blocks.length-1,before.map((x,i)=>[i+1,...x])),blocks.map(b=>b.id),blocks),look=page(2,after.map(x=>[1,...x]));
+    // 标题的成品只有一段。
+    if(key==='title') look.pages[0].texts.splice(0,2,{...look.pages[0].texts[1],color:0});
+    return judge({look,ids:new Map([['title',0],['note',1],['tail',2],['edge',3]]),manifest:{fields:[{key,label:'这一项'}]},fields:{},body:false},sample).map(n=>n.text);
+  };
+  assert.deepEqual(run('note',[[28,100],[120,170]],[[28,60]]),[]);
+  assert.deepEqual(run('note',[[28,100],[120,170]],[[70,85]]),['「这一项」不在来样的位置，来样是靠右的']);
+  assert.deepEqual(run('title',[[28,100],[60,150]],[[28,100]]),['「这一项」不在来样的位置，来样是居中的']);
+});
+test('a signature centred over the date is in place, and the date answers for the pair',()=>{
+  const run=(before,after)=>{
+    const keys=['title','signer','date'],page=(edge,rows)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[[60,150],...rows,[28,182]].map(([left,right],i)=>({color:i<3?i:edge,top:60+10*i,bottom:65+10*i,left,right}))}]});
+    const blocks=[...keys,null].map((key,i)=>({id:'b'+i,part:MAIN,text:'示例文字',disposition:key?'FIELD':'KEEP',slots:key?[{key,label:key,start:0,end:4}]:[]})),sample=placeSample(page(3,before),blocks.map(b=>b.id),blocks);
+    return judge({look:page(3,after),ids:new Map([...keys,'edge'].map((k,i)=>[k,i])),manifest:{fields:keys.map(key=>({key,label:key}))},fields:{},body:false},sample).map(n=>n.text);
+  };
+  // 来样的单位名长、往左伸出去，成品的短，摆在日期正上方。
+  assert.deepEqual(run([[90,140],[130,166]],[[134,162],[130,166]]),[]);
+  assert.deepEqual(run([[90,140],[130,166]],[[154,182],[130,166]]),['「signer」不在来样的位置，来样是靠右的']);
+  // 两样一起挪走的，说日期。
+  assert.deepEqual(run([[134,162],[130,166]],[[64,92],[60,96]]),['「date」不在来样的位置，来样是靠右的']);
+});
+test('an imprint line written at both ends must keep both ends',()=>{
+  assert.deepEqual(compare([letter],[swap('p',255,28,120)]),['「印发机关及日期」不在来样的位置，来样是写在两头的']);
+  assert.deepEqual(compare([letter],[swap('p',255,28,120)],{print:'示例市教育局办公室印发'}),[]);
+});
+test('a blank that the sample never had is reported, on the page or before a page break',()=>{
+  const down=(from,by)=>letter.map(([n,top,...x])=>[n,top>=from && top<250?top+by:top,...x]);
+  assert.deepEqual(compare([letter],[down(60,40)]),['标题上面空出一大块']);
+  assert.deepEqual(compare([letter],[[['t',60,40,170],['t',100,60,150],...down(90,20).slice(1)]]),['标题排成几行时，行与行隔得太开']);
+  assert.deepEqual(compare([letter],[down(110,70)]),['有一页中间空出一大块']);
+  // 来样正文和落款之间本来就空着这么多，或者空在前一页的末尾。
+  assert.deepEqual(compare([down(150,60)],[down(150,60)]),[]);
+  assert.deepEqual(compare([[...letter.slice(0,4)],[['s',30,120,170],['p',255]]],[down(150,60)]),[]);
+  // 主送没填，来样里它占着的那块地方空出来，是应该的。
+  const spaced=[['t',60,60,150],['a',92,28,90],['b',125,39],['b',135],['p',255]],unsaid=spaced.filter(r=>r[0]!=='a');
+  assert.deepEqual(compare([spaced],[unsaid]),['有一页中间空出一大块']);
+  assert.deepEqual(compare([spaced],[unsaid],{values:{addressee:''}}),[]);
+  // 来样标题上面有一条线，成品没有；标题还在老地方，不算空出一块。
+  const low=[[['t',100,60,150],['b',130,39],['b',140]],[['b',30],['s',150,120,170],['p',255]]];
+  assert.deepEqual(compare(low,low,{line:95}),[]);
+  // 一页上只剩几行字，前一页明明放得下。
+  const last=letter.at(-1),split=[[...letter.slice(0,5),last],[letter[5],last]];
+  assert.deepEqual(compare([letter],split),['版记单独占了一页，前一页还放得下']);
+  assert.deepEqual(compare(split,split),[]);
+  // 来样里标题和正文写在同一页，成品分成了两页。
+  const text=[['b',30,39],['b',40],['b',50]],signed=['s',90,120,170],print=['p',255],told=(...x)=>compare(...x).filter(t=>/放得下/.test(t)),parted=[[letter[0]],[...text,signed,['p',150]]];
+  assert.deepEqual(told([letter],parted),['有一页只有几行字，前一页还放得下']);
+  // 来样在封面后面本来就另起一页写正文，或者那几页没有量，不知道。
+  const cover=[[letter[0]],[...text,...Array.from({length:19},(_,i)=>['b',60+10*i])],[signed,print]],far=drawnPages(EDGE,cover).pages.map((p,i)=>i?{...p,page:p.page+3}:p);
+  assert.deepEqual(told(cover,parted),[]);
+  assert.deepEqual(told(cover,parted,{pages:far.filter((_,i)=>i!==1)}),[]);
+  // 写完的成品没有来样可比，不知道是不是本来就该另起一页，只说版记。
+  const alone=(...pages)=>judge({look:drawnPages(5,pages),ids:new Map([['title',0],['BODY_FLOW',2],['print_info',4],['edge',5]]),manifest:{fields:[{key:'print_info',label:'印发机关及日期'}]},fields:{},body:false}).map(n=>n.text);
+  assert.deepEqual(alone([letter[0]],text,[...text,['b',255]]),[]);
+  assert.deepEqual(alone([letter[0]],[print.with(1,30)],[...text,['b',255]]),['版记单独占了一页，前一页还放得下']);
+});
+test('first-line indents are missed only when the sample has them',()=>{
+  const flat=letter.map(r=>r[0]==='b'?['b',r[1]]:r);
+  assert.deepEqual(compare([letter],[flat]),['正文每段开头没有空两格，来样是空的']);
+  assert.deepEqual(compare([flat],[flat]),[]);
+  // 折行以后也跟着缩进去的，开头看着是空了两格，得说成整段往里缩。
+  const block=letter.map(r=>r[0]==='b'?['b',r[1],39]:r);
+  assert.deepEqual(compare([letter],[block]),['正文整段都往里缩了，来样只有每段开头空两格']);
+});
+test('footers must sit where some sample page has them, and the first page may go without',()=>{
+  const page=(...foot)=>[...letter.slice(0,6),...foot.map(x=>['e',...x])],outer=[272,170,182],inner=[272,28,40],middle=[272,95,107],told=['页脚的字不在来样的位置'];
+  assert.deepEqual(compare([page(outer),page(inner)],[page(outer),page(inner),page(outer)]),[]);
+  assert.deepEqual(compare([page(outer),page(inner)],[page(outer),page(middle)]),told);
+  assert.deepEqual(compare([page(outer)],[page([288,170,182])]),told);
+  // 来样从第二页重新编号，单双页错开；来样的双页没有页脚，不知道双页写在哪边。
+  assert.deepEqual(compare([page(),page(outer),page(inner)],[page(),page(inner),page(outer)]),[]);
+  for(const before of [[page(outer)],[page(outer),page()]]) assert.deepEqual(compare(before,[page(outer),page(inner)]).filter(t=>t===told[0]),[]);
+  // 来样头一页不写页码，后面的都写。
+  assert.deepEqual(compare([page(),page(inner),page(outer)],[page(),page(inner),page(outer)]),[]);
+  assert.deepEqual(compare([page(),page(inner),page(outer)],[page(),page(),page(outer)]),[emptied('页脚')]);
+  assert.deepEqual(compare([page(),page(inner),page(outer)],[page(),page(inner),page()]),[emptied('页脚')]);
+});
+test('a header that lost its words is reported the same way as a footer',()=>{
+  const headed=[['e',24,38,90],...letter];
+  assert.deepEqual(compare([headed],[headed]),[]);
+  assert.deepEqual(compare([headed,headed,headed],[letter,letter,letter]),[emptied('页眉')]);
+  // 来样只有后面几页有页眉。
+  assert.deepEqual(compare([letter,headed],[letter]),[]);
+});
+test('a coloured badge in the header is not taken for the title',()=>{
+  const badge=['t',22,28,36],words=['e',24,38,90];
+  assert.deepEqual(compare([[badge,words,...letter]],[[words,...letter]]),[]);
 });
 test('a page number written as a simple field takes its colour in the painted copies',()=>{
   // 引擎不理会 fldSimple 里的字是什么颜色，涂不上色就会被当成页脚是空的。
@@ -224,6 +350,13 @@ test('a page number the engine works out by itself never borrows the colour of t
       // 实测只有一段一样东西，引擎才认颜色。
       assert.equal(r.children.filter(n=>n.name!=='w:rPr').length,1);
     }
+});
+test('fonts packed inside the sample are left out of the copy to draw, so both sides are drawn with the same letters',()=>{
+  const fonts='<w:fonts '+ns+'><w:font w:name="方正小标宋简体"><w:charset w:val="86"/><w:embedRegular r:id="rId1" w:fontKey="{0}"/></w:font><w:font w:name="仿宋"><w:altName w:val="FangSong"/></w:font></w:fonts>',rels='word/_rels/fontTable.xml.rels';
+  const parsed=parseDocx(fixture(p('关于开展检查的通知'),{'word/fontTable.xml':fonts,[rels]:'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'})),painted=readZip(paintSample(parsed).docx),table=painted.get('word/fontTable.xml').toString();
+  assert.ok(!painted.has(rels) && !/embed/.test(table) && /方正小标宋简体.*charset.*仿宋.*FangSong/.test(table),table);
+  // 来样自己的那一份不动。
+  assert.ok(parsed.files.has(rels) && /embedRegular/.test(parsed.files.get('word/fontTable.xml').toString()));
 });
 test('cells side by side are read from left to right, and a colour picture is never taken for words',()=>{
   const names=['doc_no','title','cc','print_info'],blocks=names.map((key,i)=>({id:'b'+i,part:MAIN,disposition:'FIELD',text:'示例文字',slots:[{key,label:key,start:0,end:4}]}));
