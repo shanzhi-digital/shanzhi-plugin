@@ -48,8 +48,8 @@ export function sourceNotes(parsed) {
   const at = parsed.blocks.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title'));
   // 只说夹在红头里的，和写在文本框里的。标题前面孤零零的一行说明，清掉是对的。
   const above = parsed.blocks.slice(0,Math.max(0,at)).filter(b => b.part === MAIN && b.text.trim()), from = above.findIndex(b => ['KEEP','FIELD'].includes(b.disposition));
-  // 同一个文本框常有新旧两种写法，只算一行。人名和「附件1」本来就不该固定保留，不提。
-  const gone = [...new Map(above.filter((b,i) => b.disposition === 'REMOVE' && (b.box || from >= 0 && i > from) && tight(b.text).length > 1 && !/_continuation$/.test(b.role) && !/^附件/.test(tight(b.text)) && !nameLike(b.text).problem).map(b => [tight(b.text),b])).values()];
+  // 同一个文本框常有新旧两种写法，只算一行。人名和「附件1」本来就不该固定保留，不提。两个字的人名单看字面分不清，签发人那几行识别时已经标明。
+  const gone = [...new Map(above.filter((b,i) => b.disposition === 'REMOVE' && (b.box || from >= 0 && i > from) && tight(b.text).length > 1 && !/_continuation$|^issuer_person$/.test(b.role) && !/^附件/.test(tight(b.text)) && !nameLike(b.text).problem).map(b => [tight(b.text),b])).values()];
   if (gone.length) notes.push({text:'红头里的'+(gone.length > 1 ? ' '+gone.length+' 行字会清掉，第一行是' : '')+'「'+clip(gone[0].text)+'」'+(gone.length > 1 ? '' : '会清掉')+'。每份都要有的，请在「逐段查看和修改」里改成固定保留'});
   return notes;
 }

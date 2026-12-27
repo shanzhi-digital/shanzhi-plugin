@@ -143,6 +143,8 @@ test('column names that would go with the old content, and lines cleared above t
   // 同一个文本框的新旧两种写法只算一行；人名和附件序号本来就不该固定保留。
   assert.deepEqual(above([{...unit,box:true},{...unit,id:'z',box:true},...parsed.blocks]),['红头里的「示例市民政局」会清掉。']);
   for(const text of ['附件1：','王小明']) assert.deepEqual(above([{...unit,text,box:true},...parsed.blocks]),[],text);
+  // 几位签发人各占一行，下面几行清掉的是名字，不能建议固定保留。
+  assert.deepEqual(above([{...unit,text:'李 静',box:true,role:'issuer_person'},...parsed.blocks]),[]);
   // 标题前面孤零零的一行说明，清掉是对的。
   assert.deepEqual(above([unit,...parsed.blocks]),[]);
 });
