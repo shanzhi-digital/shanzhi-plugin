@@ -1,10 +1,11 @@
 import { MAIN, fingerprints, normal } from './blocks.js';
-import { createFormatter } from './format.js';
+import { createFormatter, isRed } from './format.js';
 import { hasImage, hasRedLine, isPlainLine } from './graphics.js';
 import { judge as nameLike } from './kept.js';
 import { sampleValueForSlot, renderDocument, schema } from './ooxml-renderer.js';
 import { runs, story } from './ooxml-parser.js';
 import { colors, CYCLE, EDGE, paintTemplate, PLACES } from './paint.js';
+import { slimLines } from './regions.js';
 import { shownParts } from './settings.js';
 import { all, child, parseXml, textOf, walk } from './xml.js';
 import { readZip } from './zip.js';
@@ -36,6 +37,17 @@ function expected({ blocks, files, docs }) {
   return { kept, fields, body:blocks.some(b => b.disposition === 'FLOW' && b.text.trim()) };
 }
 const inner = /[^\s，。；、:：（(）)]{2,20}(?:[（(][^（()）]{1,6}[）)])?\s*[:：]/g;
+// 打出来的一串横线、又细又长的图片，编译照画成线。返回画在哪一段、什么线。
+const redrawn = parsed => slimLines(parsed.blocks,new Set(parsed.images.filter(i => i.keep && i.supported).map(i => i.id)),createFormatter(parsed.docs.get('word/styles.xml')));
+/** 夹在红头里、会清掉的几行字。照画成线的那串横线没有丢，不算。 */
+function goneHead(parsed) {
+  const drawn = redrawn(parsed);
+  const at = parsed.blocks.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title'));
+  // 只说夹在红头里的，和写在文本框里的。标题前面孤零零的一行说明，清掉是对的。
+  const above = parsed.blocks.slice(0,Math.max(0,at)).filter(b => b.part === MAIN && b.text.trim()), from = above.findIndex(b => ['KEEP','FIELD'].includes(b.disposition));
+  // 同一个文本框常有新旧两种写法，只算一行。人名和「附件1」本来就不该固定保留，不提。两个字的人名单看字面分不清，签发人那几行识别时已经标明。
+  return [...new Map(above.filter((b,i) => b.disposition === 'REMOVE' && !drawn.has(b.node) && (b.box || from >= 0 && i > from) && tight(b.text).length > 1 && !/_continuation$|^issuer_person$/.test(b.role) && !/^附件/.test(tight(b.text)) && !nameLike(b.text).problem).map(b => [tight(b.text),b])).values()];
+}
 /** 不用编译就看得出来的：会跟着旧内容一起换掉的栏目名，标题上面会清掉的字。 */
 export function sourceNotes(parsed) {
   const notes = [];
@@ -45,11 +57,7 @@ export function sourceNotes(parsed) {
     const names = places.flatMap(({was}) => [...was.matchAll(inner)].filter(m => was.slice(0,m.index).trim() || !was.slice(m.index+m[0].length).trim()).map(m => m[0].replace(/\s*[:：]$/,'').trim()));
     if (names.length) notes.push({item:itemOf(key),text:names.map(n => '「'+n+'」').join('')+'会和后面的旧内容一起换掉，新公文里要自己补上'});
   }
-  const at = parsed.blocks.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title'));
-  // 只说夹在红头里的，和写在文本框里的。标题前面孤零零的一行说明，清掉是对的。
-  const above = parsed.blocks.slice(0,Math.max(0,at)).filter(b => b.part === MAIN && b.text.trim()), from = above.findIndex(b => ['KEEP','FIELD'].includes(b.disposition));
-  // 同一个文本框常有新旧两种写法，只算一行。人名和「附件1」本来就不该固定保留，不提。两个字的人名单看字面分不清，签发人那几行识别时已经标明。
-  const gone = [...new Map(above.filter((b,i) => b.disposition === 'REMOVE' && (b.box || from >= 0 && i > from) && tight(b.text).length > 1 && !/_continuation$|^issuer_person$/.test(b.role) && !/^附件/.test(tight(b.text)) && !nameLike(b.text).problem).map(b => [tight(b.text),b])).values()];
+  const gone = goneHead(parsed);
   if (gone.length) notes.push({text:'红头里的'+(gone.length > 1 ? ' '+gone.length+' 行字会清掉，第一行是' : '')+'「'+clip(gone[0].text)+'」'+(gone.length > 1 ? '' : '会清掉')+'。每份都要有的，请在「逐段查看和修改」里改成固定保留'});
   return notes;
 }
@@ -125,13 +133,20 @@ function styles({ blocks, docs }, { lines, files }) {
   if (title) compare('title','标题','title',source.paragraph(title.node));
   return notes;
 }
-const spots = { head:'红头', title:'标题区', body:'正文', closing:'落款', imprint:'版记', other:'别处' }, things = { line:'线', box:'文本框', image:'图片', table:'表格', text:'文字' };
-/** 编译时没放进母版的东西。同一块丢了几个栏目名的，合成一句。 */
-function droppedNotes(dropped = []) {
+const spots = { head:'红头', title:'标题区', body:'正文', closing:'落款', imprint:'版记' }, things = { line:'线', box:'文本框', image:'图片', table:'表格', text:'文字' };
+/** 页眉或页脚没留进模板的话。有什么说什么：只有字的不提图，只有图的不提字。 */
+const lostEnd = (place, { words, pictures } = {}) => '来样的'+place+(pictures && !words ? '里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选' :
+  words ? '有字'+(pictures ? '也有图' : '')+'，模板里是空的。每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上'+(pictures ? '；要留的图，请在「固定图片」里勾选' : '') : '有内容，模板里是空的，需要时请在成品里补上');
+/** 编译时没放进母版的东西。同一块丢了几个栏目名的、红头里丢了几处字的，合成一句。红头里会清掉的字，单子上已经说过的不再说。 */
+function droppedNotes(dropped = [], parsed) {
   const place = region => spots[region] || '来样', names = new Map();
   for (const {region,kind,text} of dropped) if (kind === 'label') names.set(region,[...(names.get(region) || []),clip(text)]);
+  const told = new Set(goneHead(parsed).map(b => tight(b.text))), words = dropped.filter(x => x.region === 'head' && x.kind === 'text' && !told.has(tight(x.text))).map(x => '「'+clip(x.text)+'」');
   return [...[...names].map(([region,list]) => ({text:place(region)+'的栏目名「'+list.join('」「')+'」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上'})),
-    ...dropped.filter(x => x.kind !== 'label').map(({region,kind,text}) => ({text:place(region)+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}))];
+    ...(words.length ? [{text:'红头里的'+words.slice(0,3).join('')+(words.length > 3 ? '等 '+words.length+' 处字' : '')+'没有留进模板。请在「逐段查看和修改」里，把每份都一样的改成固定保留，每份不一样的（比如文号）改成字段'}] : []),
+    ...(dropped.some(x => x.region === 'head' && x.kind === 'image') ? [{text:'标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，请在「固定图片」里勾选'}] : []),
+    ...dropped.filter(x => x.kind !== 'label' && !(x.region === 'head' && /^(?:text|image)$/.test(x.kind))).map(({region,kind,text}) => ({...(region === 'head' && kind === 'line' ? {place:'红线'} : {}),
+      text:place(region)+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}))];
 }
 /**
  * 不用渲染就能查的。stops 是不能保存的：该有的字、栏目名或字段没了，或者混进了要清掉的旧文字。
@@ -141,8 +156,13 @@ export function checkTemplate(parsed, compiled) {
   // 上传的不只是母版里的字，字段名、编号和正文样板也一起查。
   const packed = normal(JSON.stringify([compiled.manifest,compiled.bindings,compiled.prototypes])), stale = [...parsed.historical].find(mark => packed.includes(mark)), named = stale && compiled.manifest.fields.find(f => normal(f.label).includes(stale));
   const { kept, fields, body } = expected(parsed), { template, ids } = paintTemplate(compiled), // 每一条都要写明是哪几个字、去哪里改，而且照着改完一定存得了：不要了就清除，清不掉的从来样里删。
-    stops = stale ? [{text:(named ? '字段名「'+clip(named.label)+'」' : '正文的样式')+'里还带着来样的「'+clip(stale)+'」。请在「逐段查看和修改」里'+(named ? '改掉这个字段名' : '把带这几个字的段落清除')}] : [], notes = droppedNotes(compiled.dropped), papers = {};
+    stops = stale ? [{text:(named ? '字段名「'+clip(named.label)+'」' : '正文的样式')+'里还带着来样的「'+clip(stale)+'」。请在「逐段查看和修改」里'+(named ? '改掉这个字段名' : '把带这几个字的段落清除')}] : [], notes = droppedNotes(compiled.dropped,parsed), papers = {};
   const was = shells(parsed.docs.get(MAIN)), foot = compiled.manifest.fields.filter(s => inImprint(s.key,s.label)), written = drafts(compiled.manifest), leftover = new Set();
+  // 来样标题上面打出来的一串横线，编译画成了红线。量来样时它是一行字，照编译的判断当成红线来比。
+  const ruled = [...redrawn(parsed)].filter(([,rule]) => isRed(rule['w:color'])).map(([node]) => parsed.blocks.find(b => b.node === node).id);
+  // 印得出来的页眉页脚里，会清掉的字、能勾又没勾的图。
+  const shown = shownParts(parsed.files,parsed.docs.get(MAIN)), ends = Object.fromEntries([['header','页眉'],['footer','页脚']].map(([where,place]) => { const own = x => shown.has(x.part) && x.part.includes(where); return [place,{
+    words:parsed.blocks.some(b => own(b) && b.disposition === 'REMOVE' && b.role !== 'page' && b.text.trim()), pictures:parsed.images.some(i => own(i) && i.supported && !i.keep) }]; }));
   const stamped = parsed.blocks.some(b => b.role === 'imprint' && b.disposition === 'KEEP' && b.text.trim());
   for (const [name,values] of Object.entries(written)) {
     let docx;
@@ -150,7 +170,7 @@ export function checkTemplate(parsed, compiled) {
     catch { notes.push({text:'用这份模板试写公文没有写成，保存以后可能也写不了。请核对改动过的段落'}); break; }
     const draft = name === 'full' ? read(docx,ids) : {main:parseXml(readZip(docx).get(MAIN))}, now = shells(draft.main), emptied = name === 'bare' && foot.length && !stamped && foot.every(s => !s.required);
     // 画两份：全填的长稿，和选填全空的短稿。没有选填项的，短稿就是全填的。
-    if (name === 'full' || name === (written.bare ? 'bare' : 'short')) papers[name] = {docx,ids,body,manifest:compiled.manifest,fields:values.fields};
+    if (name === 'full' || name === (written.bare ? 'bare' : 'short')) papers[name] = {docx,ids,body,ruled,ends,manifest:compiled.manifest,fields:values.fields};
     for (const kind of ['table','box','line']) if (now[kind] > (kind === 'line' && emptied ? 0 : was[kind])) leftover.add(kind);
     if (name !== 'full') continue;
     const fixed = draft.lines.map(l => tight(l.pieces.filter(p => PLACES.includes(p.name)).map(p => p.text).join(''))), text = fixed.join('\n'), old = [];
@@ -174,8 +194,7 @@ export function checkTemplate(parsed, compiled) {
   }
   for (const kind of leftover) notes.push({text:'写出来的公文里会剩下'+remains[kind]});
   // 页眉页脚里的图默认不留，多半又是每份都要有的标志。勾过一张的就是知道在哪里勾，不再说。place 相同的提醒只留最后一句，整个页眉都空了的由量完位置的那句来说。
-  const pictures = parsed.images.filter(i => i.placement !== 'body' && i.supported);
-  if (!pictures.some(i => i.keep)) for (const [where,place] of [['header','页眉'],['footer','页脚']]) if (pictures.some(i => i.placement === where)) notes.push({place,text:'来样的'+place+'里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选'});
+  if (!parsed.images.some(i => i.keep && i.placement !== 'body')) for (const [place,{pictures}] of Object.entries(ends)) if (pictures) notes.push({place,text:lostEnd(place,{pictures})});
   return { stops, notes, papers };
 }
 
@@ -262,7 +281,7 @@ export function placeSample(look, order, blocks) {
     else if (/(?:日|印发?)$/.test(apart || '')) how.set(s.key,'ends');
   }
   const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
-  return { look, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, indented };
+  return { look, order, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, indented };
 }
 const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.map(t => t.left)), right:Math.max(...list.map(t => t.right)),
   top:Math.min(...list.filter(t => t.page === list[0].page).map(t => t.top)), bottom:Math.max(...list.filter(t => t.page === list[0].page).map(t => t.bottom)) } : null;
@@ -270,7 +289,7 @@ const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.
  * 看画出来的稿子有没有问题，返回 [{item?,text}]。look 是量到的位置，sample 是来样里的位置。
  * 写完的成品没有来样可比，只看稿子自己：填的看不看得见，有没有空白页和没有字的线。
  */
-export function judge({ look, ids, manifest, fields, body }, sample) {
+export function judge({ look, ids, manifest, fields, body, ruled = [], ends:held = {} }, sample) {
   const notes = [], add = (text, item, place) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),...(place ? {place} : {}),text}); };
   const labels = new Map(manifest.fields.map(s => [s.key,s.label])), imprint = manifest.fields.filter(s => inImprint(s.key,s.label)).map(s => s.key), names = new Map([...ids].map(([name,i]) => [i,name])), here = new Map();
   for (const p of look.pages) for (const t of p.texts) { const name = names.get(t.color) ?? ''; here.set(name,[...(here.get(name) || []),{page:p.page,...t}]); }
@@ -316,8 +335,10 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
 
   // 以下都和来样比。
   if (kin) {
-    const red = (p, end) => p.lines.filter(l => l.red && l.right-l.left > 60 && l.top < end), had = red(home,kin.top), has = red(first,title.top);
-    if (has.length !== had.length) add('标题上面的红线'+(has.length < had.length ? '少' : '多')+'了 '+Math.abs(has.length-had.length)+' 条');
+    const red = (p, end) => p.lines.filter(l => l.red && l.right-l.left > 60 && l.top < end), has = red(first,title.top);
+    // 编译画成红线的那串横线，来样里是又细又长的一行字，按颜色找。细长的红色图片量出来就是线。
+    const typed = ruled.flatMap(id => home.texts.filter(t => t.color === sample.order.indexOf(id)%CYCLE && t.bottom-t.top < 3 && t.right-t.left > 60 && t.top < kin.top)), had = [...red(home,kin.top),...typed].sort((a,b) => a.top-b.top);
+    if (has.length !== had.length) add('标题上面的红线'+(has.length < had.length ? '少' : '多')+'了 '+Math.abs(has.length-had.length)+' 条',undefined,'红线');
     else for (const [i,l] of has.entries()) {
       // 上面清掉一行字，红线和标题会一起往上走，两样的距离没变就不算偏。
       const by = Math.round(l.top-had[i].top), apart = (title.top-l.top)-(kin.top-had[i].top);
@@ -378,7 +399,7 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
     const mates = sample.look.pages.filter(q => near(q.width,p.width,5)), like = mates.filter(q => (q.page === 1) === (p.page === 1)), old = mates.flatMap(q => ends.页脚(q,EDGE));
-    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上',undefined,name);
+    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add(lostEnd(name,held[name]),undefined,name);
     if (mates.some(q => q.page%2 === p.page%2 && ends.页脚(q,EDGE).length) && ends.页脚(p,edge).some(t => !old.some(o => shift(o,t) < LIMIT.side && near(o.up,t.up,LIMIT.side)))) add('页脚的字不在来样的位置');
   }
   return notes;

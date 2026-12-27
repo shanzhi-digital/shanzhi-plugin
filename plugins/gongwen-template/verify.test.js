@@ -34,7 +34,7 @@ function examine(parsed,compiled,alter=x=>x){
   const seen=Object.values(papers).flatMap(paper=>judge({...paper,look:lookOf(null,alter(pagesOf(paper.docx),paper.ids))},sample));
   return {stops:stops.map(x=>x.text),notes:[...new Set([...notes,...seen].map(x=>x.text))],items:[...notes,...seen].map(x=>x.item)};
 }
-const emptied=name=>'来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上';
+const emptied=name=>'来样的'+name+'有内容，模板里是空的，需要时请在成品里补上';
 const clean={stops:[],notes:[]},result=({stops,notes})=>({stops,notes}),paragraph=text=>new RegExp('<w:p>(?:(?!</w:p>).)*'+text+'(?:(?!</w:p>).)*</w:p>');
 
 test('good templates raise nothing, with or without an imprint, short or long',()=>{
@@ -127,18 +127,40 @@ test('a stray line, an empty box or table, and an extra page are all reported',(
   assert.ok(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:cc⟧'),m=>'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'.repeat(2)+m))).notes.some(t=>/^第 \d 页是空白的$/.test(t)));
 });
 test('pictures in the header or footer are mentioned until one of them is ticked',()=>{
-  const {parsed,compiled}=make(usual),told=(...images)=>checkTemplate({...parsed,images:images.map(([placement,more],i)=>({id:'img'+i,placement,supported:true,keep:false,...more}))},compiled).notes.map(n=>[n.place,n.text]);
+  const headed=make(usual,{...footer,'word/header1.xml':'<w:hdr '+ns+'><w:p/></w:hdr>'}),part={header:'word/header1.xml',footer:'word/footer1.xml',body:MAIN};
+  const told=(...images)=>checkTemplate({...headed.parsed,images:images.map(([placement,more],i)=>({id:'img'+i,part:part[placement],placement,supported:true,keep:false,...more}))},headed.compiled).notes.map(n=>[n.place,n.text]);
   const say=place=>[place,'来样的'+place+'里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选'];
   assert.deepEqual(told(['header'],['header']),[say('页眉')]);
   assert.deepEqual(told(['header'],['footer']),[say('页眉'),say('页脚')]);
-  // 勾过一张，就是知道在哪里勾。正文里的图、勾不了的图另有说明。
+  // 勾过一张，就是知道在哪里勾。正文里的图、勾不了的图、印不出来的页眉里的图不说。
   assert.deepEqual(told(['header',{keep:true}],['header'],['footer']),[]);
-  assert.deepEqual(told(['body'],['header',{supported:false}]),[]);
+  assert.deepEqual(told(['body'],['header',{supported:false}],['header',{part:'word/header9.xml'}]),[]);
   assert.deepEqual(told(['body',{keep:true}],['header']),[say('页眉')]);
+});
+test('a header left empty is described by what it held: words, pictures or both',()=>{
+  const hdr=text=>({...footer,'word/header1.xml':'<w:hdr '+ns+'>'+p(text)+'</w:hdr>'}),picture={id:'i',part:'word/header1.xml',placement:'header',supported:true,keep:false};
+  const ends=(text,...images)=>{const {parsed}=make(usual,hdr(text)),blocks=parsed.blocks.map(b=>b.part.includes('header')&&b.text.trim()?{...b,disposition:'REMOVE',slots:[]}:b),q={...parsed,blocks};return checkTemplate({...q,images},compileTemplate(q)).papers.full.ends;};
+  assert.deepEqual(ends('2023年读者服务月'),{页眉:{words:true,pictures:false},页脚:{words:false,pictures:false}});
+  assert.deepEqual(ends('',picture).页眉,{words:false,pictures:true});
+  assert.deepEqual(ends('',{...picture,keep:true}).页眉,{words:false,pictures:false});
+  const headed=[['e',24,38,90],...letter],say=held=>compare([headed],[letter],{ends:{页眉:held}})[0],fix='每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上';
+  assert.equal(say({words:true}),'来样的页眉有字，模板里是空的。'+fix);
+  assert.equal(say({pictures:true}),'来样的页眉里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选');
+  assert.equal(say({words:true,pictures:true}),'来样的页眉有字也有图，模板里是空的。'+fix+'；要留的图，请在「固定图片」里勾选');
 });
 test('what the compiler reports as dropped reaches the user in plain words',()=>{
   const {parsed,compiled}=make(usual),dropped=[{region:'imprint',kind:'line'},{region:'head',kind:'text',text:'内部资料'},{region:'other',kind:'table'},{region:'closing',kind:'label',text:'传真'},{region:'closing',kind:'label',text:'联系人'}];
-  assert.deepEqual(checkTemplate(parsed,{...compiled,dropped}).notes.map(n=>n.text),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','版记里有一条线没有放进模板，需要时请在成品里补上','红头里有文字「内部资料」没有放进模板，需要时请在成品里补上','别处里有一个表格没有放进模板，需要时请在成品里补上']);
+  const told=(dropped,more)=>checkTemplate({...parsed,...more},{...compiled,dropped}).notes.map(n=>n.text),word=text=>({region:'head',kind:'text',text}),how='没有留进模板。请在「逐段查看和修改」里，把每份都一样的改成固定保留，每份不一样的（比如文号）改成字段';
+  // 红头里的字合成一句，多了只点前三处；单子上「会清掉」已经说过的不再说。
+  assert.deepEqual(told([word('甲局'),word('乙局')]),['红头里的「甲局」「乙局」'+how]);
+  assert.deepEqual(told(['甲局','乙局','丙局','丁局'].map(word)),['红头里的「甲局」「乙局」「丙局」等 4 处字'+how]);
+  const cleared={id:'x',part:MAIN,box:'b',text:'示例市民政局',disposition:'REMOVE',role:'body',slots:[]},blocks=[cleared,...parsed.blocks];
+  assert.ok(sourceNotes({...parsed,blocks}).some(n=>/「示例市民政局」会清掉/.test(n.text)));
+  assert.ok(!told([word('示例市民政局')],{blocks}).some(t=>/没有留进模板/.test(t)));
+  assert.deepEqual(told([{region:'head',kind:'image'}]),['标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，请在「固定图片」里勾选']);
+  // 和量出来的「红线少了」是同一处。
+  assert.deepEqual(checkTemplate(parsed,{...compiled,dropped:[{region:'head',kind:'line'}]}).notes,[{place:'红线',text:'红头里有一条线没有放进模板，需要时请在成品里补上'}]);
+  assert.deepEqual(told(dropped),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','红头里的「内部资料」'+how,'版记里有一条线没有放进模板，需要时请在成品里补上','来样里有一个表格没有放进模板，需要时请在成品里补上']);
 });
 test('column names that would go with the old content, and lines cleared above the title, show before anything is compiled',()=>{
   const {parsed}=make(usual),set=(text,slots)=>({...parsed,blocks:[...parsed.blocks,{id:'x',part:MAIN,text,disposition:'FIELD',role:'aux',slots}]});
@@ -172,6 +194,13 @@ test('drafts are measured on the page: hidden text, moved items, lost lines, unc
   assert.ok(notes(each((b,ids)=>b.filter(x=>!is('edge',ids)(x)))).includes(emptied('页脚')));
   assert.ok(notes((pages,ids)=>[...pages,[[175,272,181,275,hue('edge',ids)]]]).some(t=>/页是空白的$/.test(t)));
 });
+test('dashes typed above the title are handed on as the red line the compiler draws',()=>{
+  const red='<w:rPr><w:color w:val="FF0000"/><w:sz w:val="44"/></w:rPr>',center='<w:pPr><w:jc w:val="center"/></w:pPr>',word=(t,fmt)=>'<w:p>'+center+run(t,fmt)+'</w:p>',drawn=dashes=>{const {parsed}=make([word('示例市教育局文件',red),word('—'.repeat(30),dashes),...usual]);parsed.blocks=parsed.blocks.map(b=>/^—/.test(b.text)?{...b,disposition:'REMOVE',slots:[]}:b);assert.deepEqual(sourceNotes(parsed),[]);return [parsed.blocks.find(b=>/^—/.test(b.text)).id,...checkTemplate(parsed,compileTemplate(parsed)).papers.full.ruled];};
+  const [id,...ruled]=drawn(red); assert.deepEqual(ruled,[id]);
+  assert.deepEqual(placeSample({count:0,pages:[]},['a','b'],[]).order,['a','b']);
+  // 黑色的画出来是黑线，不和红线一起数。
+  assert.equal(drawn('').length,1);
+});
 test('red lines are compared with the title beside them, and the line at the foot of a letter belongs to the paper',()=>{
   const ids=new Map([['title',0],['BODY_FLOW',1],['edge',2]]),manifest={fields:[{key:'title',label:'标题'}]},text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),line=(top,red=true)=>({top,bottom:top+0.4,left:28,right:182,red,crossed:false});
   const look=(...pages)=>({count:pages.length,pages:pages.map(({texts,lines=[]},i)=>({page:i+1,width:210,height:297,texts,lines}))});
@@ -181,6 +210,10 @@ test('red lines are compared with the title beside them, and the line at the foo
   // 红线上面清掉一行字，红线和标题一起往上走；只有红线动了才算偏。
   assert.deepEqual(notes(first(90,70)),[]);
   assert.deepEqual(notes(first(100,70)),['标题上面的红线偏上约 10 毫米']);
+  // 来样的红线是打出来的一串横线，量出来是又细又长的一行字，编译画成了线：算一条，不是多出来的。颜色隔几段才重复，短的、粗的、标题下面的不是它。
+  const typed=(...texts)=>judge({look:look({texts:[text(0,100),text(1,120)],lines:[line(80),line(268)]}),ids,manifest,fields:{title:'关于示例的通知'},body:'正文',ruled:['b']},{look:look({texts:[text(5,60),...texts,text(0,100),text(1,120)],lines:[line(268)]}),order:['a','b'],by,how:new Map()}).map(n=>[n.place,n.text]),dash={color:1,top:79.8,bottom:80.5,left:28,right:182},more=[['红线','标题上面的红线多了 1 条']];
+  assert.deepEqual(typed(dash),[]);
+  for(const other of [{...dash,color:2},{...dash,right:60},{...dash,bottom:85},{...dash,top:110,bottom:110.7}]) assert.deepEqual(typed(other),more);
   // 正文写到第二页，第一页页底来样本来就有的线不是多出来的。
   assert.deepEqual(notes(first(100,80),second),[]);
   assert.deepEqual(notes(first(100,80,line(180,false)),{texts:[text(1,40)]}),['第 1 页有一条线，旁边没有字','正文里多出一条线']);
@@ -212,14 +245,14 @@ test('only lines the imprint lost are reported, never where a page break or the 
 // 一段一行，按先后写：'t' 标题、'a' 主送、'b' 正文、's' 落款机关、'p' 印发机关及日期、'e' 页眉页脚。每行是 [哪一样, 上边, 左边, 右边]。
 const drawnPages=(edge,pages)=>({count:pages.length,pages:pages.map((rows,i)=>({page:i+1,width:210,height:297,lines:[],texts:rows.map(([name,top,left=28,right=182])=>({color:name==='e'?edge:'tabsp'.indexOf(name),top,bottom:top+5,left,right}))}))});
 const parts=[['t','title','公文标题','关于示例的通知'],['a','addressee','主送机关','（某某单位）：'],['b'],['s','signer','落款机关','示例市教育局'],['p','print_info','印发机关及日期','示例市教育局办公室          2023年11月8日印发']];
-function compare(before,after,{print=parts[4][3],width=210,signer={},line,pages,values={},show=n=>n.text}={}){
+function compare(before,after,{print=parts[4][3],width=210,signer={},line,pages,values={},ends,show=n=>n.text}={}){
   const blocks=parts.map(([id,key,label,text],i)=>({id,part:MAIN,text:i===4?print:text||long,disposition:key?'FIELD':'FLOW',slots:key?[{key,label,start:0,end:5}]:[],...(i===3?signer:{})})),look=drawnPages(EDGE,before);
   if(pages) look.pages=pages;
   for(const page of look.pages) page.width=width;
   if(line) look.pages[0].lines.push({top:line,bottom:line+0.4,left:28,right:182,red:false,crossed:false});
   const sample=placeSample(look,blocks.map(b=>b.id),blocks);
   const manifest={fields:parts.filter(x=>x[1]).map(([,key,label])=>({key,label}))},ids=new Map([['title',0],['addressee',1],['BODY_FLOW',2],['signer',3],['print_info',4],['edge',5]]);
-  return judge({look:drawnPages(5,after),ids,manifest,fields:values,body:false},sample).map(show);
+  return judge({look:drawnPages(5,after),ids,manifest,fields:values,body:false,ends},sample).map(show);
 }
 const letter=[['t',60,60,150],['b',90,39],['b',100],['b',110],['s',150,120,170],['p',255],['e',272,170,182]],swap=(name,...row)=>letter.map(r=>r[0]===name?[name,...row]:r);
 test('every item is compared with where it sat in the sample, whichever end the words grow from',()=>{

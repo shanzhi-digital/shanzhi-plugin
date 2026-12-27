@@ -228,7 +228,7 @@ function strays(main, blocks, approved, look) {
  * 又细又长的图片、标题以上打出来的一串横线，其实是一条线：图和字不带走，线照画，返回画在哪一段下面。
  * 颜色照字的颜色：标题以上的，上面有红字、或者有整张红头图片的是红线；别处的照同一部分里挨着的字。上下的字都清掉了的不画；标题以后隔开两样东西的，要两样都还在。
  */
-function slimLines(blocks, approved, look) {
+export function slimLines(blocks, approved, look) {
   const rules = new Map(), color = b => val(child(child(look.paragraph(b.node).run,'w:rPr'),'w:color')), slim = n => { const [wide,tall] = sizeOf(n); return wide > 60*mm && tall < 3*mm && wide > tall*30; };
   for (const part of new Set(blocks.map(b => b.part))) {
     const list = blocks.filter(b => b.part === part && !b.box), title = part === MAIN ? list.findIndex(b => b.slots.some(s => s.key === 'title')) : -1, said = b => stays(b) && b.text.trim();
