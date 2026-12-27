@@ -7,7 +7,8 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
-import { onlyLabels } from './structure.js';
+import { onlyLabels } from './columns.js';
+import { lostNames } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
@@ -348,6 +349,11 @@ function singleNote(blocks) {
   const best = own.find(b => /公开/.test(b.text)) || own[0];
   for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
 }
+/** 栏目名留着、内容留空的：识别时已经把旧内容换成了空白，文件里的字照着改。 */
+function blankOut({ node, text }) {
+  let at = 0;
+  for (const t of runs(node)) { const end = at+textOf(t).length; setText(t,text.slice(at,end)); at = end; }
+}
 /** 样板那一截带着下划线、斜体、字距、颜色，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
 function oddMarks(run, blocks) {
   const own = r => child(r,'w:rPr'), texts = blocks.flatMap(b => all(b.node,'w:r')).map(r => ({r,n:textOf(r).replace(/\s/g,'').length})), total = texts.reduce((n,x) => n+x.n,0);
@@ -452,6 +458,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainStyles(docs,quoted);
   plainTheme(docs);
   singleNote(blocks);
+  for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
@@ -516,7 +523,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
       // 签批栏已经清空，页码和红头在识别时逐一核对过。
       if (!b.readOnly && b.role !== 'page' && !(b.role === 'red_head' && b.text.trim().length <= 40 && !/[。；;！!？?]/.test(b.text))) {
-        const {problem,ask} = judge(b.text,b.role === 'label');
+        const {problem,ask} = judge(b.text,b.role === 'label',b.names);
         check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
         beside.push(...ask);
       }
@@ -529,8 +536,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       const rest = [...spans].reverse().reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text), column = personIn(rest);
       check(!column,'RESIDUE','「'+column+'」后面还有具体姓名，会留在模板里。请在来样中把姓名换成 {{'+column+'}} 后重新导入，或清除这一段。');
       // 自动认出的字段，旁边只能留下栏目名。来样里自己写的标记，旁边的文字由用户核对。
-      check(b.given || onlyLabels(rest),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
-      const {problem,ask} = judge(rest,true);
+      check(b.given || onlyLabels(rest,b.names),'RESIDUE','有一处字段旁边留着来样的原文，请把这一段整段设为字段或清除。');
+      const {problem,ask} = judge(rest,true,b.names);
       check(!problem,'RESIDUE','字段旁边的文字会留在模板里：'+problem+'。请在来样中改好后重新导入，或清除这一段。');
       beside.push(...ask);
       for (const s of b.slots) {
@@ -582,6 +589,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     notes.push('模板里没有正文区，写作时不会生成正文。需要正文时，请在「逐段查看和修改」里把原来的正文设为正文区');
   }
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
+  // 按排法留下、词表里没有的栏目名，也请用户看一眼。
+  for (const b of blocks) if (['KEEP','FIELD'].includes(b.disposition)) beside.push(...(b.names || []).filter(name => !onlyLabels(name)));
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名、单位、编号或金额：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图片，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
   for (const [part,doc] of docs) if (part !== MAIN) walk(doc,n => {
@@ -637,6 +646,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   check(!lost.length,'LAYOUT','有 '+lost.length+' 处线条或文本框在整理后丢失或移位，模板未保存。请在 Word 中把它移到单独的空段落后重新导入。');
   const { texts, anchors:found } = auditPackage(cleanDocx,true,{media,anchors});
   verifyBindings(found,bindings);
+  dropped.push(...lostNames(parsed,docs));
   const contents = normal(texts.join('\n') + JSON.stringify(manifest));
   for (const fingerprint of parsed.historical) {
     check(!contents.includes(fingerprint), 'RESIDUE','检测到历史日期、文号、联系方式、金额或原句，请检查固定保留内容。');
