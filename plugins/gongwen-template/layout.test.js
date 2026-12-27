@@ -450,14 +450,13 @@ test('indents written in characters reach the engine as the points Word would us
     assert.deepEqual(bytes,kept);
     return Object.fromEntries([...(/<w:ind [^>]*>/.exec(xml(kit.seen[0].bytes))?.[0] || '').matchAll(/w:(\w+)="(-?\d+)"/g)].map(([,k,v])=>[k,Number(v)]));
   };
-  // 首行和悬挂按这一段自己的字号，左右按正文样式的字号。
+  // 怎么换算在 format.test.js 里管，这里只看换好的写进了送给引擎的那一份。
   assert.deepEqual(await sent('w:firstLineChars="200"'),{firstLine:640,firstLineChars:0,hangingChars:0});
   assert.deepEqual(await sent('w:leftChars="1000" w:rightChars="400"'),{left:2100,leftChars:0,right:840,rightChars:0});
   assert.deepEqual(await sent('<w:pStyle w:val="big"/><w:ind w:startChars="1000"/>'),{left:2100,leftChars:0});
   // 左缩进里含着悬挂。
   assert.deepEqual(await sent('w:leftChars="100" w:hangingChars="200"'),{left:850,leftChars:0,hanging:640,hangingChars:0,firstLineChars:0});
-  // 两样都写的：差不多的用磅值，连字距也算在里面；没更新的旧数以字数为准。
-  assert.equal((await sent('w:firstLineChars="200" w:firstLine="654"')).firstLine,654);
+  // 两样都写的只看字数。
   assert.equal((await sent('w:firstLineChars="200" w:firstLine="31680"')).firstLine,640);
   // 写在样式里的也管到，段落上写了 0 的照 0。
   assert.deepEqual(await sent('<w:pStyle w:val="indented"/>'),{firstLine:640,firstLineChars:0,hangingChars:0});

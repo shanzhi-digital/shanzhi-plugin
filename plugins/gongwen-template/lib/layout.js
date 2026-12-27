@@ -77,35 +77,17 @@ export function decodePng(input) {
 // 对不对得上要排完才知道，所以后面的节只要自己定了页码就算。
 export const skipsPages = main => all(main,'w:sectPr').slice(1).some(s =>
   child(s,'w:pgNumType')?.attrs['w:start'] != null || /^(?:odd|even)Page$/.test(child(s,'w:type')?.attrs['w:val']));
-// 一层设置里四边的缩进，每边是 [按字数写的, 按磅值写的]。悬挂就是首行往回退，记成负的。
-const sides = ({ attrs = {} } = {}) => {
-  const read = (...keys) => { const key = keys.find(k => attrs['w:'+k] !== undefined); return key && (Number(attrs['w:'+key]) || 0); }, back = (hanging, first) => hanging === undefined ? first : -hanging;
-  return { left:[read('leftChars','startChars'),read('left','start')], right:[read('rightChars','endChars'),read('right','end')], first:[back(read('hangingChars'),read('firstLineChars')),back(read('hanging'),read('firstLine'))] };
-};
-/**
- * 按字数写的缩进换成磅值。引擎一律按段落样式的字号换算，写着三号字、样式是五号的，会偏出去一大截。
- * Word 是首行和悬挂按这一段自己的字号，左右按正文样式的字号，左缩进里含着悬挂：来样里两样都写的两万多段，存的磅值都对得上。
- * 磅值差不多的用磅值，它连字距也算进去了；差得多的是没更新的旧数，以字数为准，Word 自带的「日期」样式就写着 25 个字、100 磅值。
- */
-function inPoints(files, doc) {
-  const sheet = parseXml(files.get('word/styles.xml') || '<w:styles xmlns:w="w"/>'), { paragraph, styleSize } = createFormatter(sheet), styles = new Map(all(sheet,'w:style').map(n => [n.attrs['w:styleId'],n]));
-  const normal = [...styles].find(([,n]) => n.attrs['w:type'] === 'paragraph' && ['1','true'].includes(n.attrs['w:default']))?.[0], base = styleSize(el('w:p')), chains = new Map();
-  const chain = id => {
-    if (!chains.has(id)) { const list = []; for (let n = styles.get(id); n && !list.includes(n) && list.length < 50; n = styles.get(child(n,'w:basedOn')?.attrs['w:val'])) list.unshift(n); chains.set(id,list.map(n => child(child(n,'w:pPr'),'w:ind')).filter(Boolean).map(sides)); }
-    return chains.get(id);
-  };
+/** 按字数写的缩进换成磅值。引擎一律按段落样式的字号换算，写着三号字、样式是五号的，会偏出去一大截。 */
+function inPoints({ paragraph }, doc) {
   let changed = false;
   for (const p of all(doc,'w:p')) {
-    const props = child(p,'w:pPr'), ind = child(props,'w:ind'), levels = [...chain(child(props,'w:pStyle')?.attrs['w:val'] || normal),sides(ind ?? {})];
-    const last = (side, i) => levels.findLast(l => l[side][i] !== undefined), chars = side => last(side,0)?.[side][0];
-    if (!['left','right','first'].some(chars)) continue;
-    const near = (want, was) => was !== undefined && Math.abs(was-want) <= Math.max(40,Math.abs(want)*0.15) ? was : Math.round(want), twips = side => last(side,0)[side][1];
-    const first = chars('first') ? near(chars('first')*paragraph(p).size/5,twips('first')) : last('first',1)?.first[1] ?? 0, attrs = {...ind?.attrs};
-    const put = (name, value, ...others) => { for (const key of [name,...others]) { delete attrs['w:'+key]; delete attrs['w:'+key+'Chars']; } attrs['w:'+name] = String(value); attrs['w:'+name+'Chars'] = '0'; };
-    if (chars('left')) put('left',near(chars('left')*base/5+Math.max(0,-first),twips('left')),'start');
-    if (chars('right')) put('right',near(chars('right')*base/5,twips('right')),'end');
+    const f = paragraph(p), attrs = {...child(child(p,'w:pPr'),'w:ind')?.attrs};
+    if (!f.byChars.length) continue;
     // 样式里写的是另一种的，也要写 0 盖住。
-    if (chars('first')) { put(first < 0 ? 'hanging' : 'firstLine',Math.abs(first),first < 0 ? 'firstLine' : 'hanging'); attrs[first < 0 ? 'w:firstLineChars' : 'w:hangingChars'] = '0'; }
+    const put = (name, value, other) => { for (const key of [name,other]) for (const tail of ['','Chars']) delete attrs['w:'+key+tail]; attrs['w:'+name] = String(value); attrs['w:'+name+'Chars'] = '0'; };
+    if (f.byChars.includes('left')) put('left',f.left,'start');
+    if (f.byChars.includes('right')) put('right',f.right,'end');
+    if (f.byChars.includes('first')) { put(f.first < 0 ? 'hanging' : 'firstLine',Math.abs(f.first),f.first < 0 ? 'firstLine' : 'hanging'); attrs[f.first < 0 ? 'w:firstLineChars' : 'w:hangingChars'] = '0'; }
     setProp(p,el('w:ind',attrs));
     changed = true;
   }
@@ -117,11 +99,11 @@ function inPoints(files, doc) {
  */
 function forEngine(docx) {
   const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
-  const indented = chars(files.get('word/styles.xml')), main = parseXml(files.get(MAIN));
+  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'));
   let changed = false;
   for (const [name,data] of files) if (story.test(name) && (indented || chars(data))) {
     const doc = name === MAIN ? main : parseXml(data);
-    if (inPoints(files,doc)) { files.set(name,serializeXml(doc)); changed = true; }
+    if (inPoints(formatter,doc)) { files.set(name,serializeXml(doc)); changed = true; }
   }
   if (!skipsPages(main)) return changed ? writeZip(files) : docx;
   const put = (name, root, node, old) => {
