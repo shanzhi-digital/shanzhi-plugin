@@ -269,6 +269,26 @@ test('long documents are measured by their first and last pages, whether or not 
   // 估得太长、其实只有一页的，照样量得成。
   assert.equal((await createLayoutChecker({get:()=>drawing()}).measure(lined(),undefined,{long:true}))?.count,1);
 });
+test('when a later section sets its own page number, the copy to draw carries a paragraph count so that the engine lays out every page',async()=>{
+  const sect=inner=>'<w:p><w:pPr><w:sectPr>'+inner+'</w:sectPr></w:pPr></w:p>',pages=Array.from({length:4},(_,i)=>'<w:p><w:pPr><w:pageBreakBefore/></w:pPr>'+run('第'+i+'段')+'</w:p>').join('');
+  const start='<w:pgNumType w:start="1"/>',type=v=>'<w:type w:val="'+v+'"/>',own={'docProps/app.xml':'<Properties><Pages>9</Pages></Properties>'},link='<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>';
+  // 真引擎见不到段落数，就只画到新一节的头一页。
+  const stops=()=>{
+    const kit=drawing(),draw=kit.renderImages;
+    kit.renderImages=async(request,signal)=>{const all=await draw(request,signal);return /<Paragraphs>\d/.test(readZip(kit.seen.at(-1).bytes).get('docProps/app.xml') ?? '') ? all : {images:all.images.slice(0,2),pageCount:2};};
+    return kit;
+  };
+  for(const [first,last,count,extra] of [['',start,5],['',type('oddPage'),5],['',type('evenPage'),5],['',start,5,own],[start,'',2],['',type('nextPage'),2]]){
+    const files=readZip(fixture(p('封面')+sect(first)+pages+sect(last),extra));
+    if(extra) files.set('_rels/.rels',Buffer.from(files.get('_rels/.rels').toString().replace('</Relationships>',link+'</Relationships>')));
+    const bytes=writeZip(files),kept=Buffer.from(bytes),kit=stops(),look=await createLayoutChecker({get:()=>kit}).measure(bytes),sent=kit.seen[0].bytes;
+    assert.equal(look.count,count,first+'|'+last);
+    // 正文一个字都没动，本来画得全的原样送去。
+    assert.equal(xml(sent),xml(bytes));
+    assert.ok(bytes.equals(kept) && (count===2)===sent.equals(bytes));
+    if(count===5) assert.deepEqual(['_rels/.rels','[Content_Types].xml'].map(part=>xml(sent,part).match(/docProps\/app\.xml/g).length),[1,1]);
+  }
+});
 test('a finished document is measured by itself, once when nothing is wrong',async t=>{
   const kit=drawing(),h=await generated(t,kit,lined()),{status,audit}=await h.write();
   assert.equal(status,'GENERATED');
