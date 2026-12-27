@@ -647,6 +647,8 @@ test('单位和日期写在一段里的，各自成段，日期跟着单位；�
     const body = made(name,gap,props,inner), [one,two] = [fields.signer,fields.date].map(t => paragraphOf(body,t));
     assert.ok(one !== two && textOf(one) === fields.signer && textOf(two) === fields.date,name);
     assert.ok(spotOf(two).left > 14 && Math.min(Math.abs(spotOf(one).mid-spotOf(two).mid),Math.abs(spotOf(one).right-spotOf(two).right)) <= 0.1,JSON.stringify([spotOf(one),spotOf(two)]));
+    // 样式里有段前、段后的，拆开的两行之间也不多出空白。
+    assert.deepEqual([[one,'w:after'],[two,'w:before']].map(([p,k]) => child(propsOf(p),'w:spacing')?.attrs[k]),['0','0'],name);
   }
   const body = made('示例市教育局'+' '.repeat(10),'');
   assert.equal(paragraphOf(body,fields.signer),paragraphOf(body,fields.date));
@@ -661,6 +663,9 @@ test('空格多得照算放不下的、分成两栏排的，位置量不准，�
   // 西文字体里的空格只有四分之一个字宽，单位靠空格、日期靠缩进摆在同一条中线上的，按半个字宽才对得齐。
   const narrow = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="32"/>', [name,own] = both(para(' '.repeat(32)+'示例市教育局',{fmt:narrow}),para('2026年10月7日',{ind:'w:firstLine="4850"'}));
   assert.ok(Math.abs(name.mid-own.mid) <= 0.1 && Math.abs(own.mid-19) <= 0.6,JSON.stringify([name,own]));
+  // 日期写成叉的，一个叉占一个字宽：从第 10.75 个字起、11 个字，中间在第 16.25 个字。
+  const [,crossed] = both(para('示例市教育局',{ind:'w:firstLine="4000"'}),para('××××年××月××日',{ind:'w:firstLine="3440"'}));
+  assert.ok(Math.abs(crossed.mid-16.25) <= 0.1,JSON.stringify(crossed));
   // 分两栏排的，看不出在哪一栏，照常见的写法：日期右边空四个字，单位对着日期。
   const parsed = parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'left'}),portrait+'<w:cols w:num="2" w:space="425"/>')), {body} = write(settled(parsed)), [one,two] = [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t)));
   assert.ok(Math.abs(one.mid-two.mid) <= 0.1 && one.left > 14,JSON.stringify([one,two]));

@@ -6,7 +6,9 @@ import { containers } from './graphics.js';
 
 // 落款：有几行、每行是谁、对着哪条竖线。来样靠空格、缩进、换行还是小表格摆出来的，都在这里读成一条竖线，再用真正的对齐写回去，名称和日期多长都不会散。
 
-const val = n => n?.attrs['w:val'], turned = p => { const n = child(child(p,'w:pPr'),'w:bidi'); return n && !['0','false','off'].includes(val(n)); }, han = ch => ch.codePointAt(0) > 255;
+const val = n => n?.attrs['w:val'], turned = p => { const n = child(child(p,'w:pPr'),'w:bidi'); return n && !['0','false','off'].includes(val(n)); };
+// 「××××年××月××日」里的叉用的是中文字体，占一个字宽。
+const han = ch => ch.codePointAt(0) > 255 || ch === '×';
 /** 一行放得下几个字。数字、字母连着的不从中间断开。 */
 function cutAt(list, limit) {
   const over = Math.max(1,list.findIndex(c => c.x+c.wide > limit)), joined = i => i > 0 && /[\dA-Za-z]/.test(list[i].ch) && /[\dA-Za-z]/.test(list[i-1].ch) && list[i].at === list[i-1].at+1;
@@ -151,13 +153,14 @@ export function keepPoints(blocks, { paragraph }) {
     if (both.some(key => Number(ind[key+'Chars']) > 300) && both.every(key => Math.abs(Number(ind[key])-Number(ind[key+'Chars'])*u) < u*50)) for (const key of both) ind[key+'Chars'] = '0';
   }
 }
+const none = name => ({[name]:'0',[name+'Lines']:'0',[name+'Autospacing']:'0'});
 /** 文字已经换成填写的位置以后，把读出来的几行写回去。 */
 export function writeClosing(main, closing) {
   const width = areaWidths(main), body = child(child(main,'w:document'),'w:body'), made = new Map();
   for (const { b, rows } of closing) {
     const copies = rows.map((row,i) => i ? structuredClone(b.node) : b.node);
-    // 段前、段后的空只留在头尾两行外侧。
-    if (rows.length > 1) copies.forEach((p,i) => { const gap = child(child(p,'w:pPr'),'w:spacing')?.attrs || {}; for (const name of Object.keys(gap)) if (i && name.startsWith('w:before') || i < rows.length-1 && name.startsWith('w:after')) gap[name] = '0'; });
+    // 段前、段后的空只留在头尾两行外侧，样式里带来的也一样。
+    if (rows.length > 1) copies.forEach((p,i) => setProp(p,el('w:spacing',{...child(child(p,'w:pPr'),'w:spacing')?.attrs,...i && none('w:before'),...i < rows.length-1 && none('w:after')})));
     copies.forEach((p,i) => {
       const { side, from } = rows[i], area = width(b.node), slot = '⟦GWT:'+rows[i].s.key+'⟧';
       for (const t of runs(p)) if (t.children[0]) t.children[0].value = textOf(t).includes(slot) ? slot : '';
