@@ -249,7 +249,7 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-rightOf(p,f.size);
   // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
   if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setFirstLine(p,0,f.size);
-  if (!['left','center'].includes(f.align) || !text.trim() || f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
+  if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
@@ -269,16 +269,18 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
       at += ch.length;
     }
   }
-  let over = Math.min(used-width,(grown+seams)*u);
-  if (over <= (gap || !movable ? 0 : -spare*u)) return;
-  if (!gap) { over = Math.min(used-width+spare*u,(grown+seams)*u);
-    if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter);
-    // 靠左缩进摆过去的，左缩进让出来。
-    else if (movable && over > 0 && !f.first && f.left >= over) setProp(p,el('w:ind',{...child(child(p,'w:pPr'),'w:ind').attrs,'w:left':String(Math.round(f.left-over)),'w:leftChars':'0'}));
+  const least = gap?.index && text.slice(0,gap.index).trim() ? 2 : 0, spots = gap ? Array.from({length:gap[0].length-least},(_,i) => gap.index+gap[0].length-1-i) : [], room = spots.reduce((sum,i) => sum+wide.get(i),0), need = used-width+spare*u;
+  // 靠缩进摆过去的，整行往左让。中间空着一大截、收得下的，收中间。
+  if (movable && need > 0 && room < used-width && grown > -Infinity) {
+    if (f.first >= need) moveTo(p,f.first-need,f,formatter);
+    else if (!f.first && f.left >= need) setProp(p,el('w:ind',{...child(child(p,'w:pPr'),'w:ind').attrs,'w:left':String(Math.round(f.left-need)),'w:leftChars':'0'}));
     return;
   }
-  const least = gap.index && text.slice(0,gap.index).trim() ? 2 : 0, cut = new Set();
-  for (let i = gap.index+gap[0].length-1; i >= gap.index+least && over > 0; i--) { cut.add(i); over -= wide.get(i); }
+  // 前面空一大截推过去的，收的也是整行往左让，照实际超出的收。
+  let over = movable && !least && grown > -Infinity ? need : Math.min(used-width,(grown+seams)*u);
+  if (over <= 0) return;
+  const cut = new Set();
+  for (const i of spots) if (over > 0) { cut.add(i); over -= wide.get(i); }
   if (over > 0) return;
   at = 0;
   for (const t of nodes) {

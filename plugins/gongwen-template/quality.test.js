@@ -262,6 +262,9 @@ test('抄送和印发都没填时，不留下空的版记框；只填一样的�
   const spot = '<wp:positionV relativeFrom="paragraph"><wp:posOffset>127000</wp:posOffset></wp:positionV>', shape = '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic>';
   const anchored = drawn.replace(/<w:pict>.*<\/w:pict>/,'<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:anchor>'+spot+shape+'</wp:anchor></w:drawing>');
   assert.equal(write(parseDocx(sample(head+closing+para('')+anchored)),{print_info:''}).body.flatMap(n => all(n,'w:drawing')).length,0);
+  // 整块版记写在文本框里的，框和线一起去掉；填了就照留。
+  const boxed = '<w:p><w:r><w:pict><v:shape id="box" style="position:absolute;width:442pt;height:72pt"><v:textbox><w:txbxContent>'+table.replace(/<w:tr><w:tc>.*?<\/w:tc><\/w:tr>/,'')+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>', boxes = value => write(parseDocx(sample(head+closing+para('')+boxed)),{print_info:value}).body.flatMap(n => all(n,'w:tbl')).length;
+  assert.deepEqual([boxes(''),boxes(fields.print_info)],[0,1]);
   // 上边线也可以是一串带下划线的空格。
   const ruled = '<w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">                              </w:t></w:r></w:p>';
   assert.equal(textOf(write(parseDocx(sample(head+closing+para('')+ruled+stamped)),{print_info:''}).body.at(-2)),fields.date);
@@ -569,6 +572,9 @@ test('正文样子从真正的正文取：主送和正文写在一段里的，�
   assert.equal(lead('<w:p><w:pPr/>'+run('　　各县区人民政府：',big)+line+run(long,big)+'</w:p>',/各县区/),0);
   const short = para('领取人：'+'张三，'.repeat(20)), body = [first,{...first,ind:'w:firstLine="600"'},{...first,ind:'w:firstLine="660"'}].map((x,i) => para((i ? '各单位要按照要求，' : '')+long,x)).join('');
   assert.equal(lead(short+body,/^(?:领取|各单位要按|为做好)/),2);
+  // 后面跟着一长串名单、往右空了六个字的，正文不跟着名单空。
+  const names = Array.from({length:9},(_,i) => para('王某某　　县直有关部门负责同志'+i,{ind:'w:firstLine="1920"'})).join('');
+  assert.equal(lead(para(long.slice(0,60),first)+names,/^(?!关于)(?!示例市)(?!\d)/),2);
 });
 test('标题下面清掉了一整段文字、再换一页才到主送的，标题不单独占一页',()=>{
   const turn = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>', made = words => { const {body} = write(settled(parseDocx(sample(title+para(words)+turn+rest+closing)),b => b.text === words ? remove : !b.text ? {...keep} : /^各有关单位/.test(b.text) ? {disposition:'FIELD',role:'addressee',slots:[{key:'addressee',label:'主送',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined)); return turnsAt(body).length; };
@@ -654,8 +660,27 @@ test('空格多得照算放不下的、分成两栏排的，位置量不准，�
 test('带着栏目名的签字一行，名称太长放不下时整行往左让；往右推了好几个字的栏目名只写磅值，和日期对得齐',()=>{
   const label = '作者（签字）：', made = ind => { const q = settled(parseDocx(sample(head+para(label,{ind})+para('2026年10月7日',{ind:'w:firstLine="5120" w:firstLineChars="1600"'}))),b => b.text === label ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:label.length,end:label.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{signer:'云溪区住房和城乡建设局办公室'}).body,label); };
   for (const ind of ['w:left="4737"','w:firstLine="4737"']) { const p = made(ind); assert.ok(spotOf(p).right <= 28.2 && spotOf(p).left > 4,ind+JSON.stringify(indent(p))); }
+  // 中间只隔两三个空格的，收空格收不下，也是整行往左让；前面用空格推过去的，收前面的空格。
+  const dated = (before, more) => { const text = before+'日期：   2026年10月7日', q = settled(parseDocx(sample(head+para('单位（盖章）：')+para(text,more))),b => b.text === text ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:text.indexOf('2026'),end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{date:'2027年11月15日'}).body,'日期'); };
+  const pushed = dated('',{ind:'w:firstLine="5760" w:firstLineChars="1800"'}), spaced = dated(' '.repeat(36),{ind:'w:left="19" w:hanging="19"'});
+  assert.ok(Number(indent(pushed)['w:firstLine']) < 5760 && spotOf(pushed).right <= 28.2,JSON.stringify([indent(pushed),spotOf(pushed)]));
+  assert.ok(/^ {20,35}日期：   2027/.test(textOf(spaced)),textOf(spaced));
   const short = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:firstLine="4480" w:firstLineChars="1400"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;
-  assert.deepEqual([indent(paragraphOf(short,'盖单位公章'))['w:firstLine'],indent(paragraphOf(short,'盖单位公章'))['w:firstLineChars']],['4480',undefined]);
+  assert.deepEqual([indent(paragraphOf(short,'盖单位公章'))['w:firstLine'],indent(paragraphOf(short,'盖单位公章'))['w:firstLineChars']],['4480','0']);
+  const hung = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:left="2240" w:leftChars="700" w:hanging="640" w:hangingChars="200"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;
+  assert.deepEqual(['w:leftChars','w:hangingChars'].map(key => indent(paragraphOf(hung,'盖单位公章'))[key]),['0','0']);
+});
+test('几家单位并排写在一行里、后面没有日期的，还从来样的地方写起',()=>{
+  const row = '示例市教育局        示例市财政局', {body} = write(settled(parseDocx(sample(head+para(row,{ind:'w:firstLine="640"'}))),b => b.text === row ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:row.length,kind:'single',required:false,policy:'user_only'}]} : undefined));
+  assert.equal(spotOf(paragraphOf(body,fields.signer)).left,2);
+});
+test('来样把日期一段写成从右往左排的，按它看上去的位置写，这个开关去掉',()=>{
+  const {body} = write(settled(parseDocx(sample(head+para('示例市教育局',{jc:'right',ind:'w:right="1452"'})+para('2026年10月7日',{props:'<w:bidi/>',ind:'w:firstLine="1360"'})))));
+  const date = paragraphOf(body,fields.date), signer = paragraphOf(body,fields.signer);
+  assert.equal(all(date,'w:bidi')[0].attrs['w:val'],'0');
+  // 两行对着同一条中线，都在右半边。
+  const middle = p => (spotOf(p).left+spotOf(p).right)/2;
+  assert.ok(Math.abs(middle(date)-middle(signer)) < 0.5 && middle(date) > 18,JSON.stringify([spotOf(date),spotOf(signer)]));
 });
 test('没有线、只用来摆落款的小表格拆开，换成一行一段；有线的表单不动',()=>{
   const made = side => write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr><w:tblBorders><w:top w:val="'+side+'"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+para('示例市教育局',{jc:'right'})+para('2026年10月7日',{jc:'right'})+'</w:tc></w:tr></w:tbl>'+para(''))))).body;

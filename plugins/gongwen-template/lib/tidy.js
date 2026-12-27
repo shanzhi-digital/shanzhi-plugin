@@ -112,6 +112,9 @@ export const hollow = n => bare(n) || n.name === 'w:p' && lined(n) && !all(n,'w:
  * keys 是段落原来的字段，由填写时记下；imprint 判断是不是版记里的字段，flow 是新写的正文段落。
  */
 export function dropImprint(doc, imprint, flow) {
+  // 写在文本框里的，一样都没填时整个框去掉。
+  const empty = n => containers.includes(n.name) && all(n,'w:p').some(p => p.keys?.some(imprint)) && !all(n,'w:t').some(t => textOf(t).trim());
+  walk(doc,n => { if (n.children?.some(empty)) n.children = n.children.filter(c => !empty(c)); });
   const body = bodyOf(doc), list = body.children, from = list.findLastIndex(n => flow.has(n) || n.filled === 'closing'), hosts = list.slice(from+1).filter(n => from >= 0 && solid(n) && own(n).some(p => p.keys?.some(imprint)));
   if (!hosts.length || hosts.some(n => !hollow(n) || all(n,'w:sectPr').length || own(n).some(p => p.keys?.some(key => !imprint(key))))) return;
   const gone = new Set(hosts), line = n => !gone.has(n) && separator(n);

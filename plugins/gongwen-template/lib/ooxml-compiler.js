@@ -388,8 +388,8 @@ export function flowSamples(blocks, stylesDoc) {
     const list = [...groups[key].values()].sort((a,b) => b.weight-a.weight), sums = new Map(), total = x => sums.get(x.plain);
     for (const x of list) sums.set(x.plain,(sums.get(x.plain) || 0)+x.weight);
     let best = list.reduce((a,b) => total(b) > total(a) ? b : a);
-    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，整篇正文不能跟着居中。
-    const plain = key === 'body' && (best.format.align === 'center' ? list.find(x => x.format.align !== 'center') : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
+    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，首行空出四个多字的是对着别处排的名单、签字，整篇正文不能跟着它们。
+    const aside = x => x.format.align === 'center' || x.format.first > x.format.size*90, plain = key === 'body' && (aside(best) ? list.find(x => !aside(x)) : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
     if (plain) best = plain;
     return {...best,total:total(best)};
   };

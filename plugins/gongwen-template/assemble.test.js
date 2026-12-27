@@ -114,6 +114,10 @@ test('封面照来样单独一页：换页写在后一样东西上，封面下�
   // 目录和标题在同一页上：目录去掉以后，它后面的换页也不要。目录自己一页的，不管是分页分开的还是空行撑开的，标题那一页还是封面；撑开的是清掉的文字，不算。
   const contents = para('目录',{props:center})+para('一、历史情况……………1')+para('二、历史措施……………3'), decide = b => /目录|……|^旧/.test(b.text) ? gone : !b.text && b.disposition === 'FLOW' ? {disposition:'KEEP',role:'body',slots:[]} : named(b);
   assert.deepEqual([contents+turn,turn+contents+turn,para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn,para('旧起草说明',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1,1,0]);
+  // 封面上的日期把空行隔成两截的，合起来够半页也算。
+  const airy = para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(7), day = para('2026年8月',{props:center}), dated = b => b.text === '2026年8月' ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:0,end:7,kind:'single',required:false,policy:'user_only'}]} : decide(b);
+  const large = '<w:p><w:pPr><w:rPr><w:sz w:val="84"/></w:rPr></w:pPr></w:p>'.repeat(9);
+  assert.deepEqual([airy+day+airy,large+day+large.slice(0,large.length/3),day].map(step => turns(write(title+step+contents+text,{decide:dated})).length),[1,1,0]);
   assert.equal(turns(write(title+contents+turn+text+closing,{decide:b => b.text === '目录' ? {...keep,role:'subtitle'} : decide(b)})).length,0);
   // 后一页开头的小标题认成了标题的续行，也不把封面和正文连到一起。同一页上的续行才跟着标题去掉。
   const again = b => /^旧/.test(b.text) ? {...gone,role:'title_continuation'} : named(b);

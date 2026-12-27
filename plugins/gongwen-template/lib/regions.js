@@ -25,9 +25,10 @@ const dated = /^\s*(?:[\dXx×〇○零一二三四五六七八九]\s*){2,4}[^年
 /** 一段大约多高，单位是二十分之一磅。只用来分清线在哪一行的上面、哪一行的下面。 */
 function heightOf(p, { paragraph, setting }, section) {
   const f = paragraph(p), space = setting(p,'w:spacing')?.attrs || {}, grid = child(section,'w:docGrid')?.attrs, line = Number(f.line) || 240, rows = Math.max(1,Math.ceil((f.indent+textWidth(f.text.trim(),f.size))/sectionWidth(section)-0.05));
-  const around = (Number(space['w:before']) || 0)+(Number(space['w:after']) || 0);
+  // 空行的字号写在段落标记上。
+  const around = (Number(space['w:before']) || 0)+(Number(space['w:after']) || 0), size = !f.text.trim() && Number(val(child(child(child(p,'w:pPr'),'w:rPr'),'w:sz')))/2 || f.size;
   if (/^(?:exact|atLeast)$/.test(space['w:lineRule'])) return around+rows*line;
-  return around+rows*line/240*Math.max(f.size*26,/^lines/.test(grid?.['w:type']) && Number(grid['w:linePitch']) || 0);
+  return around+rows*line/240*Math.max(size*26,/^lines/.test(grid?.['w:type']) && Number(grid['w:linePitch']) || 0);
 }
 /** 表格一格某一边的线。格里没写的看这一行、整张表和表格样式。 */
 function edgeOf(table, row, cell, side, inner, styles) {
@@ -289,7 +290,7 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const contents = b => b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text);
   // 从上往下走一遍。between 是上一样有主的东西以后遇到的：空行、清掉的东西、换页。
   const parts = [], spans = new Set();
-  // tall 是上一样有主的东西、或者最近一次换页以后，到这里为止有多高，empty 是其中空行有多高；half 是半页。
+  // tall 是上一样有主的东西、或者最近一次换页以后，到这里为止有多高；empty 是这一页上的空行一共有多高，标题、日期隔开的也算在一起；half 是半页。
   let between = [], place = 0, tall = 0, empty = 0;
   const half = (Number(child(sections[0],'w:pgSz')?.attrs['w:h']) || 16838)*0.5;
   const turn = () => { between.push('turn'); tall = empty = 0; };
@@ -305,7 +306,8 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
       parts.push({ node:n, region, table:tables.get(n), section:sections[place], between, closes:region === 'closing' && of(n).some(b => stays(b) && closes(b)), host:i === flow, titled:i === titled, spans, rule:rules.get(n), tall });
       // 「目录」两个字被认成副标题的，下面清掉的还是目录。
       between = contents(b) ? ['toc'] : [];
-      tall = empty = 0;
+      tall = 0;
+      if (i >= front) empty = 0;
       if (i < titled && all(n,'w:txbxContent').some(x => all(x,'w:p').some(p => byNode.get(p) && stays(byNode.get(p)))) && (all(n,'wp:anchor').length || all(n,'v:rect').concat(all(n,'v:shape')).some(x => /position:absolute/.test(x.attrs.style || '')))) fixed = true;
     // 标题的续行和标题在同一页上。隔着分页的是后面一页的小标题，换页要留着。
     } else if (continued(b || {role:''}) && parts.length && i > titled && !between.includes('turn')) between = [];

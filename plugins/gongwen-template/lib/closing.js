@@ -6,7 +6,7 @@ import { containers } from './graphics.js';
 
 // 落款：有几行、每行是谁、对着哪条竖线。来样靠空格、缩进、换行还是小表格摆出来的，都在这里读成一条竖线，再用真正的对齐写回去，名称和日期多长都不会散。
 
-const val = n => n?.attrs['w:val'], han = ch => ch.codePointAt(0) > 255;
+const val = n => n?.attrs['w:val'], turned = p => { const n = child(child(p,'w:pPr'),'w:bidi'); return n && !['0','false','off'].includes(val(n)); }, han = ch => ch.codePointAt(0) > 255;
 /** 一行放得下几个字。数字、字母连着的不从中间断开。 */
 function cutAt(list, limit) {
   const over = Math.max(1,list.findIndex(c => c.x+c.wide > limit)), joined = i => i > 0 && /[\dA-Za-z]/.test(list[i].ch) && /[\dA-Za-z]/.test(list[i-1].ch) && list[i].at === list[i-1].at+1;
@@ -66,7 +66,8 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
       if (rest.length) { const back = rest[0].x-(origin = Math.max(0,f.left)); rest = rest.map(c => ({...c,x:c.x-back})); }
     }
   });
-  return lines;
+  // 写着从右往左排的，左右是反的。
+  return turned(p) ? lines.map(l => { const by = width-l.to-l.from; return {...l,from:l.from+by,to:l.to+by,chars:l.chars.map(c => ({...c,from:c.from+by,to:c.to+by}))}; }) : lines;
 }
 
 const isDate = s => /^date/.test(s.key) || /^成文日期/.test(s.label), signs = s => /^signer(?:_|$)/.test(s.key) || /^落款/.test(s.label) || isDate(s);
@@ -138,15 +139,16 @@ export function readClosing(main, blocks, formatter) {
 }
 /** 对着竖线写。中线两边留得一样宽，字才会居中在它上面。 */
 function place(p, side, left, right) {
+  if (turned(p)) setProp(p,el('w:bidi',{'w:val':'0'}));
   setProp(p,el('w:ind',{'w:left':String(Math.round(left)),'w:leftChars':'0','w:right':String(Math.round(right)),'w:rightChars':'0','w:firstLine':'0','w:firstLineChars':'0'}));
   setProp(p,el('w:jc',{'w:val':{left:'left',mid:'center',right:'right'}[side]}));
 }
-/** 正文后面的栏目名、附注，往右推了好几个字的，缩进只留磅值：有的软件按样式的字号算字数，会和落款对不齐。 */
+/** 正文后面的栏目名、附注，往右推了好几个字的，缩进照磅值，字数写 0：有的软件按样式的字号算字数，会和落款对不齐。不写的话，样式里的字数会顶上来。 */
 export function keepPoints(blocks, { paragraph }) {
   const last = blocks.findLastIndex(b => b.disposition === 'FLOW' && b.text.trim());
   for (const b of blocks.slice(last+1)) if (b.part === MAIN && !b.cell && !b.box) {
-    const ind = child(child(b.node,'w:pPr'),'w:ind')?.attrs || {}, u = paragraph(b.node).size/5;
-    for (const key of ['w:left','w:firstLine']) if (Number(ind[key+'Chars']) > 300 && Math.abs(Number(ind[key])-Number(ind[key+'Chars'])*u) < u*50) delete ind[key+'Chars'];
+    const ind = child(child(b.node,'w:pPr'),'w:ind')?.attrs || {}, u = paragraph(b.node).size/5, both = ['w:left','w:firstLine','w:hanging'].filter(key => Number(ind[key+'Chars']));
+    if (both.some(key => Number(ind[key+'Chars']) > 300) && both.every(key => Math.abs(Number(ind[key])-Number(ind[key+'Chars'])*u) < u*50)) for (const key of both) ind[key+'Chars'] = '0';
   }
 }
 /** 文字已经换成填写的位置以后，把读出来的几行写回去。 */
