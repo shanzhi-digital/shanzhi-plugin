@@ -5,8 +5,8 @@ import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {pick} from './lib/review.js';
-import {columnsIn,columnTitle,namesByLayout,onlyLabels,readsAsTitle} from './lib/columns.js';
-import {lostNames,recheck} from './lib/structure.js';
+import {columnsIn,columnTitle,namesByLayout,onlyLabels,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
+import {lostNames,recheck,titleRow} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
@@ -93,10 +93,9 @@ test('names no list has are read from how the line is laid out',()=>{
   const names=(...lines)=>namesByLayout(lines.map(text=>({text})));
   const stock='证券代码：000000　　公告编号：2026-001', t='可转债代码：113037　　可转债简称：示例转债';
   assert.deepEqual(names(stock,t),['可转债代码','可转债简称']);
-  // 旁边一个认得的栏目都没有的，拿不准，不认；识别时已经认作附注的可以。
-  assert.deepEqual(names(t),[]);
-  assert.deepEqual(namesByLayout([{text:'可转债代码：113037',note:true}]),['可转债代码']);
-  // 剩下的一个字是姓氏的，不是说一件事的哪一方面的，都不认。
+  // 单独一行时要写着内容才算，前后还有别的栏目的，空着也算。
+  assert.deepEqual([names('可转债代码：113037'),names('分工：　　　'),names('姓名：　　　','分工：　　　')],[['可转债代码'],[],['分工']]);
+  // 剩下的字散成单字的、是姓氏的，不是说一件事的哪一方面的，都不认。
   for(const line of ['联系人：李四　　王进度：已完成','联系人：李四　　执行车辆：5辆']) assert.deepEqual(names(line),[],line);
   assert.deepEqual(names('项目名称：示例工程','评价年度：2025年'),['评价年度']);
   // 人名、单位名写在冒号前面的不算，后面写着人名的多半也是单位。
@@ -109,7 +108,7 @@ test('names no list has are read from how the line is laid out',()=>{
   // 全由通用词拼成、说的却是一个单位的，也不算。
   for(const t of ['机构编制委员会办公室','学生工作办公室']) assert.equal(readsAsTitle(t),false,t);
   // 「项」「程」能当姓氏、「行」像银行，但「选项」「工程」「执行」只有一种意思。
-  for(const t of ['信息公开选项','工程名称','执行主编','通知编号']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+t+'：'),[t]);
+  for(const t of ['信息公开选项','工程名称','工程项目名称','执行主编','通知编号']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+t+'：'),[t]);
   // 整排空着等人填的，名称里也不能带着人名、单位名，不管夹在哪里、姓氏多少见。
   for(const who of ['填表郑方人','联系路涛浩人','地梅总址','尚英康怡','证明谈丽强秀人','地青禾书店址','证券代腾飞项目码','腾飞科技证券代码','云岭街道办事处证券代码']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+who+'：'),[],who);
   for(const line of ['填表郑方人：　　　　填表日期：','证明唐嘉人人：（签字） 联系电话： 单位名称（盖章） 年 月 日','法定代表人签字（加盖单位公易强章）：']) assert.doesNotMatch(master(parse(para(line,'right'))).text,/郑方|唐嘉|易强/,line);
@@ -126,7 +125,7 @@ test('names no list has are read from how the line is laid out',()=>{
 });
 // 人名、单位写在冒号前面，和别的栏目并排的几种排法。
 const clashes=[['示例甲：0000-1234567','王五','13800000000','李四','13900000000'],['某某','王小明','编辑','李四光','校对'],['某某','青禾科技有限公司','示例路1号','云岭市教育局','示例路2号'],['某某','腾飞科技','张三','青禾大学','李四'],
-  ['某某','欧阳小明','','上官丽','示例内容'],['某某','迪丽热巴','到会','买买提江','请假'],['某某','晨光集团','5.2万元','云岭县','3.1万元'],['某某','深圳','12人','内蒙古','8人'],['某某','仝伟','13800000000','缑红国','13900000000'],['某某','青禾进度','已完成','晨光金额','5.2万元'],['某某','深圳情况','已完成','渝金额','5.2万元'],['某某','工程学院情况','已完成','示例甲说明','无']];
+  ['某某','欧阳小明','','上官丽','示例内容'],['某某','迪丽热巴','到会','买买提江','请假'],['某某','晨光集团','5.2万元','云岭县','3.1万元'],['某某','深圳','12人','内蒙古','8人'],['某某','仝伟','13800000000','缑红国','13900000000'],['某某','青禾进度','已完成','鑫源金额','5.2万元'],['某某','腾飞科技进度','已完成','百度项目金额','5.2万元'],['某某','深圳情况','已完成','渝金额','5.2万元'],['某某','工程学院情况','已完成','示例甲说明','无']];
 test('people, companies and places in front of a colon never pass for names, in a table or out of it',()=>{
   const cells=(...row)=>'<w:tbl><w:tr>'+row.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr></w:tbl>';
   for(const [,a,x,b,y] of clashes) for(const line of [a+'：'+x+'　　'+b+'：'+y,a+'：'+x+'　　联系电话：'+y,'联系人：　　　　'+a+'：'+x+'　　'+b+'：'+y,'项目名称：示例工程　　'+b+'：'+y]){
@@ -146,16 +145,16 @@ test('people, companies and places in front of a colon never pass for names, in 
   }
 });
 test('the names a line may keep are worked out from the sample each time, nothing handed in counts',()=>{
-  const lines=['证券代码：000000','可转债代码：113037'], q=parseDocx(fixture([...lines.map(t=>para(t)),...top,...sign].join(''))), id=at(q,lines[1]).id;
-  assert.deepEqual(at(q,lines[1]).names,['可转债代码']);
+  const lines=['联系人：李四','分工：　　　　'], q=parseDocx(fixture([...lines.map(t=>para(t)),...top,...sign].join(''))), id=at(q,lines[1]).id;
+  assert.deepEqual(at(q,lines[1]).names,['分工']);
   // 改名称、改归属时顺带传进来的不收，也不会记进草稿。
-  const made=change(q,[{id,disposition:'FIELD',label:'示例市教育局',names:['示例市教育局','113037'],slots:[{label:'王五',names:['王五']}]}]);
-  assert.deepEqual(at(made,lines[1]).names,['可转债代码']);
+  const made=change(q,[{id,disposition:'FIELD',label:'示例市教育局',names:['示例市教育局','王五'],slots:[{label:'王五',names:['王五']}]}]);
+  assert.deepEqual(at(made,lines[1]).names,['分工']);
   assert.ok(![...made.manual.values()].some(x=>'names' in x));
   // 草稿里就算写着，重新识别时也不用。
-  const bent={...made,manual:new Map([...made.manual].map(([k,v])=>[k,{...v,names:['113037']}]))}, again=apply(bent,pick(bent,'signer',[q.blocks.find(b=>b.text==='示例市教育局').id]));
-  assert.deepEqual(at(again,lines[1]).names,['可转债代码']);
-  // 旁边认得的栏目归进了正文，这一行没有别的栏目作证，就不再放行。
+  const bent={...made,manual:new Map([...made.manual].map(([k,v])=>[k,{...v,names:['王五']}]))}, again=apply(bent,pick(bent,'signer',[q.blocks.find(b=>b.text==='示例市教育局').id]));
+  assert.deepEqual(at(again,lines[1]).names,['分工']);
+  // 旁边的栏目归进了正文，这一行空着又单独一行，就不再放行。
   const alone=change(q,[{id:at(q,lines[0]).id,disposition:'FLOW'}]);
   assert.deepEqual(at(alone,lines[1]).names??[],[]);
   // 退回整行填写，照样存得了，来样的内容也不会留下。
@@ -177,6 +176,47 @@ test('what the last check would turn down is not kept as it stands',()=>{
   const sign='编制单位（盖章）：　　　　　　编制人：　　　　日期：　　年　　月　　日', many=['联系人','联系电话','传真','电子邮箱','通讯地址','邮政编码','经办人','审核人','填表人','项目负责人','单位负责人','报送人','推荐人','申请人'].map(n=>n+'：示例内容'), m=parse(...many.map(body),body(sign));
   assert.equal(at(m,sign).disposition,'FIELD');
   const {text}=master(m); for(const t of [...many.map(x=>x.split('：')[0]+'：'),'编制单位（盖章）：','编制人：']) assert.ok(text.includes(t),t);
+});
+test('a company known by an ordinary word is let through only with a warning, never when the sample names it',()=>{
+  // 「晨光」本身就是一个词，光看这一行分不出是字号，留下来要请用户核对。
+  const t='晨光金额：5.2万元　　联系人：李四', q=parse(body(t));
+  assert.deepEqual(at(q,t).names,['晨光金额']);
+  assert.ok(master(q).notes.some(n=>n.includes('请核对')&&n.includes('「晨光金额')));
+  // 来样别处写着这家单位的，就认得出来了。
+  const p=parse(body('报价单位：晨光贸易有限公司'),body(t));
+  assert.ok(!(at(p,t).names||[]).includes('晨光金额'));
+  assert.ok(!master(p).text.includes('晨光'));
+  assert.ok(!(at(parse(body('晨光金额：晨光医院　　联系人：李四')),'晨光金额：晨光医院　　联系人：李四').names||[]).includes('晨光金额'));
+  // 落实、情况都是公文套话，平时不用核对，靠分词才认出来的照样列出来。
+  assert.ok(master(parse(body('项目名称：示例工程　　落实情况：已完成'))).notes.some(n=>n.includes('「落实情况」')));
+  // 词里带着姓氏字的，姓氏字打头的，都不认。
+  for(const n of ['高兴情况','黄昏说明','应进度','原说明']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
+  // 省市名也是词，不认。
+  for(const who of ['深圳','新疆','日照']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+who+'金额：5.2万元'}]),[],who);
+});
+test('titles are read more widely in the sample than they are let through at the end',()=>{
+  // 识别时看得出是栏目名的格子和签字行照样留下，编译那一关只放行写在 names 里的。
+  for(const t of ['批准单位（盖章）','年　　月','申 请 者：','座机：　　手机：','负责人签字：________　（单位对外章）　____年____月____日']) assert.ok(titlesOnly(t),t);
+  assert.ok(!titlesOnly('张三　　年　　月'));
+  assert.deepEqual(['批准单位','签字确认','承诺及签名'].map(titleRow),[true,true,false]);
+  assert.equal(onlyLabels('负责人签字：_　（单位对外章）',[]),false);
+  assert.ok(onlyLabels('负责人签字：_　（单位对外章）',['(单位对外章)']));
+  // 几页表格各有一行一模一样的空签字行，共用一个可以不填的字段。
+  const hand='申请人名称：　　　　　　（盖单位公章）', q=parse(...Array(4).fill([body('备注：见附表'),para(hand)]).flat());
+  const rows=q.blocks.filter(b=>b.text===hand);
+  assert.deepEqual([rows.length,new Set(rows.map(b=>b.slots[0]?.key)).size],[4,1]);
+  assert.equal(master(q).text.split('申请人名称：').length-1,4);
+  // 「应」「总」这样的字开头，后面是职务和签字盖章的，说的可能是一个人。
+  for(const t of ['应校长盖章','原主任签字','各校长盖章']) assert.deepEqual(namesByLayout([{text:'法人签字：　　　　'+t+'：'}]),[],t);
+  assert.ok(!master(parse(para('应校长盖章：   法人 签字：','right'))).text.includes('应校长'));
+  // 岗位、学历这些，前面全是通用词才认，带着别的词的不认。
+  assert.deepEqual(namesByLayout([{text:'单位性质：国有企业　　是否企业生产一线岗位：是'}]),['单位性质','是否企业生产一线岗位']);
+  assert.deepEqual(namesByLayout([{text:'单位性质：国有企业　　光谱岗位：是'}]),['单位性质']);
+});
+test('without a word splitter only names made of listed words are read off the layout',async()=>{
+  const kept=Intl.Segmenter, t='项目名称：示例工程　　光谱范围：可见光　　经费预算：无';
+  assert.deepEqual(namesByLayout([{text:t}]),['光谱范围','经费预算']);
+  try{ Intl.Segmenter=undefined; const bare=await import('./lib/columns.js?without'); assert.deepEqual(bare.namesByLayout([{text:t}]),['经费预算']); }finally{ Intl.Segmenter=kept; }
 });
 test('a cover goes as a whole, the names on it too',()=>{
   const name='2026年度示例市教育局整体支出绩效自评报告', unit='单位名称（盖章）：', rest=[para(name,'center'),blank,body(long),body(long),...sign];
@@ -243,4 +283,24 @@ test('a blank after the name of the closing date is filled as a whole',()=>{
   const t='承诺日期：　　　　　　　', q=parseDocx(fixture([para('示例承诺书','center'),blank,body(long),body(long),blank,para('承诺人签名：','right'),para(t,'right')].join('')));
   // 只填冒号后面、又把原来的空白留着，靠右的一行会被顶出去。
   assert.deepEqual(at(q,t).slots.map(s=>[s.key,t.slice(0,s.start),s.end]),[['date','承诺日期：',t.length]]);
+});
+test('a name spread out with spaces is not taken for an empty date',()=>{
+  // 「年　　级」的「年」不是空着的日期，去掉以后只剩「级」，整份就存不了。
+  for(const t of ['姓    名：                ','年    级：                '])
+    assert.ok(master(parse(body(t))).text.replace(/\s/g,'').includes(t.replace(/\s/g,'')),t);
+  assert.ok(onlyLabels('姓  名：_　　年  龄：_',['年龄']));
+  assert.ok(!onlyLabels('张三年  级：_'));
+});
+test('a name read off the layout has to be made of ordinary words',()=>{
+  // 没有姓氏可查的姓名、复姓、公司字号，看着都像短词。说得清是普通词的才留，留下的也列给用户核对。
+  for(const who of ['买买提','热依汗','次仁旺堆','上官涛军','皇甫云','鑫源','众诚伟业'])for(const [value,tail] of [['较好',''],['95分','得分'],['','']]){
+    const t='联系人：　　联系电话：　　'+who+tail+'：'+value;
+    assert.deepEqual(namesByLayout([{text:t}]),[],t);
+    assert.ok(!master(parse(body(t))).text.includes(who),t);
+  }
+  for(const [t,name] of [['项目名称：示例工程　　光谱范围：可见光','光谱范围'],['姓名：李四　　户口类型：城镇','户口类型'],['项目名称：示例工程　　拟调整情况：无','拟调整情况'],['项目名称：示例工程　　获奖情况：无','获奖情况']])assert.deepEqual(namesByLayout([{text:t}]),[name],t);
+  for(const [t,yes] of [['（院长和书记签字）',true],['（盖章和签字）',true],['（签章、和院长签字）',false],['（签章和院长签字）',false]])assert.equal(sealed(t),yes,t);
+  const c=master(parse(body('项目名称：示例工程　　光谱范围：可见光')));
+  assert.ok(c.text.includes('光谱范围：'));
+  assert.ok(c.notes.some(x=>x.includes('「光谱范围」')));
 });

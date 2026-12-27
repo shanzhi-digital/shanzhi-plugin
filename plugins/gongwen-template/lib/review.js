@@ -1,7 +1,7 @@
 import { all } from './xml.js';
 import { sha256 } from './common.js';
 import { MAIN, continued, normal } from './blocks.js';
-import { noteSpare, onlyLabels, recognize, recheck, signedDay } from './structure.js';
+import { noteSpare, recognize, recheck, signedDay, titleRow } from './structure.js';
 import { sides, signable } from './checks.js';
 import { names } from './outline.js';
 
@@ -53,7 +53,7 @@ function realised(parsed, item) {
   if (['body_start','appendix'].includes(item)) return now[0] === ids[0];
   return now.every(id => ids.includes(id)) && ids.every(id => now.includes(id) || item === 'date' && onColumn(parsed,id));
 }
-const onColumn = (parsed,id) => parsed.blocks.some(b => b.id === id && b.disposition === 'KEEP' && onlyLabels(b.text));
+const onColumn = (parsed,id) => parsed.blocks.some(b => b.id === id && b.disposition === 'KEEP' && titleRow(b.text));
 // 某一项重新指定过，或者指定已经作废时，先前对它的确认也不算数了。
 const forget = (accepted, items) => new Set([...accepted || []].filter(key => key.endsWith('_text') || !items.includes(key.split('|')[0])));
 /** 用户后来亲手改动过指定的段落时，指定跟着现状走。原来指的一段都不剩，就当作没有指定，该问的重新问。 */

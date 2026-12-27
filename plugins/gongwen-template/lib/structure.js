@@ -5,11 +5,13 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, namesByLayout, onlyLabels, roleWords, sealed, signLine, signMark } from './columns.js';
+import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, onlyLabels, roleWords, sealed, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
-export { onlyLabels };
+export { guessed, onlyLabels };
+/** 识别时看一格、一行是不是只有栏目名，可以原样留下。 */
+export const titleRow = text => titlesOnly(text) && !judge(text,true).problem;
 
 const val = n => n?.attrs?.['w:val'];
 function heading(text, props, inherited, level) {
@@ -374,17 +376,18 @@ function looseText(blocks, rows) {
   close();
   return found;
 }
-const layoutNames = (blocks, skip) => namesByLayout(blocks.filter(b => b.part === MAIN && !b.box && !b.cell && b.text.trim()).map(b => ({text:skip(b) ? '' : b.original ?? b.text,note:b.role === 'note'})));
+const allText = blocks => blocks.map(b => b.original ?? b.text).join('\n');
+const layoutNames = (blocks, skip, whole) => namesByLayout(blocks.filter(b => b.part === MAIN && !b.box && !b.cell && b.text.trim()).map(b => ({text:skip(b) ? '' : b.original ?? b.text})),whole);
 // 一格里写着好几栏的，只在这一格里互相印证。
-const ownNames = (b, shared) => b.cell ? [...shared,...namesByLayout([{text:b.original ?? b.text}])] : shared;
+const ownNames = (b, shared, whole) => b.cell ? [...shared,...namesByLayout([{text:b.original ?? b.text}],whole)] : shared;
 /**
  * 每一行里要留下、columnTitle 又不认得的名称，记在 names 上，编译时只放行这几个。names 只在这里写：
  * 每次识别、用户每次改过归属以后，都照来样的原文重新算；别处传进来的、上一次留下的都不用。
  */
 export function markNames(blocks, skip = outsideNames(blocks)) {
-  const shared = layoutNames(blocks,skip);
+  const whole = allText(blocks), shared = layoutNames(blocks,skip,whole);
   for (const b of blocks) {
-    const text = b.original ?? b.text, own = ownNames(b,shared), list = columnsIn(text,own);
+    const text = b.original ?? b.text, own = ownNames(b,shared,whole), list = columnsIn(text,own);
     delete b.names;
     if (list) b.names = extraNames(text,list);
     // 先前按栏目拆开、现在没有旁证的，栏目名不再放行，退回整行填写。
@@ -431,13 +434,13 @@ function ownText(p) { let text = ''; walk(p,n => { if (n !== p && n.name === 'w:
  * parsed 是识别结果，master 是母版，docx 或者解开以后的各个部件都行。不看编译时记了什么，别的版本编的母版也能查。
  */
 export function lostNames(parsed, master) {
-  const {blocks, manual = new Map()} = parsed, files = master instanceof Map ? master : readZip(master), skip = outsideNames(blocks), shared = layoutNames(blocks,skip), lines = new Map();
+  const {blocks, manual = new Map()} = parsed, files = master instanceof Map ? master : readZip(master), skip = outsideNames(blocks), whole = allText(blocks), shared = layoutNames(blocks,skip,whole), lines = new Map();
   for (const [part,data] of files) if (part === MAIN || /^word\/(?:header|footer)\d*\.xml$/.test(part)) lines.set(part,all(data.name || data.children ? data : parseXml(data),'w:p').map(p => normal(ownText(p).replace(/⟦GWT:\w+⟧/g,'_')).replace(/_/g,'')).filter(Boolean));
   const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), flow = blocks.findIndex(b => b.disposition === 'FLOW'), found = [];
   // 抄送、印发只要还有一项要填，抬头由写作那一步补上，母版里没有。
   const written = role => ['cc','print_info'].includes(role) && blocks.some(b => b.role === role && b.disposition !== 'REMOVE');
   for (const [i,b] of blocks.entries()) {
-    const text = b.original ?? b.text, list = lines.has(b.part) && !skip(b) && !(manual.has(b.id) && b.disposition === 'REMOVE') && !written(b.role) && !continued(b) && columnsIn(text,[...ownNames(b,shared),...b.names || []]);
+    const text = b.original ?? b.text, list = lines.has(b.part) && !skip(b) && !(manual.has(b.id) && b.disposition === 'REMOVE') && !written(b.role) && !continued(b) && columnsIn(text,[...ownNames(b,shared,whole),...b.names || []]);
     if (!list || b.slots.some(s => wholeItem(s.key,list))) continue;
     // 一段对一段：先找几个栏目名都在的，没有这样的一段再逐个找。
     // 落款写着「某某局（盖章）」的，单位名称换成新的，只看括号还在不在。
@@ -488,7 +491,7 @@ export function signedDay(text) {
   const day = dateIndex(text), front = day < 0 ? '' : text.slice(0,day);
   if (day >= 0 && front.trim()) return !dayLabel(front) && (!/^\s*[\u4e00-\u9fa5\s]{0,10}(?:日期|时间)\s*[:：]?\s*$/.test(front) || /[局厅委院校处科室府]|公司|单位|中心|签字|签名|签章|盖章/.test(front));
   // 「承诺人（签字）：　　日期：」两栏都空着。
-  return day < 0 && onlyLabels(text) && /日期|时间/.test(text) && !dayLabel(text) && text.split(/[:：]/).filter(x => normal(x)).length > 1;
+  return day < 0 && titlesOnly(text) && /日期|时间/.test(text) && !dayLabel(text) && text.split(/[:：]/).filter(x => normal(x)).length > 1;
 }
 const beforeDay = '日期前的内容';
 // 日期和前面的文字写在同一行，各填各的。
@@ -515,7 +518,7 @@ function bindDay(b, line, signed) {
   // 「承诺人（签名）：　　年　月　日」签名和日期都等人手写，整行留着。
   if (signLine.test(normal(front)) && !/[\d〇○零一二三四五六七八九十]/.test(normal(b.text.slice(day)))) return void Object.assign(b,{disposition:'KEEP',role:'signer'});
   // 前面并排着别的空栏目时，栏目名留下，只换日期。
-  if (onlyLabels(front)) return bind(b,'date',false,[day,b.text.trimEnd().length]);
+  if (titlesOnly(front)) return bind(b,'date',false,[day,b.text.trimEnd().length]);
   splitDay(b,!signed && unitFront(b.text) ? 'signer' : beforeDay,0,day);
 }
 /** 按用户指定的位置归类。标题、文号、主送只写在 host 那一段，其余几段清除。body 由整篇识别去排。 */
@@ -630,7 +633,8 @@ function separate(blocks, edits) {
     const kinds = fixed.length ? [fixed] : [];
     for (const x of cells) {
       // 空着的只会并进另设的字段或者同一行的日期，几千行的名单不用逐个去比。
-      const same = (x.blank || single) && !whole && key !== 'date' ? undefined : kinds.find(k => alike(x,k));
+      // 几页表格里一模一样的空签字行，填的是同一个，不各占一处。
+      const same = x.blank && !x.b.table && toSign(x.b.text,columnsIn(x.b.text,x.b.names)) ? kinds.find(k => k !== fixed && !k[0].b.table && normal(k[0].b.text) === normal(x.b.text)) : (x.blank || single) && !whole && key !== 'date' ? undefined : kinds.find(k => alike(x,k));
       if (same) same.push(x); else kinds.push([x]);
     }
     // 只有一处、页眉里也有同名栏目的，是同一项。

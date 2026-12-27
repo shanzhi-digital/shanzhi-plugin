@@ -126,8 +126,13 @@ function styles({ blocks, docs }, { lines, files }) {
   return notes;
 }
 const spots = { head:'红头', title:'标题区', body:'正文', closing:'落款', imprint:'版记', other:'别处' }, things = { line:'线', box:'文本框', image:'图片', table:'表格', text:'文字' };
-/** 编译时没放进母版的东西。 */
-const droppedNotes = dropped => (dropped || []).map(({region,kind,text}) => ({text:(spots[region] || '来样')+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}));
+/** 编译时没放进母版的东西。同一块丢了几个栏目名的，合成一句。 */
+function droppedNotes(dropped = []) {
+  const place = region => spots[region] || '来样', names = new Map();
+  for (const {region,kind,text} of dropped) if (kind === 'label') names.set(region,[...(names.get(region) || []),clip(text)]);
+  return [...[...names].map(([region,list]) => ({text:place(region)+'的栏目名「'+list.join('」「')+'」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上'})),
+    ...dropped.filter(x => x.kind !== 'label').map(({region,kind,text}) => ({text:place(region)+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}))];
+}
 /**
  * 不用渲染就能查的。stops 是不能保存的：该有的字、栏目名或字段没了，或者混进了要清掉的旧文字。
  * notes 是看起来不对、但不能断定的。papers 是涂好色、留着去渲染的两份稿子。
@@ -144,7 +149,8 @@ export function checkTemplate(parsed, compiled) {
     try { docx = renderDocument({...template,...values}).docx; }
     catch { notes.push({text:'用这份模板试写公文没有写成，保存以后可能也写不了。请核对改动过的段落'}); break; }
     const draft = name === 'full' ? read(docx,ids) : {main:parseXml(readZip(docx).get(MAIN))}, now = shells(draft.main), emptied = name === 'bare' && foot.length && !stamped && foot.every(s => !s.required);
-    if (name === 'short' || name === 'full') papers[name] = {docx,ids,body,manifest:compiled.manifest,fields:values.fields};
+    // 画两份：全填的长稿，和选填全空的短稿。没有选填项的，短稿就是全填的。
+    if (name === 'full' || name === (written.bare ? 'bare' : 'short')) papers[name] = {docx,ids,body,manifest:compiled.manifest,fields:values.fields};
     for (const kind of ['table','box','line']) if (now[kind] > (kind === 'line' && emptied ? 0 : was[kind])) leftover.add(kind);
     if (name !== 'full') continue;
     const fixed = draft.lines.map(l => tight(l.pieces.filter(p => PLACES.includes(p.name)).map(p => p.text).join(''))), text = fixed.join('\n'), old = [];
@@ -171,6 +177,28 @@ export function checkTemplate(parsed, compiled) {
 }
 
 const near = (a, b, by) => Math.abs(a-b) <= by, middle = t => (t.left+t.right)/2;
+// 同一样东西在来样和稿子里各在哪里，都按行量，都和这几条界线比，单位毫米。界线照看过图的几十份定：左右挪动不到两个字宽的看不出毛病。
+const LIMIT = { side:12, gap:25, indent:5 };
+/** 正文区里的字。和页眉页脚同在一行的，是页眉里的彩色徽标一类，颜色碰巧一样。 */
+const mainTexts = (p, edge) => { const others = p.texts.filter(t => t.color === edge); return p.texts.filter(t => t.color !== edge && !others.some(o => o.top <= (t.top+t.bottom)/2 && o.bottom >= (t.top+t.bottom)/2)); };
+/** 一页一页归成行，并排的算一行。gap 是上面空多少，线也算东西；页上头一行从版心顶上量起，前一页末尾空着的记在 before 里。 */
+function rowsOf(look, edge, start, without = () => false) {
+  let last;
+  return look.pages.flatMap(p => {
+    const rows = [];
+    for (const t of mainTexts(p,edge).filter(t => !without({page:p.page,...t})).sort((a,b) => a.top-b.top)) {
+      const row = rows.at(-1);
+      if (row && t.top < (row.top+row.bottom)/2) { row.texts.push(t); row.left = Math.min(row.left,t.left); row.right = Math.max(row.right,t.right); row.bottom = Math.max(row.bottom,t.bottom); }
+      else rows.push({ page:p.page, left:t.left, right:t.right, top:t.top, bottom:t.bottom, foot:p.height-t.bottom, width:p.width, texts:[t] });
+    }
+    const before = last?.page === p.page-1 ? Math.max(0,last.foot-35) : 0;
+    last = rows.at(-1);
+    return rows.map((row,i) => ({ ...row, before:i ? 0 : before, gap:row.top-Math.max(rows[i-1]?.bottom ?? start,...p.lines.filter(l => l.bottom < row.top-1).map(l => l.bottom)) }));
+  });
+}
+/** 左边、右边、中间，有一样没动就是对齐方式没变，只是字数不同。两头都写着字的一行，左边不能动，右边不能短一截。 */
+const shift = (a, b, how) => { const [l,r,m] = [a.left-b.left,a.right-b.right,middle(a)-middle(b)]; return how === 'ends' ? Math.max(Math.abs(l),r) : Math.min(...[l,r,m].map(Math.abs)); };
+const side = row => near(middle(row),row.width/2,6) ? '居中' : middle(row) > row.width/2 ? '靠右' : '靠左';
 /** 版记最下面离纸边多远，单位毫米。写到页底、剩下的翻到下一页开头的，也是在页底。 */
 const footGap = (look, texts) => {
   const last = Math.max(...texts.map(t => t.page));
@@ -201,7 +229,7 @@ function locate(look, order) {
   const over = (a, b) => Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top) > (a.bottom-a.top)/2 && Math.min(a.right,b.right)-Math.max(a.left,b.left) > (a.right-a.left)/2;
   const lines = pages => pages.flatMap(p => {
     // 几种颜色叠在同一块地方的是彩色图片，不是字。
-    const rows = [], real = p.texts.filter(t => t.color < EDGE && t.bottom-t.top > 1.2 && p.texts.filter(o => o !== t && over(t,o)).length < 2);
+    const rows = [], real = mainTexts(p,EDGE).filter(t => t.color < EDGE && t.bottom-t.top > 1.2 && p.texts.filter(o => o !== t && over(t,o)).length < 2);
     // 并排的两格，字的顶端常差零点几毫米，算同一行，从左往右认。
     for (const t of real.sort((a,b) => a.top-b.top)) if (rows.length && t.top < (rows.at(-1)[0].top+rows.at(-1)[0].bottom)/2) rows.at(-1).push(t); else rows.push([t]);
     return rows.flatMap(row => row.sort((a,b) => a.left-b.left).map(t => ({page:p.page,...t})));
@@ -216,13 +244,21 @@ function locate(look, order) {
 export function placeSample(look, order, blocks) {
   const at = locate(look,order), by = new Map();
   for (const b of blocks) for (const name of b.disposition === 'FIELD' ? new Set(b.slots.map(s => s.key)) : b.disposition === 'FLOW' ? ['BODY_FLOW'] : b.role === 'title_continuation' ? ['title'] : [])
-    if (at.has(b.id)) by.set(name,[...(by.get(name) || []),...at.get(b.id)]);
-  // 旁边还有栏目名或别的字段的，量到的是整段，不是它自己的位置。
-  const shared = new Set(blocks.filter(b => b.disposition === 'FIELD').flatMap(b => b.slots.filter(s => tight(b.text.slice(0,s.start)+b.text.slice(s.end))).map(s => s.key)));
-  const paragraphs = blocks.filter(b => b.disposition === 'FLOW').map(b => at.get(b.id)).filter(l => l?.length > 1);
+    if (at.has(b.id)) by.set(name,[...(by.get(name) || []),...at.get(b.id).map(t => ({...t,block:b.id}))]);
   const rows = b => b.disposition === 'KEEP' && /^(?:cc|print_info)$/.test(b.role) || b.disposition === 'FIELD' && b.slots.some(s => inImprint(s.key,s.label)), placed = list => list.flatMap(b => at.get(b.id) || []).sort((a,b) => a.page-b.page || a.top-b.top);
+  // 段首空着：一行往里缩、同一段紧接着的下一行顶格。主送和正文写在一段里、中间只换了行的也量得到。
+  const indented = blocks.some(b => b.disposition === 'FLOW' && (at.get(b.id) || []).some((t,i,all) => { const left = Math.min(...all.map(x => x.left)); return all[i+1] && t.left-left > LIMIT.indent && all[i+1].left-left < 2; }));
+  // 左右怎么比：版记里隔着一大段空白、写在两头的（比如印发机关和印发日期），两头都要对上。来样自己没有准位置的不比：
+  // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的；前面敲一串半角空格推过去的，
+  // 引擎换了字体，三号字的一个空格就差出一毫米半，八个往上比不准。
+  const how = new Map();
+  for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
+    const apart = b.slots.length === 1 && /\S(?:\t|[ \u3000]{3,})[ \t\u3000]*(.*\S)/.exec(b.text)?.[1];
+    if (b.cell || !/[^\s_*×X○〇年月日()（）]/i.test(b.text.slice(s.start,s.end)) || apart && !rows(b) || /^[ \u00a0]{8,}/.test(b.text)) how.set(s.key,'skip');
+    else if (/(?:日|印发?)$/.test(apart || '')) how.set(s.key,'ends');
+  }
   const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
-  return { look, by, shared, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, indented:paragraphs.length > 2 && paragraphs.filter(([first,...rest]) => first.left-Math.min(...rest.map(t => t.left)) > 5).length > paragraphs.length*0.6 };
+  return { look, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, indented };
 }
 const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.map(t => t.left)), right:Math.max(...list.map(t => t.right)),
   top:Math.min(...list.filter(t => t.page === list[0].page).map(t => t.top)), bottom:Math.max(...list.filter(t => t.page === list[0].page).map(t => t.bottom)) } : null;
@@ -253,25 +289,29 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   }
   if (bare.size) add('第 '+[...bare].join('、')+' 页有一条线，旁边没有字');
   if (struck.size) add('第 '+[...struck].join('、')+' 页有一条线压在字上');
-  // 来样的标题行距本来就这么大的不算。
-  const spread = (rows = []) => rows.some((t,i) => i && t.page === rows[i-1].page && t.top-rows[i-1].top > 32);
-  if (spread(here.get('title')) && !spread(source?.get('title'))) add('标题排成几行时，行与行隔得太开','title');
-  // 一页上只有版记，前一页的空处又放得下。来样的版记本来就单独在一页的不算。
-  const after = new Set([...imprint,'tail'].map(k => ids.get(k))), floor = Math.max(...look.pages.flatMap(p => written(p).map(t => t.bottom)));
-  const apart = was.length && sample.look.pages.some(p => p.page === was.at(-1).page && p.texts.every(t => t.color === EDGE || was.some(o => o.page === p.page && o.top === t.top && o.color === t.color)));
-  for (const [i,p] of look.pages.entries()) {
-    const own = written(p), before = look.pages[i-1]?.page === p.page-1 && written(look.pages[i-1]);
-    if (apart || !before?.length || !own.length || !own.every(t => after.has(t.color))) continue;
-    if (floor-Math.max(...before.map(t => t.bottom)) > Math.max(...own.map(t => t.bottom))-Math.min(...own.map(t => t.top))+15) add('版记单独占了一页，前一页还放得下');
+  // 一页上就几行字，前一页明明放得下。floor 是正文写得到的最下面。
+  const floor = Math.max(...[[look,edge],...(sample ? [[sample.look,EDGE]] : [])].flatMap(([l,color]) => l.pages.flatMap(p => mainTexts(p,color).map(t => t.bottom))));
+  const breaks = (look, color) => look.pages.flatMap((p,i) => {
+    const own = p => mainTexts(p,color).sort((a,b) => a.top-b.top), before = look.pages[i-1]?.page === p.page-1 && own(look.pages[i-1]), now = own(p);
+    return before?.length && now.length ? [{before,now,page:p.page,room:floor-Math.max(...before.map(t => t.bottom)),tall:Math.max(...now.map(t => t.bottom))-now[0].top}] : [];
+  });
+  const after = new Set([...imprint,'tail'].map(k => ids.get(k))), named = list => list.map(t => names.get(t.color)).filter(k => source?.has(k));
+  for (const {before,now,page,room,tall} of breaks(look,edge)) {
+    if (room <= tall+LIMIT.gap) continue;
+    if (now.every(t => after.has(t.color))) {
+      // 来样的版记也是空着就另起一页的，照来样。
+      if (!sample || !breaks(sample.look,EDGE).some(x => x.room > LIMIT.gap && was.some(o => o.page === x.page))) add((now.some(t => imprint.includes(names.get(t.color))) ? '版记单独占了一页' : '有一页只有几行字')+'，前一页还放得下');
+      continue;
+    }
+    // 别的东西，要来样里前后两样写在同一页上才算。封面后面、大标题前面本来就另起一页的不算，来样没量到的也不算。
+    // 一项在来样里分成几段的，成品写在头一段那里。
+    const last = named(before).at(-1), next = named(now)[0], ended = last && source.get(last).findLast((t,_,all) => last === 'BODY_FLOW' || t.block === all[0].block);
+    if (last && next && here.get(next)[0].page === page && ended.page === source.get(next)[0].page) add('有一页只有几行字，前一页还放得下');
   }
   if (!sample) return notes;
 
   // 以下都和来样比。
   if (kin) {
-    const above = (p, t) => t.top-Math.max(0,...[...p.texts,...p.lines].filter(x => x.bottom < t.top-1).map(x => x.bottom));
-    if (above(first,title) > 55 && title.top-kin.top > 25) add('标题上面空出一大块','title');
-    const old = source.get('title');
-    if (old.every(t => near(middle(t),home.width/2,6)) && old.at(-1).left > 35 && here.get('title').some(t => !near(middle(t),middle(old.at(-1)),8))) add('标题不在中间，来样的标题是居中的','title');
     const red = (p, end) => p.lines.filter(l => l.red && l.right-l.left > 60 && l.top < end), had = red(home,kin.top), has = red(first,title.top);
     if (has.length !== had.length) add('标题上面的红线'+(has.length < had.length ? '少' : '多')+'了 '+Math.abs(has.length-had.length)+' 条');
     else for (const [i,l] of has.entries()) {
@@ -302,16 +342,40 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
     if (lost > 0) add('版记的线少了 '+lost+' 条');
     if (sample.atBottom && footGap(look,foot) > 90) add('版记停在页面中间，来样的在页底');
   }
-  for (const key of ['doc_no','signer','date','addressee']) {
-    const a = group(source.get(key)), b = group(here.get(key)), width = (look, t) => look.pages.find(p => p.page === t.page).width;
-    // 来样中间夹着横放的纸，左右就没法比。
-    if (a && b && !sample.shared.has(key) && near(width(sample.look,a),width(look,b),5) && Math.min(Math.abs(a.left-b.left),Math.abs(a.right-b.right),Math.abs(middle(a)-middle(b))) > 25) add('「'+labels.get(key)+'」不在来样的位置',itemOf(key));
+  // 每样东西在哪里：左右各离多远、上面空多少，来样和稿子用同一把尺子量。
+  const start = Math.min(...[[look,edge],[sample.look,EDGE]].flatMap(([l,color]) => l.pages.flatMap(p => mainTexts(p,color).map(t => t.top)))), rows = rowsOf(look,edge,start), old = rowsOf(sample.look,EDGE,start);
+  const known = new Map(), told = new Set(), rowsIn = (list, texts = []) => [...new Set(texts.map(t => list.find(row => row.page === t.page && t.top >= row.top && t.bottom <= row.bottom)).filter(Boolean))], edgeLeft = Math.min(...rows.map(r => r.left)), reach = Math.max(...rows.map(r => r.right))-edgeLeft;
+  for (const {key,label} of manifest.fields) {
+    // 来样分成几段写的，和其中一段对得上就行。标题的几段是一句话接着写的，看最后一段。
+    const how = sample.how.get(key), was = source.get(key) || [], parts = [...new Set(was.map(t => t.block))].map(id => rowsIn(old,was.filter(t => t.block === id))).filter(a => a.length), b = rowsIn(rows,here.get(key)), end = b.at(-1);
+    if (!parts.length || !b.length) continue;
+    known.set(key,{a:rowsIn(old,was),b});
+    // 写满一整行的看不出对齐，留给另一份稿子。标题写在正中间、主送顶格写、落款正对着下面的日期总是对的，日期自己另外比。来样中间夹着横放的纸，左右没法比。并排的几样只说一次。
+    const last = parts.at(-1).at(-1), dated = /^signer/.test(key) && rowsIn(rows,here.get('date'))[0], proper = key === 'title' ? side(end) === '居中' : key === 'addressee' ? near(b[0].left,edgeLeft,3) : dated && near(middle(end),middle(dated),3);
+    if (how === 'skip' || told.has(end) || !near(last.width,end.width,5) || !how && end.right-end.left > reach*0.92 || proper) continue;
+    // 折成几行的，头一行和头一行比，末一行和末一行比，对上一样就行。
+    if (Math.min(...(key === 'title' ? parts.slice(-1) : parts).flatMap(a => [shift(a[0],b[0],how),shift(a.at(-1),end,how)])) > LIMIT.side) add('「'+label+'」不在来样的位置，来样是'+(how ? '写在两头' : side(last))+'的',itemOf(key));
+    told.add(end);
+  }
+  // 没填的几样在来样里占着的地方，空出来是应该的。
+  const blank = Object.entries(fields).filter(([,value]) => !value.trim()).flatMap(([key]) => source.get(key) || []), most = Math.max(0,...[...old,...rowsOf(sample.look,EDGE,start,t => blank.some(o => o.page === t.page && o.top === t.top && o.color === t.color))].filter(r => r.foot > 60).map(r => r.gap+r.before)), titled = known.get('title');
+  for (const row of rows) {
+    if (row.foot < 60 || row.texts.some(t => imprint.includes(names.get(t.color)))) continue;
+    if (titled?.b.includes(row)) {
+      // 上面清掉几行字、标题还在老地方的，不算空。
+      const at = titled.b.indexOf(row), was = titled.a[0];
+      if (at ? row.gap > LIMIT.gap && row.gap > Math.max(0,...titled.a.slice(1).map(r => r.gap)) : Math.min(row.gap-was.gap,row.top-was.top) > LIMIT.gap) add(at ? '标题排成几行时，行与行隔得太开' : '标题上面空出一大块','title');
+    } else if (row.gap-most > LIMIT.gap) add('有一页中间空出一大块');
   }
   const text = here.get('BODY_FLOW') || [], left = Math.min(...text.map(t => t.left));
-  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 5).length < text.length*0.1) add('正文每段开头没有空两格，来样是空的','body');
-  const low = (p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84);
-  if (sample.look.pages.every(p => low(p,EDGE).length)) { const empty = look.pages.find(p => !low(p,edge).length); if (empty) add('第 '+empty.page+' 页的页脚是空的，来样每页的页脚都有字'); }
-  if (look.pages.some(p => low(p,edge).some(t => t.bottom > p.height-5)) && !sample.look.pages.some(p => low(p,EDGE).some(t => t.bottom > p.height-5))) add('页码贴在纸边上');
+  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 2).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
+  // 页眉页脚：该不该有字，头一页和来样头一页比，后面的和后面的比；页脚在哪里，来样有一页对得上就行，来样常从中间重新编号，单双页会错开。来样双页上没有页脚的，双页该写在哪边不知道。
+  const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
+  for (const p of look.pages) {
+    const mates = sample.look.pages.filter(q => near(q.width,p.width,5)), like = mates.filter(q => (q.page === 1) === (p.page === 1)), old = mates.flatMap(q => ends.页脚(q,EDGE));
+    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上');
+    if (mates.some(q => q.page%2 === p.page%2 && ends.页脚(q,EDGE).length) && ends.页脚(p,edge).some(t => !old.some(o => shift(o,t) < LIMIT.side && near(o.up,t.up,LIMIT.side)))) add('页脚的字不在来样的位置');
+  }
   return notes;
 }
 /** 写完的成品照样涂色写一份，内容和真的完全一样，只用来查看，查完就丢。 */
