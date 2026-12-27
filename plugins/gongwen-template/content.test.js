@@ -89,10 +89,11 @@ test('blank signature and date wait for the person once, then later edits go str
   assert.match(readZip(await readFile(own.outputPath)).get('word/document.xml').toString(),/经办人：李\*\*、王\*\*。\*\*原样\*\*/);
 });
 test('activity extends the lifetime, idle tasks still expire',async t=>{
-  const {call,rpc}=await harness(t,{ttlMs:240});
+  const {call,rpc}=await harness(t,{ttlMs:1000});
   const {jobId}=await call('gwt_prepare',{templateName:'通知模板'});
-  for(let i=0;i<4;i++){await wait(100);assert.equal((await rpc.getWritingJob(jobId)).jobId,jobId);}
-  await wait(320);
+  // 每次只等期限的四分之一，机器忙的时候也不会拖过头。
+  for(let i=0;i<5;i++){await wait(250);assert.equal((await rpc.getWritingJob(jobId)).jobId,jobId);}
+  await wait(1100);
   await assert.rejects(rpc.getWritingJob(jobId),{code:'NOT_FOUND'});
 });
 test('等用户补字段时把正文的问题一并告诉助手，先改好再等，改过或没动正文时不再重复',async t=>{
