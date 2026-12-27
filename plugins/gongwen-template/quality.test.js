@@ -688,6 +688,9 @@ test('附注靠一长串空行推到页底的，只留两行空行，免得掉�
   assert.deepEqual([12,3].map(gap),[2,3]);
 });
 test('附注和落款排在一页上，不自己占一页',()=>{
+  // 附注写成联系人、电话两栏的也一样；另起一页、另起一节的附件不跟着。
+  const joined = between => { const label = '联系人：', text = label+'王某某', {body} = write(settled(parseDocx(sample(head+closing+between+para(text))),b => b.text === text ? {disposition:'FIELD',role:'custom',slots:[{key:'contact',label:'联系人',start:label.length,end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined),{contact:'陈某某'}), from = body.findIndex(p => textOf(p) === fields.date); return all(body[from],'w:keepNext').some(n => n.attrs['w:val'] !== '0'); };
+  assert.deepEqual(['',newPage,sectionEnd(portrait)].map(joined),[true,false,false]);
   const {body} = write(settled(parseDocx(sample(head+closing+para('').repeat(2)+para('（联系人：王某某，电话：0571-88886666）'))),b => /^（联系人/.test(b.text) ? {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined),{note:'（此件公开发布）'}), at = body.findIndex(p => /公开发布/.test(textOf(p))), from = body.findIndex(p => textOf(p) === fields.date);
   assert.deepEqual(body.slice(from,at).map(p => all(p,'w:keepNext').some(n => n.attrs['w:val'] !== '0')),[true,true,true]);
 });
