@@ -123,6 +123,10 @@ test('印发一行前面有空格的，旧单位名称一个字也不剩，日�
     assert.equal(write(blanks(2)+para(text),{print_info:''},decide).some(n => n.name === 'w:tbl'),false);
   }
 });
+test('印发一行不靠「印发」两个字认：只写「印」的、什么都不写的，日期一样靠右；没有日期的一行照来样',()=>{
+  const tabs = text => { const list = write(blanks(2)+para(text,{inner:anchor('paragraph',12700)}),{},b => b.text === text ? field('print_info','印发机关和日期',b) : undefined); return all(all(list.findLast(n => n.name === 'w:tbl'),'w:p')[0],'w:tab').filter(n => n.attrs['w:val'] === 'right').length; };
+  assert.deepEqual(['示例市教育局办公室　　　2026年10月7日印','示例市教育局办公室　　　2026年10月7日','示例市教育局办公室　　　二〇二六年十月七日','示例市教育局办公室印发'].map(tabs),[1,1,1,0]);
+});
 test('落款和版记排在同一页，版记不单独占一页',()=>{
   const line = {inner:anchor('paragraph',12700)};
   for (const gap of [1,8]) {
