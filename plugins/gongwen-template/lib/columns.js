@@ -201,9 +201,11 @@ const whose = new RegExp('(?:'+[personName,contactName,unitName,word.who,word.un
 const matters = t => { const m = matter.exec(t); return !!m && (!m[1] || !surnamed(m[1]) && common(t)); };
 // 「某某科技」写在名称中间的。
 const named = new RegExp('..'+trade.source.replace(/\$$/,''));
+// 里面有字能当姓氏、像单位，整个词却只有一种意思的，剥掉以后再看剩下的。只在这里用，不会让名称变得认得。
+const plainOnes = ['政府','公开','选项','属性','执行','检查','经营','线索','工程','阶段','车辆','通知'];
 // 名称里去掉通用的词，看剩下的字是谁的。
 const strip = words => { const re = new RegExp([word.who,word.unit,word.name,personName,contactName,unitName,...words.sort((x,y) => y.length-x.length)].join('|'),'g'); return t => t.replace(re,' ').split(' ').filter(Boolean); };
-const stock = [word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat('政府','公开'), without = strip(stock.slice()), beside = strip(stock.filter(w => !trade.test(w)));
+const stock = [word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat(plainOnes), without = strip(stock.slice()), beside = strip(stock.filter(w => !trade.test(w)));
 /** 看不出是人名、单位名的短词：通用词以外的字里没有姓氏，没有县、局、公司这类字，也没有「某某科技」。人名、单位名不管夹在哪里，都这样查出来。 */
 const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !unitTail.test(t) && !whose.test(t)
   && without(t).every(x => !hasSurname(x) && !/[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行]|街道|集团|中心/.test(x)) && !beside(t).some(x => named.test(x));
