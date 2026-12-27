@@ -225,6 +225,13 @@ test('a page number the engine works out by itself never borrows the colour of t
       assert.equal(r.children.filter(n=>n.name!=='w:rPr').length,1);
     }
 });
+test('fonts packed inside the sample are left out of the copy to draw, so both sides are drawn with the same letters',()=>{
+  const fonts='<w:fonts '+ns+'><w:font w:name="方正小标宋简体"><w:charset w:val="86"/><w:embedRegular r:id="rId1" w:fontKey="{0}"/></w:font><w:font w:name="仿宋"><w:altName w:val="FangSong"/></w:font></w:fonts>',rels='word/_rels/fontTable.xml.rels';
+  const parsed=parseDocx(fixture(p('关于开展检查的通知'),{'word/fontTable.xml':fonts,[rels]:'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'})),painted=readZip(paintSample(parsed).docx),table=painted.get('word/fontTable.xml').toString();
+  assert.ok(!painted.has(rels) && !/embed/.test(table) && /方正小标宋简体.*charset.*仿宋.*FangSong/.test(table),table);
+  // 来样自己的那一份不动。
+  assert.ok(parsed.files.has(rels) && /embedRegular/.test(parsed.files.get('word/fontTable.xml').toString()));
+});
 test('cells side by side are read from left to right, and a colour picture is never taken for words',()=>{
   const names=['doc_no','title','cc','print_info'],blocks=names.map((key,i)=>({id:'b'+i,part:MAIN,disposition:'FIELD',text:'示例文字',slots:[{key,label:key,start:0,end:4}]}));
   const text=(color,top,left=40,right=170)=>({color,top,bottom:top+5,left,right}),at=(...texts)=>{const {by}=placeSample({count:1,pages:[{page:1,width:210,height:297,texts,lines:[]}]},blocks.map(b=>b.id),blocks);return names.map(n=>by.get(n)?.map(t=>t.top).join());};

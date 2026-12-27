@@ -113,6 +113,13 @@ export function paintSample({ files:source, docs, blocks }) {
     openFields(copy.doc);
     files.set(part,serializeXml(copy.doc));
   }
+  // 来样可能把字体嵌在文件里，成品不带。去掉以后两边用同一种替代字体来画，字的大小、一行几个字才能比。
+  const table = 'word/fontTable.xml', links = 'word/_rels/fontTable.xml.rels';
+  if (files.has(table) && files.delete(links)) {
+    const fonts = parseXml(files.get(table));
+    for (const f of all(fonts,'w:font')) f.children = f.children.filter(n => !/^w:embed/.test(n.name));
+    files.set(table,serializeXml(fonts));
+  }
   return { docx:writeZip(files), order };
 }
 // 每个通道取高 5 位查表，一页上百万个点也只要几毫秒。0 是空白，1 是没涂过色的，其余减 2 是颜色序号。
