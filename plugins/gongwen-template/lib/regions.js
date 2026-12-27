@@ -201,8 +201,8 @@ function strays(main, blocks, approved, look) {
     if (i <= head && hasRed(c) && !hasImage(c) && !['v:textpath','w:txbxContent'].some(name => all(c,name).length)) return true;
     if (i < head) return hasRedLine(c) || b.disposition === 'KEEP' && !!b.text.trim() || long && (near(i,-1) || near(i,1));
     if (b.cell && b.disposition === 'KEEP') return true;
-    // 正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
-    if (i <= flow) return long && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
+    // 标题下面的字清掉了，画在那一段上的横线也去掉，红线除外。正文首段上的横线，画在这一段上面或者上半页的才是版头线；再往后的，只有画在页底的红线有用。
+    if (i <= flow) return long && !(i > head && b.disposition === 'REMOVE' && b.text.trim() && !hasRedLine(c)) && (i < flow || !lines.length || lines.some(l => l.from ? l.y > 500 && l.y < height*0.45 : l.y < 200));
     // 附注、落款这些还要写的段落，自带的分隔线跟着那一段走。单独占一段的，上面紧挨着的和下面都有还要写的内容才留。
     if (long && (stays(b) || !b.cell && b.disposition === 'KEEP' && near(i,-1) && list.slice(i+1).some(stays))) return true;
     return !b.drop && hasRedLine(c) && lines.some(l => l.y > (l.from ? height*0.7 : 2000));

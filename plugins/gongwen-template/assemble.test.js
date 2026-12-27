@@ -33,7 +33,7 @@ test('没人认领的不进母版：清空的表格、边框、线、空节、�
   const box = para('本公告内容真实准确，不存在虚假记载。',{props:edge('top','left','bottom','right')}), shell = grid([[para('旧设备名称')],[para('旧参数说明',{inner:line})],[para('',{inner:line})]]), clear = b => named(b) || (/真实准确|^旧/.test(b.text) ? gone : undefined);
   const want = [fields.title,fields.addressee,'新正文第一段。','新正文第二段。',fields.signer,fields.date,''];
   for (const [name,body] of Object.entries({
-    标题下面的框:title+box+text+closing, 标题下面的表格:title+shell+text+closing, 落款后面的表格:title+text+closing+shell, 另一页上的表格:title+text+closing+turn+shell+turn, 单独一节的表格:title+text+closing+cut(page)+shell+cut(wide)+para('旧附注说明'),
+    标题下面的框:title+box+text+closing, 标题下面的填写线:title+para('旧课题名称',{inner:line})+para('旧填表日期',{inner:line})+text+closing, 标题下面的表格:title+shell+text+closing, 落款后面的表格:title+text+closing+shell, 另一页上的表格:title+text+closing+turn+shell+turn, 单独一节的表格:title+text+closing+cut(page)+shell+cut(wide)+para('旧附注说明'),
     看不见的标记:title+text+closing+turn+para('',{inner:'<mc:AlternateContent><mc:Choice Requires="wpsCustomData"><wpsCustomData:docfieldEnd xmlns:wpsCustomData="http://www.wps.cn/officeDocument/2013/wpsCustomData" id="1"/></mc:Choice></mc:AlternateContent>'})+para('旧签批'),
     落款后面的线:title+text+closing+para('',{props:edge('bottom')})+para('旧印发机关'), 封面:shell+turn+title+text+closing, 封面一节:para('旧封面')+shell+cut(wide)+title+text+closing
   })) {
