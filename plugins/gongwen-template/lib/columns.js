@@ -29,7 +29,7 @@ export const signLine = new RegExp('^'+signWords+'(?:'+signMark+'|(?:承诺|申�
 // 能原样留在母版里的栏目名，一个栏目一个完整名称。并排几个栏目时逐个核对，免得把已经填写的单位当成栏目。
 const unitName = '(?:(?:公告|公示|发文|发布|制定|编制|编印|印发|委托|受托|主管|主办|承办|协办|经办|建设|施工|监理|用工|派出|举办|权利义务承接|承接|事业|评估|评估主体|报送|填报|申报|申请|推荐|承诺|移交|接收|投标|报价|应征|联系)?(?:单位|机关|机构|部门|科室|企业|公司)(?:名称|全称)?)';
 const personName = '(?:法定代表人?|被?委托人|受委?托人|被授权人|法人代表|授权代表|委托代理人|主要负责人|分管领导|主管领导|实际控制人|负责人|承诺人|申请人|申报人|报考人员?|报名人|推荐人|经办人|代办人|承办人|报送人|紧急联系人|联系人|审核人|审批人|签发人|填表人|填报人|制表人|校对人?|拟稿人|移交人|接收人|报价人|投标人|应征人|领导|本人|家长)';
-const contactName = '(?:统一社会信用代码|(?:联系|办公|单位|值班)?电话|联系方式|手机号?码?|传真|(?:电子)?邮箱|(?:联系|通讯|通信|单位)?地址|邮编|邮政编码|身份证号?码?|姓名|职务|职称)';
+const contactName = '(?:统一社会信用代码|(?:联系|办公|单位|值班|固定)?电话|联系方式|手机号?码?|传真|(?:电子)?邮箱|(?:电子|邮政)信箱|(?:联系|通讯|通信|单位)?地址|邮编|邮政编码|身份证号?码?|姓名|职务|职称)';
 const dayName = '(?:(?:公告|公示|承诺|申请|申报|填报|填表|签订|签署|签字|签名|发布|成文|报送|制表|编制|印发|检查|会议|活动|公布|制定|批准|审核|审批|登记|受理|送达|联系)?(?:日期|时间))';
 const nameMark = '(?:\\((?:单位|主要负责人|负责人|直系亲属|承租方|手写|亲笔)?(?:公章|盖章|签章|签字|签名|盖单位章|单位章|手印|签)?\\)|手写签名|签字|手签|签名|签章|盖章|公章)?';
 const labelName = new RegExp('^(?:(?:'+[unitName,personName,contactName].join('|')+')'+nameMark+'|'+dayName+')$');
@@ -39,7 +39,7 @@ export const isLabel = text => { const t = normal(text).replace(/_/g,''); return
 // 人名、单位的字号拆不出通用词，不管姓氏多少见、夹在哪里都过不了。认不出的整段换掉，由自检提醒，这里宁可少认。
 const word = {
   who:'代表人?|负责人|法人(?:代表)?|[代受委]托?(?:理|托)人|被?委托人|受委托人|执行人|经[办手]人|联系人|申请人|承诺人|声明人|证明人|见证人|担保人|保证人|监护人|责任人|当事人|被?调查人|询问人|记录人|介绍人|推荐人|邀请人|[出受转]让人|挂牌人|竞得人|[投招]标人|采购人|[发承]包人|[出承]租人|借款人|[收付领]款人|领取人|签收人|收件人|(?:受)?送达人|报名人|填[表报]人|制表人|[审复]核人|审批人|批准人|签发人|验收人|检查人|移交人|接收人|完成人|供应商|生产商|经销商|代理商|承包商|获?资助者|举办者|研究者|参与者|参加者|受[试检]者|患者|志愿者|经营者|管理者|使用者|作者|译者|考生|学生|研究生|家长|教师|导师|辅导员|班主任|运动员|教练员|裁判员|领队|队长|组长|班长|科长|处长|校长|院长|矿长|厂长|站长|所长|书记|主任|主席|总?经理|董事长?|监事|会计|出纳|股东|专家|评委|委员|会员|职工|员工|职员|人员|个人|本人|人才|领导|家属|工程师|建筑师|设计师|医[师生]|律师|厨师|[甲乙丙双]方|(?:出租|承租|采购|供货|鉴证|委托|受托|合作|建设|施工|监理)方',
-  unit:'单位|企业|公司|机构|组织|部门|科室|处室|院系|学院|学校|党委|党组|党组织|党支部|党总支|支部|工会|团委|小组|团队|委员会|理事会|董事会|业主(?:大会)?',
+  unit:'单位|企业|公司|机构|组织|部门|部室|科室|处室|院系|学院|学校|党委|党组|党组织|党支部|党总支|支部|工会|团委|小组|团队|委员会|理事会|董事会|业主(?:大会)?',
   name:'名称|全称|简称|姓名|意见|日期|时间|职务|职称|联系电话|联系方式|电话|手机号?码?|身份证号码?',
   kind:'所在|所属|上级|下级|主管|分管|直属|主体|主要|第[一二三]|全体|所有|共同|授权|委托|受托|代理|代为|法定|响应|报价|投标|招标|供应|采购|销售|生产|施工|建设|监理|设计|勘察|评审|评估|审计|审核|审批|鉴证|检测|检验|教学|科研|学术|研究|培养|实习|用人|聘用|录用|应聘|应征|劳务|派遣|社会|人事|财务|后勤|行政|技术|质量|安全|管理|工作|公示|起草|编制|捐资|捐赠|实施|合作|推荐|申报|申请|承诺|项目|课题|校外|校内|集体|获得|知情|同意|职能|业务|联合|牵头|参与|调查|注册|成员',
   sign:'签字|签名|签章|盖(?:公|印)?章|公章|印章|手签|手写|亲笔|打印|印刷体|[按捺印]?(?:指印|手印)|加盖',
@@ -191,13 +191,18 @@ const sealedAfter = (text, x, stop) => [...text.slice(x.end,stop).matchAll(brack
 export const namesOf = (text, list) => list.map((x,i) => x.label || normal(sealedAfter(text,x,list[i+1]?.at ?? text.length)?.[0] || '').replace(/:$/,'')).filter(Boolean);
 // 说的是一件事的哪一方面，不是人、单位和联系方式。
 const entity = /附件|名称|单位|机构|部门|科室|学院|学校|院系|班级|年级|姓名|人员|人$|地址|电话|职|性别|民族|籍贯|年龄|出生|身份|政治|学历|学位|专业|岗位|称谓|关系|签|章/;
-const matter = new RegExp('^([\\u4e00-\\u9fa5]{2,3})?(?:'+headingWords.split('|').filter(w => !entity.test(w)).join('|')+')$');
-const surnamed = t => startsWithSurname(t) || rarer.test(t), unitTail = /(?:[局厅部委办会院校处室科所站社队馆园店场组县市区镇乡村街道府司署厂库团学省]|公司|集团|中心|机关)$/;
+// 单位的简称常停在行业上：「某某科技」「某某建筑」「某某项目」。
+const trade = /(?:科技|技术|建筑|建设|工程|项目|标段|置业|地产|物业|物流|商贸|贸易|实业|产业|传媒|文化|教育|咨询|投资|控股|资本|基金|证券|保险|食品|农业|机械|电子|电器|网络|信息|软件|通信|电力|能源|环保|医药|医疗|医学|化工|材料|装饰|设计|旅游|酒店|餐饮|超市|服饰|家居|汽车|航空|股份|小学|中学|大学|分校|大厦|广场|商城|小区|花园|医院|门诊|诊所|药房|支行|分行|品牌)$/;
+const matter = new RegExp('^([\\u4e00-\\u9fa5]{2,3})?(?:'+headingWords.split('|').filter(w => !entity.test(w) && !trade.test(w)).join('|')+')$');
+const surnamed = t => startsWithSurname(t) || rarer.test(t), unitTail = /(?:[局厅部委办会院校处室科所站社队馆园店场组县市区镇乡村街道府司署厂库团学省行]|公司|集团|中心|机关)$/;
+// 停在一类人、一类单位、联系方式和签字上的，前面那几个字多半说的是具体哪一个：「某某某电话」「某某科技联系人」。通用的那些 columnTitle 已经认了。
+const whose = new RegExp('(?:'+[personName,contactName,unitName,word.who,word.unit,word.sign].join('|')+'|[长师任记员生理总士])$');
 /** 词表里没有、但看写法是栏目名的：两三个字的限定词加上通用的词，「评价年度」「公开方式」。 */
-const matters = t => { const m = matter.exec(t); return !!m && !(m[1] && (surnamed(m[1]) || unitTail.test(m[1]))); };
-// 不像人名、单位名，也不是写给某个人的电话。
-const safe = ({label,value}) => /^(?!附件|一是)[\u4e00-\u9fa5]{2,8}$/.test(label) && !unitTail.test(label.replace(/(?:处|科|部)室$/,'')) && !person.test(label) && !(label.length <= 4 && surnamed(label))
-  && !/\d{7}/.test(value.replace(/[-\s]/g,'')) && !(/^[\u4e00-\u9fa5]{2,3}$/.test(normal(value)) && surnamed(normal(value)));
+const matters = t => { const m = matter.exec(t); return !!m && !(m[1] && (surnamed(m[1]) || unitTail.test(m[1]) || trade.test(m[1]))); };
+/** 看不出是人名、单位名的短词。 */
+const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !surnamed(t) && ![unitTail,trade,whose].some(r => r.test(t));
+/** 冒号后面写的是人名、单位、号码、金额、日期的，冒号前面多半也是某个人、某个单位。 */
+const someones = value => { const v = normal(value); return /\d{7}/.test(v.replace(/-/g,'')) || /\d[十百千万亿]{0,3}元$|\d年|\d{4}[-/.]\d/.test(v) || /^[\u4e00-\u9fa5]{2,4}$/.test(v) && surnamed(v) || unitTail.test(v) || trade.test(v); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
 function pairsIn(text) {
   const found = [];
@@ -211,15 +216,17 @@ function pairsIn(text) {
 }
 /**
  * 按排法认词表里没有的栏目名：同一行或者挨着的几行里，好几处都是「短词：内容」，其中有认得的栏目名，别的短词就也是栏目名；
- * 整篇识别已经认作附注、单独一行写着「公开属性：主动公开」的也是。像人名、单位名的不算；后面写着手机号的多半是人名，后面写着人名的多半是单位，也不算。
+ * 整篇识别已经认作附注、单独一行写着「公开属性：主动公开」的也是。像人名、单位名的不算，见 common 和 someones。
  * lines 是按先后排的各行 {text,note}，空的 text 表示隔开了。
  */
 export function namesByLayout(lines) {
   const found = new Set();
   let group = [];
   const close = () => {
-    const known = group.filter(x => columnTitle(x.label) || matters(x.label) && (group.length > 1 || x.value.trim()) || x.note && x.label.length >= 4 && x.value.trim() && safe(x));
-    for (const x of group) if (!columnTitle(x.label) && (known.includes(x) || known.length && group.length > 1 && safe(x))) found.add(x.label);
+    // 三个字以内的短词分不清是不是人名，只有整排都空着、等人填写时才算。
+    const titled = group.filter(x => columnTitle(x.label)), blank = titled.length > 1 && group.every(x => !normal(x.value).replace(/_/g,''));
+    const safe = x => common(x.label) && (blank || x.label.length > 3 && !someones(x.value)), known = group.filter(x => titled.includes(x) || matters(x.label) && (group.length > 1 || x.value.trim()) || x.note && x.value.trim() && safe(x));
+    for (const x of group) if (!titled.includes(x) && (known.includes(x) || known.length && group.length > 1 && safe(x))) found.add(x.label);
     group = [];
   };
   for (const {text,note} of lines) { const own = text.length <= 300 ? pairsIn(text) : []; if (own.length) group.push(...own.map(x => ({...x,note:note && own.length === 1}))); else close(); }
