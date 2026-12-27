@@ -268,8 +268,8 @@ function bindClosing(b, line, role) {
   // 前后用来对齐的空格留在原处。整行都空着的，整段空白用来填写。
   bind(b,role,!optional,b.text.trim() ? [b.text.length-b.text.trimStart().length,b.text.trimEnd().length] : undefined);
 }
-// 附注里的几栏换成 note_ 开头，一栏都没填时整行跟着附注一起去掉。
-const noteKey = key => key.replace(/^field_/,'note_');
+// 附注里的几栏换成 note_ 开头，一栏都没填时整行跟着附注一起去掉。来样里就空着等人填的，没填也留着。
+const noteKey = (key, text, list) => toFill(text,list) ? key : key.replace(/^field_/,'note_');
 // 「日期」「主送」在这里只是一个栏目，不是全文的那一项。
 function columnSlot(label, start = 0, end = 0) {
   const own = slot(label,start,end), person = own.key === 'issuer_person';
@@ -298,7 +298,7 @@ function leaveNames(b, own) {
       if (x.label && !columnTitle(x.label)) names.add(x.label);
       if (mine) return {...s,...at,required:s.required && !empty(x)};
       const own = columnSlot(x.label || (list[i+1]?.label || '盖章')+'前的内容',at.start,at.end);
-      return b.role === 'note' ? {...own,key:noteKey(own.key)} : own;
+      return b.role === 'note' ? {...own,key:noteKey(own.key,b.text.slice(s.start,s.end),list)} : own;
     });
     // 日期前面空着的签名栏留给人手写，只填日期。
     if (s.label === beforeDay) return made.filter(x => !empty(x));
@@ -326,16 +326,16 @@ function setAside(b, s) {
   b.spare = [...b.spare || [],s];
   b.slots = b.slots.filter(x => x !== s);
 }
-/** 几栏并排、都空着的，是等人填的表，不会是一句话。 */
-const toFill = (text, list) => list?.length > 1 && list.every(x => blankDay.test(text.slice(x.start,x.end)));
+/** 各栏都空着，等人填。 */
+const toFill = (text, list) => !!list && list.every(x => blankDay.test(text.slice(x.start,x.end)));
 /** 整行只有空着的签字盖章栏。 */
-const toSign = (text, list) => !!list && list.every(x => blankDay.test(text.slice(x.start,x.end))) && new RegExp(signMark+'|\\([^()]*章\\)').test(normal(text));
+const toSign = (text, list) => toFill(text,list) && new RegExp(signMark+'|\\([^()]*章\\)').test(normal(text));
 /** 说不清归到哪一类的一行，里面有栏目名的照栏目处理。一个栏目名都没有的不动，返回假。 */
 function bindRow(b, role, own) {
   const list = columnsIn(b.text,own);
   if (!list) return false;
   // 空着的签字盖章栏，和表格里空着的栏目，留给人手写。
-  if (b.cell && list.every(x => blankDay.test(b.text.slice(x.start,x.end))) || toSign(b.text,list)) Object.assign(b,{disposition:'KEEP',role,slots:[]},list.some(x => x.label && !columnTitle(x.label)) ? {names:list.map(x => x.label)} : {});
+  if (b.cell && toFill(b.text,list) || toSign(b.text,list)) Object.assign(b,{disposition:'KEEP',role,slots:[]},list.some(x => x.label && !columnTitle(x.label)) ? {names:list.map(x => x.label)} : {});
   else {
     Object.assign(b,{disposition:'FIELD',role:b.cell ? 'cell' : role,slots:[{...slot('栏目',0,b.text.length),required:false,policy:'user_only'}]});
     leaveNames(b,own);
@@ -358,9 +358,9 @@ function outsideNames(blocks) {
 function looseText(blocks, rows) {
   const found = new Set();
   let run = [];
-  // 本身就是一排栏目、带着勾选框的，再长也不是话。
+  // 本身就是一排栏目、带着勾选框的，再长也不是话。几栏并排都空着的，是等人填的表。
   const prose = b => normal(b.text).length >= 40 && !/[□☐☑]/.test(b.text) && !columnsIn(b.text);
-  const close = () => { if (run.some(prose)) for (const b of run) { const list = columnsIn(b.text,namesByLayout([{text:b.text}])); if (!toSign(b.text,list) && !toFill(b.text,list)) found.add(b); } run = []; };
+  const close = () => { if (run.some(prose)) for (const b of run) { const list = columnsIn(b.text,namesByLayout([{text:b.text}])); if (!toSign(b.text,list) && !(list?.length > 1 && toFill(b.text,list))) found.add(b); } run = []; };
   for (const b of blocks) if (b.part === MAIN && !b.box && !b.cell && b.text.trim()) { if (b.disposition === 'REVIEW' && !rows.has(b)) run.push(b); else close(); }
   close();
   return found;
@@ -394,7 +394,7 @@ export function nameField(b, label) {
   if (!made.slots.length) Object.assign(made,{disposition:'FIELD',slots:[columnSlot(list[0].label,list[0].start,b.text.length)]});
   // 名称起成「附注」的，仍用这一栏自己的名称：附注全篇只有一处，和别的附注并在一起，这一行就没了。
   const [first] = made.slots, named = label ? slot(label,first.start,first.end) : null;
-  if (named) Object.assign(first,named.key === 'note' ? {key:noteKey(first.key)} : named);
+  if (named) Object.assign(first,named.key === 'note' ? {key:noteKey(first.key,b.text,list)} : named);
   return made;
 }
 /** 一段自己的文字，不含套在里面的文本框。 */

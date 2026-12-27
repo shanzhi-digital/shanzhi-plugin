@@ -8,6 +8,7 @@ import {pick} from './lib/review.js';
 import {columnsIn,columnTitle,namesByLayout,onlyLabels} from './lib/columns.js';
 import {lostNames,recheck} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument,schema} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const blank='<w:p/>', long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', body=t=>para(t,'left',640);
@@ -42,6 +43,14 @@ test('several lines made remarks by hand keep a name and a place each',()=>{
   assert.doesNotMatch(c.text,/1234567/);
   assert.deepEqual(c.dropped,[]);
   assert.equal(new Set(rows.map(t=>at(made,t).slots[0].key)).size,3);
+});
+test('a remark left blank in the sample keeps its name when nothing is written',()=>{
+  const open='被授权人身份证号码：　　　　　　　', said='备注：请提前十分钟入场', q=parse(body(open),body(said)), c=compileTemplate(q);
+  const lines=fields=>parseDocx(renderDocument({...c,fields:Object.fromEntries(schema(c.manifest).map(s=>[s.key,s.required?'示例内容':fields[s.label]||''])),bodyMarkdown:long}).docx).blocks.map(b=>b.text.trim());
+  // 来样里空着等人填的，没填也留着；来样里写了话的，没填就整行去掉。
+  assert.ok(lines({}).includes('被授权人身份证号码：'));
+  assert.ok(!lines({}).some(t=>t.startsWith('备注')));
+  assert.ok(lines({备注:'请准时参会'}).some(t=>t.startsWith('备注：请准时参会')));
 });
 test('lines pushed out of the text or the closing are read again, not cleared',()=>{
   const lines=['报价人：','联系电话：0000-1234567'], q=parse(...lines.map(body));
