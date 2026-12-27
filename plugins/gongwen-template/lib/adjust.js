@@ -112,15 +112,20 @@ export function lineHeight(p, { paragraph, setting }, pitch = 0) {
   return space?.['w:lineRule'] === 'exact' ? line : space?.['w:lineRule'] === 'atLeast' ? Math.max(line,own) : line/240*(snap ? Math.ceil(own/pitch)*pitch : own);
 }
 /**
- * 来样标题只有一行时，行距写多大都看不出来，新标题一折行就散得很开。行距改成字高的一倍半，多出来的挪到段前，只有一行的标题还在原处。
+ * 来样标题只有一行时，行距写多大都看不出来，新标题一折行就散得很开。行距改成字高的一倍半，多出来的挪到段前段后，只有一行的标题还在原处。
  * 来样标题自己就有几行的，照来样。
  */
 export function closeTitle(lines, formatter, width, pitch) {
   const [{ node:p, text }] = lines, { size, indent } = formatter.paragraph(p), want = size*30, tall = Math.round(lineHeight(p,formatter,pitch));
   if (lines.length > 1 || all(p,'w:br').length || indent+textWidth(text.trim(),size) > width || tall <= want*1.2) return;
-  const {'w:beforeAutospacing':auto,'w:beforeLines':rows,'w:before':before,...space} = formatter.setting(p,'w:spacing')?.attrs || {};
-  const above = auto && !['0','false','off'].includes(auto) ? 280 : Number(rows) > 0 ? Number(rows)/100*(pitch || 240) : Number(before) || 0;
-  setProp(p,el('w:spacing',{...space,'w:before':String(Math.round(above+tall-want)),'w:beforeLines':'0','w:beforeAutospacing':'0','w:line':String(want),'w:lineRule':'exact'}));
+  const space = formatter.setting(p,'w:spacing')?.attrs || {}, more = (tall-want)/2;
+  // 字在一行的正中间，多出来的上下各分一半。
+  const edge = side => {
+    const auto = space['w:'+side+'Autospacing'], rows = Number(space['w:'+side+'Lines']);
+    const own = auto && !['0','false','off'].includes(auto) ? 280 : rows > 0 ? rows/100*(pitch || 240) : Number(space['w:'+side]) || 0;
+    return {['w:'+side]:String(Math.round(own+more)),['w:'+side+'Lines']:'0',['w:'+side+'Autospacing']:'0'};
+  };
+  setProp(p,el('w:spacing',{...space,...edge('before'),...edge('after'),'w:line':String(want),'w:lineRule':'exact'}));
 }
 /** 段首的空格有多宽。空格常是另外一种字号，按它自己的算；没写字号的照样式。 */
 function leadWidth(p, usual) {

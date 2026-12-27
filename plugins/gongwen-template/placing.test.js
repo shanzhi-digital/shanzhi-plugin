@@ -132,13 +132,13 @@ test('正文的样式写着和下一段排在一起时，新正文不跟着连�
 });
 test('来样标题只有一行、行距写得很大时，新标题折成几行也不散开，只有一行的还在原处；来样本来就有几行的照来样',()=>{
   const at = (words,props,styles) => { const p = write(para(words,{props:props+center,fmt:size(44)})+text+closing,{styles}).find(fields.title); return child(child(p,'w:pPr'),'w:spacing')?.attrs || {}; };
-  const pick = s => [s['w:before'],s['w:line'],s['w:lineRule']], loose = '<w:spacing w:line="600" w:lineRule="auto"/>', long = '关于印发示例市推进城乡供水一体化和农村饮水安全巩固提升三年行动实施方案的通知';
-  // 22 磅的字 2.5 倍行距，一行高 71.5 磅；改成 33 磅，多出来的 38.5 磅在段前。
-  assert.deepEqual(pick(at('关于历史事项的通知',loose)),['770','660','exact']);
-  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:before="200" w:line="600" w:lineRule="auto"/>')),['970','660','exact']);
-  assert.deepEqual(pick(at(long,loose)),[undefined,'600','auto']);
+  const pick = s => [s['w:before'],s['w:after'],s['w:line'],s['w:lineRule']], loose = '<w:spacing w:line="600" w:lineRule="auto"/>', long = '关于印发示例市推进城乡供水一体化和农村饮水安全巩固提升三年行动实施方案的通知';
+  // 22 磅的字 2.5 倍行距，一行高 71.5 磅；改成 33 磅，多出来的 38.5 磅段前段后各一半。
+  assert.deepEqual(pick(at('关于历史事项的通知',loose)),['385','385','660','exact']);
+  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:before="200" w:after="100" w:line="600" w:lineRule="auto"/>')),['585','485','660','exact']);
+  assert.deepEqual(pick(at(long,loose)),[undefined,undefined,'600','auto']);
   // 平常的行距不动。
-  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:line="700" w:lineRule="exact"/>')),[undefined,'700','exact']);
+  assert.deepEqual(pick(at('关于历史事项的通知','<w:spacing w:line="700" w:lineRule="exact"/>')),[undefined,undefined,'700','exact']);
 });
 test('标题前面垫着的空格是小号字的，按空格自己的字号量，摆在中间的照样改成真正的居中',()=>{
   // 9 磅的空格，按标题的 22 磅量会以为偏在右边。
