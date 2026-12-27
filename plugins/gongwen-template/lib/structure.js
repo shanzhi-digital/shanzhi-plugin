@@ -388,7 +388,8 @@ function settleNames(blocks, manual, rows) {
 /** 用户把一段改成字段：里面有栏目名的，栏目名留在原处，只换后面的内容。label 是用户起的名称，没有起就用栏目名。 */
 export function nameField(b, label) {
   const made = {...b,...fieldBlock(b,label || '栏目')}, list = b.cell ? null : columnsIn(b.text,b.names);
-  if (!list?.some(x => x.label)) return label ? made : null;
+  // 「某某系部（公章）」认不出名称的，括号也留下。
+  if (!list || !label && !list.some(x => x.label)) return label ? made : null;
   Object.assign(made.slots[0],{required:false,policy:'user_only'});
   leaveNames(made,b.names);
   if (!made.slots.length) Object.assign(made,{disposition:'FIELD',slots:[columnSlot(list[0].label,list[0].start,b.text.length)]});

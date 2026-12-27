@@ -43,6 +43,10 @@ test('several lines made remarks by hand keep a name and a place each',()=>{
   assert.doesNotMatch(c.text,/1234567/);
   assert.deepEqual(c.dropped,[]);
   assert.equal(new Set(rows.map(t=>at(made,t).slots[0].key)).size,3);
+  // 盖章的那一行，名称认不出来的，「（公章）」也还在。
+  const seal='系部（公章）', p=parseDocx(fixture([...top,blank,para(seal),para('负责人签字：'),para('　　　　　　　　　　　年  月  日')].join('')));
+  assert.equal(at(p,seal).disposition,'KEEP');
+  assert.ok(master(change(p,[{id:at(p,seal).id,disposition:'FIELD',label:'附注',policy:'user_only',required:false}])).text.includes('（公章）'));
 });
 test('a remark left blank in the sample keeps its name when nothing is written',()=>{
   const open='被授权人身份证号码：　　　　　　　', said='备注：请提前十分钟入场', q=parse(body(open),body(said)), c=compileTemplate(q);
