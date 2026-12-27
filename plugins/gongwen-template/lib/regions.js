@@ -284,10 +284,10 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const claimed = (n, i) => n.name === 'w:tbl' ? !!tables.get(n) : of(n).some(b => b.node === n && stays(b)) || i === flow || drawn(n) || !(i > flow && i <= last) && line(n,i);
   // 从上往下走一遍。between 是上一样有主的东西以后遇到的：空行、清掉的东西、换页。
   const parts = [], spans = new Set();
-  // tall 是上一样有主的东西、或者最近一次换页以后，到这里为止有多高；half 是半页。
-  let between = [], place = 0, tall = 0;
+  // tall 是上一样有主的东西、或者最近一次换页以后，到这里为止有多高，empty 是其中空行有多高；half 是半页。
+  let between = [], place = 0, tall = 0, empty = 0;
   const half = (Number(child(sections[0],'w:pgSz')?.attrs['w:h']) || 16838)*0.5;
-  const turn = () => { between.push('turn'); tall = 0; };
+  const turn = () => { between.push('turn'); tall = empty = 0; };
   // 红头是浮动的文本框时，它下面的字清掉以后，文号上移会被它盖住，也算位置固定。
   let fixed = pinned;
   list.forEach((n,i) => {
@@ -299,19 +299,23 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
       const region = i < titled ? 'head' : i < front ? 'title' : i <= last ? 'body' : imprint(n) ? 'imprint' : of(n).filter(stays).every(tailing) ? 'closing' : 'other';
       parts.push({ node:n, region, table:tables.get(n), section:sections[place], between, closes:region === 'closing' && of(n).some(b => stays(b) && closes(b)), host:i === flow, titled:i === titled, spans, rule:rules.get(n), tall });
       between = [];
-      tall = 0;
+      tall = empty = 0;
       if (i < titled && all(n,'w:txbxContent').some(x => all(x,'w:p').some(p => byNode.get(p) && stays(byNode.get(p)))) && (all(n,'wp:anchor').length || all(n,'v:rect').concat(all(n,'v:shape')).some(x => /position:absolute/.test(x.attrs.style || '')))) fixed = true;
     } else if (continued(b || {role:''}) && parts.length && i > titled) between = [];
     else if (flow >= 0 && i > flow && i <= last) between = [];
     else if (b?.disposition === 'FLOW' && !b.text.trim() && !breaks.only) ;
     else if (b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text)) {
       // 前面隔着大半页空白的，目录其实在下一页上。
-      if (tall > half) turn();
+      if (empty > half) turn();
       between.push('toc');
     // 红头那里的图形和框去掉以后，原来的位置留着给人补。
     } else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(i < titled && n.name === 'w:p' && (fixed || containers.some(name => all(n,name).length)) ? n : 'gone');
     else if (!breaks.only && !(section && turnsPage(section,sections[place+1]))) between.push(!drawn(n) && all(n,'w:r').some(r => r.children.some(c => stray.has(c) && i >= titled && !(i < front && unwanted(c,approved)))) ? 'gone' : n);
-    if (i < front && !claimed(n,i)) tall += rowsIn(n).reduce((sum,cells) => sum+Math.max(0,...cells.map(list => list.reduce((x,p) => x+heightOf(p,look,sections[place]),0))),0);
+    if (i < front && !claimed(n,i)) {
+      const high = rowsIn(n).reduce((sum,cells) => sum+Math.max(0,...cells.map(list => list.reduce((x,p) => x+heightOf(p,look,sections[place]),0))),0);
+      tall += high;
+      if (!textOf(n).trim()) empty += high;
+    }
     if (breaks.after || breaks.only) turn();
     const count = section ? 1 : n.name === 'w:tbl' ? all(n,'w:sectPr').length : 0;
     if (count && turnsPage(sections[place+count-1],sections[place+count])) turn();
