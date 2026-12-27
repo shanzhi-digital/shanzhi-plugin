@@ -50,6 +50,12 @@ test('表格只留有主的几行：清掉的行整行不进来，等人手写�
   // 同一张表里有签批栏的，签批栏照留、旧意见清空，别的行照样整行去掉。
   const signed = write(title+text+closing+turn+grid([[para('旧名称'),para('旧内容')],[para('审批意见'),para('同意，张某某')],[para('旧备注'),para('旧数量')]]),{decide:b => /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(signed,'w:tc').map(textOf),['审批意见','']);
+  // 栏目名也清掉了的，只剩空格子，不留。
+  const bare = write(title+text+closing+turn+grid([[para('单位名称'),para('')],[para('旧栏目'),para('同意（盖章）　　年　月　日')]]),{decide:b => /^旧/.test(b.text) ? gone : b.text === '单位名称' ? keep : /盖章/.test(b.text) ? {...gone,role:'protected',readOnly:true} : named(b)}).list.find(n => n.name === 'w:tbl');
+  assert.deepEqual(all(bare,'w:tr').map(textOf),['单位名称']);
+  // 按页面定位的整幅表格改成跟着文字排，窄的、跟着文字定位的不动。
+  const float = (anchor,width) => all(write(title+text+closing+turn+grid([[para('单位名称'),para('')]]).replace('<w:tblPr>','<w:tblPr><w:tblpPr w:vertAnchor="'+anchor+'" w:tblpY="3000"/>').replace('</w:tblPr>','</w:tblPr><w:tblGrid><w:gridCol w:w="'+width+'"/><w:gridCol w:w="'+width+'"/></w:tblGrid>'),{decide:b => b.text === '单位名称' ? keep : named(b)}).list.find(n => n.name === 'w:tbl'),'w:tblpPr').length;
+  assert.deepEqual([float('page',4200),float('page',1500),float('text',4200)],[0,1,1]);
   // 一格里清掉一大篇的，只留一处空行，要填的位置还在。
   const cell = write(title+text+closing+turn+grid([[para('事迹材料')+para('')+Array.from({length:30},(_,i) => para('旧事迹第'+i+'段。')).join('')+para('')+para('')+para('盖章')]]),{decide:b => /材料|盖章/.test(b.text) ? keep : /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(cell,'w:p').map(textOf),['事迹材料','','','盖章']);

@@ -1,5 +1,6 @@
 import { all, child, el, walk } from './xml.js';
 import { setProp } from './adjust.js';
+import { sectionWidth } from './format.js';
 import { across, columnsOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
 import { bodyOf, breakAt, flatten } from './tidy.js';
 
@@ -35,6 +36,8 @@ function fillTable(table, { rows, cells }) {
     if (list.at(-1)?.name !== 'w:p') cell.children.push(el('w:p'));
   }
 }
+const gridWidth = table => all(child(table,'w:tblGrid'),'w:gridCol').reduce((sum,n) => sum+(Number(n.attrs['w:w']) || 0),0);
+const unpin = props => { if (props) props.children = props.children.filter(n => n.name !== 'w:tblpPr' || n.attrs['w:vertAnchor'] === 'text'); };
 /**
  * 正文只有一节，版面照新正文所在的那一节。前面单独一页的封面、后面保留下来的附件，照来样各自成节；纸张方向不同的不并，分栏不同的接着排。
  * pages 里 numbered 判断页眉页脚有没有页码，matter 返回里面不能丢的内容（第二个参数为真时只要字段），even 表示奇偶页不同，cleared 表示标题前面清掉过内容。
@@ -90,6 +93,8 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
     g.forEach((part,k) => {
       const { node, table } = part, gap = part.gap.map(p => blankLine(p,leads));
       if (table) { fillTable(node,table); for (const p of all(node,'w:p')) plain(p,leads); } else plain(node,leads);
+      // 按页面定位的整幅表格，上面的字长短一变就会压上去，改成跟着文字排。
+      if (table && !['head','imprint'].includes(part.region) && gridWidth(node) > sectionWidth(part.section)*0.7) unpin(child(node,'w:tblPr'));
       if (part.rule) setProp(node,el('w:pBdr',{},[el('w:bottom',part.rule)]));
       // 表格不能自己另起一页，两张表格挨着会连成一张，都要隔一个段落。
       if (node.name === 'w:tbl' && !gap.length && (part.turn && k || out.at(-1)?.name === 'w:tbl')) gap.push(thin());

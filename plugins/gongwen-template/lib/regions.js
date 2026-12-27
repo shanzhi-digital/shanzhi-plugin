@@ -227,9 +227,9 @@ function strays(main, blocks, approved, look) {
 /** 表格里要留的几行，每格要留的几段。格里画的线不算主，跟着这一行走；owned 判断有没有勾选的图片、写着字的框这些。整行的字都清掉的不留，原来就空着、等人手写的跟着上面一行。没有一行要留的返回空。 */
 function readTable(table, byNode, owned, keep) {
   const of = n => all(n,'w:p').map(p => byNode.get(p)).filter(Boolean), rows = rowsOf(table), every = of(table);
-  // 签批栏里清掉了旧意见的，格子留着等人重新签。跟着旧附件一起清掉的，连同签批栏整张去掉。
+  // 签批栏里清掉了旧意见的，当作空着等人签，跟着自己的栏目名走。跟着旧附件一起清掉的，连同签批栏整张去掉。
   const old = b => b.readOnly && b.old, batch = every.some(b => b.drop && b.disposition === 'REMOVE' && b.text.trim());
-  const says = n => { const list = of(n).filter(b => b.disposition === 'FIELD' || b.text.trim()); return owned(n) || list.some(b => (stays(b) || b.readOnly) && !(batch && old(b))) ? 'stay' : list.length ? 'gone' : ''; };
+  const says = n => { const list = of(n).filter(b => b.disposition === 'FIELD' || b.text.trim() && (stays(b) || !b.readOnly || batch)); return owned(n) || list.some(b => stays(b) && !(batch && old(b))) ? 'stay' : list.length ? 'gone' : ''; };
   const said = rows.map(row => says(row)), first = said.find(Boolean);
   if (!said.includes('stay') && !keep) return null;
   let above = first;
