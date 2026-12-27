@@ -50,6 +50,9 @@ test('表格只留有主的几行：清掉的行整行不进来，等人手写�
   // 同一张表里有签批栏的，签批栏照留、旧意见清空，别的行照样整行去掉。
   const signed = write(title+text+closing+turn+grid([[para('旧名称'),para('旧内容')],[para('审批意见'),para('同意，张某某')],[para('旧备注'),para('旧数量')]]),{decide:b => /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(signed,'w:tc').map(textOf),['审批意见','']);
+  // 没有正文的表单，去掉的行、去掉的段里画着线的，不算丢了图形，照样能存。
+  const parsed = parseDocx(fixture(title+grid([[para('单位名称')+para('旧承诺',{inner:line})],[para('旧说明',{inner:line})]]))), form2 = compileTemplate({...parsed,blocks:parsed.blocks.map(b => ({...b,...(b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b))}))});
+  assert.deepEqual(all(parseXml(readZip(form2.cleanDocx).get(MAIN)),'w:tc').map(textOf),['单位名称']);
   // 栏目名也清掉了的，只剩空格子，不留。
   const bare = write(title+text+closing+turn+grid([[para('单位名称'),para('')],[para('旧栏目'),para('同意（盖章）　　年　月　日')]]),{decide:b => /^旧/.test(b.text) ? gone : b.text === '单位名称' ? keep : /盖章/.test(b.text) ? {...gone,role:'protected',readOnly:true} : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(bare,'w:tr').map(textOf),['单位名称']);

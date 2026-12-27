@@ -11,7 +11,7 @@ import { onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
-import { readImprint, readParts, unwanted } from './regions.js';
+import { keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
@@ -499,7 +499,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 有主的几样里，说不出用途的图形先去掉，剩下的都要在母版里原样找到。
   const taken = new Set(parts.flatMap(x => all(x.node,'w:p'))), items = (part, root) => graphicItems(root).map(x => ({...x,part})), placed = [];
   for (const {node} of parts) walk(node,n => { if (n.children) n.children = n.children.filter(c => !stray.has(c)); });
-  for (const [part,doc] of docs) if (story.test(part)) for (const root of part === MAIN ? parts.map(x => x.node) : [doc]) for (const x of items(part,root)) placed.push(x);
+  for (const [part,doc] of docs) if (story.test(part)) for (const root of part === MAIN ? parts.flatMap(keptIn) : [doc]) for (const x of items(part,root)) placed.push(x);
   const deleted = new Set();
   let flow = false, inside = 0;
   for (const b of blocks) {

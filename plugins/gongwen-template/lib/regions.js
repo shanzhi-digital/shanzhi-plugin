@@ -249,6 +249,8 @@ function readTable(table, byNode, owned, keep) {
   }
   return { rows:left, cells };
 }
+/** 一样东西里真正要搬的几块：表格只算留下的行和段。 */
+export const keptIn = ({ node, table }) => table ? table.rows.flatMap(cellsOf).flatMap(cell => table.cells.get(cell) || [cell]) : [node];
 // 一段算一行；表格一行一行，每格几段。
 const rowsIn = n => n.name === 'w:tbl' ? rowsOf(n).map(row => cellsOf(row).map(cell => all(cell,'w:p'))) : [[[n]]];
 /**
