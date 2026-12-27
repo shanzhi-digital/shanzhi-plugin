@@ -67,7 +67,8 @@ export function dayLabel(text) {
 }
 /** 会原样留在母版里的文字，是否只有栏目名和标点。编译时用它再核对一遍。own 是这一段里按排法认出来的栏目名。 */
 export function onlyLabels(text, own) {
-  text = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'');
+  // 空着的「　年　月　日」和空白一样。
+  text = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'').replace(/年[\s_]*月[\s_]*日/g,'  ');
   const plain = normal(text).replace(/[_。，、；;,.\-—]/g,'');
   if (plain.length <= 60 && signLine.test(plain)) return true;
   // 「（抄报：……）」的括号跨在栏目两边。
@@ -182,6 +183,8 @@ export function columnsIn(text, own) {
     list.push(column);
     read(column,x.start,names[i+1]?.at ?? end);
   }
+  // 「身份证号码：　　　，是　　县」冒号后面空着、接着往下写的，是一句留了空的话。
+  if (list.some(x => /^[，,、。；;]/.test(text.slice(x.start,x.end)))) return null;
   // 前面没有名称的内容是一句话的，这一行不是栏目。
   if (list.some(x => !x.label && (x.end-x.start > 60 || /[，,。；;]/.test(text.slice(x.start,x.end))))) return null;
   return list.some(x => x.label) || list.some((x,i) => sealedAfter(text,x,list[i+1]?.at ?? end)) ? list : null;

@@ -392,7 +392,9 @@ export function nameField(b, label) {
   Object.assign(made.slots[0],{required:false,policy:'user_only'});
   leaveNames(made,b.names);
   if (!made.slots.length) Object.assign(made,{disposition:'FIELD',slots:[columnSlot(list[0].label,list[0].start,b.text.length)]});
-  if (label) Object.assign(made.slots[0],{...slot(label,made.slots[0].start,made.slots[0].end)});
+  // 名称起成「附注」的，仍用这一栏自己的名称：附注全篇只有一处，和别的附注并在一起，这一行就没了。
+  const [first] = made.slots, named = label ? slot(label,first.start,first.end) : null;
+  if (named) Object.assign(first,named.key === 'note' ? {key:noteKey(first.key)} : named);
   return made;
 }
 /** 一段自己的文字，不含套在里面的文本框。 */

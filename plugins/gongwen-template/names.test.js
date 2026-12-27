@@ -35,6 +35,14 @@ test('the same line keeps its names whatever it is taken for',()=>{
     assert.doesNotMatch(text,/李四/);
   }
 });
+test('several lines made remarks by hand keep a name and a place each',()=>{
+  const rows=['承诺单位（盖章）：','报考人员联系电话：','联系方式：0000-1234567'], q=parse(body('此件公开发布。'),...rows.map(body));
+  const made=rows.reduce((q,t)=>change(q,[{id:at(q,t).id,disposition:'FIELD',label:'附注',policy:'user_only',required:false}]),q), c=master(made);
+  for(const t of ['承诺单位（盖章）：','报考人员联系电话：','联系方式：']) assert.ok(c.text.includes(t),t);
+  assert.doesNotMatch(c.text,/1234567/);
+  assert.deepEqual(c.dropped,[]);
+  assert.equal(new Set(rows.map(t=>at(made,t).slots[0].key)).size,3);
+});
 test('lines pushed out of the text or the closing are read again, not cleared',()=>{
   const lines=['报价人：','联系电话：0000-1234567'], q=parse(...lines.map(body));
   // 落款改到前面一行以后，原来的几行还是各有各的栏目名。
@@ -57,8 +65,13 @@ test('where to sign or seal is told from who signs',()=>{
   const unit=parseDocx(fixture([...top,blank,para('　　机构编制委员会办公室（公章）','right'),para('　　年　　月　　日','right')].join('')));
   assert.deepEqual(master(unit).dropped,[]);
   assert.ok(master(unit).text.includes('（公章）'));
+  // 盖章后面跟着空日期的，不管归到哪一类都存得进模板。
+  const dated='示例街道（公章）    年  月  日', r=parse(blank,'<w:tbl><w:tr><w:tc>'+para(dated)+'</w:tc><w:tc>'+para('示例内容')+'</w:tc></w:tr></w:tbl>',blank);
+  assert.ok(onlyLabels('_（公章）    年  月  日'));
+  assert.match(master(r).text,/（公章）/);
   // 正文里提到的不算。
   for(const t of ['请在申请表（盖章）上注明日期。','（单位：万元）','（计量单位：平方米）']) assert.equal(columnsIn(t),null,t);
+  assert.equal(columnsIn('兹有　　　（说明：填写姓名），身份证号码：　　　　，是　　　县居民。',['说明']),null);
 });
 test('names no list has are read from how the line is laid out',()=>{
   const names=(...lines)=>namesByLayout(lines.map(text=>({text})));
