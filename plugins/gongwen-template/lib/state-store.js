@@ -439,7 +439,7 @@ export function createStore(ctx, options = {}) {
       return at(await again(d,signal,true)) ? facts : {};
     } catch { return {}; }
   }
-  /** 保存前按正式写作的路径试写几份，再渲染短的和长的两份，和来样比。只在本机进行。 */
+  /** 保存前按正式写作的路径试写几份，再渲染其中两份（选填全空的、全部填满的），和来样比。只在本机进行。 */
   async function checkMaster(d,compiled,signal) {
     // 检查本身出错也算没查成，不挡着预览。
     const { stops, notes, papers } = attempt(() => (options.checkTemplate ?? checkTemplate)(d.parsed,compiled),{stops:[],notes:[],papers:{}}), known = [...(isDamaged(compiled.cleanDocx) ? [DAMAGED] : []),...compiled.notes].map(text => ({text}));

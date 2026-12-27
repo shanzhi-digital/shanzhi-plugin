@@ -11,7 +11,7 @@ import {lostGraphics,missingPosition,positionValue} from './lib/graphics.js';
 import {createLayoutChecker,decodePng,DAMAGED,isDamaged} from './lib/layout.js';
 import {colors,lookAt,paintSample} from './lib/paint.js';
 import {checkTemplate as real} from './lib/verify.js';
-import {drawing,fill,H,pack,paintPage,png,W} from './draw.js';
+import {drawing,fill,H,pack,paintPage,png,px,W} from './draw.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {sha256} from './lib/common.js';
 import {el,txt} from './lib/xml.js';
@@ -441,6 +441,15 @@ test('namespace declarations written on the drawing or its paragraph travel with
   }
 });
 
+test('a sample on paper larger than A3 is measured like any other',async()=>{
+  // 真引擎的规矩：一页的像素超过请求里的上限就报错，上限本身最多 16777216。
+  const kit=drawing(),large={async renderImages(request,signal){
+    assert.ok(request.maxPixels<=16777216);
+    if(px(420)*px(594)>request.maxPixels) throw Object.assign(Error('too large'),{code:'output-too-large'});
+    return kit.renderImages(request,signal);
+  }};
+  assert.equal((await createLayoutChecker({get:()=>large}).measure(fixture(p('关于示例的通知')))).count,1);
+});
 test('the sample is released and unreadable once the draft is cancelled, saved or the account changes',async t=>{
   for(const end of ['cancel','switch','timeout']){
     const asked=[];

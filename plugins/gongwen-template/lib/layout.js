@@ -11,7 +11,8 @@ import { readZip, writeZip } from './zip.js';
 // 用小智办公自带的 LibreOffice 引擎（ctx.officeKit）在本机渲染，量出每样东西在哪一页的什么位置。
 // 引擎的字体和分页与 Word/WPS 不完全相同，所以只比较同一台机器上的渲染结果，不判断绝对位置。
 const DPI = 120, TIMEOUT = 20000;
-const LIMIT = { images:8, pixels:4e6, dimension:8192, bytes:16*1024*1024 };
+// 像素要装得下 A2 大小的纸，来样里真有比 A3 还大的。引擎自己最多给到一千六百多万。
+const LIMIT = { images:8, pixels:6e6, dimension:8192, bytes:16*1024*1024 };
 export const DAMAGED = '模板里的红线或文本框缺少位置信息，成品中可能错位。请核对单位原始文件；如果模板是用旧版插件保存的，请重新导入一次。';
 export const isDamaged = docx => packageGraphics(docx).some(missingPosition);
 
