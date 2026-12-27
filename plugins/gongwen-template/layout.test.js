@@ -221,6 +221,13 @@ test('whatever stops the save names the words, and doing what it says always let
   assert.notEqual(seen.layout.status,'stop');
   assert.equal((await again.rpc.confirmImportDraft(again.draftId,again.revision,seen.cleanHash,'s')).status,'SAVED');
 });
+test('two notes about the same header are shown as one, and never stop the save',async t=>{
+  const told=(...notes)=>imported(t,drawing(),undefined,{checkTemplate:(...args)=>({...real(...args),notes})}),said=async h=>(await h.preview()).layout.issues.map(n=>n.text);
+  const h=await told({place:'页眉',text:'页眉里有图'},{place:'页脚',text:'页脚里有图'},{place:'页眉',text:'整个页眉是空的'},{text:'别的'}),seen=await h.preview();
+  assert.deepEqual([seen.layout.status,seen.layout.issues.map(n=>n.text)],['review',['整个页眉是空的','页脚里有图','别的']]);
+  assert.equal((await h.rpc.confirmImportDraft(h.draftId,h.revision,seen.cleanHash,'s')).status,'SAVED');
+  assert.deepEqual(await said(await told({text:'同一句'},{text:'同一句'})),['同一句']);
+});
 test('a failed measurement is tried again, a cancelled one is not',async t=>{
   const h=await imported(t,drawing((pages,who,time)=>{if(who && time===1) throw Error('busy');return pages;}));
   assert.deepEqual((await h.preview()).layout,unchecked);

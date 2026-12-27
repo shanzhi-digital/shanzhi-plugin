@@ -126,6 +126,16 @@ test('a stray line, an empty box or table, and an extra page are all reported',(
   assert.ok(examine(parsed,tamper(compiled,after(shell))).notes.includes('写出来的公文里会剩下一个空表格'));
   assert.ok(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:cc⟧'),m=>'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'.repeat(2)+m))).notes.some(t=>/^第 \d 页是空白的$/.test(t)));
 });
+test('pictures in the header or footer are mentioned until one of them is ticked',()=>{
+  const {parsed,compiled}=make(usual),told=(...images)=>checkTemplate({...parsed,images:images.map(([placement,more],i)=>({id:'img'+i,placement,supported:true,keep:false,...more}))},compiled).notes.map(n=>[n.place,n.text]);
+  const say=place=>[place,'来样的'+place+'里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选'];
+  assert.deepEqual(told(['header'],['header']),[say('页眉')]);
+  assert.deepEqual(told(['header'],['footer']),[say('页眉'),say('页脚')]);
+  // 勾过一张，就是知道在哪里勾。正文里的图、勾不了的图另有说明。
+  assert.deepEqual(told(['header',{keep:true}],['header'],['footer']),[]);
+  assert.deepEqual(told(['body'],['header',{supported:false}]),[]);
+  assert.deepEqual(told(['body',{keep:true}],['header']),[say('页眉')]);
+});
 test('what the compiler reports as dropped reaches the user in plain words',()=>{
   const {parsed,compiled}=make(usual),dropped=[{region:'imprint',kind:'line'},{region:'head',kind:'text',text:'内部资料'},{region:'other',kind:'table'},{region:'closing',kind:'label',text:'传真'},{region:'closing',kind:'label',text:'联系人'}];
   assert.deepEqual(checkTemplate(parsed,{...compiled,dropped}).notes.map(n=>n.text),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','版记里有一条线没有放进模板，需要时请在成品里补上','红头里有文字「内部资料」没有放进模板，需要时请在成品里补上','别处里有一个表格没有放进模板，需要时请在成品里补上']);
@@ -202,14 +212,14 @@ test('only lines the imprint lost are reported, never where a page break or the 
 // 一段一行，按先后写：'t' 标题、'a' 主送、'b' 正文、's' 落款机关、'p' 印发机关及日期、'e' 页眉页脚。每行是 [哪一样, 上边, 左边, 右边]。
 const drawnPages=(edge,pages)=>({count:pages.length,pages:pages.map((rows,i)=>({page:i+1,width:210,height:297,lines:[],texts:rows.map(([name,top,left=28,right=182])=>({color:name==='e'?edge:'tabsp'.indexOf(name),top,bottom:top+5,left,right}))}))});
 const parts=[['t','title','公文标题','关于示例的通知'],['a','addressee','主送机关','（某某单位）：'],['b'],['s','signer','落款机关','示例市教育局'],['p','print_info','印发机关及日期','示例市教育局办公室          2023年11月8日印发']];
-function compare(before,after,{print=parts[4][3],width=210,signer={},line,pages,values={}}={}){
+function compare(before,after,{print=parts[4][3],width=210,signer={},line,pages,values={},show=n=>n.text}={}){
   const blocks=parts.map(([id,key,label,text],i)=>({id,part:MAIN,text:i===4?print:text||long,disposition:key?'FIELD':'FLOW',slots:key?[{key,label,start:0,end:5}]:[],...(i===3?signer:{})})),look=drawnPages(EDGE,before);
   if(pages) look.pages=pages;
   for(const page of look.pages) page.width=width;
   if(line) look.pages[0].lines.push({top:line,bottom:line+0.4,left:28,right:182,red:false,crossed:false});
   const sample=placeSample(look,blocks.map(b=>b.id),blocks);
   const manifest={fields:parts.filter(x=>x[1]).map(([,key,label])=>({key,label}))},ids=new Map([['title',0],['addressee',1],['BODY_FLOW',2],['signer',3],['print_info',4],['edge',5]]);
-  return judge({look:drawnPages(5,after),ids,manifest,fields:values,body:false},sample).map(n=>n.text);
+  return judge({look:drawnPages(5,after),ids,manifest,fields:values,body:false},sample).map(show);
 }
 const letter=[['t',60,60,150],['b',90,39],['b',100],['b',110],['s',150,120,170],['p',255],['e',272,170,182]],swap=(name,...row)=>letter.map(r=>r[0]===name?[name,...row]:r);
 test('every item is compared with where it sat in the sample, whichever end the words grow from',()=>{
@@ -323,6 +333,8 @@ test('a header that lost its words is reported the same way as a footer',()=>{
   const headed=[['e',24,38,90],...letter];
   assert.deepEqual(compare([headed],[headed]),[]);
   assert.deepEqual(compare([headed,headed,headed],[letter,letter,letter]),[emptied('页眉')]);
+  // 和「页眉里有图」是同一处，只留这一句。
+  assert.deepEqual(compare([headed],[letter],{show:n=>n.place}),['页眉']);
   // 来样只有后面几页有页眉。
   assert.deepEqual(compare([letter,headed],[letter]),[]);
 });

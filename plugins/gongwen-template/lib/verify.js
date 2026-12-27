@@ -173,6 +173,9 @@ export function checkTemplate(parsed, compiled) {
     notes.push(...styles(parsed,draft));
   }
   for (const kind of leftover) notes.push({text:'写出来的公文里会剩下'+remains[kind]});
+  // 页眉页脚里的图默认不留，多半又是每份都要有的标志。勾过一张的就是知道在哪里勾，不再说。place 相同的提醒只留最后一句，整个页眉都空了的由量完位置的那句来说。
+  const pictures = parsed.images.filter(i => i.placement !== 'body' && i.supported);
+  if (!pictures.some(i => i.keep)) for (const [where,place] of [['header','页眉'],['footer','页脚']]) if (pictures.some(i => i.placement === where)) notes.push({place,text:'来样的'+place+'里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选'});
   return { stops, notes, papers };
 }
 
@@ -267,7 +270,7 @@ const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.
  * 写完的成品没有来样可比，只看稿子自己：填的看不看得见，有没有空白页和没有字的线。
  */
 export function judge({ look, ids, manifest, fields, body }, sample) {
-  const notes = [], add = (text, item) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),text}); };
+  const notes = [], add = (text, item, place) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),...(place ? {place} : {}),text}); };
   const labels = new Map(manifest.fields.map(s => [s.key,s.label])), imprint = manifest.fields.filter(s => inImprint(s.key,s.label)).map(s => s.key), names = new Map([...ids].map(([name,i]) => [i,name])), here = new Map();
   for (const p of look.pages) for (const t of p.texts) { const name = names.get(t.color) ?? ''; here.set(name,[...(here.get(name) || []),{page:p.page,...t}]); }
   const source = sample?.by, edge = ids.get('edge'), whole = look.pages.length === look.count, written = p => p.texts.filter(t => t.color !== edge), foot = imprint.flatMap(k => here.get(k) || []), was = sample?.foot || [];
@@ -373,7 +376,7 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
     const mates = sample.look.pages.filter(q => near(q.width,p.width,5)), like = mates.filter(q => (q.page === 1) === (p.page === 1)), old = mates.flatMap(q => ends.页脚(q,EDGE));
-    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上');
+    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上',undefined,name);
     if (mates.some(q => q.page%2 === p.page%2 && ends.页脚(q,EDGE).length) && ends.页脚(p,edge).some(t => !old.some(o => shift(o,t) < LIMIT.side && near(o.up,t.up,LIMIT.side)))) add('页脚的字不在来样的位置');
   }
   return notes;
