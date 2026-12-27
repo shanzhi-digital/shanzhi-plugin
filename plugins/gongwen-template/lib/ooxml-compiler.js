@@ -404,10 +404,13 @@ export function flowSamples(blocks, stylesDoc) {
     // 顶格的多出太多时，是第一段例外，不是续行。
     if (own && inset(own) && own.plain === picked.plain && (samples.body === spare || picked.weight <= own.weight*6)) samples.body = {...own,total:picked.total};
   }
-  // 样板取自「领取人：」「备注：」这样顶格的几行、长段落多数空两个字的，也空两个字。
-  if (samples.body && !inset(samples.body) && samples.body.format.align === 'left' && samples.body.block.numbering !== 'auto') {
-    const long = flow.filter(b => b.text.trim().length >= 30 && b.numbering !== 'auto' && !/\s{5,}|[_＿]{4,}/.test(b.text)).map(b => ({b,f:paragraph(b.node)})).filter(({f}) => f.align === 'left'), indented = long.filter(({b,f}) => f.first+leadIn(b,f)*f.size*20 > f.size*24).length;
-    if (indented > 1 && indented > (long.length-indented)*1.5) samples.body = {...samples.body,lead:2};
+  // 样板取自「会议时间：」「备注：」这样顶格的几行，或者整段往里缩的少数几段，长段落多数只空首行两个字的，照长段落。
+  const shifted = samples.body?.format.left > samples.body?.format.size*10;
+  if (samples.body && (!inset(samples.body) || shifted) && samples.body.format.align === 'left' && samples.body.block.numbering !== 'auto') {
+    const two = (f, lead) => (!shifted || f.left <= 0) && f.first+lead*f.size*20 > f.size*24;
+    const long = flow.filter(b => b.text.trim().length >= 30 && b.numbering !== 'auto' && !/\s{5,}|[_＿]{4,}/.test(b.text)).map(b => ({b,f:paragraph(b.node)})).filter(({f}) => f.align === 'left'), indented = long.filter(({b,f}) => two(f,leadIn(b,f))).length;
+    const own = shifted ? [...groups.body?.values() || []].filter(x => x.plain === samples.body.plain && two(x.format,x.lead)).sort((a,b) => b.weight-a.weight)[0] : {...samples.body,lead:2};
+    if (own && indented > (long.length-indented)*1.5) samples.body = {...own,total:samples.body.total};
   }
   // 正文只有几个短条目时，借附件说明或条目的样子，总好过没有字号和缩进。
   if (!samples.body) {

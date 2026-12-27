@@ -580,6 +580,12 @@ test('正文样子从真正的正文取：主送和正文写在一段里的，�
   assert.equal(lead('<w:p><w:pPr/>'+run('　　各县区人民政府：',big)+line+run(long,big)+'</w:p>',/各县区/),0);
   const short = para('领取人：'+'张三，'.repeat(20)), body = [first,{...first,ind:'w:firstLine="600"'},{...first,ind:'w:firstLine="660"'}].map((x,i) => para((i ? '各单位要按照要求，' : '')+long,x)).join('');
   assert.equal(lead(short+body,/^(?:领取|各单位要按|为做好)/),2);
+  // 会议纪要：「会议时间：」几行顶格、字数更多，长段落只有一段，也照长段落空两个字。
+  const heads = ['会议时间：2026年10月16日上午','会议地点：总部三层第二会议室','出席人员：张三、李四、王五'].map(t => para(t)).join('');
+  assert.equal(lead(heads+para(long,first),/^(?:会议|出席|为做好)/),2);
+  // 少数几段整段往里缩一个字的，长段落多数只空首行两个字，照多数；整篇都往里缩的不动。
+  const inward = {ind:'w:left="640" w:firstLine="640"'}, some = Array.from({length:3},(_,i) => para(long+'第'+i+'项。'.repeat(3),inward)).join(''), most = ['300','320','340','360','380','400'].map(v => para(long,{...first,props:'<w:spacing w:line="'+v+'" w:lineRule="exact"/>'})).join('');
+  assert.deepEqual([lead(some+most,/^为做好/),lead(some,/^为做好/)],[2,4]);
   // 后面跟着一长串名单、往右空了六个字的，正文不跟着名单空。
   const names = Array.from({length:9},(_,i) => para('王某某　　县直有关部门负责同志'+i,{ind:'w:firstLine="1920"'})).join('');
   assert.equal(lead(para(long.slice(0,60),first)+names,/^(?!关于)(?!示例市)(?!\d)/),2);
