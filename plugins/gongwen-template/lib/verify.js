@@ -173,6 +173,9 @@ export function checkTemplate(parsed, compiled) {
     notes.push(...styles(parsed,draft));
   }
   for (const kind of leftover) notes.push({text:'写出来的公文里会剩下'+remains[kind]});
+  // 页眉页脚里的图默认不留，多半又是每份都要有的标志。勾过一张的就是知道在哪里勾，不再说。place 相同的提醒只留最后一句，整个页眉都空了的由量完位置的那句来说。
+  const pictures = parsed.images.filter(i => i.placement !== 'body' && i.supported);
+  if (!pictures.some(i => i.keep)) for (const [where,place] of [['header','页眉'],['footer','页脚']]) if (pictures.some(i => i.placement === where)) notes.push({place,text:'来样的'+place+'里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选'});
   return { stops, notes, papers };
 }
 
@@ -246,8 +249,9 @@ export function placeSample(look, order, blocks) {
   for (const b of blocks) for (const name of b.disposition === 'FIELD' ? new Set(b.slots.map(s => s.key)) : b.disposition === 'FLOW' ? ['BODY_FLOW'] : b.role === 'title_continuation' ? ['title'] : [])
     if (at.has(b.id)) by.set(name,[...(by.get(name) || []),...at.get(b.id).map(t => ({...t,block:b.id}))]);
   const rows = b => b.disposition === 'KEEP' && /^(?:cc|print_info)$/.test(b.role) || b.disposition === 'FIELD' && b.slots.some(s => inImprint(s.key,s.label)), placed = list => list.flatMap(b => at.get(b.id) || []).sort((a,b) => a.page-b.page || a.top-b.top);
-  // 段首空着：一行往里缩、同一段紧接着的下一行顶格。主送和正文写在一段里、中间只换了行的也量得到。
-  const indented = blocks.some(b => b.disposition === 'FLOW' && (at.get(b.id) || []).some((t,i,all) => { const left = Math.min(...all.map(x => x.left)); return all[i+1] && t.left-left > LIMIT.indent && all[i+1].left-left < 2; }));
+  // 段首空着：一行往里缩、同一段紧接着的下一行顶格，折成几行的正文段落多数是这样才算。主送和正文写在一段里、中间只换了行的也量得到。
+  const wrapped = blocks.filter(b => b.disposition === 'FLOW').map(b => at.get(b.id) || []).filter(list => list.length > 1), indented = wrapped.length > 0 &&
+    wrapped.filter(list => { const left = Math.min(...list.map(x => x.left)); return list.some((t,i) => list[i+1] && t.left-left > LIMIT.indent && list[i+1].left-left < 2); }).length >= wrapped.length/2;
   // 左右怎么比：版记里隔着一大段空白、写在两头的（比如印发机关和印发日期），两头都要对上。来样自己没有准位置的不比：
   // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的；前面敲一串半角空格推过去的，
   // 引擎换了字体，三号字的一个空格就差出一毫米半，八个往上比不准。
@@ -267,7 +271,7 @@ const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.
  * 写完的成品没有来样可比，只看稿子自己：填的看不看得见，有没有空白页和没有字的线。
  */
 export function judge({ look, ids, manifest, fields, body }, sample) {
-  const notes = [], add = (text, item) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),text}); };
+  const notes = [], add = (text, item, place) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),...(place ? {place} : {}),text}); };
   const labels = new Map(manifest.fields.map(s => [s.key,s.label])), imprint = manifest.fields.filter(s => inImprint(s.key,s.label)).map(s => s.key), names = new Map([...ids].map(([name,i]) => [i,name])), here = new Map();
   for (const p of look.pages) for (const t of p.texts) { const name = names.get(t.color) ?? ''; here.set(name,[...(here.get(name) || []),{page:p.page,...t}]); }
   const source = sample?.by, edge = ids.get('edge'), whole = look.pages.length === look.count, written = p => p.texts.filter(t => t.color !== edge), foot = imprint.flatMap(k => here.get(k) || []), was = sample?.foot || [];
@@ -368,12 +372,13 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
     } else if (row.gap-most > LIMIT.gap) add('有一页中间空出一大块');
   }
   const text = here.get('BODY_FLOW') || [], left = Math.min(...text.map(t => t.left));
-  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 2).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
+  // 和看来样同一种量法：一行往里缩、紧接着的下一行顶格，才是段首空着。不拿最靠左的一行当准，有一行标题偏左就全看错。
+  if (sample.indented && text.length > 2 && text.filter((t,i) => text[i+1] && t.left-text[i+1].left > LIMIT.indent).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
   // 页眉页脚：该不该有字，头一页和来样头一页比，后面的和后面的比；页脚在哪里，来样有一页对得上就行，来样常从中间重新编号，单双页会错开。来样双页上没有页脚的，双页该写在哪边不知道。
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
     const mates = sample.look.pages.filter(q => near(q.width,p.width,5)), like = mates.filter(q => (q.page === 1) === (p.page === 1)), old = mates.flatMap(q => ends.页脚(q,EDGE));
-    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上');
+    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上',undefined,name);
     if (mates.some(q => q.page%2 === p.page%2 && ends.页脚(q,EDGE).length) && ends.页脚(p,edge).some(t => !old.some(o => shift(o,t) < LIMIT.side && near(o.up,t.up,LIMIT.side)))) add('页脚的字不在来样的位置');
   }
   return notes;
