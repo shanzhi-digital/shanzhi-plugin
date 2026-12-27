@@ -144,7 +144,8 @@ function nameBefore(front, whole, title) {
  */
 export function columnsIn(text, own) {
   if (text.length > 2000 || !/[:：（(]|签|章|印/.test(text)) return null;
-  const title = name => readsAsTitle(name) || rowName.test(normal(name)) || !!own?.includes(normal(name));
+  // 「时间：　年　月　日　：　至」冒号前面的「年月日」是等着填的日期，不是另一栏。
+  const title = name => !/^年(?:月日?)?$/.test(normal(name)) && (readsAsTitle(name) || rowName.test(normal(name)) || !!own?.includes(normal(name)));
   // 前面的「1、」和整行外面的括号留在原处。
   const open = /^\s*(?:\d{1,2}[、.．]\s*(?!\d))?(?:[（(]\s*(?=[^（()）]*[:：]))?/.exec(text)[0].length, wrapped = /[（(]/.test(text.slice(0,open)), names = [];
   let end = text.trimEnd().length, from = open;
@@ -231,13 +232,15 @@ const every = new Set('赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤
 const surnames = new Map(), hasSurname = t => [...t].some(c => { if (!surnames.has(c)) surnames.set(c,every.has(c) || isSurname(c) || rarer.test(c)); return surnames.get(c); });
 // 像单位、像地方的字，和省份的简称。省市名里没有这些字、也没有姓氏字的，另外列出来。
 const placed = /[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行州省旗盟岛湾港桥路巷庄堡寨坝沟岭坪洲滩江河湖海山川城沪渝浙皖豫湘粤琼黔滇陇]|集团|中心|北京|天津|重庆|陕西|新疆|邯郸|保定|承德|廊坊|太原|大同|长治|临汾|赤峰|阿拉善|抚顺|本溪|营口|阜新|盘锦|长春|辽源|鸡西|鹤岗|大庆|绥化|南京|无锡|嘉兴|绍兴|合肥|蚌埠|淮南|淮北|铜陵|鹰潭|宜春|济南|淄博|烟台|潍坊|日照|临沂|菏泽|鹤壁|济源|十堰|孝感|仙桃|湘潭|湘西|深圳|汕头|茂名|汕尾|清远|百色|来宾|宜宾|遵义|铜仁|黔西南|黔南|曲靖|玉溪|临沧|大理|德宏|迪庆|拉萨|日喀则|阿里|宝鸡|渭南|汉中|酒泉|定西|陇南|固原|克拉玛依|博尔塔拉|喀什|阿勒泰|长三角|珠三角|西北|西南/;
+// 取名常用的字。一个词从头到尾都是这样的字，「芳敏」「志强」「晨光」，多半是没写姓的名字或者字号。
+const calling = /^[伟芳娜敏静丽磊军洋勇艳杰娟涛超秀霞刚桂英玉兰红鹏辉建国志文燕雪晴宇浩然涵梓轩欣怡佳思嘉俊凯博小春冬雨晓月星晨光天美新锐远大鑫晶晖耀旭东飞翔龙虎凤莉莹琳琴琪瑶璐瑞珍珠玲珊婷婉媛嫣妍倩倪菲萍蓉莲荷菊兴旺荣宗祖德仁义礼智信诚善福禄寿喜庆祥瑜瑾瑄昊昕晟曦旻朗明亮波涌泽润淑清雅洁心慧颖悦愉恒毅坚忠孝廉正义帆帅彬斌森栋梁柱楠桐楷松柏竹杉雯霖露霏云瀚海峰岩岚峻岳]{2,}$/;
 // 单位的简称常停在行业上：「某某科技」「某某建筑」「某某项目」。
 const trade = '科技|技术|建筑|建设|工程|项目|标段|置业|地产|物业|物流|商贸|贸易|实业|产业|传媒|文化|教育|咨询|投资|控股|资本|基金|证券|保险|食品|农业|机械|电子|电器|网络|信息|软件|通信|电力|能源|环保|医药|医疗|医学|化工|材料|装饰|设计|旅游|酒店|餐饮|超市|服饰|家居|汽车|航空|股份|小学|中学|大学|分校|大厦|广场|商城|小区|花园|医院|门诊|诊所|药房|支行|分行|品牌';
 // 说的是一件事的哪一方面。人、单位、联系方式和签字的不算：「某某某电话」「某某科技联系人」前面那几个字多半说的是具体哪一个，通用的那些 readsAsTitle 已经认了。
 const entity = /附件|名称|单位|机构|部门|科室|学院|学校|院系|班级|年级|姓名|人员|人$|地址|电话|职|性别|民族|籍贯|出生|身份|政治|学历|学位|专业|岗位|称谓|签|章|项目/;
 const aspects = headingWords.split('|').concat('选项','属性','形式','简称','主编','编辑'), headed = new RegExp('(?:'+aspects.join('|')+')$'), topic = new RegExp('(?:'+aspects.filter(w => !entity.test(w)).join('|')+')$');
 // 只用来拆词的通用词：里面有的字能当姓氏、像单位，整个词却只说一种事，不会是谁的名字。单独写着这些词不算栏目名。
-const plainOnes = ['政府','公开','选项','属性','形式','执行','检查','经营','线索','阶段','车辆','通知','工程','评价','移交','接收','领取','建档','是否','一线','一级','二级','三级'];
+const plainOnes = ['政府','公开','选项','属性','形式','执行','检查','经营','线索','阶段','车辆','用车','出车','通知','工程','成立','支出','资助','邮寄','评价','移交','接收','领取','建档','是否','学术诚信','一线','一级','二级','三级'];
 const known = new RegExp([word.who,word.unit,word.name,personName,contact,unitName,...[word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat(plainOnes).sort((x,y) => y.length-x.length)].join('|'),'g');
 // 系统自带的中文分词：普通的词分出来是整词，「热依汗」「鑫源」这样的姓名和字号会散成单字。
 const splitter = globalThis.Intl?.Segmenter ? new Intl.Segmenter('zh',{granularity:'word'}) : null;
@@ -257,13 +260,13 @@ function restOf(t) {
 }
 /**
  * 词表里没有的短词，说得清是一个栏目名的才认：以一件事的某一方面结尾，「评价年度」「信息公开选项」；其余的字都是通用词，或者是能分出来的普通词，「光谱范围」。
- * 分出来的词里有姓氏字、有像单位和地方的字、是省市名、后面跟着行业的（「腾飞科技」），都不认。
+ * 分出来的词里有姓氏字、全是取名用的字、有像单位和地方的字、是省市名、后面跟着行业的（「腾飞科技」），都不认。
  */
 const plain = t => {
   if (!/^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) || /.(?:学院|委员会|办公室|党委|工会|团委|银行|公司)/.test(t)) return false;
   // 全是通用词的，以「名称」「岗位」结尾也行；带着别的词的，那个词可能说的是具体哪一家。
   const rest = headed.test(t) ? restOf(t) : null;
-  return !!rest && (!rest.length || topic.test(t)) && !rest.some(x => hasSurname(x) || placed.test(x) || new RegExp(x+'(?:'+trade+')').test(t));
+  return !!rest && (!rest.length || topic.test(t)) && !rest.some(x => hasSurname(x) || calling.test(x) || placed.test(x) || new RegExp(x+'(?:'+trade+')').test(t));
 };
 /** 不全是通用词、靠分词才认出来的，要列给用户核对。 */
 export const guessed = t => /^[\u4e00-\u9fa5]+$/.test(t) && !readsAsTitle(t) && restOf(t)?.length !== 0;

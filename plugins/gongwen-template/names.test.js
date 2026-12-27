@@ -108,7 +108,7 @@ test('names no list has are read from how the line is laid out',()=>{
   // 全由通用词拼成、说的却是一个单位的，也不算。
   for(const t of ['机构编制委员会办公室','学生工作办公室']) assert.equal(readsAsTitle(t),false,t);
   // 「项」「程」能当姓氏、「行」像银行，但「选项」「工程」「执行」只有一种意思。
-  for(const t of ['信息公开选项','工程名称','工程项目名称','执行主编','通知编号']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+t+'：'),[t]);
+  for(const t of ['信息公开选项','工程名称','工程项目名称','执行主编','通知编号','用车人数','出车时间','成立时间','支出合计','邮寄地址']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+t+'：'),[t]);
   // 整排空着等人填的，名称里也不能带着人名、单位名，不管夹在哪里、姓氏多少见。
   for(const who of ['填表郑方人','联系路涛浩人','地梅总址','尚英康怡','证明谈丽强秀人','地青禾书店址','证券代腾飞项目码','腾飞科技证券代码','云岭街道办事处证券代码']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+who+'：'),[],who);
   for(const line of ['填表郑方人：　　　　填表日期：','证明唐嘉人人：（签字） 联系电话： 单位名称（盖章） 年 月 日','法定代表人签字（加盖单位公易强章）：']) assert.doesNotMatch(master(parse(para(line,'right'))).text,/郑方|唐嘉|易强/,line);
@@ -178,19 +178,24 @@ test('what the last check would turn down is not kept as it stands',()=>{
   const {text}=master(m); for(const t of [...many.map(x=>x.split('：')[0]+'：'),'编制单位（盖章）：','编制人：']) assert.ok(text.includes(t),t);
 });
 test('a company known by an ordinary word is let through only with a warning, never when the sample names it',()=>{
-  // 「晨光」本身就是一个词，光看这一行分不出是字号，留下来要请用户核对。
-  const t='晨光金额：5.2万元　　联系人：李四', q=parse(body(t));
-  assert.deepEqual(at(q,t).names,['晨光金额']);
-  assert.ok(master(q).notes.some(n=>n.includes('请核对')&&n.includes('「晨光金额')));
+  // 「百度」本身就是一个词，光看这一行分不出是字号，留下来要请用户核对。
+  const t='百度金额：5.2万元　　联系人：李四', q=parse(body(t));
+  assert.deepEqual(at(q,t).names,['百度金额']);
+  assert.ok(master(q).notes.some(n=>n.includes('请核对')&&n.includes('「百度金额')));
   // 来样别处写着这家单位的，就认得出来了。
-  const p=parse(body('报价单位：晨光贸易有限公司'),body(t));
-  assert.ok(!(at(p,t).names||[]).includes('晨光金额'));
-  assert.ok(!master(p).text.includes('晨光'));
-  assert.ok(!(at(parse(body('晨光金额：晨光医院　　联系人：李四')),'晨光金额：晨光医院　　联系人：李四').names||[]).includes('晨光金额'));
+  const p=parse(body('报价单位：百度贸易有限公司'),body(t));
+  assert.ok(!(at(p,t).names||[]).includes('百度金额'));
+  assert.ok(!master(p).text.includes('百度'));
+  assert.ok(!(at(parse(body('百度金额：百度医院　　联系人：李四')),'百度金额：百度医院　　联系人：李四').names||[]).includes('百度金额'));
+  // 每个字都是取名常用的字，多半是没写姓的名字或者字号，提醒也不够，直接不认。
+  for(const n of ['芳敏情况','志勇进度','浩然说明','晨光金额','新锐期限']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
   // 落实、情况都是公文套话，平时不用核对，靠分词才认出来的照样列出来。
   assert.ok(master(parse(body('项目名称：示例工程　　落实情况：已完成'))).notes.some(n=>n.includes('「落实情况」')));
   // 词里带着姓氏字的，姓氏字打头的，都不认。
-  for(const n of ['高兴情况','黄昏说明','应进度','原说明']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
+  assert.deepEqual(namesByLayout([{text:'联系人：李四　　学术诚信情况：良好'}]),['学术诚信情况']);
+  // 冒号前面空着的「年　月　日」是等着填的日期，不是另一栏。
+  assert.deepEqual(columnsIn('出车时间：　　年　　月　　日　　：　　至　　：',['出车时间']).map(x=>x.label),['出车时间']);
+  for(const n of ['高兴情况','黄昏说明','小明情况','白云说明','平安进度','东方金额','应进度','原说明']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
   // 省市名也是词，不认。
   for(const who of ['深圳','新疆','日照']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+who+'金额：5.2万元'}]),[],who);
 });

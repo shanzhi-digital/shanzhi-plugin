@@ -1,7 +1,7 @@
 import { all, child, el, walk } from './xml.js';
 import { setProp } from './adjust.js';
 import { sectionWidth } from './format.js';
-import { across, columnsOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
+import { across, columnsOf, edgesOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
 import { bodyOf, breakAt, flatten } from './tidy.js';
 
 // 正文部分从空的开始写：按 regions.js 读出来的顺序，把有主的东西一样一样放进去，每样前面隔几行、是不是另起一页都是定好的。来样里没人认领的不会进来。
@@ -42,9 +42,10 @@ const unpin = props => { if (props) props.children = props.children.filter(n => 
 /**
  * 正文只有一节，版面照新正文所在的那一节。前面单独一页的封面、后面保留下来的附件，照来样各自成节；纸张方向不同的不并，分栏不同的接着排。
  * pages 里 numbered 判断页眉页脚有没有页码，matter 返回里面不能丢的内容（第二个参数为真时只要字段），even 表示奇偶页不同，cleared 表示标题前面清掉过内容。
+ * typed 表示来样第一页的页码是打在正文里的：第一节没有页脚，看上去第一页也有页码，借来的页脚第一页照样显示。
  * 返回前后两节的页眉页脚各有内容、只好丢下的有几处。
  */
-export function assemble(main, parts, leads, { numbered, matter, even, cleared }) {
+export function assemble(main, parts, leads, { numbered, matter, even, cleared, typed }) {
   const body = bodyOf(main), sections = sectionsOf(main), pages = readPages(sections), index = part => sections.indexOf(part.section);
   const groups = [];
   for (const part of parts) {
@@ -73,6 +74,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
     for (let k = from+1; k <= to; k++) if (across(sections[k]) === across(base) && g.some(x => x.section === sections[k] || x.host && x.spans.has(sections[k]))) join(k,false);
     // 只有清掉的附件那一节写了页码时，页码留给正文用。横排的页码是按横排的宽度摆的，不借。
     if (i === groups.length-1) for (let k = to+1; k < sections.length && !paged(now,numbered); k++) if (across(sections[k]) === across(base) && numbered(pages[k].refs.get('w:footerReference default'))) join(k,true);
+    if (typed && !from && now.titled && !pages[0].titled) now = evenOut(now);
     done = to;
     // 前面接着排、现在另起一页的，要写明。
     if (g.type === 'continuous') now.type = 'continuous';
@@ -89,7 +91,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
     if (i === hosted && i > 0 && start === 0 && !titled) g.pages.num = {...num,'w:start':'1'};
     else if (i > Math.max(hosted,0) || start > 1) { const {'w:start':_,...rest} = num; g.pages.num = !i && index(g[0]) === 0 && opening !== undefined ? {...rest,'w:start':opening} : rest; }
   });
-  const out = [];
+  const out = [], edges = edgesOf(sections);
   groups.forEach((g,i) => {
     g.forEach((part,k) => {
       const { node, table } = part, gap = part.gap.map(p => blankLine(p,leads));
@@ -106,7 +108,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
       out.push(...gap,node);
     });
     out.push(...(groups[i+1]?.[0].foot || []).map(p => blankLine(p,leads)));
-    const section = writeSection(g.base,g.pages,groups[i-1]?.pages);
+    const section = writeSection(g.base,g.pages,groups[i-1]?.pages,pages[sections.indexOf(g.base)],edges);
     if (i < groups.length-1) { const p = thin(); child(p,'w:pPr').children.push(section); out.push(p); }
     else { if (out.at(-1)?.name === 'w:tbl') out.push(thin()); out.push(section); }
   });

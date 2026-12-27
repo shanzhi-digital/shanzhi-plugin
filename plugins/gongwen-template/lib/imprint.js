@@ -1,7 +1,7 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { runs } from './ooxml-parser.js';
 import { containers } from './graphics.js';
-import { setProp } from './adjust.js';
+import { lineHeight, pitchOf, setProp } from './adjust.js';
 import { bodyOf, flatten, own, solid, turns } from './tidy.js';
 import { cellsOf, rowsOf } from './regions.js';
 
@@ -16,15 +16,15 @@ export const rebuilt = table => {
 export const freed = parents => { const at = parents.findLastIndex(n => n.name === 'w:tbl'); return at >= 0 && rebuilt(parents[at]) && cellsOf(parents[at+1]).length === 1; };
 // 版记里的一段只带这几样排版属性。图文框、边框、分页、分节都归版记自己管。
 const kept = /^w:(?:pStyle|snapToGrid|wordWrap|autoSpaceDE|autoSpaceDN|spacing|ind|jc|tabs|rPr)$/;
-/** 段前、段后的空白由行高和表格外面的空白代替，留在格子里会把线和字推开；固定的行距比行高还大的，也是用来腾地方的。 */
-function plain(p, formatter, height) {
-  const props = child(p,'w:pPr');
+/** 段前、段后的空白由行高和表格外面的空白代替，留在格子里会把线和字推开。行距里比字高多出来的，软件都放在字的上面，字就压着下面的线，改成上下平分；来样为这个把字提升几磅的，不用再提升。tall 是一行最高多高。 */
+function plain(p, formatter, pitch, most) {
+  const props = child(p,'w:pPr'), size = formatter.paragraph(p).size*20, tall = Math.round(Math.min(lineHeight(p,formatter,pitch),most || Infinity));
   if (props) props.children = props.children.filter(n => kept.test(n.name));
-  const space = formatter.setting(p,'w:spacing')?.attrs;
-  const tall = height && space?.['w:lineRule'] === 'exact' && Number(space['w:line']) > height && {'w:line':String(Math.max(height,Math.ceil(formatter.paragraph(p).size*24)))};
-  if (space) setProp(p,el('w:spacing',{...Object.fromEntries(Object.entries(space).filter(([key]) => /^w:line/.test(key))),...tall,'w:before':'0','w:after':'0'}));
+  const line = Math.max(Math.round(size*1.2),Math.min(tall,Math.round(size*1.4))), pad = String(Math.max(0,Math.round((tall-line)/2)));
+  setProp(p,el('w:spacing',{'w:line':String(line),'w:lineRule':'exact','w:before':pad,'w:after':pad}));
+  setProp(p,el('w:snapToGrid',{'w:val':'0'}));
   if (formatter.setting(p,'w:pBdr')) setProp(p,el('w:pBdr',{},['top','left','bottom','right'].map(side => el('w:'+side,{'w:val':'nil'}))));
-  for (const r of all(p,'w:r')) r.children = r.children.filter(n => !containers.includes(n.name) && n.name !== 'w:br');
+  for (const r of all(p,'w:r')) { r.children = r.children.filter(n => !containers.includes(n.name) && n.name !== 'w:br'); const own = child(r,'w:rPr'); if (own) own.children = own.children.filter(n => n.name !== 'w:position'); }
   return p;
 }
 /** 机关靠左、日期靠右：换了机关名称日期也还在右边。 */
@@ -63,7 +63,7 @@ function drawLines(rows, lines) {
 export function writeImprint(main, region, formatter) {
   const body = bodyOf(main), { width, place, nodes, marks, bottom, ending } = region, { rows, lines } = fold(region.rows,region.lines.length ? Array.from({length:region.rows.length+1},(_,i) => region.lines[i]?.attrs) : [],row => row.stays);
   walk(body,n => { if (n.children) n.children = n.children.filter(c => c.name === 'w:p' || !marks.has(c)); });
-  const made = [];
+  const made = [], pitch = pitchOf(region.section);
   if (rows.length) {
     // 各行的格子可能不一样宽，先排出全部的列。
     const ends = cells => { let sum = 0; return cells.map((c,i) => i === cells.length-1 ? width : Math.round((sum += c.share)*width)); };
@@ -71,7 +71,7 @@ export function writeImprint(main, region, formatter) {
       const at = ends(cells);
       return el('w:tr',{},[el('w:trPr',{},[el('w:cantSplit'),...(height ? [el('w:trHeight',{'w:val':String(height)})] : [])]),...cells.map((c,k) => {
         const from = at[k-1] || 0, across = edges.filter(x => x > from && x <= at[k]).length, side = (name, on) => on && region.sides[name] ? [el(name,{...region.sides[name]})] : [];
-        for (const p of c.paras) plain(p,formatter,tight && height);
+        for (const p of c.paras) plain(p,formatter,pitch,tight && height);
         if (c.ends) spread(c.ends,width);
         return el('w:tc',{},[el('w:tcPr',{},[el('w:tcW',{'w:w':String(at[k]-from),'w:type':'dxa'}),...(across > 1 ? [el('w:gridSpan',{'w:val':String(across)})] : []),
           el('w:tcBorders',{},[...side('w:left',!k),...side('w:right',k === cells.length-1)]),el('w:vAlign',{'w:val':'center'})]),...(c.paras.length ? c.paras : [el('w:p')])]);
@@ -103,14 +103,19 @@ export function fitImprint(main, widthOf) {
     for (const n of all(table,'w:tab')) if (val(n) === 'right') n.attrs['w:pos'] = String(Number(n.attrs['w:pos'])+now-was);
   }
 }
-/** 填好以后收拾版记：空着的行去掉，一行都没有填的整个去掉。正文最后一段、落款、附注和版记排在同一页，不让版记单独占一页。flow 是新写的正文段落。 */
-export function settleImprint(doc, flow, join) {
+/** 填好以后收拾版记：空着的行去掉，一行都没有填的整个去掉。正文最后一段、落款、附注和版记排在同一页，不让版记单独占一页。flow 是新写的正文段落，count 数一段排成几行。 */
+export function settleImprint(doc, flow, join, count) {
   const body = bodyOf(doc), list = body.children, at = list.findLastIndex(n => n.name === 'w:tbl' && rebuilt(n));
   if (at < 0) return false;
   const table = list[at], every = rowsOf(table), edge = (row, side) => child(all(row,'w:tcBorders')[0],side)?.attrs;
   const { rows, lines } = fold(every,[...every.map(row => edge(row,'w:top')),edge(every.at(-1),'w:bottom')],row => all(row,'w:p').some(p => textOf(p).trim()));
   if (!rows.length) { body.children = list.filter(n => n !== table); return true; }
   drawLines(rows,lines);
+  // 折成几行的，行与行照来样的行距，上面多出来的空白在下面补上一些。
+  for (const p of rows.flatMap(row => all(row,'w:p'))) {
+    const space = child(child(p,'w:pPr'),'w:spacing')?.attrs, pad = Number(space?.['w:before']) || 0;
+    if (pad && count(p) > 1) Object.assign(space,{'w:line':String(Number(space['w:line'])+pad*2),'w:before':'0'});
+  }
   table.children = [...table.children.filter(n => n.name !== 'w:tr'),...rows];
   for (const row of rows.slice(0,-1)) for (const p of all(row,'w:p')) join(p);
   const from = Math.max(list.findLastIndex(n => flow.has(n)),list.findLastIndex(n => n.filled === 'closing')), above = list.slice(from,at);

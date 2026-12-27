@@ -129,10 +129,18 @@ export function lendPages(pages, next, numbered, whole) {
   for (const [key,id] of next.refs) if (/^w:footerReference (?:default|even)$/.test(key) && numbered(id)) refs.set(key,id);
   return {...pages,refs,titled:true};
 }
-/** 写成一节：版面照 base，页眉页脚和页码照 pages。above 是上一节的，一样的不用再写。 */
-export function writeSection(base, pages, above) {
+/** 页眉页脚离纸边多远，跟着它原来那一节走。返回每个页眉页脚头一次用在哪一节的边距。 */
+export function edgesOf(sections) {
+  const edges = new Map();
+  for (const s of sections) for (const n of s.children.filter(isRef)) if (!edges.has(n.attrs['r:id'])) edges.set(n.attrs['r:id'],child(s,'w:pgMar')?.attrs || {});
+  return edges;
+}
+/** 写成一节：版面照 base，页眉页脚和页码照 pages。above 是上一节的，一样的不用再写。own 是 base 自己原来的页眉页脚，从别的节借来的连离纸边多远一起借，edges 见上。 */
+export function writeSection(base, pages, above, own, edges) {
   const refs = [...pages.refs].filter(([key,id]) => above?.refs.get(key) !== id).map(([key,id]) => el(key.split(' ')[0],{'w:type':key.split(' ')[1],'r:id':id}));
   const rest = base.children.filter(n => order.includes(n.name) && !isRef(n) && !['w:type','w:pgNumType','w:titlePg'].includes(n.name)).map(n => structuredClone(n));
+  const margin = rest.find(n => n.name === 'w:pgMar');
+  for (const [key,name] of [[FOOT,'w:footer'],[HEAD,'w:header']]) { const id = pages.refs.get(key), far = edges?.get(id)?.[name]; if (margin && id && own.refs.get(key) !== id && far !== undefined) margin.attrs[name] = far; }
   if (pages.type !== 'nextPage' || pages.stated) rest.push(el('w:type',{'w:val':pages.type}));
   if (Object.keys(pages.num).length) rest.push(el('w:pgNumType',pages.num));
   if (pages.titled) rest.push(el('w:titlePg'));
