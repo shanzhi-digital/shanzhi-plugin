@@ -219,6 +219,10 @@ test('every item is compared with where it sat in the sample, whichever end the 
   assert.deepEqual(compare([letter],[swap('s',150,40,90)]),['「落款机关」不在来样的位置，来样是靠右的']);
   // 表格里的跟着格子走；来样空着等人填的，看不出是靠哪边；两个单位并排写一行，成品只写一个，也没法比。
   for(const signer of [{cell:{}},{text:'单位名称：      ',slots:[{key:'signer',label:'落款机关',start:5,end:11}]},{text:'示例市教育局        示例市财政局',slots:[{key:'signer',label:'落款机关',start:0,end:20}]}]) assert.deepEqual(compare([letter],[swap('s',150,40,90)],{signer}),[]);
+  // 用一串半角空格推过去的，引擎画的空格宽窄说不准；空得少的、用全角空格的照比。
+  const pushed=lead=>compare([letter],[swap('s',150,40,90)],{signer:{text:lead+'示例市教育局',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+6}]}});
+  assert.deepEqual(pushed(' '.repeat(30)),[]);
+  for(const lead of ['    ','\u3000'.repeat(12)]) assert.equal(pushed(lead).length,1);
   assert.deepEqual(compare([letter],[swap('t',60,28,100)]),['「公文标题」不在来样的位置，来样是居中的']);
   // 来样的标题没摆在正中间，成品摆正了，不算毛病。写满一整行的看不出对齐。
   assert.deepEqual(compare([swap('t',60,40,110)],[letter]),[]);
@@ -246,6 +250,18 @@ test('an item written in several paragraphs is compared with any of them, a titl
   assert.deepEqual(run('note',[[28,100],[120,170]],[[28,60]]),[]);
   assert.deepEqual(run('note',[[28,100],[120,170]],[[70,85]]),['「这一项」不在来样的位置，来样是靠右的']);
   assert.deepEqual(run('title',[[28,100],[60,150]],[[28,100]]),['「这一项」不在来样的位置，来样是居中的']);
+});
+test('a signature centred over the date is in place, and the date answers for the pair',()=>{
+  const run=(before,after)=>{
+    const keys=['title','signer','date'],page=(edge,rows)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[[60,150],...rows,[28,182]].map(([left,right],i)=>({color:i<3?i:edge,top:60+10*i,bottom:65+10*i,left,right}))}]});
+    const blocks=[...keys,null].map((key,i)=>({id:'b'+i,part:MAIN,text:'示例文字',disposition:key?'FIELD':'KEEP',slots:key?[{key,label:key,start:0,end:4}]:[]})),sample=placeSample(page(3,before),blocks.map(b=>b.id),blocks);
+    return judge({look:page(3,after),ids:new Map([...keys,'edge'].map((k,i)=>[k,i])),manifest:{fields:keys.map(key=>({key,label:key}))},fields:{},body:false},sample).map(n=>n.text);
+  };
+  // 来样的单位名长、往左伸出去，成品的短，摆在日期正上方。
+  assert.deepEqual(run([[90,140],[130,166]],[[134,162],[130,166]]),[]);
+  assert.deepEqual(run([[90,140],[130,166]],[[154,182],[130,166]]),['「signer」不在来样的位置，来样是靠右的']);
+  // 两样一起挪走的，说日期。
+  assert.deepEqual(run([[134,162],[130,166]],[[64,92],[60,96]]),['「date」不在来样的位置，来样是靠右的']);
 });
 test('an imprint line written at both ends must keep both ends',()=>{
   assert.deepEqual(compare([letter],[swap('p',255,28,120)]),['「印发机关及日期」不在来样的位置，来样是写在两头的']);
@@ -286,6 +302,9 @@ test('first-line indents are missed only when the sample has them',()=>{
   const flat=letter.map(r=>r[0]==='b'?['b',r[1]]:r);
   assert.deepEqual(compare([letter],[flat]),['正文每段开头没有空两格，来样是空的']);
   assert.deepEqual(compare([flat],[flat]),[]);
+  // 折行以后也跟着缩进去的，开头看着是空了两格，得说成整段往里缩。
+  const block=letter.map(r=>r[0]==='b'?['b',r[1],39]:r);
+  assert.deepEqual(compare([letter],[block]),['正文整段都往里缩了，来样只有每段开头空两格']);
 });
 test('footers must sit where some sample page has them, and the first page may go without',()=>{
   const page=(...foot)=>[...letter.slice(0,6),...foot.map(x=>['e',...x])],outer=[272,170,182],inner=[272,28,40],middle=[272,95,107],told=['页脚的字不在来样的位置'];
