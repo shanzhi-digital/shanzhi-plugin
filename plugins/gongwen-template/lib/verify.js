@@ -372,7 +372,7 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
     const mates = sample.look.pages.filter(q => near(q.width,p.width,5)), like = mates.filter(q => (q.page === 1) === (p.page === 1)), old = mates.flatMap(q => ends.页脚(q,EDGE));
-    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有字，模板里是空的。每份都一样的，可以在「逐段查看和修改」里改成固定保留；改不了的，请在成品里补上');
+    for (const [name,texts] of Object.entries(ends)) if (!texts(p,edge).length && like.length && like.every(q => texts(q,EDGE).length)) add('来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上');
     if (mates.some(q => q.page%2 === p.page%2 && ends.页脚(q,EDGE).length) && ends.页脚(p,edge).some(t => !old.some(o => shift(o,t) < LIMIT.side && near(o.up,t.up,LIMIT.side)))) add('页脚的字不在来样的位置');
   }
   return notes;

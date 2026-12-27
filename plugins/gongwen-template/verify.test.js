@@ -34,7 +34,7 @@ function examine(parsed,compiled,alter=x=>x){
   const seen=Object.values(papers).flatMap(paper=>judge({...paper,look:lookOf(null,alter(pagesOf(paper.docx),paper.ids))},sample));
   return {stops:stops.map(x=>x.text),notes:[...new Set([...notes,...seen].map(x=>x.text))],items:[...notes,...seen].map(x=>x.item)};
 }
-const emptied=name=>'来样的'+name+'有字，模板里是空的。每份都一样的，可以在「逐段查看和修改」里改成固定保留；改不了的，请在成品里补上';
+const emptied=name=>'来样的'+name+'有内容，模板里是空的。要留的图，请在「固定图片」里勾选；每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上';
 const clean={stops:[],notes:[]},result=({stops,notes})=>({stops,notes}),paragraph=text=>new RegExp('<w:p>(?:(?!</w:p>).)*'+text+'(?:(?!</w:p>).)*</w:p>');
 
 test('good templates raise nothing, with or without an imprint, short or long',()=>{
