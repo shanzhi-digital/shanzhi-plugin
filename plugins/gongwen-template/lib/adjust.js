@@ -271,7 +271,12 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   }
   let over = Math.min(used-width,(grown+seams)*u);
   if (over <= (gap || !movable ? 0 : -spare*u)) return;
-  if (!gap) { over = Math.min(used-width+spare*u,(grown+seams)*u); if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter); return; }
+  if (!gap) { over = Math.min(used-width+spare*u,(grown+seams)*u);
+    if (movable && over > 0 && f.first >= over) moveTo(p,f.first-over,f,formatter);
+    // 靠左缩进摆过去的，左缩进让出来。
+    else if (movable && over > 0 && !f.first && f.left >= over) setProp(p,el('w:ind',{...child(child(p,'w:pPr'),'w:ind').attrs,'w:left':String(Math.round(f.left-over)),'w:leftChars':'0'}));
+    return;
+  }
   const least = gap.index && text.slice(0,gap.index).trim() ? 2 : 0, cut = new Set();
   for (let i = gap.index+gap[0].length-1; i >= gap.index+least && over > 0; i--) { cut.add(i); over -= wide.get(i); }
   if (over > 0) return;

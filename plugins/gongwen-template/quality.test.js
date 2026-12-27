@@ -651,6 +651,12 @@ test('空格多得照算放不下的、分成两栏排的，位置量不准，�
   const parsed = parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'left'}),portrait+'<w:cols w:num="2" w:space="425"/>')), {body} = write(settled(parsed)), [one,two] = [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t)));
   assert.ok(Math.abs(one.mid-two.mid) <= 0.1 && one.left > 14,JSON.stringify([one,two]));
 });
+test('带着栏目名的签字一行，名称太长放不下时整行往左让；往右推了好几个字的栏目名只写磅值，和日期对得齐',()=>{
+  const label = '作者（签字）：', made = ind => { const q = settled(parseDocx(sample(head+para(label,{ind})+para('2026年10月7日',{ind:'w:firstLine="5120" w:firstLineChars="1600"'}))),b => b.text === label ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:label.length,end:label.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{signer:'云溪区住房和城乡建设局办公室'}).body,label); };
+  for (const ind of ['w:left="4737"','w:firstLine="4737"']) { const p = made(ind); assert.ok(spotOf(p).right <= 28.2 && spotOf(p).left > 4,ind+JSON.stringify(indent(p))); }
+  const short = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:firstLine="4480" w:firstLineChars="1400"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;
+  assert.deepEqual([indent(paragraphOf(short,'盖单位公章'))['w:firstLine'],indent(paragraphOf(short,'盖单位公章'))['w:firstLineChars']],['4480',undefined]);
+});
 test('没有线、只用来摆落款的小表格拆开，换成一行一段；有线的表单不动',()=>{
   const made = side => write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr><w:tblBorders><w:top w:val="'+side+'"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+para('示例市教育局',{jc:'right'})+para('2026年10月7日',{jc:'right'})+'</w:tc></w:tr></w:tbl>'+para(''))))).body;
   assert.deepEqual([made('none'),made('single')].map(body => body.filter(n => n.name === 'w:tbl').length),[0,1]);

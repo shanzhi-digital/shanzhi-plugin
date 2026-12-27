@@ -14,7 +14,7 @@ import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition
 import { keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
-import { readClosing, unwrapClosing, writeClosing } from './closing.js';
+import { keepPoints, readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
 import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, leadIn, livePageNumber, markOf, numberingOf, partsOf, pitchOf, removeTint, restart, setFirstLine, setProp, sortProps } from './adjust.js';
 
@@ -614,6 +614,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const unshown = assemble(main,parts,leads,{numbered,matter,even,cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
   dropped.push(...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
   writeClosing(main,closing);
+  keepPoints(blocks,look);
   for (const doc of docs.values()) for (const n of all(doc,'w:pPr')) sortProps(n);
   fitImprint(main,areaWidths(main));
   // 哪一节都显示不出来的页眉页脚，用户在预览里看不到，填了也没有用，不带走。

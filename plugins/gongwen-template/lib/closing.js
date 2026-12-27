@@ -33,14 +33,21 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
       for (const ch of textOf(n)) marks.push({ch,wide:(ch === ' ' ? wide || narrow : ch === '\u00a0' ? narrow : han(ch) ? 1 : 0.5)*size*scale+gap,size});
     }
   });
+  // 汉字和数字、字母挨着的地方，软件自动空出四分之一个字。
+  const between = (a, b) => a && han(a.ch) !== han(b.ch) && /[\p{L}\p{N}]/u.test(a.ch) && /[\p{L}\p{N}]/u.test(b.ch) ? b.size/4 : 0;
   // 先不管折行，把每一截排在一条直线上。
   const rows = [[]];
   let at = 0, x = Math.max(0,f.left+f.first), before;
-  for (const m of marks) {
+  for (const [i,m] of marks.entries()) {
     if (m.cut) { rows.push([]); x = Math.max(0,f.left); before = undefined; continue; }
-    if (m.tab) { const next = stops.find(s => s.x > x+1); x = next ? next.x : (Math.floor(x/420)+1)*420; before = undefined; continue; }
-    // 汉字和数字、字母挨着的地方，软件自动空出四分之一个字。
-    if (before && han(m.ch) !== han(before.ch) && /[\p{L}\p{N}]/u.test(m.ch) && /[\p{L}\p{N}]/u.test(before.ch)) x += m.size/4;
+    if (m.tab) {
+      const next = stops.find(s => s.x > x+1), end = marks.findIndex((n,k) => k > i && (n.tab || n.cut)), rest = marks.slice(i+1,end < 0 ? undefined : end), wide = rest.reduce((sum,n,k) => sum+n.wide+between(rest[k-1],n),0);
+      // 右对齐、居中的制表位，后面那几个字往左让。
+      x = !next ? (Math.floor(x/420)+1)*420 : Math.max(x,next.x-({right:wide,center:wide/2}[next.kind] || 0));
+      before = undefined;
+      continue;
+    }
+    x += between(before,m);
     rows.at(-1).push({...m,at,x});
     x += m.wide;
     at += m.ch.length;
@@ -110,8 +117,8 @@ export function readClosing(main, blocks, formatter) {
   }
   const sides = { left:l => l.from, mid:l => (l.from+l.to)/2, right:l => l.to };
   for (const group of groups) {
-    // 几家单位并排写成一行、两行的，新写的一家一行，都对着日期。
-    if (group.some(r => r.beside)) for (const r of group) if (!isDate(r.s)) r.loose = true;
+    // 几家单位并排写成一行、两行的，新写的一家一行，都对着日期；没有日期可对的，还从原来的地方写起。
+    if (group.some(r => r.beside) && group.some(r => isDate(r.s))) for (const r of group) if (!isDate(r.s)) r.loose = true;
     // 照算放不下、往左收了一截的，位置不准，跟着量得准的。右对齐的不管空多少都顶到右边，不算。
     if (group.some(r => !r.tight && !r.still)) for (const r of group) if (r.tight) r.loose = true;
     const { area } = group[0], u = Math.max(...group.map(r => r.u)), sure = group.filter(r => !r.loose && r.lines.length), firm = sure.some(r => !r.still) ? sure.filter(r => !r.still) : sure, lines = firm.flatMap(r => r.lines), last = (firm.findLast(r => isDate(r.s)) || firm.at(-1) || group[0]).lines.at(-1);
@@ -133,6 +140,14 @@ export function readClosing(main, blocks, formatter) {
 function place(p, side, left, right) {
   setProp(p,el('w:ind',{'w:left':String(Math.round(left)),'w:leftChars':'0','w:right':String(Math.round(right)),'w:rightChars':'0','w:firstLine':'0','w:firstLineChars':'0'}));
   setProp(p,el('w:jc',{'w:val':{left:'left',mid:'center',right:'right'}[side]}));
+}
+/** 正文后面的栏目名、附注，往右推了好几个字的，缩进只留磅值：有的软件按样式的字号算字数，会和落款对不齐。 */
+export function keepPoints(blocks, { paragraph }) {
+  const last = blocks.findLastIndex(b => b.disposition === 'FLOW' && b.text.trim());
+  for (const b of blocks.slice(last+1)) if (b.part === MAIN && !b.cell && !b.box) {
+    const ind = child(child(b.node,'w:pPr'),'w:ind')?.attrs || {}, u = paragraph(b.node).size/5;
+    for (const key of ['w:left','w:firstLine']) if (Number(ind[key+'Chars']) > 300 && Math.abs(Number(ind[key])-Number(ind[key+'Chars'])*u) < u*50) delete ind[key+'Chars'];
+  }
 }
 /** 文字已经换成填写的位置以后，把读出来的几行写回去。 */
 export function writeClosing(main, closing) {
