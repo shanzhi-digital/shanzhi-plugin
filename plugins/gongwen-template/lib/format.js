@@ -44,6 +44,28 @@ export function createFormatter(stylesDoc) {
       if (value !== undefined) return value;
     }
   };
+  // 一层设置里的一边：[按字数写的, 按磅值写的]。悬挂和首行是同一项，悬挂就是首行往回退，记成负的。
+  const side = (node, ...names) => {
+    const attrs = child(node,'w:ind')?.attrs || {}, read = (tail, keys) => { const key = keys.map(k => 'w:'+k+tail).find(k => attrs[k] !== undefined); return key && (Number(attrs[key]) || 0); };
+    return ['Chars',''].map(tail => { const back = names[0] === 'firstLine' ? read(tail,['hanging']) : undefined; return back === undefined ? read(tail,names) : -back; });
+  };
+  /**
+   * 四种缩进实际是多少，单位二十分之一磅。换算只在这里做，byChars 是按字数写的那几边。
+   * 写了「几个字」的只看字数，Word 和 WPS 也是这样排：首行、悬挂按这一段第一个 run 的字号，左右按正文样式的字号，左缩进里含着悬挂。
+   * 一起写着的磅值是存盘时算好的副本，四万多段里差 2 毫米以上的只有千分之三，还常是旧数：改了样式的字号没跟着更新，Word 自带的「日期」样式写着
+   * 25 个字、100 磅值，首行写着 31680 的是能写的最大值，都不能信。没写字数或字数是 0 的才看磅值。
+   */
+  function indents(list, size) {
+    const byChars = [], base = runFormat(undefined,normal).size;
+    const find = (name, names, unit, more = () => 0) => {
+      const levels = list.map(n => side(n,...names)), chars = levels.find(l => l[0] !== undefined)?.[0];
+      if (!chars) return levels.find(l => l[1] !== undefined)?.[1] ?? 0;
+      byChars.push(name);
+      return Math.round(chars*unit/5)+more();
+    };
+    const first = find('first',['firstLine'],size);
+    return { first, left:find('left',['left','start'],base,() => Math.max(0,-first)), right:find('right',['right','end'],base), byChars };
+  }
   function runFormat(run,paragraphStyle) {
     const own = child(run,'w:rPr');
     const list = layers(own,[val(child(own,'w:rStyle')),paragraphStyle],'w:rPr',baseRun);
@@ -55,9 +77,10 @@ export function createFormatter(stylesDoc) {
   function paragraph(p) {
     const props = child(p,'w:pPr'), style = val(child(props,'w:pStyle')) || normal;
     const list = layers(props,[style],'w:pPr',basePara), votes = new Map();
-    let text = '', tabs = 0;
+    let text = '', tabs = 0, opening;
     walk(p,(n,parents) => {
       if (n !== p && n.name === 'w:p') return false;
+      if (n.name === 'w:r') opening ??= n;
       if (n.name === 'w:tab' && parents.at(-1)?.name === 'w:r' && !text.trim()) tabs++;
       if (n.name !== 'w:t') return;
       const value = textOf(n), run = parents.findLast(a => a.name === 'w:r');
@@ -69,11 +92,9 @@ export function createFormatter(stylesDoc) {
       else votes.set(key,{format,weight,run});
     });
     const main = [...votes.values()].sort((a,b) => b.weight-a.weight)[0];
-    const format = main?.format || runFormat(p,style), ind = (...keys) => Number(attr(list,'w:ind',...keys)) || 0;
-    const left = Math.max(ind('w:left','w:start'),ind('w:leftChars','w:startChars')*format.size/5);
-    const first = Math.max(ind('w:firstLine'),ind('w:firstLineChars')*format.size/5) - ind('w:hanging');
+    const format = main?.format || runFormat(p,style), { left, right, first, byChars } = indents(list,opening ? runFormat(opening,style).size : format.size);
     const jc = val(pick(list,'w:jc')) || 'left';
-    return { ...format, align:aligns[jc] || jc, indent:Math.max(0,left+first), left, first, line:attr(list,'w:spacing','w:line') || '',
+    return { ...format, align:aligns[jc] || jc, indent:Math.max(0,left+first), left, right:Math.max(0,right), first, byChars, line:attr(list,'w:spacing','w:line') || '',
       text, tabs, run:main?.run || null };
   }
   /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
