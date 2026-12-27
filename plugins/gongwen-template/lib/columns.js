@@ -67,8 +67,8 @@ export function dayLabel(text) {
 }
 /** 会原样留在母版里的文字，是否只有栏目名和标点。编译时用它再核对一遍。own 是这一段里按排法认出来的栏目名。 */
 export function onlyLabels(text, own) {
-  // 空着的「　年　月　日」和空白一样。
-  text = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'').replace(/年[\s_]*月[\s_]*日/g,'  ');
+  // 空着的「　年　月　日」「　年　月」和空白一样。
+  text = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'').replace(/(?<![^\s_:：）)])年(?:[\s_]*月(?:[\s_]*日)?)?(?![^\s_。，（(])/g,'  ');
   const plain = normal(text).replace(/[_。，、；;,.\-—]/g,'');
   if (plain.length <= 60 && signLine.test(plain)) return true;
   // 「（抄报：……）」的括号跨在栏目两边。

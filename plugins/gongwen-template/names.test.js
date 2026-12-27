@@ -80,7 +80,8 @@ test('where to sign or seal is told from who signs',()=>{
   assert.ok(master(unit).text.includes('（公章）'));
   // 盖章后面跟着空日期的，不管归到哪一类都存得进模板。
   const dated='示例街道（公章）    年  月  日', r=parse(blank,'<w:tbl><w:tr><w:tc>'+para(dated)+'</w:tc><w:tc>'+para('示例内容')+'</w:tc></w:tr></w:tbl>',blank);
-  assert.ok(onlyLabels('_（公章）    年  月  日'));
+  for(const t of ['_（公章）    年  月  日','经办人签字：　　　　报送时间：    年    月']) assert.ok(onlyLabels(t),t);
+  assert.equal(onlyLabels('王五年月'),false);
   assert.match(master(r).text,/（公章）/);
   // 正文里提到的不算。
   for(const t of ['请在申请表（盖章）上注明日期。','（单位：万元）','（计量单位：平方米）']) assert.equal(columnsIn(t),null,t);
