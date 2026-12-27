@@ -346,8 +346,9 @@ function bindRow(b, role, own) {
 function coverPage(blocks) {
   const main = blocks.filter(b => b.part === MAIN && !b.box), at = main.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title')), title = normal(main[at]?.text || '');
   const turned = b => all(b.node,'w:sectPr').length > 0 || all(b.node,'w:br').some(n => n.attrs['w:type'] === 'page'), leads = b => /^(?!0|false|off)/.test(val(child(child(b.node,'w:pPr'),'w:pageBreakBefore')) ?? (child(child(b.node,'w:pPr'),'w:pageBreakBefore') ? '1' : '0'));
-  const last = main.findLastIndex((b,i) => i < at && (turned(b) || leads(main[i+1]) || title.length > 5 && normal(b.text) === title));
-  return new Set(main.slice(0,last+1));
+  // 标题写过两遍的，两遍之间的「单位名称（盖章）」也在封面上。
+  const twice = title.length > 5 && main.slice(0,Math.max(at,0)).some(b => normal(b.text) === title);
+  return new Set(main.slice(0,twice ? at : main.findLastIndex((b,i) => i < at && (turned(b) || leads(main[i+1])))+1));
 }
 /** 哪几段的栏目名不用留：正文里的句子，整块清掉的旧附件、旧目录、旧表格，封面，来样自己写好标记的。 */
 function outsideNames(blocks) {

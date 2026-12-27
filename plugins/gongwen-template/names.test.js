@@ -113,6 +113,17 @@ test('names no list has are read from how the line is laid out',()=>{
   const filled='单位：示例单位　学历：本科　分工：执笔', d=parse(blank,cells('起草人',filled),blank);
   assert.deepEqual(at(d,filled).slots.map(s=>[s.label,filled.slice(s.start,s.end)]),[['单位','示例单位'],['学历','本科'],['分工','执笔']]);
 });
+test('a cover goes as a whole, the names on it too',()=>{
+  const name='2026年度示例市教育局整体支出绩效自评报告', unit='单位名称（盖章）：', rest=[para(name,'center'),blank,body(long),body(long),...sign];
+  // 封面和正文之间没有分页，靠空行隔开的，看标题是不是写了两遍。
+  const q=parseDocx(fixture([para(name,'center'),blank,para('（参考格式）'),blank,blank,para(unit),para('（此页为封面）'),blank,...rest].join(''))), second=q.blocks.filter(b=>b.text===name)[1];
+  const made=apply(q,pick(q,'title',[second.id]));
+  assert.ok(!master(made).text.includes('单位名称'));
+  assert.deepEqual(master(made).dropped,[]);
+  // 只写过一遍标题的，标题上面的栏目照样留。
+  const single=parseDocx(fixture([para(unit),blank,...rest].join('')));
+  assert.ok(master(single).text.includes('单位名称（盖章）'));
+});
 test('a stretch of sentences waiting to be sorted is not a row of columns, an empty form in it is',()=>{
   const form='标准名称：　　　　　　承办人：　　　　　　电话：', word='联系人：在活动现场等候', q=parse(blank,body(say('本')),body(say('下')),body(form),body(word),body(say('再')));
   // 整片都没定下来的，交给用户一起决定；夹在里面、几栏并排都空着的一行，是等人填的表。
