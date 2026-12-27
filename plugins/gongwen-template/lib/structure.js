@@ -263,10 +263,8 @@ const lead = b => /^\s*/.exec(b.text)[0].length;
 /** 落款和日期：靠右、用空格推到右边或本来就是占位符的，允许用户留空。 */
 function bindClosing(b, line, role) {
   const optional = line.align === 'right' || lead(b) >= 6 || /[X×_*○]/.test(b.text) || !/\d/.test(b.text) && role === 'date';
-  // 「日期：」留在原处，只换后面的内容。
-  const label = role === 'date' ? dayLabel(b.text) : 0, value = b.text.slice(label);
-  // 冒号后面空着时，整段空白都用来填写。
-  bind(b,role,!optional,value.trim() ? [label+value.length-value.trimStart().length,b.text.trimEnd().length] : [label,b.text.length]);
+  // 前后用来对齐的空格留在原处。整行都空着的，整段空白用来填写。
+  bind(b,role,!optional,b.text.trim() ? [b.text.length-b.text.trimStart().length,b.text.trimEnd().length] : undefined);
 }
 // 附注里的几栏换成 note_ 开头，一栏都没填时整行跟着附注一起去掉。
 const noteKey = key => key.replace(/^field_/,'note_');
@@ -302,10 +300,10 @@ function leaveNames(b, own) {
     });
     // 日期前面空着的签名栏留给人手写，只填日期。
     if (s.label === beforeDay) return made.filter(x => !empty(x));
-    if (made.length === 1 && made[0].column && empty(made[0])) {
+    if (made.length === 1 && (made[0].column || s.family === 'day' || s.key === 'date') && empty(made[0])) {
       const [x] = made, rest = b.text.slice(x.end);
       // 冒号后什么都没有，就是固定的栏目名；还有空白的，整段空白都用来填写。
-      if (!rest || !/[:：]$/.test(b.text.slice(0,x.start))) return [];
+      if (x.column && (!rest || !/[:：]$/.test(b.text.slice(0,x.start)))) return [];
       if (!rest.trim()) x.end = b.text.length;
     }
     // 同名的两栏只填前一栏，后一栏留空。

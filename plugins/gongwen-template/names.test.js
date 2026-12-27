@@ -118,3 +118,8 @@ test('a line kept only for its names is still pointed out when it stands in fron
   assert.deepEqual(at(q,t).slots.map(s=>s.label),['领取人','身份证号']);
   assert.ok(recheck(q).some(d=>d.item==='body_start'&&/还没定下来/.test(d.reason)));
 });
+test('a blank after the name of the closing date is filled as a whole',()=>{
+  const t='承诺日期：　　　　　　　', q=parseDocx(fixture([para('示例承诺书','center'),blank,body(long),body(long),blank,para('承诺人签名：','right'),para(t,'right')].join('')));
+  // 只填冒号后面、又把原来的空白留着，靠右的一行会被顶出去。
+  assert.deepEqual(at(q,t).slots.map(s=>[s.key,t.slice(0,s.start),s.end]),[['date','承诺日期：',t.length]]);
+});
