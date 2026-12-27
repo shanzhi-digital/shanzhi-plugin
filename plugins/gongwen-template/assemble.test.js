@@ -67,6 +67,9 @@ test('正文和落款只有一节，照正文那一节的纸张；纸张方向�
   const kept = write(title+text+closing+cut(page)+form+cut(wide)+print,{decide});
   assert.deepEqual(pagesOf(kept),['11906,1440','16838,1440','11906,1440']);
   assert.equal(imprintOf(kept.list),'—'+'云溪区应急管理局办公室2027年1月15日印发—');
+  // 附件那一页开头的一行认成了附注，也还在附件那一页上，不提到落款下面。
+  const noted = write(title+text+closing+turn+para('（此件公开发布）')+grid([[para('单位名称'),para('')]]),{values:{note:'（此件依申请公开）'},decide:b => /公开/.test(b.text) ? {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : b.text === '单位名称' ? keep : named(b)});
+  assert.deepEqual(turns(noted).map(textOf),['（此件依申请公开）']);
   // 附件清掉以后，横放的一节不留，跟着它排的版记回到正文那一节。
   assert.deepEqual(pagesOf(write(title+text+closing+cut(page)+form+print,{last:wide,decide:b => /^(?:单位名称|联系电话|附件)$/.test(b.text) ? gone : named(b)})),['11906,1440']);
 });
