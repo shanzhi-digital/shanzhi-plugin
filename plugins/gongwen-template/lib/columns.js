@@ -1,5 +1,5 @@
 import { normal } from './blocks.js';
-import { hasSurname, rarer, startsWithSurname } from './person.js';
+import { isSurname } from './person.js';
 
 // 栏目名：「联系人：」「（盖章）」这些每一份都有、只换后面内容的字。一行里哪几个字是栏目名，只在这里认；
 // 这一行归到哪一类、内容怎么处理，由 structure.js 定，和栏目名留不留没有关系。
@@ -29,7 +29,7 @@ export const signLine = new RegExp('^'+signWords+'(?:'+signMark+'|(?:承诺|申�
 // 能原样留在母版里的栏目名，一个栏目一个完整名称。并排几个栏目时逐个核对，免得把已经填写的单位当成栏目。
 const unitName = '(?:(?:公告|公示|发文|发布|制定|编制|编印|印发|委托|受托|主管|主办|承办|协办|经办|建设|施工|监理|用工|派出|举办|权利义务承接|承接|事业|评估|评估主体|报送|填报|申报|申请|推荐|承诺|移交|接收|投标|报价|应征|联系)?(?:单位|机关|机构|部门|科室|企业|公司)(?:名称|全称)?)';
 const personName = '(?:法定代表人?|被?委托人|受委?托人|被授权人|法人代表|授权代表|委托代理人|主要负责人|分管领导|主管领导|实际控制人|负责人|承诺人|申请人|申报人|报考人员?|报名人|推荐人|经办人|代办人|承办人|报送人|紧急联系人|联系人|审核人|审批人|签发人|填表人|填报人|制表人|校对人?|拟稿人|移交人|接收人|报价人|投标人|应征人|领导|本人|家长)';
-const contactName = '(?:统一社会信用代码|(?:联系|办公|单位|值班|固定)?电话|联系方式|手机号?码?|传真|(?:电子)?邮箱|(?:电子|邮政)信箱|(?:联系|通讯|通信|单位)?地址|邮编|邮政编码|身份证号?码?|姓名|职务|职称)';
+const contactName = '(?:(?:联系|办公|单位|值班)?电话|联系方式|手机号?码?|传真|(?:电子)?邮箱|(?:联系|通讯|通信|单位)?地址|邮编|邮政编码|身份证号?码?|姓名|职务|职称)';
 const dayName = '(?:(?:公告|公示|承诺|申请|申报|填报|填表|签订|签署|签字|签名|发布|成文|报送|制表|编制|印发|检查|会议|活动|公布|制定|批准|审核|审批|登记|受理|送达|联系)?(?:日期|时间))';
 const nameMark = '(?:\\((?:单位|主要负责人|负责人|直系亲属|承租方|手写|亲笔)?(?:公章|盖章|签章|签字|签名|盖单位章|单位章|手印|签)?\\)|手写签名|签字|手签|签名|签章|盖章|公章)?';
 const labelName = new RegExp('^(?:(?:'+[unitName,personName,contactName].join('|')+')'+nameMark+'|'+dayName+')$');
@@ -39,16 +39,14 @@ export const isLabel = text => { const t = normal(text).replace(/_/g,''); return
 // 人名、单位的字号拆不出通用词，不管姓氏多少见、夹在哪里都过不了。认不出的整段换掉，由自检提醒，这里宁可少认。
 const word = {
   who:'代表人?|负责人|法人(?:代表)?|[代受委]托?(?:理|托)人|被?委托人|受委托人|执行人|经[办手]人|联系人|申请人|承诺人|声明人|证明人|见证人|担保人|保证人|监护人|责任人|当事人|被?调查人|询问人|记录人|介绍人|推荐人|邀请人|[出受转]让人|挂牌人|竞得人|[投招]标人|采购人|[发承]包人|[出承]租人|借款人|[收付领]款人|领取人|签收人|收件人|(?:受)?送达人|报名人|填[表报]人|制表人|[审复]核人|审批人|批准人|签发人|验收人|检查人|移交人|接收人|完成人|供应商|生产商|经销商|代理商|承包商|获?资助者|举办者|研究者|参与者|参加者|受[试检]者|患者|志愿者|经营者|管理者|使用者|作者|译者|考生|学生|研究生|家长|教师|导师|辅导员|班主任|运动员|教练员|裁判员|领队|队长|组长|班长|科长|处长|校长|院长|矿长|厂长|站长|所长|书记|主任|主席|总?经理|董事长?|监事|会计|出纳|股东|专家|评委|委员|会员|职工|员工|职员|人员|个人|本人|人才|领导|家属|工程师|建筑师|设计师|医[师生]|律师|厨师|[甲乙丙双]方|(?:出租|承租|采购|供货|鉴证|委托|受托|合作|建设|施工|监理)方',
-  unit:'单位|企业|公司|机构|组织|部门|部室|科室|处室|院系|学院|学校|党委|党组|党组织|党支部|党总支|支部|工会|团委|小组|团队|委员会|理事会|董事会|业主(?:大会)?',
+  unit:'单位|企业|公司|机构|组织|部门|科室|处室|院系|学院|学校|党委|党组|党组织|党支部|党总支|支部|工会|团委|小组|团队|委员会|理事会|董事会|业主(?:大会)?',
   name:'名称|全称|简称|姓名|意见|日期|时间|职务|职称|联系电话|联系方式|电话|手机号?码?|身份证号码?',
   kind:'所在|所属|上级|下级|主管|分管|直属|主体|主要|第[一二三]|全体|所有|共同|授权|委托|受托|代理|代为|法定|响应|报价|投标|招标|供应|采购|销售|生产|施工|建设|监理|设计|勘察|评审|评估|审计|审核|审批|鉴证|检测|检验|教学|科研|学术|研究|培养|实习|用人|聘用|录用|应聘|应征|劳务|派遣|社会|人事|财务|后勤|行政|技术|质量|安全|管理|工作|公示|起草|编制|捐资|捐赠|实施|合作|推荐|申报|申请|承诺|项目|课题|校外|校内|集体|获得|知情|同意|职能|业务|联合|牵头|参与|调查|注册|成员',
-  sign:'签字|签名|签章|盖(?:公|印)?章|公章|印章|手签|手写|亲笔|打印|印刷体|[按捺印]?(?:指印|手印)|加盖',
+  sign:'签字|签名|签章|盖(?:公|印)?章|公章|印章|手签|手写|亲笔|打印|印刷体|[按捺]?(?:指印|手印)|加盖',
   // 「盖」「章」「和」「须」都是姓氏，单字不收，免得「盖处长」「和主任」拼得出来。
   link:'或者?|及|其|并|需|[、/]'
 };
-// 用来说明是谁的几个词，两边都用。
-export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限';
-const ending = [word.who,word.unit,word.name,personName,contactName,steps,columnWords].join('|'), plainWords = new RegExp('^(?!'+word.link+')(?:'+[ending,word.kind,word.sign,word.link,roleWords].join('|')+')+$');
+const ending = word.who+'|'+word.unit+'|'+word.name, plainWords = new RegExp('^(?!'+word.link+')(?:'+[ending,word.kind,word.sign,word.link].join('|')+')+$');
 const endsWell = new RegExp('(?:'+ending+')$'), signTail = new RegExp('(?:'+word.sign+'|'+word.link+')+$');
 /** 是不是栏目名。识别时决定留不留、编译时核对留下的字，都只问这一个函数。 */
 export function columnTitle(text) {
@@ -60,22 +58,52 @@ export function columnTitle(text) {
   const core = t.replace(/\([^()]*\)/g,'').replace(signTail,'');
   return endsWell.test(core) || !core;
 }
+// 用来说明是谁的几个词，认姓名栏时也用。
+export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限';
+// 识别时多认的：联系方式多几种写法，名称可以停在一类人（「申请者」「监理员」）、一个步骤或者栏目词上。全部由通用词拼成，拼不出人名和单位名。
+const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords].join('|'),sign:word.sign+'|印(?:指印|手印)'};
+const wideWords = new RegExp('^(?!'+word.link+')(?:'+[wide.end,word.kind,wide.sign,word.link,roleWords].join('|')+')+$'), wideEnd = new RegExp('(?:'+wide.end+')$'), wideTail = new RegExp('(?:'+wide.sign+'|'+word.link+')+$');
+/**
+ * 识别时认不认作栏目名，比 columnTitle 宽一些。只有 columnTitle 不认得的才算多认，要写进 names，编译时才放行，保存前照样列给用户核对。
+ * 判断能不能留在母版里的 judge 只用 columnTitle，不用这个。
+ */
+export function readsAsTitle(text) {
+  if (columnTitle(text)) return true;
+  const t = normal(text).replace(/_/g,'').replace(/\(章\)/g,'(盖章)');
+  if (t.length < 2 || t.length > 40 || t.split('(').length !== t.split(')').length) return false;
+  if (!wideWords.test(t.replace(/[()]/g,''))) return false;
+  const core = t.replace(/\([^()]*\)/g,'').replace(wideTail,'');
+  // 「机构编制委员会办公室」说的是一个单位。
+  return !core || wideEnd.test(core) && !/(?:委员会|办公室|党委|党组|工会|团委|理事会|董事会|银行)$/.test(core);
+}
 /** 开头「承诺日期：」一类栏目名的长度，没有时为 0。 */
 export function dayLabel(text) {
   const m = /^\s*([^:：]{2,10})[:：]/.exec(text);
   return m && new RegExp('^'+dayName+'$').test(normal(m[1])) ? m[0].length : 0;
 }
-/** 会原样留在母版里的文字，是否只有栏目名和标点。编译时用它再核对一遍。own 是这一段里按排法认出来的栏目名。 */
+/**
+ * 会原样留在母版里的文字，是否只有栏目名和标点。编译时用它再核对一遍。
+ * own 只有识别时按栏目拆开的行才有，是这一行里 columnTitle 不认得、识别时另外认出来的名称，见 structure.js 的 markNames。
+ * 有 own 的，行首的「1、」和空着的「　年　月　日」也不算内容。「年　　级：」「年　　龄：」是字中间空开的栏目名，不是日期。
+ */
 export function onlyLabels(text, own) {
-  // 空着的「　年　月　日」「　年　月」和空白一样。「年　　级：」「年　　龄：」是字中间空开的栏目名，不是日期。
-  text = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'').replace(/(?<![^\s_:：）)])年(?:[\s_]*月(?:[\s_]*日)?)?(?![^\s_。，（(]|[\s_]+[\u4e00-\u9fa5]\s*[:：])/g,'  ');
+  if (own) return ownLabels(text,x => columnTitle(x) || own.some(y => bare(y) === x));
   const plain = normal(text).replace(/[_。，、；;,.\-—]/g,'');
-  if (plain.length <= 60 && signLine.test(plain)) return true;
-  // 「（抄报：……）」的括号跨在栏目两边。
-  const bare = x => x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1'), is = x => !x || columnTitle(x) || rowName.test(x) || !!own?.includes(x) || onlyBracket.test(x) && sealed(x);
-  return plain.split(':').every(x => is(bare(x))) || text.length <= 2000 && text.split(/[:：_]/).every(x => is(bare(tidy(x))) || x.split(/\s{2,}|\t|(?=[（(][^（()）]*[）)]\s*$)/).every(y => is(bare(tidy(y)))));
+  return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {
+    // 「（抄报：……）」的括号跨在栏目两边。
+    const name = x.replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
+    return !name || columnTitle(name) || rowName.test(name);
+  });
 }
-const tidy = text => normal(text).replace(/[。，、；;,.\-—]/g,'');
+/** 识别时看一段是不是只有栏目名、没有内容，认名称和 readsAsTitle 一样宽。能不能留在母版里，另由编译核对。 */
+export const titlesOnly = text => ownLabels(text,t => readsAsTitle(t) || onlyBracket.test(t) && sealed(t));
+const bare = x => normal(x).replace(/[。，、；;,.\-—]/g,'').replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1');
+function ownLabels(text, titled) {
+  const rest = text.replace(/^\s*\d{1,2}[、.．](?!\d)/,'').replace(/(?<![^\s_:：）)])年(?:[\s_]*月(?:[\s_]*日)?)?(?![^\s_。，（(]|[\s_]+[\u4e00-\u9fa5]\s*[:：])/g,'  ');
+  const is = x => { const t = bare(x); return !t || titled(t) || rowName.test(t); };
+  // 几栏之间没有冒号的，隔着一大段空格或者后面跟着括号的再拆开看。
+  return onlyLabels(rest) || rest.length <= 2000 && rest.split(/[:：_]/).every(x => is(x) || x.split(/\s{2,}|\t|(?=[（(][^（()）]*[）)]\s*$)/).every(is));
+}
 /** 整段只有栏目名和空白，等人手写。 */
 export const blankColumns = text => {
   // 「日期：＿＿年＿＿月＿＿日」也是空着的。
@@ -86,21 +114,21 @@ export const blankColumns = text => {
 const sides = '(?:[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收)(?:人|方|单位)|(?:法定|授权|委托)?代表人?)';
 export const emptySpot = text => new RegExp('^(?:'+sides+nameMark+':_*)+$|^_+$').test(normal(text));
 // 和签名写在一行的联系电话、日期，各按各的栏目填，不算落款。
-export const besideSign = new RegExp('^(?:'+contactName+'|联系人|'+dayName+')$');
+export const besideSign = new RegExp('^(?:'+contact+'|联系人|'+dayName+')$');
 export const headingWords = '名称|单位|机构|部门|科室|姓名|人员|负责人|联系人|人数|日期|时间|期限|周期|年度|地点|地址|电话|方式|内容|事项|情况|意见|说明|备注|要求|目标|依据|原因|理由|用途|来源|类别|类型|种类|级别|等级|性质|编号|号码|代码|金额|经费|费用|预算|合计|总额|数量|规格|型号|主题|题目|标题|项目|任务|计划|安排|进度|步骤|措施|成果|结果|结论|范围|标准|条件|职责|分工|职务|职称|签字|签名|签章|盖章|签发|会签|核稿|复核|审核|审批|批示|校对|份数|页数|附件|事由|年龄|性别|民族|籍贯|学历|学位|专业|职级|岗位|工作|关系|称谓|政治面貌|出生年月日?|身份证号码?|班级|年级|学院|学校|院系|单价|总价|小计';
 
 // 括号里写的是在这里签字盖章：「（盖章）」「（加盖单位人事部门公章）」「（签字或盖章）」「（单位对外章）」。带着具体名称的不算。
-const signs = new RegExp('(?:'+word.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)(?:对外|人事|行政|党务|业务|合同|财务|法人|部门|专用|骑缝|公|印)*章$/;
+const signs = new RegExp('(?:'+wide.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)(?:对外|人事|行政|党务|业务|合同|财务|法人|部门|专用|骑缝|公|印)*章$/;
 // 「院长和书记签字」「盖章和签字」的「和」是连词；「签章、和院长签字」的不是，那是一位姓和的院长。
 const joined = /(?<=[\u4e00-\u9fa5])[和与](?=签|盖|加盖|手印|指印)|(?<=[\u4e00-\u9fa5])(?<!签字|签名|[签盖公]章|手印|指印)[和与](?=.)/g;
-export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(joined,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || plainWords.test(t)) || official.test(t)); };
+export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(joined,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || wideWords.test(t)) || official.test(t)); };
 const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^[（(][^（()）]{1,20}[）)]$/, person = new RegExp('(?:'+word.who+')$');
 // 「万元」「平方米」「人次」。
 const measure = /^(?:人民币)?[十百千万亿]{0,3}(?:元|美元|平方米|平方公里|公里|公顷|米|m|亩|吨|公斤|人次?|户|个|家|台|辆|套|件|次|天|岁|分|%|％|k?g|mg|m[²³23])(?:[/、·*]\S{1,8})?$/i;
-const wide = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/;
+const spaced = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/;
 /** 冒号前面一小截里，哪几个字是栏目名。上一栏的内容和这一栏的名称之间隔着空格或标点，先看一大段空格后面的，再看最后一个词，再看「联 系 人」这样字中间空开的。 */
 function nameBefore(front, whole, title) {
-  const piece = wide.exec(front)?.[1], ahead = piece ? front.slice(0,front.trimEnd().length-piece.length) : '';
+  const piece = spaced.exec(front)?.[1], ahead = piece ? front.slice(0,front.trimEnd().length-piece.length) : '';
   // 「承诺人签字　　　　日期：」前面已经是另一栏的，不连在一起。
   const list = [whole && !(ahead.trim() && signLine.test(normal(ahead))) && front.trim(),piece,/(?:[^\s，,、；;。（）()]|[（(][^（）()]*[）)])*$/.exec(front)[0]], found = list.find(x => x && normal(x).length > 1 && title(x));
   // 「〔2026〕　号签发人：」的「号」是文号的。
@@ -116,7 +144,7 @@ function nameBefore(front, whole, title) {
  */
 export function columnsIn(text, own) {
   if (text.length > 2000 || !/[:：（(]|签|章|印/.test(text)) return null;
-  const title = name => columnTitle(name) || rowName.test(normal(name)) || !!own?.includes(normal(name));
+  const title = name => readsAsTitle(name) || rowName.test(normal(name)) || !!own?.includes(normal(name));
   // 前面的「1、」和整行外面的括号留在原处。
   const open = /^\s*(?:\d{1,2}[、.．]\s*(?!\d))?(?:[（(]\s*(?=[^（()）]*[:：]))?/.exec(text)[0].length, wrapped = /[（(]/.test(text.slice(0,open)), names = [];
   let end = text.trimEnd().length, from = open;
@@ -155,7 +183,7 @@ export function columnsIn(text, own) {
     };
     // 单独写着「承诺人签字」「单位盖章」没有括号、没有冒号的。这一行后面另有栏目的，前面空开写着的「单位名称」也是一栏。
     const bare = (a, b) => {
-      const piece = wide.exec(text.slice(a,b))?.[1] || '', p = a+text.slice(a,b).trimEnd().length-piece.length;
+      const piece = spaced.exec(text.slice(a,b))?.[1] || '', p = a+text.slice(a,b).trimEnd().length-piece.length;
       if (!piece || /[:：]/.test(piece) || !(signLine.test(normal(piece)) || !column && names.length && normal(piece).length > 1 && title(piece))) return put(a,b);
       if (p > a) bare(a,p);
       list.push(now = {label:normal(piece),at:p,start:p+piece.length,end:p+piece.length});
@@ -163,7 +191,7 @@ export function columnsIn(text, own) {
     for (const m of text.slice(start,stop).matchAll(bracket)) {
       // 一句话里提到「（盖章）」的不算，后面要空开或者到头了才是。
       if (!sealed(m[0]) || !/^(?:$|[。；;，,、]|\s{2}|\t)/.test(text.slice(start+m.index+m[0].length,end)) && !/[:：]$/.test(m[0]) && !now) continue;
-      const mark = start+m.index, front = text.slice(at,mark), piece = wide.exec(front.slice(-60))?.[1] || '', p = at+front.trimEnd().length-piece.length, next = mark+m[0].length;
+      const mark = start+m.index, front = text.slice(at,mark), piece = spaced.exec(front.slice(-60))?.[1] || '', p = at+front.trimEnd().length-piece.length, next = mark+m[0].length;
       if (piece && title(piece)) {
         bare(at,p);
         // 「单位名称（盖章）」写的是单位的名称该写在哪里，用来填落款时换掉括号前面的字；「承诺人（签字）」填在后面。
@@ -192,36 +220,55 @@ export function columnsIn(text, own) {
   return list.some(x => x.label) || list.some((x,i) => sealedAfter(text,x,list[i+1]?.at ?? end)) ? list : null;
 }
 const sealedAfter = (text, x, stop) => [...text.slice(x.end,stop).matchAll(bracket)].find(m => sealed(m[0]));
+/** 一行栏目里要留下、columnTitle 又不认得的名称和盖章的括号，编译时只放行这几个。 */
+export const extraNames = (text, list) => [...new Set([...namesOf(text,list),...(text.match(bracket) || []).filter(sealed).map(x => normal(x).replace(/:$/,''))])].filter(x => !columnTitle(x));
 /** columnsIn 认出来的一行里，要留下的栏目名，去掉空格和冒号。前面没有名称的，是后面「（盖章）」这几个字。 */
 export const namesOf = (text, list) => list.map((x,i) => x.label || normal(sealedAfter(text,x,list[i+1]?.at ?? text.length)?.[0] || '').replace(/:$/,'')).filter(Boolean);
-// 说的是一件事的哪一方面，不是人、单位和联系方式。
-const entity = /附件|名称|单位|机构|部门|科室|学院|学校|院系|班级|年级|姓名|人员|人$|地址|电话|职|性别|民族|籍贯|年龄|出生|身份|政治|学历|学位|专业|岗位|称谓|关系|签|章/;
+// person.js 只收了最常见的姓氏。这里补上较少见、又很少用来开头组词的，只用来多拦一些，不影响识别。
+export const rarer = /^[邢樊葛庞颜倪庄聂鲁岳翟殷詹耿焦俞柳甘舒阮柯梅凌裴霍涂苗翁冉骆辛靳柴鲍喻祁蒲滕屈饶牟尤穆卓缪芦褚娄窦戚岑卜晏柏瞿佟臧闵苟邬卞姬栾隋刁寇桑郎甄丛虞敖巩佘苑邝]/;
+// 《百家姓》的单姓和后来常见的几个，多数也是常用字，只在分不清是不是人名、宁可当成人名的时候用。
+const every = new Set('赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊於惠甄麴家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池乔阴胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷訾辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺权逯盖益桓公肖付闫代邸苟邝冼仝亓缑郄覃占栗佟尧郐隋晋楚商牟佘佴墨哈年阳归海仉督岳帅亢况有琴言福令狐纳兰粟初战鹿藏扎亚柒佃种闭鲜生母才普门但候由冶敬揭斯典区肇植税巨丛涂綦芦苑');
+// 复姓拆开的字多半不是姓氏，要整个查：「上官自然」每个字都没有姓氏，「自然」又是普通词。
+const double = /欧阳|司马|上官|诸葛|皇甫|尉迟|公孙|慕容|令狐|司徒|夏侯|东方|南宫|西门|百里|呼延|端木|太史|澹台|轩辕|拓跋|独孤|长孙|宇文|赫连|钟离|淳于|濮阳|闻人|司空|鲜于|闾丘|仲孙|申屠|公冶|宗政|单于|太叔|公羊|亓官|漆雕|乐正|壤驷|公良|夹谷|宰父|谷梁|段干|东郭|南门|羊舌|微生|梁丘|左丘|万俟|纳兰|完颜|叶赫|爱新/;
+const surnames = new Map(), hasSurname = t => double.test(t) || [...t].some(c => { if (!surnames.has(c)) surnames.set(c,every.has(c) || isSurname(c) || rarer.test(c)); return surnames.get(c); });
+// 像单位、像地方的字，和省份的简称。省市名里没有这些字、也没有姓氏字的，另外列出来。
+const placed = /[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行州省旗盟岛湾港桥路巷庄堡寨坝沟岭坪洲滩江河湖海山川城沪渝浙皖豫湘粤琼黔滇陇]|集团|中心|北京|天津|重庆|陕西|新疆|邯郸|保定|承德|廊坊|太原|大同|长治|临汾|赤峰|阿拉善|抚顺|本溪|营口|阜新|盘锦|长春|辽源|鸡西|鹤岗|大庆|绥化|南京|无锡|嘉兴|绍兴|合肥|蚌埠|淮南|淮北|铜陵|鹰潭|宜春|济南|淄博|烟台|潍坊|日照|临沂|菏泽|鹤壁|济源|十堰|孝感|仙桃|湘潭|湘西|深圳|汕头|茂名|汕尾|清远|百色|来宾|宜宾|遵义|铜仁|黔西南|黔南|曲靖|玉溪|临沧|大理|德宏|迪庆|拉萨|日喀则|阿里|宝鸡|渭南|汉中|酒泉|定西|陇南|固原|克拉玛依|博尔塔拉|喀什|阿勒泰|长三角|珠三角|西北|西南/;
 // 单位的简称常停在行业上：「某某科技」「某某建筑」「某某项目」。
-const trade = /(?:科技|技术|建筑|建设|工程|项目|标段|置业|地产|物业|物流|商贸|贸易|实业|产业|传媒|文化|教育|咨询|投资|控股|资本|基金|证券|保险|食品|农业|机械|电子|电器|网络|信息|软件|通信|电力|能源|环保|医药|医疗|医学|化工|材料|装饰|设计|旅游|酒店|餐饮|超市|服饰|家居|汽车|航空|股份|小学|中学|大学|分校|大厦|广场|商城|小区|花园|医院|门诊|诊所|药房|支行|分行|品牌)$/;
-const matter = new RegExp('^([\\u4e00-\\u9fa5]{2,3})?(?:'+headingWords.split('|').filter(w => !entity.test(w) && !trade.test(w)).join('|')+')$');
-const surnamed = t => startsWithSurname(t) || rarer.test(t), unitTail = /(?:[局厅部委办会院校处室科所站社队馆园店场组县市区镇乡村街道府司署厂库团学省行]|公司|集团|中心|机关)$/;
-// 停在一类人、一类单位、联系方式和签字上的，前面那几个字多半说的是具体哪一个：「某某某电话」「某某科技联系人」。通用的那些 columnTitle 已经认了。
-const whose = new RegExp('(?:'+[personName,contactName,unitName,word.who,word.unit,word.sign].join('|')+'|[长师任记员生理总士])$');
-/** 词表里没有、但看写法是栏目名的：两三个字的限定词加上通用的词，「评价年度」「公开方式」。 */
-const matters = t => { const m = matter.exec(t); return !!m && (!m[1] || !surnamed(m[1]) && common(t)); };
-// 「某某科技」写在名称中间的。
-const named = new RegExp('..'+trade.source.replace(/\$$/,''));
-// 里面有字能当姓氏、像单位，整个词却只有一种意思的，剥掉以后再看剩下的。只在这里用，不会让名称变得认得。
-const plainOnes = ['政府','公开','选项','属性','执行','检查','经营','线索','工程','阶段','车辆','通知','座机','建档','一线','一级','二级','三级'];
-// 名称里去掉通用的词，看剩下的字是谁的。
-const strip = words => { const re = new RegExp([word.who,word.unit,word.name,personName,contactName,unitName,...words.sort((x,y) => y.length-x.length)].join('|'),'g'); return t => t.replace(re,' ').split(' ').filter(Boolean); };
-const stock = [word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat(plainOnes), without = strip(stock.slice()), beside = strip(stock.filter(w => !trade.test(w)));
-// 系统自带的中文分词：普通的词分出来是整词，「热依汗」「鑫源」这样的姓名和字号会散成单字。没有这项功能时一律当作分不清。
+const trade = '科技|技术|建筑|建设|工程|项目|标段|置业|地产|物业|物流|商贸|贸易|实业|产业|传媒|文化|教育|咨询|投资|控股|资本|基金|证券|保险|食品|农业|机械|电子|电器|网络|信息|软件|通信|电力|能源|环保|医药|医疗|医学|化工|材料|装饰|设计|旅游|酒店|餐饮|超市|服饰|家居|汽车|航空|股份|小学|中学|大学|分校|大厦|广场|商城|小区|花园|医院|门诊|诊所|药房|支行|分行|品牌';
+// 说的是一件事的哪一方面。人、单位、联系方式和签字的不算：「某某某电话」「某某科技联系人」前面那几个字多半说的是具体哪一个，通用的那些 readsAsTitle 已经认了。
+const entity = /附件|名称|单位|机构|部门|科室|学院|学校|院系|班级|年级|姓名|人员|人$|地址|电话|职|性别|民族|籍贯|出生|身份|政治|学历|学位|专业|岗位|称谓|签|章|项目/;
+const aspects = headingWords.split('|').concat('选项','属性','形式','简称','主编','编辑'), headed = new RegExp('(?:'+aspects.join('|')+')$'), topic = new RegExp('(?:'+aspects.filter(w => !entity.test(w)).join('|')+')$');
+// 只用来拆词的通用词：里面有的字能当姓氏、像单位，整个词却只说一种事，不会是谁的名字。单独写着这些词不算栏目名。
+const plainOnes = ['政府','公开','选项','属性','形式','执行','检查','经营','线索','阶段','车辆','通知','工程','评价','移交','接收','领取','建档','是否','一线','一级','二级','三级'];
+const known = new RegExp([word.who,word.unit,word.name,personName,contact,unitName,...[word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat(plainOnes).sort((x,y) => y.length-x.length)].join('|'),'g');
+// 系统自带的中文分词：普通的词分出来是整词，「热依汗」「鑫源」这样的姓名和字号会散成单字。
 const splitter = globalThis.Intl?.Segmenter ? new Intl.Segmenter('zh',{granularity:'word'}) : null;
-/** 说得清是普通词：全由两个字以上的词组成，或者只多出一个「可」「拟」这样的虚字。姓名里少数民族的、字号里生造的，都没有姓氏可查，只能反过来要求它是词。 */
-const particle = /^(?:是否宜?|[可拟各总原现应实已未需每其为与被获])/;
-const whole = t => !!splitter && [...splitter.segment(t)].every(x => x.segment.length > 1);
-const plain = t => { const rest = t.replace(particle,''); return !rest || /^[的者我]$/.test(t) || whole(t) || whole(rest); };
-/** 能看出是普通短词的：通用词以外的字都是说得清的词，其中没有姓氏，没有县、局、公司这类字，也没有「某某科技」。人名、单位名不管夹在哪里，都过不了。 */
-const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !unitTail.test(t) && !whose.test(t)
-  && without(t).every(x => plain(x) && !hasSurname(x) && !/[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行]|街道|集团|中心/.test(x)) && !beside(t).some(x => named.test(x));
-/** 冒号后面写的是人名、单位、号码、金额、日期的，冒号前面多半也是某个人、某个单位。 */
-const someones = value => { const v = normal(value); return /\d{7}/.test(v.replace(/-/g,'')) || /\d[十百千万亿]{0,3}元$|\d年|\d{4}[-/.]\d/.test(v) || /^[\u4e00-\u9fa5]{2,4}$/.test(v) && surnamed(v) || unitTail.test(v) || trade.test(v); };
+const wordsOf = t => { const list = splitter ? [...splitter.segment(t)].map(x => x.segment) : []; return list.length && list.every(x => x.length > 1) ? list : null; };
+/**
+ * 名称里去掉通用的词和开头的「可」「拟」，剩下的能不能全部分成两个字以上的词。能的返回这些词，全是通用词的返回空表。
+ * 散成单字的、没有分词功能的，都返回 null，当作分不清。
+ */
+function restOf(t) {
+  // 「获奖情况」整个是词，「获资助金额」要去掉「获」才是，两种都试。「应」「原」也是姓氏，「应校长盖章」说的是一个人，不当词头。
+  const bare = t.replace(/^(?:是否宜?|[可拟各总现实已未需每其为与被获])(?=.)/,'');
+  for (const x of bare === t || !topic.test(t) ? [t] : [t,bare]) {
+    const list = x.replace(known,' ').split(' ').filter(Boolean).map(wordsOf);
+    if (list.every(Boolean)) return list.flat();
+  }
+  return null;
+}
+/**
+ * 词表里没有的短词，说得清是一个栏目名的才认：以一件事的某一方面结尾，「评价年度」「信息公开选项」；其余的字都是通用词，或者是能分出来的普通词，「光谱范围」。
+ * 分出来的词里有姓氏字、有像单位和地方的字、是省市名、后面跟着行业的（「腾飞科技」），都不认。
+ */
+const plain = t => {
+  if (!/^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) || /.(?:学院|委员会|办公室|党委|工会|团委|银行|公司)/.test(t)) return false;
+  // 全是通用词的，以「名称」「岗位」结尾也行；带着别的词的，那个词可能说的是具体哪一家。
+  const rest = headed.test(t) ? restOf(t) : null;
+  return !!rest && (!rest.length || topic.test(t)) && !rest.some(x => hasSurname(x) || placed.test(x) || new RegExp(x+'(?:'+trade+')').test(t));
+};
+/** 不全是通用词、靠分词才认出来的，要列给用户核对。 */
+export const guessed = t => /^[\u4e00-\u9fa5]+$/.test(t) && !readsAsTitle(t) && restOf(t)?.length !== 0;
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
 function pairsIn(text) {
   const found = [];
@@ -234,21 +281,21 @@ function pairsIn(text) {
   return found;
 }
 /**
- * 按排法认词表里没有的栏目名：同一行或者挨着的几行里，好几处都是「短词：内容」，其中有认得的栏目名，别的短词就也是栏目名；
- * 整篇识别已经认作附注、单独一行写着「公开属性：主动公开」的也是。像人名、单位名的不算，见 common 和 someones。
- * lines 是按先后排的各行 {text,note}，空的 text 表示隔开了。
+ * 按排法认词表里没有的栏目名：同一行或者挨着的几行里，好几处都是「短词：内容」的，或者单独一行写着「公开属性：主动公开」的。
+ * 人名、单位名、地名、带数字的一律不认，见 plain；拿不准的不认，照原来的办法处理。
+ * lines 是按先后排的各行 {text}，空的 text 表示隔开了。whole 是来样的全部文字，用来查单位的字号。
  */
-export function namesByLayout(lines) {
+export function namesByLayout(lines, whole = '') {
   const found = new Set();
   let group = [];
+  // 分出来的词在来样别处是一个单位名称的一部分，「腾飞科技有限公司」，就是单位的字号。
+  const owned = t => restOf(t).some(x => new RegExp('(?<![\\u4e00-\\u9fa5])[\\u4e00-\\u9fa5]{0,4}'+x+'[\\u4e00-\\u9fa5]{0,8}(?:公司|集团|科技|大学|学院|医院|银行|事务所|研究院|[县市区镇乡村局])(?![\\u4e00-\\u9fa5])').test(whole));
   const close = () => {
-    // 三个字以内的短词分不清是不是人名，只有整排都空着、等人填写时才算。
-    const titled = group.filter(x => columnTitle(x.label)), blank = titled.length > 1 && group.every(x => !normal(x.value).replace(/_/g,''));
-    const safe = x => common(x.label) && (blank || x.label.length > 3 && !someones(x.value)), known = group.filter(x => titled.includes(x) || matters(x.label) && (group.length > 1 || x.value.trim()) || x.note && x.value.trim() && safe(x));
-    for (const x of group) if (!titled.includes(x) && (known.includes(x) || known.length && group.length > 1 && safe(x))) found.add(x.label);
+    // 单独一行、前后没有别的栏目的，要写着内容才算。
+    for (const x of group) if ((group.length > 1 || x.value.trim()) && !readsAsTitle(x.label) && plain(x.label) && !owned(x.label)) found.add(x.label);
     group = [];
   };
-  for (const {text,note} of lines) { const own = text.length <= 300 ? pairsIn(text) : []; if (own.length) group.push(...own.map(x => ({...x,note:note && own.length === 1}))); else close(); }
+  for (const {text} of lines) { const own = text.length <= 300 ? pairsIn(text) : []; if (own.length) group.push(...own); else close(); }
   close();
   return [...found];
 }

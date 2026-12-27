@@ -6,7 +6,7 @@ import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
-import { noteSpare, onlyLabels, pageNumber, recognize } from './structure.js';
+import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
 import { takenFromText } from './kept.js';
 import { spelled } from './carry.js';
@@ -276,7 +276,7 @@ function approvalLines(group) {
 const blankDay = /(?<!(?:\d|[〇○零一二三四五六七八九十]{2})[\s_＿]*)(?:^|[\s_＿]+|(?<=[:：)）]))年[\s_＿]*月[\s_＿]*日(?=[\s_＿]*$)/;
 /** 清空签批栏的一段，只清填过的内容：栏目名（前 end 个字）和空白的日期留下，手写签名、勾选符号一律去掉。整段都没填过的原样留着。 */
 function clearFilled(b, end = 0) {
-  const { text } = b, day = blankDay.exec(text.slice(end)), [from,to] = onlyLabels(text) ? [0,text.length] : day ? [end+day.index,end+day.index+day[0].length] : [0,end];
+  const { text } = b, day = blankDay.exec(text.slice(end)), [from,to] = titleRow(text) ? [0,text.length] : day ? [end+day.index,end+day.index+day[0].length] : [0,end];
   if (!to || !text.trim()) return clearApproval(b);
   let at = 0;
   const kept = i => i < end || i >= from && i < to;
@@ -398,7 +398,7 @@ function formRows(doc, byNode) {
     }
     // 只管本来会配错的行。有签批栏的一行要格外小心，每一格都是栏目名才算表头。
     if (names.some((t,i) => i%2 === 0 && groups[i+1] && formFields.has(t)) && columnHeads(groups) && (!approvals.some(Boolean) || groups.every(g => { const t = normal(g.map(b => b.text).join('')); return headWord.test(t) || plainHeads.test(t) || isApprovalLabel(t); }))) {
-      for (const b of groups.flat()) if (onlyLabels(b.text) || plainHeads.test(normal(b.text))) Object.assign(b,{disposition:'KEEP',role:'label'});
+      for (const b of groups.flat()) if (titleRow(b.text) || plainHeads.test(normal(b.text))) Object.assign(b,{disposition:'KEEP',role:'label'});
       continue;
     }
     for (let i = 0; i < groups.length; i += 2) {
