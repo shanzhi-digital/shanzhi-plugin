@@ -349,8 +349,8 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
     const how = sample.how.get(key), was = source.get(key) || [], parts = [...new Set(was.map(t => t.block))].map(id => rowsIn(old,was.filter(t => t.block === id))).filter(a => a.length), b = rowsIn(rows,here.get(key)), end = b.at(-1);
     if (!parts.length || !b.length) continue;
     known.set(key,{a:rowsIn(old,was),b});
-    // 写满一整行的看不出对齐，留给另一份稿子。标题写在正中间、主送顶格写总是对的。来样中间夹着横放的纸，左右没法比。并排的几样只说一次。
-    const last = parts.at(-1).at(-1), proper = key === 'title' ? side(end) === '居中' : key === 'addressee' && near(b[0].left,edgeLeft,3);
+    // 写满一整行的看不出对齐，留给另一份稿子。标题写在正中间、主送顶格写、落款正对着下面的日期总是对的，日期自己另外比。来样中间夹着横放的纸，左右没法比。并排的几样只说一次。
+    const last = parts.at(-1).at(-1), dated = /^signer/.test(key) && rowsIn(rows,here.get('date'))[0], proper = key === 'title' ? side(end) === '居中' : key === 'addressee' ? near(b[0].left,edgeLeft,3) : dated && near(middle(end),middle(dated),3);
     if (how === 'skip' || told.has(end) || !near(last.width,end.width,5) || !how && end.right-end.left > reach*0.92 || proper) continue;
     // 折成几行的，头一行和头一行比，末一行和末一行比，对上一样就行。
     if (Math.min(...(key === 'title' ? parts.slice(-1) : parts).flatMap(a => [shift(a[0],b[0],how),shift(a.at(-1),end,how)])) > LIMIT.side) add('「'+label+'」不在来样的位置，来样是'+(how ? '写在两头' : side(last))+'的',itemOf(key));
@@ -367,7 +367,7 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
     } else if (row.gap-most > LIMIT.gap) add('有一页中间空出一大块');
   }
   const text = here.get('BODY_FLOW') || [], left = Math.min(...text.map(t => t.left));
-  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 2).length < text.length*0.1) add('正文每段开头没有空两格，来样是空的','body');
+  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 2).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
   // 页眉页脚：该不该有字，头一页和来样头一页比，后面的和后面的比；页脚在哪里，来样有一页对得上就行，来样常从中间重新编号，单双页会错开。来样双页上没有页脚的，双页该写在哪边不知道。
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
