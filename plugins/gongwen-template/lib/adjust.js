@@ -50,12 +50,16 @@ export function setIndent(p, { left, right, first }) {
   else if (first !== undefined) { put(first,'firstLine','hanging'); attrs['w:hangingChars'] = '0'; }
   setProp(p,el('w:ind',attrs));
 }
-/** 按字数写的缩进换成磅值，看到的宽度不变。自己挂着自动编号、字数是样式带来的不换：编号的缩进压过样式，写到段落上反而盖掉它。返回有没有改动。 */
-export function inPoints({ paragraph }, doc) {
+/**
+ * 按字数写的缩进换成磅值，看到的宽度不变。返回有没有改动。
+ * 首行的字和段落样式一样大的，怎么算都一样，照旧写字数，在 Word 里改了字号还会跟着变。
+ * 自己挂着自动编号、字数是样式带来的也不换：编号的缩进压过样式，写到段落上反而盖掉它。
+ */
+export function inPoints({ paragraph, styleSize }, doc) {
   let changed = false;
   for (const p of all(doc,'w:p')) {
-    const f = paragraph(p), props = child(p,'w:pPr'), own = child(props,'w:ind')?.attrs || {}, numbered = Number(val(child(child(props,'w:numPr'),'w:numId'))) > 0;
-    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => !numbered || names[side].some(name => own['w:'+name+'Chars'] !== undefined));
+    const f = paragraph(p), props = child(p,'w:pPr'), own = child(props,'w:ind')?.attrs || {}, usual = styleSize(p), size = Number(val(child(child(all(p,'w:r')[0],'w:rPr'),'w:sz')))/2 || usual, numbered = Number(val(child(child(props,'w:numPr'),'w:numId'))) > 0;
+    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => (side !== 'first' || size !== usual) && (!numbered || names[side].some(name => own['w:'+name+'Chars'] !== undefined)));
     if (!sides.length) continue;
     setIndent(p,Object.fromEntries(sides.map(side => [side,f[side]])));
     changed = true;
@@ -304,19 +308,30 @@ export function keepCenter(p, { paragraph }, width, grown) {
   const room = width-f.right-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2,Math.max(0,room));
   if (f.first+shift >= 0) setIndent(p,{first:f.first+shift});
 }
-/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。分成几段写：写成 fldSimple 的，软件不理会里面的字体和字号。 */
+export const inField = n => /^w:(?:fldChar|instrText)$/.test(n.name);
+/** 引擎不理会 fldSimple 里的字体、字号和颜色，整个域挤在一个 run 里的也一样，页码会变小、变色。都换成意思一样的分段写法。 */
+export const openFields = doc => walk(doc,n => {
+  if (!n.children?.some(c => c.name === 'w:fldSimple' || c.name === 'w:r' && c.children.some(inField))) return;
+  n.children = n.children.flatMap(c => {
+    if (c.name === 'w:r' && c.children.some(inField)) { const own = child(c,'w:rPr'); return c.children.filter(x => x !== own).map(x => el('w:r',{...c.attrs},own ? [structuredClone(own),x] : [x])); }
+    if (c.name !== 'w:fldSimple') return [c];
+    const props = child(all(c,'w:r')[0],'w:rPr'), part = node => el('w:r',{},props ? [structuredClone(props),node] : [node]), mark = type => part(el('w:fldChar',{'w:fldCharType':type}));
+    return [mark('begin'),part(el('w:instrText',{'xml:space':'preserve'},[txt(c.attrs['w:instr'] || '')])),mark('separate'),...c.children,mark('end')];
+  });
+});
+/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
   const text = runs(p).map(textOf).join(''), numbers = [...text.matchAll(/\d+/g)];
   if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.—–―－-]+$/.test(text)) return;
   let at = 0;
   const renew = r => {
-    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]), mark = type => put([el('w:fldChar',{'w:fldCharType':type})]);
+    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]);
     for (const n of r.children) if (n !== props) {
       if (n.name !== 'w:t') { made.push(put([n])); continue; }
       for (const part of textOf(n).split(/(\d+)/)) {
         const start = numbers.findIndex(m => m.index <= at && at < m.index+m[0].length);
         // 一个页码的几位数字可能分在几处，只在第一处放域。
-        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(mark('begin'),put([el('w:instrText',{'xml:space':'preserve'},[txt(start ? ' NUMPAGES ' : ' PAGE ')])]),mark('separate'),put([el('w:t',{},[txt('1')])]),mark('end')); }
+        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(el('w:fldSimple',{'w:instr':start ? ' NUMPAGES ' : ' PAGE '},[put([el('w:t',{},[txt('1')])])])); }
         else if (part) made.push(put([el('w:t',{'xml:space':'preserve'},[txt(part)])]));
         at += part.length;
       }
@@ -325,4 +340,5 @@ export function livePageNumber(p) {
   };
   const visit = n => { n.children = n.children.flatMap(c => c.name === 'w:r' && child(c,'w:t') ? renew(c) : c.name === 'w:p' || !c.children ? [c] : (visit(c),[c])); };
   visit(p);
+  openFields(p);
 }

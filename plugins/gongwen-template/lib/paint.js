@@ -1,3 +1,4 @@
+import { inField, openFields } from './adjust.js';
 import { sha256 } from './common.js';
 import { MAIN } from './blocks.js';
 import { typeShapes } from './graphics.js';
@@ -36,17 +37,6 @@ const textIn = run => run.children.filter(t => t.name === 'w:t').map(textOf).joi
 const direct = p => { const found = []; walk(p,n => { if (n !== p && n.name === 'w:p') return false; if (n.name === 'w:r') found.push(n); }); return found; };
 // 底色会盖住颜色的方向，一起去掉。
 const clearShading = doc => walk(doc,n => { if (['w:pPr','w:tcPr','w:tblPr'].includes(n.name)) n.children = n.children.filter(c => c.name !== 'w:shd'); });
-// 引擎不理会 fldSimple 里的字是什么颜色，整个域挤在一个 run 里的也一样，算出来的页码会沿用正文最后一段的颜色。都换成意思一样的分段写法。
-const inField = n => /^w:(?:fldChar|instrText)$/.test(n.name);
-const openFields = doc => walk(doc,n => {
-  if (!n.children?.some(c => c.name === 'w:fldSimple' || c.name === 'w:r' && c.children.some(inField))) return;
-  n.children = n.children.flatMap(c => {
-    if (c.name === 'w:r' && c.children.some(inField)) { const own = child(c,'w:rPr'); return c.children.filter(x => x !== own).map(x => el('w:r',{...c.attrs},own ? [structuredClone(own),x] : [x])); }
-    if (c.name !== 'w:fldSimple') return [c];
-    const props = child(all(c,'w:r')[0],'w:rPr'), part = node => el('w:r',{},props ? [structuredClone(props),node] : [node]), mark = type => part(el('w:fldChar',{'w:fldCharType':type}));
-    return [mark('begin'),part(el('w:instrText',{'xml:space':'preserve'},[{name:'#text',value:c.attrs['w:instr'] || ''}])),mark('separate'),...c.children,mark('end')];
-  });
-});
 // 一个 run 里除了一个占位还有别的字时，逐个断开。固定文字和占位可能分在同一个 run 的两截文字里，中间隔着制表符或换行。
 function splitTokens(p) {
   walk(p,n => {

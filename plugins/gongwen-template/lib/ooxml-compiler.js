@@ -17,7 +17,7 @@ import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, partsOf, pitchOf, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
+import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, openFields, partsOf, pitchOf, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -496,8 +496,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
   }
-  // 样板取好以后，整份母版的缩进统一写成磅值。
-  for (const [part,doc] of docs) if (story.test(part)) inPoints(look,doc);
+  // 样板取好以后，整份母版的缩进统一写成磅值，页码统一写成分段的域。
+  for (const [part,doc] of docs) if (story.test(part)) { inPoints(look,doc); openFields(doc); }
   // 来样的附件说明前面没有空行时，成品也不空。
   const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;

@@ -203,7 +203,7 @@ test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=
   assert.equal(all(table,'w:tcW')[0].attrs['w:w'],'9026');
   assert.equal(all(table,'w:tab')[0].attrs['w:pos'],'9026');
 });
-test('缩进写「几个字」的，母版和成品里一律换成磅值：字比正文样式大，看到的也还是那么宽',()=>{
+test('缩进写「几个字」的，母版和成品里一律换成磅值：字比正文样式大，看到的也还是那么宽；字号和样式一致的不用换',()=>{
   const styles = '<w:styles '+ns+'><w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/><w:rPr><w:sz w:val="21"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="two"><w:name w:val="two"/><w:basedOn w:val="a"/><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr></w:style></w:styles>';
   const two = {props:'<w:pStyle w:val="two"/>'}, note = '（此件公开发布）', text = ['为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','各单位要对照任务清单逐项推进，确保按期完成。'].map(t => para(t,two)).join('');
   const {body,compiled} = write(settled(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+para('各有关单位：',{ind:'w:leftChars="100" w:left="210"'})+text+closing+para(note,{ind:'w:firstLineChars="200" w:firstLine="640"'}),portrait,{'word/styles.xml':styles})),b => b.text === note ? {...keep} : undefined));
@@ -214,8 +214,10 @@ test('缩进写「几个字」的，母版和成品里一律换成磅值：字�
   const mixed = '<w:p><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr>'+run('','<w:rPr><w:sz w:val="21"/></w:rPr>')+run('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
   assert.equal(indent(paragraphOf(write(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+mixed+mixed+closing))).body,'新正文第一段'))['w:firstLine'],'640');
   // 自己挂着自动编号、字数是样式带来的，不写到段落上：编号的缩进压过样式。
-  const doc = own => parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr></w:p></w:body></w:document>'), points = own => { const d = doc(own); inPoints(createFormatter(parseXml(styles)),d); return all(d,'w:ind')[0]?.attrs['w:firstLine']; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>';
-  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>'].map(points),['420',undefined,'210']);
+  const points = (own, big = 32) => { const d = parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr><w:r><w:rPr><w:sz w:val="'+big+'"/></w:rPr><w:t>字</w:t></w:r></w:p></w:body></w:document>'); inPoints(createFormatter(parseXml(styles)),d); return all(d,'w:ind')[0]?.attrs['w:firstLine']; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>';
+  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>'].map(own => points(own)),['640',undefined,'320']);
+  // 字和样式一样大的，怎么算都是两个字，照旧写字数，改了字号还会跟着变。
+  assert.equal(points('',21),undefined);
 });
 test('附件说明前空一行，第二项和第一项对齐；来样不空行的不空',()=>{
   const markdown = '新正文。\n附件：1.任务分工表\n2.联系人名单\n10.材料清单';
@@ -304,6 +306,10 @@ test('页脚里写死的页码换成会自己变的页码',()=>{
   const field = all(foot,'w:r').filter(r => all(r,'w:fldChar').length || all(r,'w:instrText').length || textOf(r) === '1');
   assert.deepEqual(field.map(r => all(r,'w:sz')[0]?.attrs['w:val']),Array(5).fill('28'));
   assert.equal(all(foot,'w:t').map(textOf).join(''),'— 1 —');
+  // 来样自己写成 fldSimple 的，也换成分段的写法，字号照旧。
+  const own = parseXml(readZip(write(parseDocx(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':'<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>3</w:t></w:r></w:fldSimple></w:p></w:ftr>'},link))).docx).get('word/footer1.xml'));
+  assert.equal(all(own,'w:fldSimple').length,0);
+  assert.deepEqual(all(own,'w:r').map(r => all(r,'w:sz')[0]?.attrs['w:val']),Array(5).fill('28'));
 });
 test('居中的一行靠空格隔开时，变长了同样缩短空格',()=>{
   const line = para('〔2026〕3号'+' '.repeat(34)+'签发人：张明',{jc:'center'}), masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'});
