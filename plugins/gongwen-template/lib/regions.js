@@ -105,7 +105,7 @@ const share = (cell, row, table) => {
 };
 /** 印发机关靠左、日期靠右的一行，两头各空多少。整行居中或靠右、中间用一长串空格隔开的，看上去也是一左一右。不是这样排的返回空。 */
 function endsOf(p, text, joined, { paragraph }, width) {
-  const f = paragraph(p), spread = ['center','right'].includes(f.align) && !joined && !all(p,'w:br').length && /\S\s{3,}[\dXx×〇○零一二三四五六七八九]{4}\s*年/.test(text);
+  const f = paragraph(p), spread = ['center','right'].includes(f.align) && !joined && !all(p,'w:br').length && /\S\s{3,}[^\s年]{2,4}\s*年/.test(text);
   if (!/年.*月/.test(text) || !joined && f.align !== 'left' && !spread) return {};
   // 开头的空格留在原处，不另算缩进：后面要按字数找填写的位置，删掉会错开。
   const own = Math.max(0,f.left+f.first), lead = own+textWidth(/^\s*/.exec(text)[0],f.size), side = spread ? Math.max(0,Math.round((width-textWidth(text.trim(),f.size))/(f.align === 'center' ? 2 : 1))) : 0;
