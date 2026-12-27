@@ -715,6 +715,15 @@ test('没有线、只用来摆落款的小表格拆开，换成一行一段；�
   const made = side => write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr><w:tblBorders><w:top w:val="'+side+'"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+para('示例市教育局',{jc:'right'})+para('2026年10月7日',{jc:'right'})+'</w:tc></w:tr></w:tbl>'+para(''))))).body;
   assert.deepEqual([made('none'),made('single')].map(body => body.filter(n => n.name === 'w:tbl').length),[0,1]);
   assert.ok(Math.abs(spotOf(paragraphOf(made('none'),fields.signer)).right-28.2) <= 0.1);
+  // 表格往右缩进、前面隔着空格子、整张靠右的，落款还在原来格子的中间；浮动的不拆。
+  const placed = (props, grid) => write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid>'+grid.map(w => '<w:gridCol w:w="'+w+'"/>').join('')+'</w:tblGrid><w:tr>'+grid.map((w,i) => '<w:tc>'+(i < grid.length-1 ? para('') : para('示例市教育局',{jc:'center'})+para('2026年10月7日',{jc:'center'}))+'</w:tc>').join('')+'</w:tr></w:tbl>'+para(''))))).body;
+  for (const [props,grid,mid] of [['<w:tblInd w:w="4390" w:type="dxa"/>',[4444],4390+2222],['',[5000,3000],6500],['<w:jc w:val="right"/>',[4000],9026-2000],['<w:jc w:val="center"/>',[5000,3000],513+6500]]) {
+    const body = placed(props,grid);
+    assert.deepEqual([body.some(n => n.name === 'w:tbl'),...[fields.signer,fields.date].map(t => Math.abs(spotOf(paragraphOf(body,t)).mid-mid/320) <= 0.1)],[false,true,true],props+grid);
+  }
+  // 没写列宽的，当作占满一行。
+  assert.ok(Math.abs(spotOf(paragraphOf(write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr/><w:tr><w:tc>'+closing+'</w:tc></w:tr></w:tbl>'+para(''))))).body,fields.date)).right-28.2) <= 0.1);
+  assert.ok(placed('<w:tblpPr w:tblpX="4000" w:horzAnchor="margin" w:vertAnchor="text"/>',[4000]).some(n => n.name === 'w:tbl'));
 });
 test('版记的文字都清除以后，画的线也不留下',()=>{
   const line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>', drawn = text => '<w:p>'+line+run(text)+'</w:p>';

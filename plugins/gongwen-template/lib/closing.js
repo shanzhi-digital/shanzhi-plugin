@@ -79,14 +79,23 @@ const simple = b => {
   if (b.disposition !== 'FIELD' || !b.slots.length || !b.slots.every(signs) || b.slots.reduceRight((t,s) => t.slice(0,s.start)+t.slice(s.end),b.text).trim()) return false;
   return !all(b.node,'w:r').some(r => !textOf(r).trim() && all(r,'w:t').length && !['none',undefined].includes(val(child(child(r,'w:rPr'),'w:u'))));
 };
-/** 只用来摆落款的小表格：没有线，每行至多一格有字，都是落款、日期。换成一段一行。 */
+/** 只用来摆落款的小表格：没有线，每行至多一格有字，都是落款、日期。换成一段一行，格子离版心左右多远写成缩进。浮动的说不准在哪儿，不动。 */
 export function unwrapClosing(main, blocks) {
-  const body = child(child(main,'w:document'),'w:body'), byNode = new Map(blocks.map(b => [b.node,b])), drawn = n => (n?.children || []).some(c => c.attrs && !['none','nil',undefined].includes(val(c)) && !/^ffffff$/i.test(c.attrs['w:color'] || ''));
+  const body = child(child(main,'w:document'),'w:body'), width = areaWidths(main), byNode = new Map(blocks.map(b => [b.node,b])), drawn = n => (n?.children || []).some(c => c.attrs && !['none','nil',undefined].includes(val(c)) && !/^ffffff$/i.test(c.attrs['w:color'] || ''));
   body.children = body.children.flatMap(table => {
-    if (table.name !== 'w:tbl' || all(table,'w:tblBorders').concat(all(table,'w:tcBorders')).some(drawn) || !child(child(table,'w:tblPr'),'w:tblBorders') && child(child(table,'w:tblPr'),'w:tblStyle')) return [table];
+    const props = child(table,'w:tblPr'), side = val(child(props,'w:jc'));
+    if (table.name !== 'w:tbl' || child(props,'w:tblpPr') || all(table,'w:tblBorders').concat(all(table,'w:tcBorders')).some(drawn) || !child(props,'w:tblBorders') && child(props,'w:tblStyle')) return [table];
     const written = all(table,'w:tr').map(row => row.children.filter(n => n.name === 'w:tc').map(cell => all(cell,'w:p').map(p => byNode.get(p)).filter(b => b?.text.trim())).filter(list => list.length));
     if (!written.flat(2).length || !written.flat(2).every(simple) || written.some(cells => cells.length > 1)) return [table];
-    const list = written.flat(2);
+    const list = written.flat(2), area = width(list[0].node), grid = all(child(table,'w:tblGrid'),'w:gridCol').map(n => Number(n.attrs['w:w']) || 0), sum = (from, to) => grid.slice(from,to).reduce((a,b) => a+b,0);
+    const start = side === 'center' ? (area-sum(0))/2 : /^(?:right|end)$/.test(side) ? area-sum(0) : Number(child(props,'w:tblInd')?.attrs['w:w']) || 0;
+    if (sum(0)) for (const row of all(table,'w:tr')) {
+      let at = 0;
+      for (const cell of row.children.filter(n => n.name === 'w:tc')) {
+        const from = start+sum(0,at), to = start+sum(0,at += Number(val(child(child(cell,'w:tcPr'),'w:gridSpan'))) || 1);
+        for (const p of all(cell,'w:p')) { const ind = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, add = (key, by) => ({[key]:String(Math.round((Number(ind[key]) || 0)+Math.max(0,by))),[key+'Chars']:'0'}); setProp(p,el('w:ind',{...ind,...add('w:left',from),...add('w:right',area-to)})); }
+      }
+    }
     for (const b of list) b.cell = false;
     return list.map(b => b.node);
   });
