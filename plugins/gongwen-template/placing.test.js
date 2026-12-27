@@ -229,9 +229,11 @@ test('标题居中又写着首行缩进的，新标题一行放不下时去掉�
 });
 test('封面标题变长占掉的行从空行里扣，落款不会单独掉到下一页',()=>{
   const cover = para('').repeat(5)+title+para('').repeat(8)+para('示例市教育局',{props:center})+para('2026年10月7日',{props:center,inner:'<w:r><w:br w:type="page"/></w:r>'}), decide = b => b.text === '示例市教育局' ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : b.text === '2026年10月7日' ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:0,end:10,kind:'single',required:false,policy:'user_only'}]} : undefined;
-  const gap = t => { const {list} = write(cover+text,{decide,values:{title:t}}), at = x => list.findIndex(n => textOf(n).includes(x)); return at(fields.signer)-at(t)-1; };
+  const gap = (t,body = text) => { const {list} = write(cover+body,{decide,values:{title:t}}), at = x => list.findIndex(n => textOf(n).includes(x)); return at(fields.signer)-at(t)-1; };
   assert.equal(gap('关于开展检查的通知'),8);
   assert.equal(gap('关于进一步做好全区既有住宅小区电动自行车充电设施建设和安全管理工作的通知'),7);
+  // 没有主送机关，换页直接写在正文第一段上的也一样。
+  assert.equal(gap('关于进一步做好全区既有住宅小区电动自行车充电设施建设和安全管理工作的通知',text.slice(text.indexOf('</w:p>')+6)),7);
 });
 test('正文区只有居中的一两行可照时，新正文也不居中',()=>{
   const p = write(title+para('联系手机：旧号码旧号码旧号码',{props:center})+closing,{decide:b => /^联系手机/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined}).find('新正文第一段');

@@ -233,9 +233,11 @@ function readTable(table, byNode, owned, keep) {
   const said = rows.map(row => says(row)), first = said.find(Boolean);
   if (!said.includes('stay') && !keep) return null;
   let above = first;
-  const left = rows.filter((row,i) => (above = said[i] || above) === 'stay' || keep), cells = new Map();
+  const left = rows.filter((row,i) => (above = said[i] || above) === 'stay' || keep), cells = new Map(), inner = new Map();
   for (const cell of left.flatMap(cellsOf)) {
     const list = cell.children.filter(solid), what = list.map(says);
+    // 格子里套着的表格也这样留。
+    list.forEach((n,i) => { if (n.name === 'w:tbl' && what[i] === 'stay') inner.set(n,readTable(n,byNode,owned,keep)); });
     if (!what.includes('gone')) continue;
     // 去掉的那几段前后的空行只留一处。
     let gap = [], best = [], out = [];
@@ -247,10 +249,10 @@ function readTable(table, byNode, owned, keep) {
     out.push(...gap.length > best.length ? gap : best);
     cells.set(cell,out.length ? out : list.slice(0,1));
   }
-  return { rows:left, cells };
+  return { rows:left, cells, inner };
 }
 /** 一样东西里真正要搬的几块：表格只算留下的行和段。 */
-export const keptIn = ({ node, table }) => table ? table.rows.flatMap(cellsOf).flatMap(cell => table.cells.get(cell) || [cell]) : [node];
+export const keptIn = ({ node, table }) => table ? table.rows.flatMap(cellsOf).flatMap(cell => table.cells.get(cell) || cell.children).flatMap(n => keptIn({node:n,table:table.inner.get(n)})) : [node];
 // 一段算一行；表格一行一行，每格几段。
 const rowsIn = n => n.name === 'w:tbl' ? rowsOf(n).map(row => cellsOf(row).map(cell => all(cell,'w:p'))) : [[[n]]];
 /**
@@ -283,7 +285,7 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     if (up(i) <= last && !edged(child(n,'w:pPr')) && ruled(n)) return false;
     return !said[i] && stay(up(i)) && (stay(down(i)) || down(i) >= list.length && !counted(n) || of(list[up(i)]).some(b => stays(b) && !tailing(b)) && up(i) > last);
   };
-  const tables = new Map(list.map((n,i) => [n,n.name !== 'w:tbl' ? null : imprint(n) ? { rows:rowsOf(n), cells:new Map() } : readTable(n,byNode,x => owned(x,i),!said[i] ? flow < 0 || i < Math.max(titled,0) && red(n) || i > last && stay(up(i)) && up(i) > last && !of(list[up(i)]).every(tailing) : i < Math.max(titled,0) && red(n))]));
+  const tables = new Map(list.map((n,i) => [n,n.name !== 'w:tbl' ? null : imprint(n) ? { rows:rowsOf(n), cells:new Map(), inner:new Map() } : readTable(n,byNode,x => owned(x,i),!said[i] ? flow < 0 || i < Math.max(titled,0) && red(n) || i > last && stay(up(i)) && up(i) > last && !of(list[up(i)]).every(tailing) : i < Math.max(titled,0) && red(n))]));
   const claimed = (n, i) => n.name === 'w:tbl' ? !!tables.get(n) : of(n).some(b => b.node === n && stays(b)) || i === flow || drawn(n) || !(i > flow && i <= last) && line(n,i);
   const contents = b => b?.toc || /^\s*目\s*[录次]\s*$/.test(b?.text);
   // 从上往下走一遍。between 是上一样有主的东西以后遇到的：空行、清掉的东西、换页。
@@ -306,7 +308,8 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
       between = contents(b) ? ['toc'] : [];
       tall = empty = 0;
       if (i < titled && all(n,'w:txbxContent').some(x => all(x,'w:p').some(p => byNode.get(p) && stays(byNode.get(p)))) && (all(n,'wp:anchor').length || all(n,'v:rect').concat(all(n,'v:shape')).some(x => /position:absolute/.test(x.attrs.style || '')))) fixed = true;
-    } else if (continued(b || {role:''}) && parts.length && i > titled) between = [];
+    // 标题的续行和标题在同一页上。隔着分页的是后面一页的小标题，换页要留着。
+    } else if (continued(b || {role:''}) && parts.length && i > titled && !between.includes('turn')) between = [];
     else if (flow >= 0 && i > flow && i <= last) between = [];
     else if (b?.disposition === 'FLOW' && !b.text.trim() && !breaks.only) ;
     else if (contents(b)) {

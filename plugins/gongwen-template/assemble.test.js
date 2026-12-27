@@ -29,6 +29,10 @@ function write(body,{last = page,decide = () => undefined,values = {},extra = {}
 }
 const pagesOf = made => made.sections.map(s => [child(s,'w:pgSz').attrs['w:w'],child(s,'w:pgMar').attrs['w:left']].join()), turns = made => made.list.filter(n => all(n,'w:pageBreakBefore').some(b => b.attrs['w:val'] !== '0') || all(n,'w:br').some(b => b.attrs['w:type'] === 'page'));
 
+test('浮动的表格留在自己那一页：后面一段另起一页时，中间隔一个段落',()=>{
+  const float = grid([[para('单位名称')]]).replace('<w:tblPr>','<w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpY="1"/>'), {list} = write(title+float+turn+text+closing,{decide:b => b.text === '单位名称' ? keep : undefined}), at = list.findIndex(n => n.name === 'w:tbl');
+  assert.deepEqual([list[at+1],list[at+2]].map(n => [textOf(n),all(n,'w:pageBreakBefore').length]),[['',0],[fields.addressee,1]]);
+});
 test('没人认领的不进母版：清空的表格、边框、线、空节、空页一样都不留，有主的次序不变',()=>{
   const box = para('本公告内容真实准确，不存在虚假记载。',{props:edge('top','left','bottom','right')}), shell = grid([[para('旧设备名称')],[para('旧参数说明',{inner:line})],[para('',{inner:line})]]), clear = b => named(b) || (/真实准确|^旧/.test(b.text) ? gone : undefined);
   const want = [fields.title,fields.addressee,'新正文第一段。','新正文第二段。',fields.signer,fields.date,''];
@@ -50,6 +54,9 @@ test('表格只留有主的几行：清掉的行整行不进来，等人手写�
   // 同一张表里有签批栏的，签批栏照留、旧意见清空，别的行照样整行去掉。
   const signed = write(title+text+closing+turn+grid([[para('旧名称'),para('旧内容')],[para('审批意见'),para('同意，张某某')],[para('旧备注'),para('旧数量')]]),{decide:b => /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(signed,'w:tc').map(textOf),['审批意见','']);
+  // 格子里套着的表格也只留有主的几行。
+  const nested = write(title+text+closing+turn+grid([[grid([[para('单位名称')],[para('旧内容')],[para('')]])+para('')]]),{decide:b => /^旧/.test(b.text) ? gone : b.text === '单位名称' ? keep : named(b)}).list.find(n => n.name === 'w:tbl');
+  assert.deepEqual(all(nested,'w:tr').map(textOf),['单位名称','单位名称']);
   // 空段写着编号 0 就是没有编号，不当成等人手写的一行；真带编号的留下。
   const listed = id => { const q = parseDocx(fixture(title+para('单位名称')+cut(page)+para('',{props:'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>'})+cut(page)+para('旧摘要'))), c = compileTemplate({...q,blocks:q.blocks.map(b => ({...b,...(b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b) || {...keep,role:'body'})}))}); return all(parseXml(readZip(c.cleanDocx).get(MAIN)),'w:sectPr').length; };
   assert.deepEqual([listed(0),listed(3)],[1,2]);
@@ -108,4 +115,7 @@ test('封面照来样单独一页：换页写在后一样东西上，封面下�
   const contents = para('目录',{props:center})+para('一、历史情况……………1')+para('二、历史措施……………3'), decide = b => /目录|……|^旧/.test(b.text) ? gone : !b.text && b.disposition === 'FLOW' ? {disposition:'KEEP',role:'body',slots:[]} : named(b);
   assert.deepEqual([contents+turn,turn+contents+turn,para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn,para('旧起草说明',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1,1,0]);
   assert.equal(turns(write(title+contents+turn+text+closing,{decide:b => b.text === '目录' ? {...keep,role:'subtitle'} : decide(b)})).length,0);
+  // 后一页开头的小标题认成了标题的续行，也不把封面和正文连到一起。同一页上的续行才跟着标题去掉。
+  const again = b => /^旧/.test(b.text) ? {...gone,role:'title_continuation'} : named(b);
+  assert.deepEqual([turn+para('旧填写说明'),para('旧标题第二行')].map(step => turns(write(title+step+text+closing,{decide:again})).length),[1,0]);
 });

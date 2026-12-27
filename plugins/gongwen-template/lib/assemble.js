@@ -22,7 +22,7 @@ function blankLine(p, leads) {
 }
 const thin = () => { const p = el('w:p'); flatten(p); return p; };
 /** 表格只留有主的几行和几段。竖着合并的格子，第一格去掉了的由下一格起头。 */
-function fillTable(table, { rows, cells }) {
+function fillTable(table, { rows, cells, inner }) {
   const merges = new Map(), open = new Map(), at = row => { let x = Number(child(child(row,'w:trPr'),'w:gridBefore')?.attrs['w:val']) || 0; return row.children.filter(n => n.name === 'w:tc').map(cell => { const props = child(cell,'w:tcPr'), from = x; x += Number(child(props,'w:gridSpan')?.attrs['w:val']) || 1; return [from,child(props,'w:vMerge')]; }); };
   for (const row of table.children.filter(n => n.name === 'w:tr')) for (const [x,merge] of at(row)) {
     if (merge && merge.attrs['w:val'] !== 'restart' && open.has(x)) merges.set(merge,open.get(x));
@@ -35,6 +35,7 @@ function fillTable(table, { rows, cells }) {
     cell.children = [...cell.children.filter(n => n.name === 'w:tcPr'),...list];
     if (list.at(-1)?.name !== 'w:p') cell.children.push(el('w:p'));
   }
+  for (const [nested,part] of inner) fillTable(nested,part);
 }
 const gridWidth = table => all(child(table,'w:tblGrid'),'w:gridCol').reduce((sum,n) => sum+(Number(n.attrs['w:w']) || 0),0);
 const unpin = props => { if (props) props.children = props.children.filter(n => n.name !== 'w:tblpPr' || n.attrs['w:vertAnchor'] === 'text'); };
@@ -100,6 +101,8 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
       if (node.name === 'w:tbl' && !gap.length && (part.turn && k || out.at(-1)?.name === 'w:tbl')) gap.push(thin());
       if (part.turn && k) setProp(gap[0] || node,el('w:pageBreakBefore'));
       if (k) out.push(...part.foot.map(p => blankLine(p,leads)));
+      // 浮动的表格跟着它后面一段走，后面一段另起一页的，要先隔一个段落。
+      if (part.turn && k && child(child(out.at(-1),'w:tblPr'),'w:tblpPr')) out.push(thin());
       out.push(...gap,node);
     });
     out.push(...(groups[i+1]?.[0].foot || []).map(p => blankLine(p,leads)));
