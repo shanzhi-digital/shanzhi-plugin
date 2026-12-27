@@ -219,6 +219,10 @@ test('every item is compared with where it sat in the sample, whichever end the 
   assert.deepEqual(compare([letter],[swap('s',150,40,90)]),['「落款机关」不在来样的位置，来样是靠右的']);
   // 表格里的跟着格子走；来样空着等人填的，看不出是靠哪边；两个单位并排写一行，成品只写一个，也没法比。
   for(const signer of [{cell:{}},{text:'单位名称：      ',slots:[{key:'signer',label:'落款机关',start:5,end:11}]},{text:'示例市教育局        示例市财政局',slots:[{key:'signer',label:'落款机关',start:0,end:20}]}]) assert.deepEqual(compare([letter],[swap('s',150,40,90)],{signer}),[]);
+  // 用一串半角空格推过去的，引擎画的空格宽窄说不准；空得少的、用全角空格的照比。
+  const pushed=lead=>compare([letter],[swap('s',150,40,90)],{signer:{text:lead+'示例市教育局',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+6}]}});
+  assert.deepEqual(pushed(' '.repeat(30)),[]);
+  for(const lead of ['    ','\u3000'.repeat(12)]) assert.equal(pushed(lead).length,1);
   assert.deepEqual(compare([letter],[swap('t',60,28,100)]),['「公文标题」不在来样的位置，来样是居中的']);
   // 来样的标题没摆在正中间，成品摆正了，不算毛病。写满一整行的看不出对齐。
   assert.deepEqual(compare([swap('t',60,40,110)],[letter]),[]);

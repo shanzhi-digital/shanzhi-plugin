@@ -249,11 +249,12 @@ export function placeSample(look, order, blocks) {
   // 段首空着：一行往里缩、同一段紧接着的下一行顶格。主送和正文写在一段里、中间只换了行的也量得到。
   const indented = blocks.some(b => b.disposition === 'FLOW' && (at.get(b.id) || []).some((t,i,all) => { const left = Math.min(...all.map(x => x.left)); return all[i+1] && t.left-left > LIMIT.indent && all[i+1].left-left < 2; }));
   // 左右怎么比：版记里隔着一大段空白、写在两头的（比如印发机关和印发日期），两头都要对上。来样自己没有准位置的不比：
-  // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的。
+  // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的；前面敲一串半角空格推过去的，
+  // 引擎换了字体，三号字的一个空格就差出一毫米半，八个往上比不准。
   const how = new Map();
   for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
     const apart = b.slots.length === 1 && /\S(?:\t|[ \u3000]{3,})[ \t\u3000]*(.*\S)/.exec(b.text)?.[1];
-    if (b.cell || !/[^\s_*×X○〇年月日()（）]/i.test(b.text.slice(s.start,s.end)) || apart && !rows(b)) how.set(s.key,'skip');
+    if (b.cell || !/[^\s_*×X○〇年月日()（）]/i.test(b.text.slice(s.start,s.end)) || apart && !rows(b) || /^[ \u00a0]{8,}/.test(b.text)) how.set(s.key,'skip');
     else if (/(?:日|印发?)$/.test(apart || '')) how.set(s.key,'ends');
   }
   const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
