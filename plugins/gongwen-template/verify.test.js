@@ -261,6 +261,20 @@ test('an item written in several paragraphs is compared with any of them, a titl
   assert.deepEqual(run('note',[[28,100],[120,170]],[[70,85]]),['「这一项」不在来样的位置，来样是靠右的']);
   assert.deepEqual(run('title',[[28,100],[60,150]],[[28,100]]),['「这一项」不在来样的位置，来样是居中的']);
 });
+test('whether paragraphs start indented is judged by most of them, and one stray line does not hide it',()=>{
+  // 每段两行，写的是头一行、第二行的左边。段落的颜色轮流用。
+  const page=(color,paras)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[{color:0,top:26,bottom:31,left:60,right:150},...paras.flatMap((lefts,i)=>lefts.map((left,k)=>({color:color(i),top:40+14*i+7*k,bottom:45+14*i+7*k,left,right:182})))]}]});
+  const run=(before,after)=>{
+    const title={id:'t',part:MAIN,text:'关于示例的通知',disposition:'FIELD',slots:[{key:'title',label:'公文标题',start:0,end:7}]},blocks=[title,...before.map((_,i)=>({id:'b'+i,part:MAIN,text:long,disposition:'FLOW',slots:[]}))],sample=placeSample(page(i=>i+1,before),blocks.map(b=>b.id),blocks);
+    return judge({look:page(()=>1,after),ids:new Map([['title',0],['BODY_FLOW',1],['edge',5]]),manifest:{fields:[{key:'title',label:'公文标题'}]},fields:{},body:false},sample).map(n=>n.text);
+  };
+  const inset=[39,28],flat=[28,28],told=['正文每段开头没有空两格，来样是空的'];
+  assert.deepEqual(run([inset,inset,flat],[flat,flat,flat]),told);
+  assert.deepEqual(run([inset,flat,flat],[flat,flat,flat]),[]);
+  assert.deepEqual(run([inset,inset,inset],[inset,inset,inset]),[]);
+  // 稿子里有一行偏左，其余都一样齐，还是没有空两格。
+  assert.deepEqual(run([inset,inset,inset],[[32,32],[32,32],[28,32],[32,32]]),told);
+});
 test('a signature centred over the date is in place, and the date answers for the pair',()=>{
   const run=(before,after)=>{
     const keys=['title','signer','date'],page=(edge,rows)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[[60,150],...rows,[28,182]].map(([left,right],i)=>({color:i<3?i:edge,top:60+10*i,bottom:65+10*i,left,right}))}]});

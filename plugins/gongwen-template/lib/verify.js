@@ -249,8 +249,9 @@ export function placeSample(look, order, blocks) {
   for (const b of blocks) for (const name of b.disposition === 'FIELD' ? new Set(b.slots.map(s => s.key)) : b.disposition === 'FLOW' ? ['BODY_FLOW'] : b.role === 'title_continuation' ? ['title'] : [])
     if (at.has(b.id)) by.set(name,[...(by.get(name) || []),...at.get(b.id).map(t => ({...t,block:b.id}))]);
   const rows = b => b.disposition === 'KEEP' && /^(?:cc|print_info)$/.test(b.role) || b.disposition === 'FIELD' && b.slots.some(s => inImprint(s.key,s.label)), placed = list => list.flatMap(b => at.get(b.id) || []).sort((a,b) => a.page-b.page || a.top-b.top);
-  // 段首空着：一行往里缩、同一段紧接着的下一行顶格。主送和正文写在一段里、中间只换了行的也量得到。
-  const indented = blocks.some(b => b.disposition === 'FLOW' && (at.get(b.id) || []).some((t,i,all) => { const left = Math.min(...all.map(x => x.left)); return all[i+1] && t.left-left > LIMIT.indent && all[i+1].left-left < 2; }));
+  // 段首空着：一行往里缩、同一段紧接着的下一行顶格，折成几行的正文段落多数是这样才算。主送和正文写在一段里、中间只换了行的也量得到。
+  const wrapped = blocks.filter(b => b.disposition === 'FLOW').map(b => at.get(b.id) || []).filter(list => list.length > 1), indented = wrapped.length > 0 &&
+    wrapped.filter(list => { const left = Math.min(...list.map(x => x.left)); return list.some((t,i) => list[i+1] && t.left-left > LIMIT.indent && list[i+1].left-left < 2); }).length >= wrapped.length/2;
   // 左右怎么比：版记里隔着一大段空白、写在两头的（比如印发机关和印发日期），两头都要对上。来样自己没有准位置的不比：
   // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的；前面敲一串半角空格推过去的，
   // 引擎换了字体，三号字的一个空格就差出一毫米半，八个往上比不准。
@@ -371,7 +372,8 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
     } else if (row.gap-most > LIMIT.gap) add('有一页中间空出一大块');
   }
   const text = here.get('BODY_FLOW') || [], left = Math.min(...text.map(t => t.left));
-  if (sample.indented && text.length > 2 && text.filter(t => t.left-left > 2).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
+  // 和看来样同一种量法：一行往里缩、紧接着的下一行顶格，才是段首空着。不拿最靠左的一行当准，有一行标题偏左就全看错。
+  if (sample.indented && text.length > 2 && text.filter((t,i) => text[i+1] && t.left-text[i+1].left > LIMIT.indent).length < text.length*0.1) add(left-edgeLeft > LIMIT.indent ? '正文整段都往里缩了，来样只有每段开头空两格' : '正文每段开头没有空两格，来样是空的','body');
   // 页眉页脚：该不该有字，头一页和来样头一页比，后面的和后面的比；页脚在哪里，来样有一页对得上就行，来样常从中间重新编号，单双页会错开。来样双页上没有页脚的，双页该写在哪边不知道。
   const ends = {'页眉':(p, color) => p.texts.filter(t => t.color === color && t.bottom < p.height*0.16), '页脚':(p, color) => p.texts.filter(t => t.color === color && t.top > p.height*0.84).map(t => ({...t,up:p.height-t.bottom}))};
   for (const p of look.pages) {
