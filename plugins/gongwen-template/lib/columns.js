@@ -91,7 +91,9 @@ export const headingWords = '名称|单位|机构|部门|科室|姓名|人员|�
 
 // 括号里写的是在这里签字盖章：「（盖章）」「（加盖单位人事部门公章）」「（签字或盖章）」「（单位对外章）」。带着具体名称的不算。
 const signs = new RegExp('(?:'+word.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)(?:对外|人事|行政|党务|业务|合同|财务|法人|部门|专用|骑缝|公|印)*章$/;
-export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(/(?<=.)[和与](?=.)/g,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || plainWords.test(t)) || official.test(t)); };
+// 「院长和书记签字」「盖章和签字」的「和」是连词；「签章、和院长签字」的不是，那是一位姓和的院长。
+const joined = /(?<=[\u4e00-\u9fa5])[和与](?=签|盖|加盖|手印|指印)|(?<=[\u4e00-\u9fa5])(?<!签字|签名|[签盖公]章|手印|指印)[和与](?=.)/g;
+export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(joined,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || plainWords.test(t)) || official.test(t)); };
 const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^[（(][^（()）]{1,20}[）)]$/, person = new RegExp('(?:'+word.who+')$');
 // 「万元」「平方米」「人次」。
 const measure = /^(?:人民币)?[十百千万亿]{0,3}(?:元|美元|平方米|平方公里|公里|公顷|米|m|亩|吨|公斤|人次?|户|个|家|台|辆|套|件|次|天|岁|分|%|％|k?g|mg|m[²³23])(?:[/、·*]\S{1,8})?$/i;
@@ -205,13 +207,19 @@ const matters = t => { const m = matter.exec(t); return !!m && (!m[1] || !surnam
 // 「某某科技」写在名称中间的。
 const named = new RegExp('..'+trade.source.replace(/\$$/,''));
 // 里面有字能当姓氏、像单位，整个词却只有一种意思的，剥掉以后再看剩下的。只在这里用，不会让名称变得认得。
-const plainOnes = ['政府','公开','选项','属性','执行','检查','经营','线索','工程','阶段','车辆','通知'];
+const plainOnes = ['政府','公开','选项','属性','执行','检查','经营','线索','工程','阶段','车辆','通知','座机','建档','一线','一级','二级','三级'];
 // 名称里去掉通用的词，看剩下的字是谁的。
 const strip = words => { const re = new RegExp([word.who,word.unit,word.name,personName,contactName,unitName,...words.sort((x,y) => y.length-x.length)].join('|'),'g'); return t => t.replace(re,' ').split(' ').filter(Boolean); };
 const stock = [word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat(plainOnes), without = strip(stock.slice()), beside = strip(stock.filter(w => !trade.test(w)));
-/** 看不出是人名、单位名的短词：通用词以外的字里没有姓氏，没有县、局、公司这类字，也没有「某某科技」。人名、单位名不管夹在哪里，都这样查出来。 */
+// 系统自带的中文分词：普通的词分出来是整词，「热依汗」「鑫源」这样的姓名和字号会散成单字。没有这项功能时一律当作分不清。
+const splitter = globalThis.Intl?.Segmenter ? new Intl.Segmenter('zh',{granularity:'word'}) : null;
+/** 说得清是普通词：全由两个字以上的词组成，或者只多出一个「可」「拟」这样的虚字。姓名里少数民族的、字号里生造的，都没有姓氏可查，只能反过来要求它是词。 */
+const particle = /^(?:是否宜?|[可拟各总原现应实已未需每其为与被获])/;
+const whole = t => !!splitter && [...splitter.segment(t)].every(x => x.segment.length > 1);
+const plain = t => { const rest = t.replace(particle,''); return !rest || /^[的者我]$/.test(t) || whole(t) || whole(rest); };
+/** 能看出是普通短词的：通用词以外的字都是说得清的词，其中没有姓氏，没有县、局、公司这类字，也没有「某某科技」。人名、单位名不管夹在哪里，都过不了。 */
 const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !unitTail.test(t) && !whose.test(t)
-  && without(t).every(x => !hasSurname(x) && !/[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行]|街道|集团|中心/.test(x)) && !beside(t).some(x => named.test(x));
+  && without(t).every(x => plain(x) && !hasSurname(x) && !/[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行]|街道|集团|中心/.test(x)) && !beside(t).some(x => named.test(x));
 /** 冒号后面写的是人名、单位、号码、金额、日期的，冒号前面多半也是某个人、某个单位。 */
 const someones = value => { const v = normal(value); return /\d{7}/.test(v.replace(/-/g,'')) || /\d[十百千万亿]{0,3}元$|\d年|\d{4}[-/.]\d/.test(v) || /^[\u4e00-\u9fa5]{2,4}$/.test(v) && surnamed(v) || unitTail.test(v) || trade.test(v); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */

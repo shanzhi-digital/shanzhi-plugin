@@ -5,7 +5,7 @@ import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {pick} from './lib/review.js';
-import {columnsIn,columnTitle,namesByLayout,onlyLabels} from './lib/columns.js';
+import {columnsIn,columnTitle,namesByLayout,onlyLabels,sealed} from './lib/columns.js';
 import {lostNames,recheck} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
@@ -185,4 +185,17 @@ test('a name spread out with spaces is not taken for an empty date',()=>{
     assert.ok(master(parse(body(t))).text.replace(/\s/g,'').includes(t.replace(/\s/g,'')),t);
   assert.ok(onlyLabels('姓  名：_　　年  龄：_',['年龄']));
   assert.ok(!onlyLabels('张三年  级：_'));
+});
+test('a name read off the layout has to be made of ordinary words',()=>{
+  // 没有姓氏可查的姓名、复姓、公司字号，看着都像短词。说得清是普通词的才留，留下的也列给用户核对。
+  for(const who of ['买买提','热依汗','次仁旺堆','上官涛军','皇甫云','鑫源','众诚伟业'])for(const [value,tail] of [['较好',''],['95分','得分'],['','']]){
+    const t='联系人：　　联系电话：　　'+who+tail+'：'+value;
+    assert.deepEqual(namesByLayout([{text:t}]),[],t);
+    assert.ok(!master(parse(body(t))).text.includes(who),t);
+  }
+  for(const [t,name] of [['项目名称：示例工程　　光谱范围：可见光','光谱范围'],['姓名：李四　　户口类型：城镇','户口类型'],['项目名称：示例工程　　拟调整情况：无','拟调整情况'],['项目名称：示例工程　　获奖情况：无','获奖情况']])assert.deepEqual(namesByLayout([{text:t}]),[name],t);
+  for(const [t,yes] of [['（院长和书记签字）',true],['（盖章和签字）',true],['（签章、和院长签字）',false],['（签章和院长签字）',false]])assert.equal(sealed(t),yes,t);
+  const c=master(parse(body('项目名称：示例工程　　光谱范围：可见光')));
+  assert.ok(c.text.includes('光谱范围：'));
+  assert.ok(c.notes.some(x=>x.includes('「光谱范围」')));
 });
