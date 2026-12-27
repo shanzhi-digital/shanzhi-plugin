@@ -47,6 +47,9 @@ test('表格只留有主的几行：清掉的行整行不进来，等人手写�
   const {list} = write(title+text+closing+turn+para('附件')+form,{decide:b => b.text === '附件' ? {...keep,role:'aux'} : b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b)}), rows = all(list.find(n => n.name === 'w:tbl'),'w:tr');
   assert.deepEqual(rows.map(row => textOf(row)),['单位名称','']);
   assert.deepEqual(rows.map(row => all(row,'w:vMerge')[0].attrs['w:val']),['restart',undefined]);
+  // 同一张表里有签批栏的，签批栏照留、旧意见清空，别的行照样整行去掉。
+  const signed = write(title+text+closing+turn+grid([[para('旧名称'),para('旧内容')],[para('审批意见'),para('同意，张某某')],[para('旧备注'),para('旧数量')]]),{decide:b => /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
+  assert.deepEqual(all(signed,'w:tc').map(textOf),['审批意见','']);
   // 一格里清掉一大篇的，只留一处空行，要填的位置还在。
   const cell = write(title+text+closing+turn+grid([[para('事迹材料')+para('')+Array.from({length:30},(_,i) => para('旧事迹第'+i+'段。')).join('')+para('')+para('')+para('盖章')]]),{decide:b => /材料|盖章/.test(b.text) ? keep : /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(cell,'w:p').map(textOf),['事迹材料','','','盖章']);

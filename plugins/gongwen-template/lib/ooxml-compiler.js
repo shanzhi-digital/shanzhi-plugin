@@ -584,7 +584,11 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 全部列出来，不能只列前几处：漏掉的可能正好是姓名。
   if (beside.length) notes.push('这些文字会原样留在模板里，请核对有没有具体的姓名、单位、编号或金额：'+[...new Set(beside)].map(t => '「'+t+'」').join(''));
   if (inside) notes.push('正文中间有 '+inside+' 处图片，成稿时会排在正文后面。需要固定位置时请在 Word 中移到正文以外的段落');
-  for (const [part,doc] of docs) if (part !== MAIN) walk(doc,n => { if (n.children) n.children = n.children.filter(c => !deleted.has(c)); });
+  for (const [part,doc] of docs) if (part !== MAIN) walk(doc,n => {
+    if (n.children) n.children = n.children.filter(c => !deleted.has(c));
+    // 页眉页脚里一段都不剩时，软件会自己补一段页眉样式的，样式里带的横线就露出来了。
+    if (/^w:(?:hdr|ftr)$/.test(n.name) && !n.children.some(c => c.attrs)) n.children.push(el('w:p'));
+  });
   const even = oddEven(parsed.settings), partOf = id => parsed.rels.get(MAIN)?.get(id)?.path, known = new Map(), once = (key, look) => { if (!known.has(key)) known.set(key,look()); return known.get(key); };
   // 页脚里有会变的页码，或者像页码的数字。几百处分节常共用一个页眉，看过的先记着。
   const numbered = id => once('页码 '+id,() => {

@@ -145,6 +145,10 @@ test('页眉只写在落款那一节，里面有字段、保留的图片或文�
     assert.ok(same.says('内部资料'));
   }
 });
+test('页眉里的旧文字清掉以后留一个空段，软件不会自己补一段带横线的页眉样式',()=>{
+  const q = twoSections([headed(1),headed(1)],{1:p('旧单位旧规程')}), {product} = carried({...q,blocks:q.blocks.map(b => b.part === MAIN ? b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b : {...b,disposition:'REMOVE',slots:[]})});
+  assert.match(text(product.get('word/header1.xml')),/<w:hdr[^>]*><w:p\/><\/w:hdr>/);
+});
 test('哪一节都显示不出来的页眉页脚不带走，只在那里出现的字段不再要求填写',()=>{
   const parts = {1:p('示例市专用页眉'),2:p('{{收件单位}}')};
   for (const [type,end,settings,shown] of [['first','',undefined,false],['first','<w:titlePg/>',undefined,false],['even','',undefined,false],['even','','<w:evenAndOddHeaders/>',true],['even','','<w:evenAndOddHeaders w:val="0"/>',false]]) {
