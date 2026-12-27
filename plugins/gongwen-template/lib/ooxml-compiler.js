@@ -612,7 +612,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     return images.length || here.some(b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && b.role !== 'page' && b.text.trim()) ? here.filter(b => b.role !== 'page').map(b => logical(b.node).trim()).concat(images).join('\n') : '';
   });
   const upto = blocks.findIndex(b => b.disposition === 'FLOW');
-  const unshown = assemble(main,parts,leads,{numbered,matter,even,cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
+  const unshown = assemble(main,parts,leads,{numbered,matter,even,typed:blocks.some(b => b.part === MAIN && /^[-—–－]\s*1\s*[-—–－]$/.test(b.text.trim())),cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
   dropped.push(...headLost(),...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
   writeClosing(main,closing);
   keepPoints(blocks,look);

@@ -1,4 +1,4 @@
-import { all, child, el, textOf, walk } from './xml.js';
+import { all, child, el, walk } from './xml.js';
 import { setProp } from './adjust.js';
 import { sectionWidth } from './format.js';
 import { across, columnsOf, edgesOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
@@ -42,9 +42,10 @@ const unpin = props => { if (props) props.children = props.children.filter(n => 
 /**
  * 正文只有一节，版面照新正文所在的那一节。前面单独一页的封面、后面保留下来的附件，照来样各自成节；纸张方向不同的不并，分栏不同的接着排。
  * pages 里 numbered 判断页眉页脚有没有页码，matter 返回里面不能丢的内容（第二个参数为真时只要字段），even 表示奇偶页不同，cleared 表示标题前面清掉过内容。
+ * typed 表示来样第一页的页码是打在正文里的：第一节没有页脚，看上去第一页也有页码，借来的页脚第一页照样显示。
  * 返回前后两节的页眉页脚各有内容、只好丢下的有几处。
  */
-export function assemble(main, parts, leads, { numbered, matter, even, cleared }) {
+export function assemble(main, parts, leads, { numbered, matter, even, cleared, typed }) {
   const body = bodyOf(main), sections = sectionsOf(main), pages = readPages(sections), index = part => sections.indexOf(part.section);
   const groups = [];
   for (const part of parts) {
@@ -73,6 +74,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
     for (let k = from+1; k <= to; k++) if (across(sections[k]) === across(base) && g.some(x => x.section === sections[k] || x.host && x.spans.has(sections[k]))) join(k,false);
     // 只有清掉的附件那一节写了页码时，页码留给正文用。横排的页码是按横排的宽度摆的，不借。
     if (i === groups.length-1) for (let k = to+1; k < sections.length && !paged(now,numbered); k++) if (across(sections[k]) === across(base) && numbered(pages[k].refs.get('w:footerReference default'))) join(k,true);
+    if (typed && !from && now.titled && !pages[0].titled) now = evenOut(now);
     done = to;
     // 前面接着排、现在另起一页的，要写明。
     if (g.type === 'continuous') now.type = 'continuous';
@@ -96,8 +98,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
       if (table) { fillTable(node,table); for (const p of all(node,'w:p')) plain(p,leads); } else plain(node,leads);
       // 按页面定位的整幅表格，上面的字长短一变就会压上去，改成跟着文字排。
       if (table && !['head','imprint'].includes(part.region) && gridWidth(node) > sectionWidth(part.section)*0.7) unpin(child(node,'w:tblPr'));
-      // 线画在空行上的，和它下面的一段排在一页上。
-      if (part.rule) { setProp(node,el('w:pBdr',{},[el('w:bottom',part.rule)])); if (!textOf(node).trim()) setProp(node,el('w:keepNext')); }
+      if (part.rule) setProp(node,el('w:pBdr',{},[el('w:bottom',part.rule)]));
       // 表格不能自己另起一页，两张表格挨着会连成一张，都要隔一个段落。
       if (node.name === 'w:tbl' && !gap.length && (part.turn && k || out.at(-1)?.name === 'w:tbl')) gap.push(thin());
       if (part.turn && k) setProp(gap[0] || node,el('w:pageBreakBefore'));

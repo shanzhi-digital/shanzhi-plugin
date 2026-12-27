@@ -113,6 +113,7 @@ test('附注上面、红头表格里、页脚里用细长图片画的线，照�
   const bottoms = (list, words) => { const at = list.flatMap(n => all(n,'w:p')), i = at.findIndex(p => textOf(p).includes(words)); return at.slice(0,i+1).flatMap(p => all(p,'w:bottom')).filter(n => n.attrs['w:sz']).map(n => n.attrs['w:color']); };
   const note = words => write(title+text+closing+picture(22860)+para(words),{...slim,decide:b => b.text === words ? /^旧/.test(words) ? gone : {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:words.length,kind:'single',required:false,policy:'user_only'}]} : undefined,values:{note:'本文书一式三份。'}});
   assert.deepEqual(bottoms(note('本文书一式两份。').list,'本文书一式三份'),['auto']);
+  // 线和下面的附注排在一页上。
   assert.equal(all(note('本文书一式两份。').list.find(n => all(n,'w:pBdr').length),'w:keepNext').length,1);
   assert.equal(note('旧说明').list.flatMap(n => all(n,'w:pBdr')).length,0);
   const red = '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>', head = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+[para('示例市教育局文件',{props:center,fmt:red}),picture(38100)].map(p => '<w:tr><w:tc>'+p+'</w:tc></w:tr>').join('')+'</w:tbl>';
