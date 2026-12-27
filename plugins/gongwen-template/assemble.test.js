@@ -50,6 +50,9 @@ test('表格只留有主的几行：清掉的行整行不进来，等人手写�
   // 同一张表里有签批栏的，签批栏照留、旧意见清空，别的行照样整行去掉。
   const signed = write(title+text+closing+turn+grid([[para('旧名称'),para('旧内容')],[para('审批意见'),para('同意，张某某')],[para('旧备注'),para('旧数量')]]),{decide:b => /^旧/.test(b.text) ? gone : named(b)}).list.find(n => n.name === 'w:tbl');
   assert.deepEqual(all(signed,'w:tc').map(textOf),['审批意见','']);
+  // 空段写着编号 0 就是没有编号，不当成等人手写的一行；真带编号的留下。
+  const listed = id => { const q = parseDocx(fixture(title+para('单位名称')+cut(page)+para('',{props:'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>'})+cut(page)+para('旧摘要'))), c = compileTemplate({...q,blocks:q.blocks.map(b => ({...b,...(b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b) || {...keep,role:'body'})}))}); return all(parseXml(readZip(c.cleanDocx).get(MAIN)),'w:sectPr').length; };
+  assert.deepEqual([listed(0),listed(3)],[1,2]);
   // 没有正文的表单，去掉的行、去掉的段里画着线的，不算丢了图形，照样能存。
   const parsed = parseDocx(fixture(title+grid([[para('单位名称')+para('旧承诺',{inner:line})],[para('旧说明',{inner:line})]]))), form2 = compileTemplate({...parsed,blocks:parsed.blocks.map(b => ({...b,...(b.text === '单位名称' ? keep : /^旧/.test(b.text) ? gone : named(b))}))});
   assert.deepEqual(all(parseXml(readZip(form2.cleanDocx).get(MAIN)),'w:tc').map(textOf),['单位名称']);

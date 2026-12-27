@@ -274,13 +274,14 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const red = n => all(n,'w:pBdr').concat(all(n,'w:tblBorders'),all(n,'w:tcBorders')).some(b => b.children.some(c => c.attrs && visible(c) && isRed(c.attrs['w:color'])));
   // 没有字、又看得见的一段：边框、下划线画的横线，等人手写的带编号的空段。红头里红色的一定留；别处挨着要留的字才留。
   const boxed = n => ['w:left','w:right'].some(side => visible(child(child(child(n,'w:pPr'),'w:pBdr'),side)));
+  const counted = n => Number(val(child(child(child(n,'w:pPr'),'w:numPr'),'w:numId'))) > 0;
   const line = (n, i) => {
-    if (n.name !== 'w:p' || (said[i] ? !edged(child(n,'w:pPr')) : blank(n,stray) && !ruled(n) && !(i > last && child(child(n,'w:pPr'),'w:numPr')))) return false;
+    if (n.name !== 'w:p' || (said[i] ? !edged(child(n,'w:pPr')) : blank(n,stray) && !ruled(n) && !(i > last && counted(n)))) return false;
     if (flow < 0) return !said[i];
     if (i < flow) return !(said[i] && i > titled) && !boxed(n) && (red(n) || stay(up(i)) || stay(down(i)));
     // 紧接着旧正文的下划线空白是正文里让人填写的地方，跟着正文走。后面什么都没有的线照来样；后面的内容清掉了的，线也没有了用处。
     if (up(i) <= last && !edged(child(n,'w:pPr')) && ruled(n)) return false;
-    return !said[i] && stay(up(i)) && (stay(down(i)) || down(i) >= list.length && !child(child(n,'w:pPr'),'w:numPr') || of(list[up(i)]).some(b => stays(b) && !tailing(b)) && up(i) > last);
+    return !said[i] && stay(up(i)) && (stay(down(i)) || down(i) >= list.length && !counted(n) || of(list[up(i)]).some(b => stays(b) && !tailing(b)) && up(i) > last);
   };
   const tables = new Map(list.map((n,i) => [n,n.name !== 'w:tbl' ? null : imprint(n) ? { rows:rowsOf(n), cells:new Map() } : readTable(n,byNode,x => owned(x,i),!said[i] ? flow < 0 || i < Math.max(titled,0) && red(n) || i > last && stay(up(i)) && up(i) > last && !of(list[up(i)]).every(tailing) : i < Math.max(titled,0) && red(n))]));
   const claimed = (n, i) => n.name === 'w:tbl' ? !!tables.get(n) : of(n).some(b => b.node === n && stays(b)) || i === flow || drawn(n) || !(i > flow && i <= last) && line(n,i);
