@@ -190,6 +190,8 @@ function bindKnown(blocks, styles, formatter) {
     // 版记画在文本框里的，写明了印发日期的那一行同样每份都要填。
     if (b.box && b.role === 'banji' && dayPrinted.test(t)) { bind(b,'print_info',false); continue; }
     if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
+    // 版记画成表格的，「分送：」那一格和写在外面的一样填。
+    if (b.role === 'banji' && copyLine.test(t)) { bindCopy(b); afterCc = true; continue; }
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
@@ -403,11 +405,14 @@ export function lostNames(parsed, master) {
   const {blocks, manual = new Map()} = parsed, files = master instanceof Map ? master : readZip(master), skip = outsideNames(blocks), shared = layoutNames(blocks,skip), lines = new Map();
   for (const [part,data] of files) if (part === MAIN || /^word\/(?:header|footer)\d*\.xml$/.test(part)) lines.set(part,all(data.name || data.children ? data : parseXml(data),'w:p').map(p => normal(ownText(p).replace(/⟦GWT:\w+⟧/g,'_')).replace(/_/g,'')).filter(Boolean));
   const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), flow = blocks.findIndex(b => b.disposition === 'FLOW'), found = [];
+  // 抄送、印发只要还有一项要填，抬头由写作那一步补上，母版里没有。
+  const written = role => ['cc','print_info'].includes(role) && blocks.some(b => b.role === role && b.disposition !== 'REMOVE');
   for (const [i,b] of blocks.entries()) {
-    const text = b.original ?? b.text, list = lines.has(b.part) && !skip(b) && !(manual.has(b.id) && b.disposition === 'REMOVE') && !['cc','print_info'].includes(b.role) && !continued(b) && columnsIn(text,[...ownNames(b,shared),...b.names || []]);
+    const text = b.original ?? b.text, list = lines.has(b.part) && !skip(b) && !(manual.has(b.id) && b.disposition === 'REMOVE') && !written(b.role) && !continued(b) && columnsIn(text,[...ownNames(b,shared),...b.names || []]);
     if (!list || b.slots.some(s => wholeItem(s.key,list))) continue;
     // 一段对一段：先找几个栏目名都在的，没有这样的一段再逐个找。
-    const names = namesOf(text,list), rest = lines.get(b.part), at = rest.findIndex(t => names.every((x,k) => t.includes(x,k && t.indexOf(names[k-1])+1)));
+    // 落款写着「某某局（盖章）」的，单位名称换成新的，只看括号还在不在。
+    const names = namesOf(text,b.role === 'signer' ? list.map(x => x.fill && empty(x) ? {...x,label:'',end:x.fill.end} : x) : list), rest = lines.get(b.part), at = rest.findIndex(t => names.every((x,k) => t.includes(x,k && t.indexOf(names[k-1])+1)));
     if (at >= 0) { rest.splice(at,1); continue; }
     const region = b.part !== MAIN || b.cell ? 'other' : i < title ? 'head' : flow < 0 || i < flow ? 'title' : 'closing';
     for (const x of new Set(names)) if (!rest.some(t => t.includes(x))) found.push({region,kind:'label',text:x});

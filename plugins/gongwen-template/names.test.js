@@ -53,6 +53,10 @@ test('where to sign or seal is told from who signs',()=>{
   const seal='（加盖单位人事部门公章）', q=parseDocx(fixture([para('同意报考证明','center'),blank,body(long),body('特此证明。'),para('示例单位','right'),para(seal,'right'),para('2026年××月××日','right')].join(''))), id=t=>at(q,t).id;
   assert.deepEqual(at(apply(q,pick(q,'signer',[id('示例单位'),id(seal)])),seal).slots,[]);
   assert.deepEqual(at(apply(q,pick(q,'signer',[id(seal)])),seal).slots.map(s=>[s.key,s.start,s.end]),[['signer',0,0]]);
+  // 括号前面是单位名称的，换成新的单位不算丢了栏目名。
+  const unit=parseDocx(fixture([...top,blank,para('　　机构编制委员会办公室（公章）','right'),para('　　年　　月　　日','right')].join('')));
+  assert.deepEqual(master(unit).dropped,[]);
+  assert.ok(master(unit).text.includes('（公章）'));
   // 正文里提到的不算。
   for(const t of ['请在申请表（盖章）上注明日期。','（单位：万元）','（计量单位：平方米）']) assert.equal(columnsIn(t),null,t);
 });
@@ -94,6 +98,10 @@ test('a carbon copy written on several lines is one item, ruled lines beside it 
   // 后面单独一行登记号的，也是版记的。
   const coded=parse(para(first+last),para(print),para('示规字〔2026〕1号'));
   assert.deepEqual([at(coded,first+last).slots.map(s=>s.key),at(coded,'示规字〔2026〕1号').disposition],[['cc'],'REMOVE']);
+  // 版记画成表格的，「分送：」那一格也一样填。
+  const table='<w:tbl><w:tr><w:tc>'+para('分送：示例单位。')+'</w:tc></w:tr><w:tr><w:tc>'+para(print)+'</w:tc></w:tr></w:tbl>', inside=parse(blank,table);
+  assert.deepEqual(at(inside,'分送：示例单位。').slots.map(s=>[s.label,'分送：示例单位。'.slice(s.start,s.end)]),[['分送','示例单位']]);
+  assert.deepEqual(master(inside).dropped,[]);
   // 只有一行横线、没有抄送和印发的，不当作版记。
   assert.equal(at(parse(para(rule)),rule).role==='banji',false);
 });
@@ -107,6 +115,11 @@ test('names that did not make it into the copy are listed, the ones cleared by h
   const want=[{region:'closing',kind:'label',text:'联系电话'}];
   assert.deepEqual(lostNames(q,files),want);
   assert.deepEqual(lostNames(q,writeZip(files)),want);
+  // 抄送的抬头是写作时补的，母版里没有不算丢；整项都没了才算。
+  const copy='抄送：示例市委各部门，市法院。', print='示例市教育局办公室　　　2026年11月8日印发', cc=parse(para(copy),para(print));
+  assert.deepEqual(master(cc).dropped,[]);
+  const gone={...cc,blocks:cc.blocks.map(b=>b.text===copy?{...b,disposition:'REMOVE',slots:[]}:b)};
+  assert.deepEqual(compileTemplate(gone).dropped,[{region:'closing',kind:'label',text:'抄送'}]);
   const cleared=change(q,[{id:at(q,t).id,disposition:'REMOVE'}]);
   assert.deepEqual(compileTemplate(cleared).dropped,[]);
   // 不是用户清的，不管哪一步弄丢的，编译时都会写出来。
