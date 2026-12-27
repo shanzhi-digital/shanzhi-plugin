@@ -69,8 +69,11 @@ test('names no list has are read from how the line is laid out',()=>{
   assert.deepEqual(names('青禾县教育局：张三','联系人：李四','腾飞科技：王五'),[]);
   assert.deepEqual(names('一是：抓好落实','二是：强化督导'),[]);
   // 后面带着「电话」「联系人」的，单位简称停在行业上的，写着金额、日期的，都不能因为和联系人排在一起就留下。
-  for(const who of ['梁艳博电话','青禾大学联系电话','腾飞科技','腾飞项目','青禾农商银行','缑红国','缑红']) for(const value of ['65225.78万元','2024年3月28日','示例内容','13800000000']) assert.deepEqual(names('联系人：李四　　'+who+'：'+value),[],who+value);
-  assert.deepEqual(names('联系人：李四　　鼎盛示例：65225.78万元','联系人：李四　　鼎盛示例：示例市某某局'),[]);
+  for(const who of ['梁艳博电话','青禾联系电话','青禾经办人','青禾大学联系电话','腾飞科技','腾飞项目','青禾农商银行','缑红国','缑红']) for(const value of ['65225.78万元','2024年3月28日','示例内容','13800000000']) assert.deepEqual(names('联系人：李四　　'+who+'：'+value),[],who+value);
+  assert.deepEqual(names('联系人：李四　　腾飞示例：65225.78万元','联系人：李四　　腾飞示例：示例市某某局'),[]);
+  // 整排空着等人填的，名称里也不能带着人名、单位名，不管夹在哪里、姓氏多少见。
+  for(const who of ['填表郑方人','联系路涛浩人','地梅总址','尚英康怡','证明谈丽强秀人','地青禾书店址','证券代腾飞项目码','腾飞科技证券代码','云岭街道办事处证券代码']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+who+'：'),[],who);
+  for(const line of ['填表郑方人：　　　　填表日期：','证明唐嘉人人：（签字） 联系电话： 单位名称（盖章） 年 月 日','法定代表人签字（加盖单位公易强章）：']) assert.doesNotMatch(master(parse(para(line,'right'))).text,/郑方|唐嘉|易强/,line);
   const t='可转债代码：113037　　可转债简称：示例转债', q=parseDocx(fixture([para(t),blank,...top,...sign].join(''))), {text}=master(q);
   assert.ok(text.includes('可转债代码：')&&text.includes('可转债简称：'));
   assert.doesNotMatch(text,/113037|示例转债/);

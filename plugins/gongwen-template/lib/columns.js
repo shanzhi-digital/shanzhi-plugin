@@ -1,5 +1,5 @@
 import { normal } from './blocks.js';
-import { rarer, startsWithSurname } from './person.js';
+import { hasSurname, rarer, startsWithSurname } from './person.js';
 
 // 栏目名：「联系人：」「（盖章）」这些每一份都有、只换后面内容的字。一行里哪几个字是栏目名，只在这里认；
 // 这一行归到哪一类、内容怎么处理，由 structure.js 定，和栏目名留不留没有关系。
@@ -89,7 +89,7 @@ export const besideSign = new RegExp('^(?:'+contactName+'|联系人|'+dayName+')
 export const headingWords = '名称|单位|机构|部门|科室|姓名|人员|负责人|联系人|人数|日期|时间|期限|周期|年度|地点|地址|电话|方式|内容|事项|情况|意见|说明|备注|要求|目标|依据|原因|理由|用途|来源|类别|类型|种类|级别|等级|性质|编号|号码|代码|金额|经费|费用|预算|合计|总额|数量|规格|型号|主题|题目|标题|项目|任务|计划|安排|进度|步骤|措施|成果|结果|结论|范围|标准|条件|职责|分工|职务|职称|签字|签名|签章|盖章|签发|会签|核稿|复核|审核|审批|批示|校对|份数|页数|附件|事由|年龄|性别|民族|籍贯|学历|学位|专业|职级|岗位|工作|关系|称谓|政治面貌|出生年月日?|身份证号码?|班级|年级|学院|学校|院系|单价|总价|小计';
 
 // 括号里写的是在这里签字盖章：「（盖章）」「（加盖单位人事部门公章）」「（签字或盖章）」「（单位对外章）」。带着具体名称的不算。
-const signs = new RegExp('(?:'+word.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)[\u4e00-\u9fa5]{0,3}章$/;
+const signs = new RegExp('(?:'+word.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)(?:对外|人事|行政|党务|业务|合同|财务|法人|部门|专用|骑缝|公|印)*章$/;
 export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(/(?<=.)[和与](?=.)/g,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || plainWords.test(t)) || official.test(t)); };
 const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^[（(][^（()）]{1,20}[）)]$/, person = new RegExp('(?:'+word.who+')$');
 // 「万元」「平方米」「人次」。
@@ -198,9 +198,15 @@ const surnamed = t => startsWithSurname(t) || rarer.test(t), unitTail = /(?:[局
 // 停在一类人、一类单位、联系方式和签字上的，前面那几个字多半说的是具体哪一个：「某某某电话」「某某科技联系人」。通用的那些 columnTitle 已经认了。
 const whose = new RegExp('(?:'+[personName,contactName,unitName,word.who,word.unit,word.sign].join('|')+'|[长师任记员生理总士])$');
 /** 词表里没有、但看写法是栏目名的：两三个字的限定词加上通用的词，「评价年度」「公开方式」。 */
-const matters = t => { const m = matter.exec(t); return !!m && !(m[1] && (surnamed(m[1]) || unitTail.test(m[1]) || trade.test(m[1]))); };
-/** 看不出是人名、单位名的短词。 */
-const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !surnamed(t) && ![unitTail,trade,whose].some(r => r.test(t));
+const matters = t => { const m = matter.exec(t); return !!m && (!m[1] || !surnamed(m[1]) && common(t)); };
+// 「某某科技」写在名称中间的。
+const named = new RegExp('..'+trade.source.replace(/\$$/,''));
+// 名称里去掉通用的词，看剩下的字是谁的。
+const strip = words => { const re = new RegExp([word.who,word.unit,word.name,personName,contactName,unitName,...words.sort((x,y) => y.length-x.length)].join('|'),'g'); return t => t.replace(re,' ').split(' ').filter(Boolean); };
+const stock = [word.kind,headingWords,roleWords,steps,columnWords].join('|').split('|').concat('政府','公开'), without = strip(stock.slice()), beside = strip(stock.filter(w => !trade.test(w)));
+/** 看不出是人名、单位名的短词：通用词以外的字里没有姓氏，没有县、局、公司这类字，也没有「某某科技」。人名、单位名不管夹在哪里，都这样查出来。 */
+const common = t => /^(?!附件|[一二三四五六七八九十]是)[\u4e00-\u9fa5]{2,12}$/.test(t) && !unitTail.test(t) && !whose.test(t)
+  && without(t).every(x => !hasSurname(x) && !/[县市区镇乡村局厅部委办院校学园馆店所社站队厂司会行]|街道|集团|中心/.test(x)) && !beside(t).some(x => named.test(x));
 /** 冒号后面写的是人名、单位、号码、金额、日期的，冒号前面多半也是某个人、某个单位。 */
 const someones = value => { const v = normal(value); return /\d{7}/.test(v.replace(/-/g,'')) || /\d[十百千万亿]{0,3}元$|\d年|\d{4}[-/.]\d/.test(v) || /^[\u4e00-\u9fa5]{2,4}$/.test(v) && surnamed(v) || unitTail.test(v) || trade.test(v); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
