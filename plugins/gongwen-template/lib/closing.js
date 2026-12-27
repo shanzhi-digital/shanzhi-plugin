@@ -115,8 +115,8 @@ export function readClosing(main, blocks, formatter) {
     if (!b.text.trim()) continue;
     const plain = !b.cell && simple(b), dated = !b.cell && b.disposition === 'FIELD' && b.slots.find(isDate);
     if (!plain && !dated) { open = null; continue; }
-    // 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算。
-    const area = width(b.node), f = formatter.paragraph(b.node), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(b.node,formatter,area,wide)), split = list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0), lines = ways.find(list => split(list) === split(ways[2]) && !list.some(l => l.slip > u*2.5)) || ways[2];
+    // 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算；一段里有一行放得下就行，放不下的那行跟着它。
+    const area = width(b.node), f = formatter.paragraph(b.node), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(b.node,formatter,area,wide)), split = list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0), lines = ways.find(list => split(list) === split(ways[2]) && list.some(l => l.slip <= u*2.5)) || ways[2];
     const of = s => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
     // 单位和日期写在一段里的，拆成两行。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
@@ -138,12 +138,15 @@ export function readClosing(main, blocks, formatter) {
     if (!firm.length) { for (const row of group) Object.assign(row,{side:'mid',from:u*8}); continue; }
     const spread = side => { const at = lines.map(sides[side]); return (Math.max(...at)-Math.min(...at))/u; }, centered = lines.every(l => Math.abs(sides.mid(l)-area/2) < area*0.06), put = (row, side, at) => { row.side = side; row.from = side === 'left' ? at : side === 'mid' && Math.abs(at-area/2) < area*0.06 ? undefined : area-at; };
     const one = lines.length === 1, tight = one || spread('right') < 0.8 && spread('mid') < 0.8;
-    const best = centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align !== 'center' : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).sort((a,b) => spread(a)-spread(b))[0];
+    // 都写明靠右的，左边对得齐是碰巧。
+    const flush = group.every(r => r.align === 'right' && r.lines.length), best = flush && group.some(r => r.loose) ? 'right' : centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align !== 'center' : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).filter(side => side !== 'left' || !flush).sort((a,b) => spread(a)-spread(b))[0];
     const shared = centered || spread(best) < 2.5;
     for (const row of group) {
-      if (shared || row.loose) { put(row,shared ? best : 'mid',best === 'right' && shared ? Math.max(...lines.map(l => l.to)) : best === 'left' && shared ? Math.min(...lines.map(l => l.from)) : sides.mid(last)); continue; }
-      const line = row.lines.reduce((a,b) => b.to-b.from > a.to-a.from ? b : a), side = row.align === 'center' ? 'mid' : row.align !== 'right' && line.from < Math.max(u*2.5,area-line.to) ? 'left' : 'right';
-      put(row,side,sides[side](line));
+      const side = shared ? best : 'mid', at = side === 'right' ? Math.max(...lines.map(l => l.to)) : side === 'left' ? Math.min(...lines.map(l => l.from)) : sides.mid(last), own = !row.loose && side !== 'mid' && row.lines.length && (side === 'right' ? Math.max(...row.lines.map(l => l.to)) : Math.min(...row.lines.map(l => l.from)));
+      // 错开一个字以上的是有意的：国标里日期比单位往右移两个字，或者单位右空两字、日期右空四字。
+      if (shared || row.loose) { put(row,side,own !== false && Math.abs(own-at) > u*1.2 ? own : at); continue; }
+      const line = row.lines.reduce((a,b) => b.to-b.from > a.to-a.from ? b : a), mine = row.align === 'center' ? 'mid' : row.align !== 'right' && line.from < Math.max(u*2.5,area-line.to) ? 'left' : 'right';
+      put(row,mine,sides[mine](line));
     }
   }
   return found;

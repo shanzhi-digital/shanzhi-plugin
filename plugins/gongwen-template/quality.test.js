@@ -650,8 +650,20 @@ test('单位和日期写在一段里的，各自成段，日期跟着单位；�
     // 样式里有段前、段后的，拆开的两行之间也不多出空白。
     assert.deepEqual([[one,'w:after'],[two,'w:before']].map(([p,k]) => child(propsOf(p),'w:spacing')?.attrs[k]),['0','0'],name);
   }
+  // 日期前面空得太多、照算放不下的，单位还照自己的位置：前面空 29 个半角空格，中间在第 17.5 个字。
+  const [one] = [fields.signer].map(t => spotOf(paragraphOf(made('示例市教育局',' '.repeat(29),{},'<w:r><w:br/><w:t xml:space="preserve">'+' '.repeat(84)+'</w:t></w:r>'),t)));
+  assert.ok(Math.abs(one.mid-17.5) <= 0.1,JSON.stringify(one));
   const body = made('示例市教育局'+' '.repeat(10),'');
   assert.equal(paragraphOf(body,fields.signer),paragraphOf(body,fields.date));
+});
+test('单位和日期有意错开的各照各的：单位右空两字、日期右空四字，或者日期首字往右移两字；差不到一个字的对齐成一条线',()=>{
+  const both = (signer, date) => { const {body} = write(settled(parseDocx(sample(head+signer+date)))); return [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t))); }, at = (list, side) => list.map(x => Number(x[side].toFixed(1)));
+  assert.deepEqual(at(both(para('示例市教育局',{jc:'right',ind:'w:right="640"'}),para('2026年10月7日',{jc:'right',ind:'w:right="1280"'})),'right'),[26.2,24.2]);
+  assert.deepEqual(at(both(para('示例市第三中学',{ind:'w:left="5120"'}),para('2026年10月7日',{ind:'w:left="5760"'})),'left'),[16,18]);
+  assert.deepEqual(at(both(para('示例市第三中学',{ind:'w:left="5120"'}),para('2026年10月7日',{ind:'w:left="5280"'})),'left'),[16,16]);
+  // 都写明靠右的，左边碰巧对齐也不算左对齐：日期还在原来的地方，中间在第 20.3 个字。几家单位并排写的，照旧靠右。
+  assert.equal(at(both(para('示例市第三中学校',{jc:'right',ind:'w:right="800"'}),para('2026年10月7日',{jc:'right',ind:'w:right="1280"'})),'mid')[1],20.3);
+  assert.deepEqual(at(both(para('示例市教育局'+' '.repeat(6)+'示例市公安局',right),para('2026年10月7日',right)),'right'),[28.2,28.2]);
 });
 test('空格多得照算放不下的、分成两栏排的，位置量不准，单位跟着日期；半角空格按半个字宽算',()=>{
   const both = (signer, date, more = '') => { const {body} = write(settled(parseDocx(sample(head+signer+date+more)))); return [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t))); };
