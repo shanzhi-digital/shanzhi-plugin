@@ -671,17 +671,20 @@ test('靠缩进或空格摆在右边的落款，单位名称长短变了仍和�
   const [far,day] = both(write(parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'right'})))).body);
   assert.deepEqual([far.left,day.right.toFixed(1)],[0,'28.2']);
 });
-test('单位和日期写在一段里的，各自成段，日期跟着单位；一行里并排的两栏不拆',()=>{
+test('单位和日期写在一段里的，各自成段，位置照来样；一行里并排的两栏不拆',()=>{
   const slot = (key,start,end) => ({key,label:key === 'date' ? '成文日期' : '落款机关',start,end,kind:'single',required:false,policy:'user_only'}), day = '2026年10月7日';
   const made = (name,gap,props = {},inner = '') => { const text = gap+name, whole = para(text,{...props,inner:inner+run(day)}), at = gap.length; return write(settled(parseDocx(sample(head+whole)),b => b.text.endsWith(day) ? {disposition:'FIELD',role:'signer',slots:[slot('signer',at,at+name.trimEnd().length),slot('date',b.text.length-day.length,b.text.length)]} : undefined)).body; };
-  // 中间一长串空格、排不进一行，日期折到最左边的；用换行分开的；什么都不隔、靠窄缩进折行的。
-  for (const [name,gap,props,inner] of [['示例市教育局'+' '.repeat(38),' '.repeat(30)],['示例市教育局','',{jc:'right'},'<w:r><w:br/></w:r>'],['示例市教育局办公室','',{ind:'w:left="5696"'}]]) {
+  // 用换行分开的；什么都不隔、靠窄缩进折行的。
+  for (const [name,gap,props,inner] of [['示例市教育局','',{jc:'right'},'<w:r><w:br/></w:r>'],['示例市教育局办公室','',{ind:'w:left="5696"'}]]) {
     const body = made(name,gap,props,inner), [one,two] = [fields.signer,fields.date].map(t => paragraphOf(body,t));
     assert.ok(one !== two && textOf(one) === fields.signer && textOf(two) === fields.date,name);
     assert.ok(spotOf(two).left > 14 && Math.min(Math.abs(spotOf(one).mid-spotOf(two).mid),Math.abs(spotOf(one).right-spotOf(two).right)) <= 0.1,JSON.stringify([spotOf(one),spotOf(two)]));
     // 样式里有段前、段后的，拆开的两行之间也不多出空白。
     assert.deepEqual([[one,'w:after'],[two,'w:before']].map(([p,k]) => child(propsOf(p),'w:spacing')?.attrs[k]),['0','0'],name);
   }
+  // 中间一长串空格、排不进一行，日期折到最左边的，来样看到的就是这样。
+  const apart = made('示例市教育局'+' '.repeat(38),' '.repeat(30)), [left,low] = [fields.signer,fields.date].map(t => paragraphOf(apart,t));
+  assert.ok(left !== low && spotOf(left).right === 21 && spotOf(low).left === 0,JSON.stringify([left,low].map(p => spotOf(p))));
   // 日期前面空得太多、照算放不下的，单位还照自己的位置：前面空 29 个半角空格，中间在第 17.5 个字。
   const [one] = [fields.signer].map(t => spotOf(paragraphOf(made('示例市教育局',' '.repeat(29),{},'<w:r><w:br/><w:t xml:space="preserve">'+' '.repeat(84)+'</w:t></w:r>'),t)));
   assert.ok(Math.abs(one.mid-17.5) <= 0.1,JSON.stringify(one));
@@ -693,6 +696,12 @@ test('单位和日期有意错开的各照各的：单位右空两字、日期�
   assert.deepEqual(at(both(para('示例市教育局',{jc:'right',ind:'w:right="640"'}),para('2026年10月7日',{jc:'right',ind:'w:right="1280"'})),'right'),[26.2,24.2]);
   assert.deepEqual(at(both(para('示例市第三中学',{ind:'w:left="5120"'}),para('2026年10月7日',{ind:'w:left="5760"'})),'left'),[16,18]);
   assert.deepEqual(at(both(para('示例市第三中学',{ind:'w:left="5120"'}),para('2026年10月7日',{ind:'w:left="5280"'})),'left'),[16,16]);
+  // 只有一行、靠缩进摆过去的：离右边还远的日期固定中线，换成短日期两头各让一半；贴着右边的、单位右空两三个字的，固定右边。
+  const alone = (text, ind, shown) => spotOf(paragraphOf(write(settled(parseDocx(sample(head+para(text,{ind}))),b => /^示例市高新/.test(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined)).body,shown));
+  for (const [text,ind,shown,side,want] of [['二〇二一年七月二十七日',4600,fields.date,'mid',19.9],['二〇二一年七月二十七日',5400,fields.date,'right',27.9],['示例市高新技术产业开发区管理委员会',2700,fields.signer,'right',25.4]]) {
+    const at = alone(text,'w:firstLine="'+ind+'"',shown);
+    assert.ok(Math.abs(at[side]-want) <= 0.2,ind+JSON.stringify(at));
+  }
   // 都写明靠右的，左边碰巧对齐也不算左对齐：日期还在原来的地方，中间在第 20.3 个字。几家单位并排写的，照旧靠右。
   assert.equal(at(both(para('示例市第三中学校',{jc:'right',ind:'w:right="800"'}),para('2026年10月7日',{jc:'right',ind:'w:right="1280"'})),'mid')[1],20.3);
   assert.deepEqual(at(both(para('示例市教育局'+' '.repeat(6)+'示例市公安局',right),para('2026年10月7日',right)),'right'),[28.2,28.2]);

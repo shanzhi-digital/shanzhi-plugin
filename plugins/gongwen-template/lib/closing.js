@@ -117,10 +117,10 @@ export function readClosing(main, blocks, formatter) {
     // 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算；一段里有一行放得下就行，放不下的那行跟着它。
     const area = width(b.node), f = formatter.paragraph(b.node), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(b.node,formatter,area,wide)), split = list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0), lines = ways.find(list => split(list) === split(ways[2]) && list.some(l => l.slip <= u*2.5)) || ways[2];
     const of = s => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
-    // 单位和日期写在一段里的，拆成两行。中间空得多、又排得进一行的，是并排的两栏。
+    // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。
-    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:of(s), area, u, align:f.align, beside:!isDate(s) && /\S\s{3,}\S/.test(b.text.slice(s.start,s.end).trim()), loose:i > 0 && !breaks || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
+    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:of(s), area, u, align:f.align, beside:!isDate(s) && /\S\s{3,}\S/.test(b.text.slice(s.start,s.end).trim()), loose:i > 0 && on(s) === on(b.slots[i-1]) || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
     // 双方各写一家单位、一个日期的，各算一组。
     if (!open || open[0].area !== area || open.some(r => !isDate(r.s)) && isDate(open.at(-1).s) && !isDate(rows[0].s)) groups.push(open = []);
     open.push(...rows);
@@ -138,7 +138,7 @@ export function readClosing(main, blocks, formatter) {
     const spread = side => { const at = lines.map(sides[side]); return (Math.max(...at)-Math.min(...at))/u; }, centered = lines.every(l => Math.abs(sides.mid(l)-area/2) < area*0.06), put = (row, side, at) => { row.side = side; row.from = side === 'left' ? at : side === 'mid' && Math.abs(at-area/2) < area*0.06 ? undefined : area-at; };
     const one = lines.length === 1, tight = one || spread('right') < 0.8 && spread('mid') < 0.8;
     // 都写明靠右的，左边对得齐是碰巧。
-    const flush = group.every(r => r.align === 'right' && r.lines.length), best = flush && group.some(r => r.loose) ? 'right' : centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align !== 'center' : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).filter(side => side !== 'left' || !flush).sort((a,b) => spread(a)-spread(b))[0];
+    const flush = group.every(r => r.align === 'right' && r.lines.length), best = flush && group.some(r => r.loose) ? 'right' : centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align === 'right' || area-last.to < u*(isDate(group[0].s) ? 1.5 : 3) : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).filter(side => side !== 'left' || !flush).sort((a,b) => spread(a)-spread(b))[0];
     const shared = centered || spread(best) < 2.5;
     for (const row of group) {
       const side = shared ? best : 'mid', at = side === 'right' ? Math.max(...lines.map(l => l.to)) : side === 'left' ? Math.min(...lines.map(l => l.from)) : sides.mid(last), own = !row.loose && side !== 'mid' && row.lines.length && (side === 'right' ? Math.max(...row.lines.map(l => l.to)) : Math.min(...row.lines.map(l => l.from)));

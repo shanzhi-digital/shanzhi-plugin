@@ -95,6 +95,9 @@ test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页�
   const numbered = id => para('',{props:'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>'}).repeat(8), note = b => /^信息公开/.test(b.text) ? field('note','附注',b) : undefined, open = para('信息公开选项：主动公开');
   assert.equal(sunk(write(numbered(0)+para(print,line))),true);
   assert.deepEqual([8,2].map(n => sunk(write(blanks(n)+open+para(print,line),{note:'信息公开选项：依申请公开'},note))),[true,false]);
+  // 这一行归到要清掉的旧内容里也一样，看写的是什么。正文最后一句、日期不是附注。
+  const old = words => sunk(write(blanks(8)+para(words)+para(print,line),{},b => b.text === words ? {disposition:'REMOVE',role:'appendix',slots:[]} : undefined));
+  assert.deepEqual(['（此件公开发布）','联系人：张三','现将有关事项通知如下，请认真执行。'].map(old),[true,true,false]);
   assert.equal(sunk(write(para('',{inner:'<w:r><w:br w:type="page"/></w:r>'})+para(print,line))),true);
   assert.equal(sunk(write(blanks(8)+table(''))),true);
   assert.equal(sunk(write(para(cc)+para(print,{inner:anchor('page',9600000)}))),true);
