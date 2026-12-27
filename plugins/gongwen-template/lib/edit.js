@@ -1,6 +1,6 @@
 import { check, humanOnly } from './common.js';
 import { flowEligible } from './blocks.js';
-import { dropStray, harmonize, leaveBlank, nameField, settingKeys } from './structure.js';
+import { dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
 const settable = ['label','required','policy','kind'];
@@ -57,12 +57,13 @@ export function change(parsed, changes) {
   record(edited.filter(x => !x.known));
   harmonize(blocks,edits);
   for (const {id} of changes) {
-    const {disposition,slots,role,drop,text,names,spare,wiped} = blocks[at.get(id)];
+    const {disposition,slots,role,drop,text,spare,wiped,parted} = blocks[at.get(id)];
     manual.delete(id);
     // 有几栏留空了的，旧内容已经换成空白，重新识别以后也照这样放回去。
-    manual.set(id,{disposition,slots,role,drop,...(names ? {names} : {}),...(wiped ? {text,wiped,spare} : {})});
+    manual.set(id,{disposition,slots,role,drop,parted,...(wiped ? {text,wiped,spare} : {})});
   }
   // 用户多设一处以后超过上限的，先把还没人动过的几栏留空。
   if (edited.some(x => !x.known)) leaveBlank(blocks,manual);
+  markNames(blocks);
   return reconcile({...parsed,blocks,manual,edits});
 }

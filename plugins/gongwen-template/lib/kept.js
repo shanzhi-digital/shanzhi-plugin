@@ -1,7 +1,7 @@
 import { normal } from './blocks.js';
 import { spelled } from './carry.js';
-import { isSurname, personIn, rarer, startsWithSurname } from './person.js';
-import { headingWords, isLabel, onlyLabels } from './columns.js';
+import { isSurname, personIn, startsWithSurname } from './person.js';
+import { headingWords, isLabel, onlyLabels, rarer } from './columns.js';
 
 // 原样留在母版里的文字，全部由这里判断。上传以后收不回来，所以只放行说得清的，拿不准的都列出来请用户核对。
 const general = /^(?:各|本|贵|我|该|你|有关|相关|上级|下级|所属|直属)|^.{0,2}(?:单位|机关|部门|公司|领导|同志)$/;
@@ -69,12 +69,11 @@ export function takenFromText(name, inside) {
 }
 /**
  * text 是会原样留下的文字，字段的位置用下划线代替。返回 problem（不能留的原因）或 ask（要列给用户核对的文字）。
- * own 是这一段里按排法认出来的栏目名，见 columns.js。
  * loose 用于来样自己写了标记的段落和表格栏目：旁边的句子是来样有意写的，只查姓名、日期一类。
  */
-export function judge(text, loose = false, own) {
+export function judge(text, loose = false) {
   const t = normal(text).replace(/_/g,'');
-  if (!t || onlyLabels(text,own)) return { ask:[] };
+  if (!t || onlyLabels(text)) return { ask:[] };
   const pieces = text.split(gaps).filter(Boolean), name = [text.replace(/_/g,''),...pieces].find(x => nameAlone(normal(x)));
   if (name) return { problem:'「'+name.trim()+'」像是姓名' };
   if (loose) {

@@ -5,8 +5,9 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnTitle, columnWords, columnsIn, namesOf, copyName, dayLabel, emptySpot, namesByLayout, onlyLabels, roleWords, sealed, signLine, signMark } from './columns.js';
-import { startsWithSurname } from './person.js';
+import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, namesByLayout, onlyLabels, roleWords, sealed, signLine, signMark } from './columns.js';
+import { personIn, startsWithSurname } from './person.js';
+import { judge } from './kept.js';
 
 export { onlyLabels };
 
@@ -281,38 +282,38 @@ const itemColumn = { doc_no:/(?:编号|文号|字号)$/, date:/(?:日期|时间)
 const wholeItem = (key, list) => /^(?:title|addressee)$/.test(key) && (empty(list[0]) || !list[0].label);
 /**
  * 一行归到哪一类，只决定里面的内容怎么处理；栏目名在这里统一留下，字段只占内容那一截，一行有几栏的分开填。
- * 自动认的和用户指的都走这一步。own 是这份来样里按排法认出来的栏目名，用到的记在 names 上，编译核对时要用。
+ * 自动认的和用户指的都走这一步。open 表示这一行空着等人手写，只在第一栏留一个可以不填的位置，原来的空白和横线不动。
  */
-function leaveNames(b, own) {
+function leaveNames(b, open = false) {
   // 抄送、印发整行填写，抬头由写作那一步补上。
   if (['cc','print_info'].includes(b.role) || !b.slots.length) return;
-  const names = new Set(), taken = new Set();
+  const taken = new Set();
   b.slots = b.slots.flatMap(s => {
-    const list = columnsIn(b.text.slice(s.start,s.end),own);
+    const list = columnsIn(b.text.slice(s.start,s.end),b.names);
     if (!list || wholeItem(s.key,list)) return [s];
     const sign = s.key === 'signer' || s.label === beforeDay, first = list.find(x => !x.label) || list[0];
     // 签名栏旁边的联系电话、日期各是各的；标题、文号、日期只占其中一栏；附注和零散的行，每一栏都另起名称。
     const host = sign ? list.filter(x => !besideSign.test(x.label)) : /^(?:title|doc_no|addressee|date|issuer_person)$/.test(s.key) ? [list.find(x => itemColumn[s.key]?.test(x.label)) || first] : [];
     const made = list.map((x,i) => {
-      const {start,end} = sign && empty(x) && x.fill || x, at = {start:s.start+start,end:s.start+end}, mine = host.length ? host.includes(x) : sign && !i;
-      if (x.label && !columnTitle(x.label)) names.add(x.label);
+      const {start,end} = open ? {start:x.start,end:x.start} : sign && empty(x) && x.fill || x, at = {start:s.start+start,end:s.start+end}, mine = host.length ? host.includes(x) : sign && !i;
       if (mine) return {...s,...at,required:s.required && !empty(x)};
       const own = columnSlot(x.label || (list[i+1]?.label || '盖章')+'前的内容',at.start,at.end);
       return b.role === 'note' ? {...own,key:noteKey(own.key,b.text.slice(s.start,s.end),list)} : own;
     });
     // 日期前面空着的签名栏留给人手写，只填日期。
     if (s.label === beforeDay) return made.filter(x => !empty(x));
-    if (made.length === 1 && (made[0].column || s.family === 'day' || s.key === 'date') && empty(made[0])) {
+    if (!open && made.length === 1 && (made[0].column || s.family === 'day' || s.key === 'date') && empty(made[0])) {
       const [x] = made, rest = b.text.slice(x.end);
       // 冒号后什么都没有，就是固定的栏目名；还有空白的，整段空白都用来填写。
-      if (x.column && (!rest || !/[:：]$/.test(b.text.slice(0,x.start)))) return [];
+      if (x.column && (!rest || !/[:：]$/.test(b.text.slice(0,x.start))) && stays({...b,slots:[],disposition:'KEEP'})) return [];
       if (!rest.trim()) x.end = b.text.length;
     }
+    if (open) return made.slice(0,1);
     // 同名的两栏只填前一栏，后一栏留空。
     return made.filter(x => { const again = x.column && taken.has(x.key); taken.add(x.key); if (again) setAside(b,x); return !again; });
   });
-  if (names.size) b.names = [...names];
   if (!b.slots.length) b.disposition = 'KEEP';
+  b.parted = true;
 }
 // 空着的，或者只写着「　年　月　日」的。
 const blankDay = /^[\s_年月日]*$/;
@@ -330,15 +331,22 @@ function setAside(b, s) {
 const toFill = (text, list) => !!list && list.every(x => blankDay.test(text.slice(x.start,x.end)));
 /** 整行只有空着的签字盖章栏。 */
 const toSign = (text, list) => toFill(text,list) && new RegExp(signMark+'|\\([^()]*章\\)').test(normal(text));
+/** 留在母版里的字，编译时过不过得了核对。和编译用的是同一套：固定保留的整行都查，字段只查旁边的字。 */
+function stays(b) {
+  const rest = b.disposition === 'KEEP' ? b.text : [...b.slots].sort((x,y) => y.start-x.start).reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text);
+  return !personIn(rest) && (b.disposition === 'KEEP' || onlyLabels(rest,b.names)) && !judge(rest,b.disposition !== 'KEEP').problem;
+}
 /** 说不清归到哪一类的一行，里面有栏目名的照栏目处理。一个栏目名都没有的不动，返回假。 */
-function bindRow(b, role, own) {
-  const list = columnsIn(b.text,own);
+function bindRow(b, role) {
+  const list = columnsIn(b.text,b.names);
   if (!list) return false;
   // 空着的签字盖章栏，和表格里空着的栏目，留给人手写。
-  if (b.cell && toFill(b.text,list) || toSign(b.text,list)) Object.assign(b,{disposition:'KEEP',role,slots:[]},list.some(x => x.label && !columnTitle(x.label)) ? {names:list.map(x => x.label)} : {});
+  const hand = b.cell && toFill(b.text,list) || toSign(b.text,list);
+  // 整行固定保留过不了核对的，改成可以不填的字段，旁边的栏目名会列给用户看。
+  if (hand && stays({...b,slots:[],disposition:'KEEP'})) Object.assign(b,{disposition:'KEEP',role,slots:[]});
   else {
     Object.assign(b,{disposition:'FIELD',role:b.cell ? 'cell' : role,slots:[{...slot('栏目',0,b.text.length),required:false,policy:'user_only'}]});
-    leaveNames(b,own);
+    leaveNames(b,hand);
   }
   return true;
 }
@@ -369,18 +377,35 @@ function looseText(blocks, rows) {
 const layoutNames = (blocks, skip) => namesByLayout(blocks.filter(b => b.part === MAIN && !b.box && !b.cell && b.text.trim()).map(b => ({text:skip(b) ? '' : b.original ?? b.text,note:b.role === 'note'})));
 // 一格里写着好几栏的，只在这一格里互相印证。
 const ownNames = (b, shared) => b.cell ? [...shared,...namesByLayout([{text:b.original ?? b.text}])] : shared;
+/**
+ * 每一行里要留下、columnTitle 又不认得的名称，记在 names 上，编译时只放行这几个。names 只在这里写：
+ * 每次识别、用户每次改过归属以后，都照来样的原文重新算；别处传进来的、上一次留下的都不用。
+ */
+export function markNames(blocks, skip = outsideNames(blocks)) {
+  const shared = layoutNames(blocks,skip);
+  for (const b of blocks) {
+    const text = b.original ?? b.text, own = ownNames(b,shared), list = columnsIn(text,own);
+    delete b.names;
+    if (list) b.names = extraNames(text,list);
+    // 先前按栏目拆开、现在没有旁证的，栏目名不再放行，退回整行填写。
+    if (b.parted && b.disposition === 'FIELD' && !b.given && b.slots.length && !stays(b)) Object.assign(b,{slots:[{...b.slots[0],start:0,end:b.text.length}],parted:false});
+  }
+}
 /** 归属都定下来以后走一遍：字段让出栏目名，还没有归到哪一类的行，有栏目名的照栏目处理。改了别处的归属、被挤出来的行也在这里重新认。rows 是识别时就看出是联系人一类、标题前标注的行。 */
 function settleNames(blocks, manual, rows) {
-  const outside = outsideNames(blocks), text = looseText(blocks,rows), shared = layoutNames(blocks,b => outside(b) || text.has(b)), skip = b => outside(b) || manual.has(b.id);
+  const outside = outsideNames(blocks), text = looseText(blocks,rows), skip = b => outside(b) || manual.has(b.id);
+  markNames(blocks,b => outside(b) || text.has(b));
   // 页眉页脚里带着会变的页码的，不拆开。
   for (const b of blocks) if (!skip(b) && (b.part === MAIN || !live(b))) {
-    const own = ownNames(b,shared);
-    if (b.disposition === 'FIELD') leaveNames(b,own);
+    const before = {...b};
+    if (b.disposition === 'FIELD') leaveNames(b);
     else if (b.disposition === 'REVIEW' && !text.has(b) && (rows.has(b) || !b.apart)) {
-      const sure = rows.has(b) && columnsIn(b.text,own)?.every(x => columnName.test(x.label));
+      const sure = rows.has(b) && columnsIn(b.text,b.names)?.every(x => columnName.test(x.label));
       // 识别时没看出是什么、名称又不常见的，独立检查照样要看它。
-      if (bindRow(b,rows.get(b) || 'aux',own) && !sure) b.loose = true;
+      if (bindRow(b,rows.get(b) || 'aux') && !sure) b.loose = true;
     }
+    // 拆开以后过不了核对的，照原来的办法处理。
+    if (before.disposition !== 'KEEP' && ['FIELD','KEEP'].includes(b.disposition) && !stays(b)) { for (const k of Object.keys(b)) if (!(k in before)) delete b[k]; Object.assign(b,before); }
   }
   // 落款另有一行的，单独一行「（加盖单位公章）」只是盖章的位置，不再填第二家。
   const signed = blocks.filter(b => b.disposition === 'FIELD' && b.role === 'signer' && !skip(b));
@@ -392,7 +417,7 @@ export function nameField(b, label) {
   // 「某某系部（公章）」认不出名称的，括号也留下。
   if (!list || !label && !list.some(x => x.label)) return label ? made : null;
   Object.assign(made.slots[0],{required:false,policy:'user_only'});
-  leaveNames(made,b.names);
+  leaveNames(made);
   if (!made.slots.length) Object.assign(made,{disposition:'FIELD',slots:[columnSlot(list[0].label,list[0].start,b.text.length)]});
   // 名称起成「附注」的，仍用这一栏自己的名称：附注全篇只有一处，和别的附注并在一起，这一行就没了。
   const [first] = made.slots, named = label ? slot(label,first.start,first.end) : null;
@@ -727,8 +752,16 @@ export function leaveBlank(blocks, manual) {
   const days = free((b,s) => alone(b) && s.family === 'day' && s.key !== 'date' && /^[年月日_]*$/.test(normal(b.text.slice(s.start,s.end))));
   const named = free((b,s) => s.column && !b.given && !(b.cell && !b.loose)), taken = named.filter(list => list.every(x => x.b.loose)), spare = [...named.filter(list => !taken.includes(list)),...rows.filter(list => !taken.includes(list)),...days,...taken], over = groups.size-12;
   // 全留空也降不到上限的，一处都不动，由用户决定。
-  if (over > 0 && spare.length >= over) for (const {b,s} of spare.slice(-over).flat()) {
-    if (named.some(list => list[0].s === s || list.some(x => x.s === s))) { setAside(b,s); if (!b.slots.length) b.disposition = 'KEEP'; }
+  if (!(over > 0 && spare.length >= over)) return;
+  // 留空以后整行只剩栏目名、又过不了固定保留的核对的，先不动它；实在不够，才退回给用户决定。
+  const chosen = new Set(), gone = new Set(), fixed = b => { const x = {...b}; for (const s of b.slots) setAside(x,s); return stays({...x,disposition:'KEEP'}); };
+  for (const strict of [true,false]) for (const list of [...spare].reverse()) {
+    if (chosen.size >= over || chosen.has(list) || strict && named.includes(list) && list.some(({b,s}) => b.slots.every(x => x === s || gone.has(x)) && !fixed(b))) continue;
+    chosen.add(list);
+    for (const {s} of list) gone.add(s);
+  }
+  for (const {b,s} of spare.filter(list => chosen.has(list)).flat()) {
+    if (named.some(list => list[0].s === s || list.some(x => x.s === s))) { setAside(b,s); if (!b.slots.length) b.disposition = stays({...b,disposition:'KEEP'}) ? 'KEEP' : 'REVIEW'; }
     else Object.assign(b,{disposition:s.apart && b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',spare:[s],slots:[]});
   }
 }
