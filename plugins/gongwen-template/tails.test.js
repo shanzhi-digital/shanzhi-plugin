@@ -107,7 +107,11 @@ test('only what really conflicts gives way, and the person is told',()=>{
   assert.doesNotMatch(on(p,'title','2026年单位预算公开').warnings.join(),/冲突/);
 });
 test('how the document is published is a note, who explains it is a field',()=>{
-  for(const t of ['（主动公开）','（信息公开形式：主动公开）']) assert.ok(field(parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(t),closing),'note').includes(t),t);
+  const noted=t=>parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(t),closing);
+  assert.ok(field(noted('（主动公开）'),'note').includes('（主动公开）'));
+  // 写着栏目名的，栏目名留下，只换后面的内容。
+  const form='（信息公开形式：主动公开）', own=noted(form).blocks.find(b=>b.text===form);
+  assert.deepEqual([own.role,own.slots.map(s=>[s.key.split('_')[0],s.label,form.slice(s.start,s.end)])],['note',[['note','信息公开形式','主动公开']]]);
   const say='（示例结果将在示例网站向社会公开）'; assert.equal(flow(parse(title('关于开展示例工作的通知'),para('各有关单位：'),body(long),body(more),body(say),closing)).at(-1),say);
   const q=parse(title('《示例条例》废止解读'),blank,body('一、废止背景'),body(long),body('二、工作衔接'),body(more),body('解读单位：示例市民政局'),body('解读人：王小明'),body('联系电话：0000-0000000'));
   assert.ok(q.blocks.filter(b=>/^(?:解读|联系)/.test(b.text)).every(b=>b.disposition==='FIELD'));

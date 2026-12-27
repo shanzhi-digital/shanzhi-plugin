@@ -1,6 +1,6 @@
 import { check, humanOnly } from './common.js';
-import { fieldBlock, flowEligible } from './blocks.js';
-import { dropStray, harmonize, settingKeys } from './structure.js';
+import { flowEligible } from './blocks.js';
+import { dropStray, harmonize, leaveBlank, nameField, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
 const settable = ['label','required','policy','kind'];
@@ -12,7 +12,7 @@ export function change(parsed, changes) {
     const i = at.get(given.id), before = blocks[i];
     // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称。
     // 选过由谁填写的，权限和必填照卡上显示的来，只带着默认名称的仍用原来的限制。
-    const chosen = {...given.slots?.[0],...given}, named = before?.spare && !before.slots.length && /^字段\d+$/.test(chosen.label ?? '');
+    const chosen = {...given.slots?.[0],...given}, named = before && !before.slots.length && /^字段\d+$/.test(chosen.label ?? '') && (before.spare || nameField(before));
     const patch = !named ? given : {id:given.id,disposition:given.disposition,...(['user_only','model'].includes(chosen.policy) ? {policy:chosen.policy,required:chosen.required,kind:chosen.kind} : {})};
     check(before && !before.readOnly,'READ_ONLY','审核签字栏不可修改。');
     const disposition = patch.disposition || before.disposition;
@@ -20,7 +20,7 @@ export function change(parsed, changes) {
     check(disposition !== 'FLOW' || before.disposition === 'FLOW' || flowEligible(before));
     const {spare,...rest} = before;
     // 超过上限时先留空的格子，改回来还填原来那一处，栏目名不动。
-    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:[{...spare}]} : fieldBlock(before,patch.label || '字段'+(i+1));
+    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:spare.map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
     // drop 表示连同所在的段落和表格一起删掉，不留空表。
     blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
     for (const [index,s] of b.slots.entries()) {
@@ -57,9 +57,12 @@ export function change(parsed, changes) {
   record(edited.filter(x => !x.known));
   harmonize(blocks,edits);
   for (const {id} of changes) {
-    const {disposition,slots,role,drop} = blocks[at.get(id)];
+    const {disposition,slots,role,drop,text,names,spare,wiped} = blocks[at.get(id)];
     manual.delete(id);
-    manual.set(id,{disposition,slots,role,drop});
+    // 有几栏留空了的，旧内容已经换成空白，重新识别以后也照这样放回去。
+    manual.set(id,{disposition,slots,role,drop,...(names ? {names} : {}),...(wiped ? {text,wiped,spare} : {})});
   }
+  // 用户多设一处以后超过上限的，先把还没人动过的几栏留空。
+  if (edited.some(x => !x.known)) leaveBlank(blocks,manual);
   return reconcile({...parsed,blocks,manual,edits});
 }

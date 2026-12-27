@@ -1,0 +1,181 @@
+// 栏目名留不留只看它是不是栏目名，和这一行归到哪一类没有关系；只有整块旧附件、封面、正文里的句子和用户亲手清除的不留。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './fixtures.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {change} from './lib/edit.js';
+import {pick} from './lib/review.js';
+import {columnsIn,columnTitle,namesByLayout,onlyLabels} from './lib/columns.js';
+import {lostNames,recheck} from './lib/structure.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument,schema} from './lib/ooxml-renderer.js';
+import {readZip,writeZip} from './lib/zip.js';
+const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
+const blank='<w:p/>', long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', body=t=>para(t,'left',640);
+const top=[para('关于开展示例工作的通知','center'),blank,para('各示例单位：'),body(long),body(long)], sign=[blank,para('示例市教育局','right'),para('2026年11月8日','right')];
+const parse=(...rows)=>parseDocx(fixture([...top,...sign,...rows].join('')));
+const at=(q,t)=>q.blocks.find(b=>(b.original??b.text)===t), apply=(q,r)=>{assert.ok(r&&!r.failed);const {changes,...rest}=r;return changes?change(q,changes):{...q,...rest}};
+const settle=q=>{const wait=q.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'}));return wait.length?change(q,wait):q};
+const master=q=>{const c=compileTemplate(settle(q));return {...c,text:readZip(c.cleanDocx).get('word/document.xml').toString().replace(/<\/w:p>/g,'\n').replace(/<[^>]+>|⟦[^⟧]*⟧/g,'')}};
+// 没归到哪一类的长句子，前后几段会一起等用户决定。
+const say=x=>x+'次活动由各示例单位自行组织实施，活动期间请注意安全，如遇特殊情况请及时与主办单位联系，妥善处理后续事项。';
+const cut=(t,own)=>columnsIn(t,own)?.map(x=>[x.label,t.slice(x.start,x.end)])??null;
+test('the same line keeps its names whatever it is taken for',()=>{
+  const t='联系人：李四　　联系电话：0000-1234567', q=parse(body(t)), id=at(q,t).id;
+  for(const item of ['signer','date','doc_no']){
+    const {text}=master(apply(q,pick(q,item,[id])));
+    for(const x of ['联系人：','联系电话：']) assert.ok(text.includes(x),item+x);
+    assert.doesNotMatch(text,/李四|1234567/,item);
+  }
+  // 用户直接把待定的一行设成字段，也只换后面的内容。
+  const wait='联系人：在活动现场等候李四', w=parse(blank,body(say('本')),body(wait),body(say('再')));
+  assert.equal(at(w,wait).disposition,'REVIEW');
+  for(const label of ['附注',undefined]){
+    const {text}=master(change(w,[{id:at(w,wait).id,disposition:'FIELD',label}]));
+    assert.ok(text.includes('联系人：'));
+    assert.doesNotMatch(text,/李四/);
+  }
+});
+test('several lines made remarks by hand keep a name and a place each',()=>{
+  const rows=['承诺单位（盖章）：','报考人员联系电话：','联系方式：0000-1234567'], q=parse(body('此件公开发布。'),...rows.map(body));
+  const made=rows.reduce((q,t)=>change(q,[{id:at(q,t).id,disposition:'FIELD',label:'附注',policy:'user_only',required:false}]),q), c=master(made);
+  for(const t of ['承诺单位（盖章）：','报考人员联系电话：','联系方式：']) assert.ok(c.text.includes(t),t);
+  assert.doesNotMatch(c.text,/1234567/);
+  assert.deepEqual(c.dropped,[]);
+  assert.equal(new Set(rows.map(t=>at(made,t).slots[0].key)).size,3);
+  // 盖章的那一行，名称认不出来的，「（公章）」也还在。
+  const seal='系部（公章）', p=parseDocx(fixture([...top,blank,para(seal),para('负责人签字：'),para('　　　　　　　　　　　年  月  日')].join('')));
+  assert.equal(at(p,seal).disposition,'KEEP');
+  assert.ok(master(change(p,[{id:at(p,seal).id,disposition:'FIELD',label:'附注',policy:'user_only',required:false}])).text.includes('（公章）'));
+});
+test('a remark left blank in the sample keeps its name when nothing is written',()=>{
+  const open='被授权人身份证号码：　　　　　　　', said='备注：请提前十分钟入场', q=parse(body(open),body(said)), c=compileTemplate(q);
+  const lines=fields=>parseDocx(renderDocument({...c,fields:Object.fromEntries(schema(c.manifest).map(s=>[s.key,s.required?'示例内容':fields[s.label]||''])),bodyMarkdown:long}).docx).blocks.map(b=>b.text.trim());
+  // 来样里空着等人填的，没填也留着；来样里写了话的，没填就整行去掉。
+  assert.ok(lines({}).includes('被授权人身份证号码：'));
+  assert.ok(!lines({}).some(t=>t.startsWith('备注')));
+  assert.ok(lines({备注:'请准时参会'}).some(t=>t.startsWith('备注：请准时参会')));
+});
+test('lines pushed out of the text or the closing are read again, not cleared',()=>{
+  const lines=['报价人：','联系电话：0000-1234567'], q=parse(...lines.map(body));
+  // 落款改到前面一行以后，原来的几行还是各有各的栏目名。
+  const moved=apply(q,pick(q,'signer',[q.blocks.find(b=>b.text==='示例市教育局').id])), ended=apply(moved,pick(moved,'body_end',[moved.blocks.filter(b=>b.text===long)[0].id]));
+  for(const x of [moved,ended]){ const {text}=master(x); assert.ok(text.includes('报价人：')&&text.includes('联系电话：')); assert.doesNotMatch(text,/1234567/); }
+});
+test('where to sign or seal is told from who signs',()=>{
+  assert.deepEqual(cut('示例市某某局（盖章）　　承诺人（签字）：王五'),[['','示例市某某局'],['承诺人(签字)','王五']]);
+  assert.deepEqual(cut('证明人：（签字） 联系电话：'),[['证明人',''],['联系电话','']]);
+  assert.deepEqual(cut('统一社会信用代码/身份证号：'),[['统一社会信用代码/身份证号','']]);
+  assert.deepEqual(cut('1、实习单位地址：示例路2号'),[['实习单位地址','示例路2号']]);
+  assert.deepEqual(cut('示例发〔2026〕　　号签发人：王五'),[['','示例发〔2026〕　　号'],['签发人','王五']]);
+  // 「（单位对外章）」「（加盖单位人事部门公章）」单独一行时是盖章的位置，每份都一样。
+  for(const t of ['（单位对外章）','（加盖单位人事部门公章）','（盖单位公章）']){ const {text}=master(parse(para(t,'right'))); assert.ok(text.includes(t),t); assert.ok(onlyLabels(t),t); }
+  // 用户把单位和盖章的位置两行都选成落款的，只有单位要填；只选了盖章那一行的，单位填在括号前面。
+  const seal='（加盖单位人事部门公章）', q=parseDocx(fixture([para('同意报考证明','center'),blank,body(long),body('特此证明。'),para('示例单位','right'),para(seal,'right'),para('2026年××月××日','right')].join(''))), id=t=>at(q,t).id;
+  assert.deepEqual(at(apply(q,pick(q,'signer',[id('示例单位'),id(seal)])),seal).slots,[]);
+  assert.deepEqual(at(apply(q,pick(q,'signer',[id(seal)])),seal).slots.map(s=>[s.key,s.start,s.end]),[['signer',0,0]]);
+  // 括号前面是单位名称的，换成新的单位不算丢了栏目名。
+  const unit=parseDocx(fixture([...top,blank,para('　　机构编制委员会办公室（公章）','right'),para('　　年　　月　　日','right')].join('')));
+  assert.deepEqual(master(unit).dropped,[]);
+  assert.ok(master(unit).text.includes('（公章）'));
+  // 盖章后面跟着空日期的，不管归到哪一类都存得进模板。
+  const dated='示例街道（公章）    年  月  日', r=parse(blank,'<w:tbl><w:tr><w:tc>'+para(dated)+'</w:tc><w:tc>'+para('示例内容')+'</w:tc></w:tr></w:tbl>',blank);
+  for(const t of ['_（公章）    年  月  日','经办人签字：　　　　报送时间：    年    月']) assert.ok(onlyLabels(t),t);
+  assert.equal(onlyLabels('王五年月'),false);
+  assert.match(master(r).text,/（公章）/);
+  // 正文里提到的不算。
+  for(const t of ['请在申请表（盖章）上注明日期。','（单位：万元）','（计量单位：平方米）']) assert.equal(columnsIn(t),null,t);
+  assert.equal(columnsIn('兹有　　　（说明：填写姓名），身份证号码：　　　　，是　　　县居民。',['说明']),null);
+});
+test('names no list has are read from how the line is laid out',()=>{
+  const names=(...lines)=>namesByLayout(lines.map(text=>({text})));
+  assert.deepEqual(names('可转债代码：113037　　可转债简称：示例转债'),['可转债代码','可转债简称']);
+  assert.deepEqual(names('项目名称：示例工程','评价年度：2025年'),['评价年度']);
+  // 人名、单位名写在冒号前面的不算，后面写着人名的多半也是单位。
+  assert.deepEqual(names('联系人：王五','仝伟：13800000000','王小明：13900000000'),[]);
+  assert.deepEqual(names('青禾县教育局：张三','联系人：李四','腾飞科技：王五'),[]);
+  assert.deepEqual(names('一是：抓好落实','二是：强化督导'),[]);
+  // 后面带着「电话」「联系人」的，单位简称停在行业上的，写着金额、日期的，都不能因为和联系人排在一起就留下。
+  for(const who of ['梁艳博电话','青禾联系电话','青禾经办人','青禾大学联系电话','腾飞科技','腾飞项目','青禾农商银行','缑红国','缑红']) for(const value of ['65225.78万元','2024年3月28日','示例内容','13800000000']) assert.deepEqual(names('联系人：李四　　'+who+'：'+value),[],who+value);
+  assert.deepEqual(names('联系人：李四　　腾飞示例：65225.78万元','联系人：李四　　腾飞示例：示例市某某局'),[]);
+  // 「项」「程」能当姓氏、「行」像银行，但「选项」「工程」「执行」只有一种意思。
+  for(const t of ['信息公开选项','工程名称','执行主编','通知编号']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+t+'：'),[t]);
+  // 整排空着等人填的，名称里也不能带着人名、单位名，不管夹在哪里、姓氏多少见。
+  for(const who of ['填表郑方人','联系路涛浩人','地梅总址','尚英康怡','证明谈丽强秀人','地青禾书店址','证券代腾飞项目码','腾飞科技证券代码','云岭街道办事处证券代码']) assert.deepEqual(names('联系人：　　　　联系电话：　　　　'+who+'：'),[],who);
+  for(const line of ['填表郑方人：　　　　填表日期：','证明唐嘉人人：（签字） 联系电话： 单位名称（盖章） 年 月 日','法定代表人签字（加盖单位公易强章）：']) assert.doesNotMatch(master(parse(para(line,'right'))).text,/郑方|唐嘉|易强/,line);
+  const t='可转债代码：113037　　可转债简称：示例转债', q=parseDocx(fixture([para(t),blank,...top,...sign].join(''))), {text}=master(q);
+  assert.ok(text.includes('可转债代码：')&&text.includes('可转债简称：'));
+  assert.doesNotMatch(text,/113037|示例转债/);
+  // 一格里写着好几栏的，认不得的那一栏跟着认得的一起留，存得进模板。
+  const cells=(...row)=>'<w:tbl><w:tr>'+row.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr></w:tbl>', form='单位：________　学历：________　职务：________　分工：________', c=parse(blank,cells('起草人',form),blank);
+  assert.deepEqual([at(c,form).disposition,at(c,form).names],['KEEP',['单位','学历','职务','分工']]);
+  assert.match(master(c).text,/单位：_*\s+学历：_*\s+职务：_*\s+分工：/);
+  const filled='单位：示例单位　学历：本科　分工：执笔', d=parse(blank,cells('起草人',filled),blank);
+  assert.deepEqual(at(d,filled).slots.map(s=>[s.label,filled.slice(s.start,s.end)]),[['单位','示例单位'],['学历','本科'],['分工','执笔']]);
+});
+test('a cover goes as a whole, the names on it too',()=>{
+  const name='2026年度示例市教育局整体支出绩效自评报告', unit='单位名称（盖章）：', rest=[para(name,'center'),blank,body(long),body(long),...sign];
+  // 封面和正文之间没有分页，靠空行隔开的，看标题是不是写了两遍。
+  const q=parseDocx(fixture([para(name,'center'),blank,para('（参考格式）'),blank,blank,para(unit),para('（此页为封面）'),blank,...rest].join(''))), second=q.blocks.filter(b=>b.text===name)[1];
+  const made=apply(q,pick(q,'title',[second.id]));
+  assert.ok(!master(made).text.includes('单位名称'));
+  assert.deepEqual(master(made).dropped,[]);
+  // 只写过一遍标题的，标题上面的栏目照样留。
+  const single=parseDocx(fixture([para(unit),blank,...rest].join('')));
+  assert.ok(master(single).text.includes('单位名称（盖章）'));
+});
+test('a stretch of sentences waiting to be sorted is not a row of columns, an empty form in it is',()=>{
+  const form='标准名称：　　　　　　承办人：　　　　　　电话：', word='联系人：在活动现场等候', q=parse(blank,body(say('本')),body(say('下')),body(form),body(word),body(say('再')));
+  // 整片都没定下来的，交给用户一起决定；夹在里面、几栏并排都空着的一行，是等人填的表。
+  assert.deepEqual([say('本'),say('下'),word,say('再')].map(t=>at(q,t).disposition),Array(4).fill('REVIEW'));
+  assert.deepEqual(at(q,form).slots.map(s=>s.label),['标准名称','承办人','电话']);
+  const {text}=master(q); for(const x of ['标准名称：','承办人：','电话：']) assert.ok(text.includes(x),x);
+});
+test('a carbon copy written on several lines is one item, ruled lines beside it belong to it',()=>{
+  const first='抄送：示例市委各部门，市人大常委会办公室，市法院，', last='市检察院。', rule='————————————————————', print='示例市教育局办公室　　　2026年11月8日印发';
+  for(const rows of [[first,last,print],[rule,first,last,rule,print,rule]]){
+    const q=parse(...rows.map(t=>para(t)));
+    assert.deepEqual([at(q,first).slots.map(s=>s.key),at(q,last).disposition,at(q,print).slots.map(s=>s.key)],[['cc'],'REMOVE',['print_info']]);
+    assert.ok(!q.blocks.some(b=>b.disposition==='REVIEW'));
+  }
+  // 后面单独一行登记号的，也是版记的。
+  const coded=parse(para(first+last),para(print),para('示规字〔2026〕1号'));
+  assert.deepEqual([at(coded,first+last).slots.map(s=>s.key),at(coded,'示规字〔2026〕1号').disposition],[['cc'],'REMOVE']);
+  // 版记画成表格的，「分送：」那一格也一样填。
+  const table='<w:tbl><w:tr><w:tc>'+para('分送：示例单位。')+'</w:tc></w:tr><w:tr><w:tc>'+para(print)+'</w:tc></w:tr></w:tbl>', inside=parse(blank,table);
+  assert.deepEqual(at(inside,'分送：示例单位。').slots.map(s=>[s.label,'分送：示例单位。'.slice(s.start,s.end)]),[['分送','示例单位']]);
+  assert.deepEqual(master(inside).dropped,[]);
+  // 只有一行横线、没有抄送和印发的，不当作版记。
+  assert.equal(at(parse(para(rule)),rule).role==='banji',false);
+});
+test('names that did not make it into the copy are listed, the ones cleared by hand are not',()=>{
+  const t='联系人：李四　　联系电话：0000-1234567', q=parse(body(t)), c=master(q);
+  assert.deepEqual(c.dropped,[]);
+  assert.deepEqual(lostNames(q,c.cleanDocx),[]);
+  // 拿一份缺了栏目名的母版来查：docx 和解开以后的部件都行。
+  const files=readZip(c.cleanDocx), name='word/document.xml';
+  files.set(name,Buffer.from(files.get(name).toString().replace('联系电话：','')));
+  const want=[{region:'closing',kind:'label',text:'联系电话'}];
+  assert.deepEqual(lostNames(q,files),want);
+  assert.deepEqual(lostNames(q,writeZip(files)),want);
+  // 抄送的抬头是写作时补的，母版里没有不算丢；整项都没了才算。
+  const copy='抄送：示例市委各部门，市法院。', print='示例市教育局办公室　　　2026年11月8日印发', cc=parse(para(copy),para(print));
+  assert.deepEqual(master(cc).dropped,[]);
+  const gone={...cc,blocks:cc.blocks.map(b=>b.text===copy?{...b,disposition:'REMOVE',slots:[]}:b)};
+  assert.deepEqual(compileTemplate(gone).dropped,[{region:'closing',kind:'label',text:'抄送'}]);
+  const cleared=change(q,[{id:at(q,t).id,disposition:'REMOVE'}]);
+  assert.deepEqual(compileTemplate(cleared).dropped,[]);
+  // 不是用户清的，不管哪一步弄丢的，编译时都会写出来。
+  const broken={...q,blocks:q.blocks.map(b=>b.text===t?{...b,disposition:'REMOVE',slots:[]}:b)};
+  assert.deepEqual(compileTemplate(broken).dropped,[{region:'closing',kind:'label',text:'联系人'},{region:'closing',kind:'label',text:'联系电话'}]);
+});
+test('a line kept only for its names is still pointed out when it stands in front of the text',()=>{
+  const t='领取人：　　　　身份证号：', q=parseDocx(fixture([para(t),...top,...sign].join('')));
+  assert.deepEqual(at(q,t).slots.map(s=>s.label),['领取人','身份证号']);
+  assert.ok(recheck(q).some(d=>d.item==='body_start'&&/还没定下来/.test(d.reason)));
+});
+test('a blank after the name of the closing date is filled as a whole',()=>{
+  const t='承诺日期：　　　　　　　', q=parseDocx(fixture([para('示例承诺书','center'),blank,body(long),body(long),blank,para('承诺人签名：','right'),para(t,'right')].join('')));
+  // 只填冒号后面、又把原来的空白留着，靠右的一行会被顶出去。
+  assert.deepEqual(at(q,t).slots.map(s=>[s.key,t.slice(0,s.start),s.end]),[['date','承诺日期：',t.length]]);
+});

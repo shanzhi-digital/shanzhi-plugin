@@ -583,14 +583,14 @@ test('table masthead, split title, compound number and signer, one body and opti
     ['red_head','发文机关标志',true,'model'],['doc_no','发文字号',true,'user_only'],
     ['issuer_person','签发人',true,'user_only'],['title','公文标题',true,'model'],
     ['addressee','主送机关',true,'model'],['signer','落款机关',false,'user_only'],
-    ['date','成文日期',false,'user_only'],['note','附注',false,'user_only'],
+    ['date','成文日期',false,'user_only'],['note_3303b56982a0','联系人',false,'user_only'],
     ['cc','抄送机关',false,'model'],['print_info','印发机关及日期',false,'user_only']
   ]);
   assert.equal(c.compileAudit.historicalResidue,0);
   assert.equal(c.bindings.anchors.filter(a=>a.key==='BODY_FLOW').length,1);
   const previewText=textOf(parseXml(xml(previewDocument(c))));
   ['示例市人民政府文件','示例政发〔2026〕12号','张明','关于开展重点工作专项督查的通知',
-    '各县（区）人民政府，市政府各部门：','示例市人民政府办公室','2026年5月18日','（此件公开发布）',
+    '各县（区）人民政府，市政府各部门：','示例市人民政府办公室','2026年5月18日','张明）',
     '抄送：市委各部门，市人大常委会办公室。','示例市人民政府办公室2026年5月18日印发']
     .forEach((value,i)=>assert.ok(previewText.includes('①②③④⑤⑥⑦⑧⑨⑩'[i]+' '+value),value));
   const {docx}=renderDocument({...c,fields:{red_head:'新机关',title:'新标题',doc_no:'新号',issuer_person:'李四',addressee:'各部门：'},bodyMarkdown:'新正文'});

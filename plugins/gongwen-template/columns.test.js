@@ -8,6 +8,7 @@ import {overview,pick} from './lib/review.js';
 import {onlyLabels,recognize} from './lib/structure.js';
 import {judge} from './lib/kept.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
+import {readZip} from './lib/zip.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
 const para=(t,align='left',indent=0)=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const blank='<w:p/>', long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。';
@@ -60,20 +61,32 @@ test('the same column written twice gets a number, columns in a remark keep thei
   // 一栏都没填时整行要跟着附注去掉，靠这个前缀认。
   assert.deepEqual(slots('（联系人：李四，电话：0000-1234567）','（联系人：王五，电话：0000-7654321）').flat().map(x=>x[1]),['note','note','note','note']);
 });
-test('with more than twelve fields the last rows go back to one field each, no name is lost',()=>{
+test('with more than twelve fields the last columns are left empty, their names stay and what was in them does not',()=>{
   const rows=['联系人：李四　　电话：0000-1234567','填表人：王五　　填表时间：2026年1月','经办人员：赵六　　手机：0000-1111111','地址：示例路2号　　邮编：000000','项目负责人：孙七　　传真：0000-2222222'], q=parse(...rows.map(t=>para(t,'left',640)));
-  const shown=rows.map(t=>row(q,t).slots.map(s=>s.label));
-  assert.ok(new Set(q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.map(s=>s.key):[])).size<=12);
-  assert.deepEqual([shown[0],shown.at(-1)],[['联系人','电话'],['项目负责人、传真']]);
-  // 合回一项的，连栏目名一起换。
-  const {slots:[s]}=row(q,rows.at(-1));
-  assert.equal(rows.at(-1).slice(s.start,s.end),rows.at(-1));
-  compileTemplate(q);
-  // 指定成文号的那一行在最前面，最后才轮到它，合回去以后仍是文号。
+  const count=q=>new Set(q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.map(s=>s.key):[])).size, tail=(q,n)=>q.blocks.filter(b=>b.text.trim()).at(n);
+  assert.equal(count(q),12);
+  assert.deepEqual(row(q,rows[0]).slots.map(s=>s.label),['联系人','电话']);
+  assert.deepEqual([tail(q,-1).disposition,tail(q,-1).text.replace(/\s+/g,' ').trim(),tail(q,-1).spare.map(s=>s.label)],['KEEP','项目负责人： 传真：',['项目负责人','传真']]);
+  // 留空的那一行，旧的姓名和号码不能跟着栏目名留在母版里。
+  const xml=readZip(compileTemplate(q).cleanDocx).get('word/document.xml').toString();
+  assert.ok(xml.includes('项目负责人：')&&xml.includes('传真：'));
+  assert.ok(!/孙七|2222222/.test(xml));
+  // 用户再把它改回来，填的还是原来那两处。
+  const back=change(q,[{id:tail(q,-1).id,disposition:'FIELD'}]);
+  assert.deepEqual(back.blocks.find(b=>b.id===tail(q,-1).id).slots.map(s=>s.label),['项目负责人','传真']);
+  // 一行五栏、又指定成文号的，只有编号那一栏是文号，不并成一项。
   const codes='证券代码：600000　证券简称：示例股份　公告编号：2026-037　转债代码：110000　转债简称：示例转债';
   const made=parseDocx(fixture([para(codes),blank,para('示例股份有限公司关于召开股东大会的公告','center'),blank,para(long,'left',640),para(long,'left',640),blank,para('示例股份有限公司董事会','right'),para('2026年11月8日','right'),blank,...rows.map(t=>para(t,'left',640))].join('')));
   const p={...made,...pick(made,'doc_no',[row(made,codes).id])};
-  assert.deepEqual(row(p,codes).slots.map(s=>[s.key,s.label]),[['doc_no','证券代码、证券简称、公告编号、转债代码、转债简称']]);
+  assert.deepEqual(row(p,codes).slots.map(s=>s.key==='doc_no'?s.key:s.label),['证券代码','证券简称','doc_no','转债代码','转债简称']);
+  assert.ok(count(p)<=12);
+  // 用户自己多设一处的，也由后面没动过的几栏让出来，不报超过上限。
+  const full=parse(...rows.map(t=>para(t,'left',640)),blank,'<w:tbl><w:tr><w:tc>'+para('起草人')+'</w:tc><w:tc>'+para('示例内容')+'</w:tc></w:tr></w:tbl>',blank), extra=row(full,'示例内容');
+  assert.equal(extra.disposition,'REVIEW');
+  const more=change(full,[{id:extra.id,disposition:'FIELD',label:'示例栏',policy:'user_only',required:false}]);
+  assert.equal(count(full),12);
+  assert.ok(count(more)<=12);
+  assert.equal(more.blocks.find(b=>b.id===extra.id).slots[0].label,'示例栏');
 });
 test('the first screen says which heading units and imprint lines stay',()=>{
   const red=t=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="FF0000"/><w:sz w:val="60"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
@@ -103,7 +116,7 @@ test('an empty line to sign keeps its name whatever it is called, the unit is wr
   assert.deepEqual(signers(base(proof),proof).map(x=>x.slice(1,4)),[['落款机关','证明人：',''],['联系电话',proof,'']]);
   compileTemplate(base(proof));
 });
-test('the name of a real person or unit before the seal is replaced as before',()=>{
+test('the name of a real person or unit before the seal is replaced, the seal mark stays',()=>{
   // 前一栏已经填了内容的，内容不能连进后一栏的名称里留下来。
   for(const [t,want] of [['承诺人：技术服务部  日期：',['技术服务部','']],['承诺人：技术服务部 日期：',['技术服务部','']],['考生签名：初雪　　家长签名：夏晴',['初雪','夏晴']],['盖章：　　　　法人 签字：',['','']]]){
     const q=parse(para(t,'right')), b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
@@ -112,7 +125,9 @@ test('the name of a real person or unit before the seal is replaced as before',(
   for(const t of ['王小明签名：','翟明签字：','初雪（签名）：','示例市教育局（盖章）：','示例县示例镇政府负责人签字：','承诺人张三签字：','李明辅导员签字：','学生王小明（签字）：','王老师签名：','青禾县教育局（盖章）：','仝伟辅导员签字：','腾飞科技供应商（盖章）：','负责人（张三）签字：','盖处长签字：','章主任签字：','授权代表（盖医生）签字：','和人签字：','所在和人院系：']){
     const q=parseDocx(fixture([para('示例承诺书','center'),blank,para(long,'left',640),para(long,'left',640),blank,para(t,'right'),para('2026年11月8日','right')].join('')));
     const b=row({...q,...pick(q,'signer',[row(q,t).id])},t);
-    assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[t],t);
+    // 「（盖章）」「（签字）」每份都有，留下；没有括号的分不出姓名到哪里为止，整行换掉。
+    const own=/^(.+?)（(?:签名|盖章|签字|盖公章|公章)）：?$/.exec(t)?.[1]??t;
+    assert.deepEqual(b.slots.map(s=>t.slice(s.start,s.end)),[own],t);
     // 编译的关口问的是同一个函数，照样不放行。
     assert.equal(onlyLabels(t),false,t);
   }

@@ -40,7 +40,7 @@ export function checkStructure(blocks, lines) {
   const byId = new Map(blocks.map(b => [b.id,b])), doubts = [];
   const items = lines.map((line,index) => {
     const b = byId.get(line.id), text = normal(line.text);
-    return { ...line, index, t:text, disposition:b.disposition, role:b.role, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.family === 'day' ? 'date' : s.key) : [],
+    return { ...line, index, t:text, disposition:b.disposition, role:b.loose ? 'body' : b.role, loose:!!b.loose, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.family === 'day' ? 'date' : s.key) : [],
       cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly };
   });
   const free = items.filter(x => !x.cell), has = key => items.filter(x => x.keys.includes(key));
@@ -245,7 +245,7 @@ export function checkStructure(blocks, lines) {
     const start = flow[0], end = flow.at(-1);
     if (!start) return;
     const text = x => x.text.normalize('NFKC').replace(/\s/g,''), first = text(start), last = text(end), from = free.indexOf(start), to = free.indexOf(end);
-    const waiting = free.slice(0,from).find(x => x.disposition === 'REVIEW');
+    const waiting = free.slice(0,from).find(x => x.disposition === 'REVIEW' || x.loose);
     // 没定下来的段落本来就要用户逐段决定，这里只作旁证。
     if (waiting) remind('body_start',[waiting],name(waiting)+'在正文前面，还没定下来是什么',3);
     if (title.length && free.indexOf(title[0]) > 2) remind('title',title,'标题前面还有好几行，看看标题对不对',2);
