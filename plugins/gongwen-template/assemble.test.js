@@ -7,6 +7,8 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
+import {createFormatter} from './lib/format.js';
+import {countHead} from './lib/regions.js';
 import {imprintOf} from './test-support.js';
 
 const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
@@ -95,14 +97,47 @@ test('线跟着它挨着的内容走：旁边的内容清掉了就不留，紧�
   const head = (above,below) => write(para(above,{props:center})+para('',{inner:line})+para(below,{props:center})+title+text+closing,{decide:b => /^旧/.test(b.text) ? gone : undefined,values:{doc_no:'云应急发〔2027〕8号'}});
   assert.deepEqual([lines(head('旧单位名称','旧发布日期')),lines(head('示教发〔2026〕6号','旧发布日期'))],[0,1]);
 });
+const picture = cy => '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="5581650" cy="'+cy+'"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="im"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+const slim = {rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}};
 test('红头下面用扁图片画的红线：图片不带走，照样画一条红线',()=>{
-  const picture = cy => '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="5581650" cy="'+cy+'"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="im"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
-  const made = (cy,color = 'FF0000') => write(para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="'+color+'"/><w:sz w:val="72"/></w:rPr>'})+para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined,values:{doc_no:'云应急发〔2027〕8号'},rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}});
+  const made = (cy,color = 'FF0000') => write(para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="'+color+'"/><w:sz w:val="72"/></w:rPr>'})+para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined,values:{doc_no:'云应急发〔2027〕8号'},...slim});
   const thin = made(38100), at = thin.texts.indexOf(fields.title);
   assert.deepEqual(all(thin.list[at-1],'w:pBdr').flatMap(n => n.children.map(c => [c.name,c.attrs['w:color']])),[['w:bottom','FF0000']]);
   assert.ok(![...thin.files.keys()].some(name => name.startsWith('word/media/')));
-  // 不是线的图片只空出原来的位置；上面没有红字的，不知道线是什么颜色，也不画。
-  for (const other of [made(900000),made(38100,'000000')]) assert.equal(other.list.flatMap(n => all(n,'w:pBdr')).length,0);
+  // 不是线的图片只空出原来的位置；上面没有红字的，照字的颜色画。
+  assert.equal(made(900000).list.flatMap(n => all(n,'w:pBdr')).length,0);
+  const dark = made(38100,'000000');
+  assert.deepEqual(all(dark.list[dark.texts.indexOf(fields.title)-1],'w:bottom').map(c => c.attrs['w:color']),['auto']);
+});
+test('附注上面、红头表格里、页脚里用细长图片画的线，照样画线，颜色照挨着的字；旧字清掉了的不画',()=>{
+  const bottoms = (list, words) => { const at = list.flatMap(n => all(n,'w:p')), i = at.findIndex(p => textOf(p).includes(words)); return at.slice(0,i+1).flatMap(p => all(p,'w:bottom')).filter(n => n.attrs['w:sz']).map(n => n.attrs['w:color']); };
+  const note = words => write(title+text+closing+picture(22860)+para(words),{...slim,decide:b => b.text === words ? /^旧/.test(words) ? gone : {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:words.length,kind:'single',required:false,policy:'user_only'}]} : undefined,values:{note:'本文书一式三份。'}});
+  assert.deepEqual(bottoms(note('本文书一式两份。').list,'本文书一式三份'),['auto']);
+  // 线和下面的附注排在一页上。
+  assert.equal(all(note('本文书一式两份。').list.find(n => all(n,'w:pBdr').length),'w:keepNext').length,1);
+  assert.equal(note('旧说明').list.flatMap(n => all(n,'w:pBdr')).length,0);
+  const red = '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>', head = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+[para('示例市教育局文件',{props:center,fmt:red}),picture(38100)].map(p => '<w:tr><w:tc>'+p+'</w:tc></w:tr>').join('')+'</w:tbl>';
+  assert.deepEqual(bottoms(write(head+title+text+closing,{...slim,decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined}).list,fields.title),['FF0000']);
+  const foot = '<w:ftr '+ns+'>'+picture(24130)+para('示例市人民政府发布',{fmt:'<w:rPr><w:color w:val="005192"/></w:rPr>'})+'</w:ftr>', type = '<Relationship Id="ft9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/>';
+  const {files} = write(title+text+closing,{last:'<w:footerReference w:type="default" r:id="ft9"/>'+page,rels:slim.rels+type,extra:{...slim.extra,'word/footer9.xml':foot,'word/_rels/footer9.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+slim.rels+'</Relationships>'},decide:b => b.text === '示例市人民政府发布' ? keep : undefined});
+  assert.deepEqual(all(parseXml(files.get('word/footer9.xml')),'w:bottom').map(n => n.attrs['w:color']),['005192']);
+});
+test('红头搬完和来样对一遍：少了的单位、文号、红线记下来；一串横线照画成线',()=>{
+  const red = n => '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="'+n+'"/></w:rPr>', unit = words => para(words,{props:center,fmt:red(72)}), dashes = para('————————————————————',{fmt:red(32)}), ruled = '<w:pBdr><w:bottom w:val="single" w:sz="12" w:color="FF0000"/></w:pBdr>';
+  const lost = (body, more) => write(body+title+text+closing,{...more,decide:b => /局$|文件$/.test(b.text) && b.text !== '示例市教育局' ? /^旧/.test(b.text) ? gone : {disposition:'KEEP',role:'red_head',slots:[]} : /^—|^旧|^注|号$/.test(b.text) ? gone : named(b)}).compiled.dropped.map(d => [d.region,d.kind,d.text].filter(Boolean).join(' '));
+  assert.deepEqual(lost(unit('示例市公安局文件')+dashes),[]);
+  // 旁边的小号红字是说明，不算红头。
+  assert.deepEqual(lost(unit('示例市公安局')+unit('旧示例市财政局')+para('旧示教发〔2026〕3号')+para('注：红字是说明',{fmt:red(21)})+para('旧线',{props:ruled})),['head text 旧示例市财政局','head text 旧示教发〔2026〕3号']);
+  // 红线照设计不会少，万一少了也要报。
+  const q = parseDocx(fixture(unit('示例市公安局')+para('',{props:ruled})+title+text+closing)), blocks = q.blocks.map(b => ({...b,...named(b)})), main = q.docs.get(MAIN), recount = countHead(main,blocks,new Set(),createFormatter(q.docs.get('word/styles.xml')));
+  assert.deepEqual(recount(),[]);
+  for (const n of all(main,'w:pPr')) n.children = n.children.filter(c => c.name !== 'w:pBdr');
+  assert.deepEqual(recount(),[{region:'head',kind:'line'}]);
+  assert.deepEqual(lost(picture(1500000),slim),['head image']);
+  assert.deepEqual(lost(unit('示例市公安局文件')+picture(1500000),slim),[]);
+  const made = write(unit('示例市公安局文件')+dashes+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : /^—/.test(b.text) ? gone : named(b)}), at = made.texts.indexOf(fields.title);
+  assert.ok(!made.texts.some(t => t.includes('—')));
+  assert.deepEqual(made.list.slice(0,at).flatMap(n => all(n,'w:bottom')).map(n => n.attrs['w:color']),['FF0000']);
 });
 test('封面照来样单独一页：换页写在后一样东西上，封面下面的空行不带走，正文第一页另起',()=>{
   const cover = title+para('').repeat(8);
@@ -114,6 +149,10 @@ test('封面照来样单独一页：换页写在后一样东西上，封面下�
   // 目录和标题在同一页上：目录去掉以后，它后面的换页也不要。目录自己一页的，不管是分页分开的还是空行撑开的，标题那一页还是封面；撑开的是清掉的文字，不算。
   const contents = para('目录',{props:center})+para('一、历史情况……………1')+para('二、历史措施……………3'), decide = b => /目录|……|^旧/.test(b.text) ? gone : !b.text && b.disposition === 'FLOW' ? {disposition:'KEEP',role:'body',slots:[]} : named(b);
   assert.deepEqual([contents+turn,turn+contents+turn,para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn,para('旧起草说明',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(14)+contents+turn].map(step => turns(write(title+step+text+closing,{decide})).length),[0,1,1,0]);
+  // 封面上的日期把空行隔成两截的，合起来够半页也算。
+  const airy = para('',{props:'<w:spacing w:line="700" w:lineRule="exact"/>'}).repeat(7), day = para('2026年8月',{props:center}), dated = b => b.text === '2026年8月' ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:0,end:7,kind:'single',required:false,policy:'user_only'}]} : decide(b);
+  const large = '<w:p><w:pPr><w:rPr><w:sz w:val="84"/></w:rPr></w:pPr></w:p>'.repeat(9);
+  assert.deepEqual([airy+day+airy,large+day+large.slice(0,large.length/3),day].map(step => turns(write(title+step+contents+text,{decide:dated})).length),[1,1,0]);
   assert.equal(turns(write(title+contents+turn+text+closing,{decide:b => b.text === '目录' ? {...keep,role:'subtitle'} : decide(b)})).length,0);
   // 后一页开头的小标题认成了标题的续行，也不把封面和正文连到一起。同一页上的续行才跟着标题去掉。
   const again = b => /^旧/.test(b.text) ? {...gone,role:'title_continuation'} : named(b);

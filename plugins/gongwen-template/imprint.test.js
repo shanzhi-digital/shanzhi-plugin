@@ -76,10 +76,25 @@ test('线的粗细和颜色照来样；画得有点斜的线不会变粗',()=>{
   assert.deepEqual(of(vml(10,'<v:stroke weight="1.5pt"/>')),[['',200,'12']]);
   assert.deepEqual(of(anchor('page',127000,wsp('','','rect'),900000)),[]);
 });
+test('版记的字离上下两条线一样远，不压着下面的线；折成几行的行与行照来样的行距',()=>{
+  const roomy = '<w:spacing w:line="560" w:lineRule="exact"/>', gap = (list, re) => child(child(all(list.findLast(n => n.name === 'w:tbl'),'w:p').find(p => re.test(textOf(p))),'w:pPr'),'w:spacing').attrs, pick = a => ['before','after','line','lineRule'].map(key => a['w:'+key]);
+  const made = (values, re = /抄送/) => gap(write(blanks(2)+para(cc,{props:roomy,inner:anchor('paragraph',12700)})+para(print,{props:roomy,inner:anchor('paragraph',12700)}),values),re);
+  // 16 磅的字写在 28 磅一行里，字自己占 22.4 磅，多出来的上下各 2.8 磅。
+  assert.deepEqual(pick(made({})),['56','56','448','exact']);
+  // 来样把字提升几磅躲开线的，平分以后不再提升。
+  assert.equal(all(write(blanks(2)+para(print,{props:roomy,inner:anchor('paragraph',12700)}).replaceAll('<w:rPr>','<w:rPr><w:position w:val="12"/>')).findLast(n => n.name === 'w:tbl'),'w:position').length,0);
+  // 机关靠左、日期靠右的一行，中间隔着右对齐的制表位，不算两行。
+  assert.deepEqual(pick(made({},/印发/)),['56','56','448','exact']);
+  assert.deepEqual(pick(made({cc:'抄送：'+'区委办公室，'.repeat(8)+'区政协办公室。'})),['0','56','560','exact']);
+});
 test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页底；紧跟正文的照来样',()=>{
   const line = {inner:anchor('paragraph',12700)}, table = props => '<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>'+para(print)+'</w:tc></w:tr></w:tbl>'+para('');
   assert.equal(sunk(write(blanks(8)+para(print,line))),true);
   assert.equal(sunk(write(blanks(2)+para(print,line))),false);
+  // 空行写着「编号 0」的就是没有编号；空行和版记之间隔着一行附注的，也是推下去的。
+  const numbered = id => para('',{props:'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>'}).repeat(8), note = b => /^信息公开/.test(b.text) ? field('note','附注',b) : undefined, open = para('信息公开选项：主动公开');
+  assert.equal(sunk(write(numbered(0)+para(print,line))),true);
+  assert.deepEqual([8,2].map(n => sunk(write(blanks(n)+open+para(print,line),{note:'信息公开选项：依申请公开'},note))),[true,false]);
   assert.equal(sunk(write(para('',{inner:'<w:r><w:br w:type="page"/></w:r>'})+para(print,line))),true);
   assert.equal(sunk(write(blanks(8)+table(''))),true);
   assert.equal(sunk(write(para(cc)+para(print,{inner:anchor('page',9600000)}))),true);
@@ -193,10 +208,11 @@ test('印发一行后面隔着附件还有抄送的，各是各的，印发一�
 test('用很大的固定行距腾地方、两条线都画在这一段里的，行高照两条线的间距',()=>{
   const list = write(para(print,{props:'<w:spacing w:line="980" w:lineRule="exact"/>',inner:vml(22)+vml(45)})), table = list.findLast(n => n.name === 'w:tbl');
   assert.equal(imprintOf(list),'—'+PRINT+'—');
-  assert.deepEqual([all(table,'w:trHeight')[0].attrs['w:val'],all(table,'w:spacing')[0].attrs['w:line']],['460','460']);
+  const high = made => { const a = all(made,'w:spacing')[0].attrs; return ['line','before','after'].reduce((sum,key) => sum+Number(a['w:'+key]),0); };
+  assert.deepEqual([all(table,'w:trHeight')[0].attrs['w:val'],high(table)],['460',460]);
   // 表格里写的行高只是最少多高，行距照旧。
   const own = write('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300"/></w:trPr><w:tc><w:tcPr/>'+para(print,{props:'<w:spacing w:line="560" w:lineRule="exact"/>'})+'</w:tc></w:tr></w:tbl>'+para(''));
-  assert.equal(all(own.findLast(n => n.name === 'w:tbl'),'w:spacing')[0].attrs['w:line'],'560');
+  assert.equal(high(own.findLast(n => n.name === 'w:tbl')),560);
 });
 test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
   const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
