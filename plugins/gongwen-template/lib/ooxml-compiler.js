@@ -11,7 +11,7 @@ import { onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
-import { keptIn, readImprint, readParts, unwanted } from './regions.js';
+import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { keepPoints, readClosing, unwrapClosing, writeClosing } from './closing.js';
@@ -461,6 +461,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
+  const headLost = countHead(docs.get(MAIN),blocks,approved,look);
   if (imprint) writeImprint(docs.get(MAIN),imprint,look);
   unwrapClosing(docs.get(MAIN),blocks);
   const closing = readClosing(docs.get(MAIN),blocks,look);
@@ -612,7 +613,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   });
   const upto = blocks.findIndex(b => b.disposition === 'FLOW');
   const unshown = assemble(main,parts,leads,{numbered,matter,even,cleared:blocks.slice(0,Math.max(0,upto)).some(b => b.part === MAIN && (b.toc || b.drop || b.disposition === 'REMOVE' && b.text.trim()))});
-  dropped.push(...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
+  dropped.push(...headLost(),...Array.from({length:unshown},() => ({region:'other',kind:'text'})));
   writeClosing(main,closing);
   keepPoints(blocks,look);
   for (const doc of docs.values()) for (const n of all(doc,'w:pPr')) sortProps(n);

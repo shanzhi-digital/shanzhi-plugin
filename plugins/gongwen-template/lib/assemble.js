@@ -1,7 +1,7 @@
-import { all, child, el, walk } from './xml.js';
+import { all, child, el, textOf, walk } from './xml.js';
 import { setProp } from './adjust.js';
 import { sectionWidth } from './format.js';
-import { across, columnsOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
+import { across, columnsOf, edgesOf, evenOut, joinPages, lendPages, paged, readPages, sectionsOf, shownIn, writeSection } from './settings.js';
 import { bodyOf, breakAt, flatten } from './tidy.js';
 
 // 正文部分从空的开始写：按 regions.js 读出来的顺序，把有主的东西一样一样放进去，每样前面隔几行、是不是另起一页都是定好的。来样里没人认领的不会进来。
@@ -89,14 +89,15 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
     if (i === hosted && i > 0 && start === 0 && !titled) g.pages.num = {...num,'w:start':'1'};
     else if (i > Math.max(hosted,0) || start > 1) { const {'w:start':_,...rest} = num; g.pages.num = !i && index(g[0]) === 0 && opening !== undefined ? {...rest,'w:start':opening} : rest; }
   });
-  const out = [];
+  const out = [], edges = edgesOf(sections);
   groups.forEach((g,i) => {
     g.forEach((part,k) => {
       const { node, table } = part, gap = part.gap.map(p => blankLine(p,leads));
       if (table) { fillTable(node,table); for (const p of all(node,'w:p')) plain(p,leads); } else plain(node,leads);
       // 按页面定位的整幅表格，上面的字长短一变就会压上去，改成跟着文字排。
       if (table && !['head','imprint'].includes(part.region) && gridWidth(node) > sectionWidth(part.section)*0.7) unpin(child(node,'w:tblPr'));
-      if (part.rule) setProp(node,el('w:pBdr',{},[el('w:bottom',part.rule)]));
+      // 线画在空行上的，和它下面的一段排在一页上。
+      if (part.rule) { setProp(node,el('w:pBdr',{},[el('w:bottom',part.rule)])); if (!textOf(node).trim()) setProp(node,el('w:keepNext')); }
       // 表格不能自己另起一页，两张表格挨着会连成一张，都要隔一个段落。
       if (node.name === 'w:tbl' && !gap.length && (part.turn && k || out.at(-1)?.name === 'w:tbl')) gap.push(thin());
       if (part.turn && k) setProp(gap[0] || node,el('w:pageBreakBefore'));
@@ -106,7 +107,7 @@ export function assemble(main, parts, leads, { numbered, matter, even, cleared }
       out.push(...gap,node);
     });
     out.push(...(groups[i+1]?.[0].foot || []).map(p => blankLine(p,leads)));
-    const section = writeSection(g.base,g.pages,groups[i-1]?.pages);
+    const section = writeSection(g.base,g.pages,groups[i-1]?.pages,pages[sections.indexOf(g.base)],edges);
     if (i < groups.length-1) { const p = thin(); child(p,'w:pPr').children.push(section); out.push(p); }
     else { if (out.at(-1)?.name === 'w:tbl') out.push(thin()); out.push(section); }
   });

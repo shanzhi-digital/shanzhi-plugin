@@ -249,7 +249,7 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-rightOf(p,f.size);
   // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
   if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setFirstLine(p,0,f.size);
-  if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < 0 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
+  if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
@@ -317,19 +317,19 @@ export function keepCenter(p, formatter, width, grown, aim, chars) {
   const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
   if (f.first+shift >= 0) moveTo(p,f.first+shift,f,formatter,chars);
 }
-/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
+/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。分成几段写：写成 fldSimple 的，软件不理会里面的字体和字号。 */
 export function livePageNumber(p) {
   const text = runs(p).map(textOf).join(''), numbers = [...text.matchAll(/\d+/g)];
   if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.—–―－-]+$/.test(text)) return;
   let at = 0;
   const renew = r => {
-    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]);
+    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]), mark = type => put([el('w:fldChar',{'w:fldCharType':type})]);
     for (const n of r.children) if (n !== props) {
       if (n.name !== 'w:t') { made.push(put([n])); continue; }
       for (const part of textOf(n).split(/(\d+)/)) {
         const start = numbers.findIndex(m => m.index <= at && at < m.index+m[0].length);
         // 一个页码的几位数字可能分在几处，只在第一处放域。
-        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(el('w:fldSimple',{'w:instr':start ? ' NUMPAGES ' : ' PAGE '},[put([el('w:t',{},[txt('1')])])])); }
+        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(mark('begin'),put([el('w:instrText',{'xml:space':'preserve'},[txt(start ? ' NUMPAGES ' : ' PAGE ')])]),mark('separate'),put([el('w:t',{},[txt('1')])]),mark('end')); }
         else if (part) made.push(put([el('w:t',{'xml:space':'preserve'},[txt(part)])]));
         at += part.length;
       }

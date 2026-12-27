@@ -284,10 +284,12 @@ test('页脚里写死的页码换成会自己变的页码',()=>{
     zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
     return parseXml(readZip(write(parseDocx(writeZip(zip))).docx).get('word/footer1.xml'));
   };
-  const foot = made('11 —'), field = all(foot,'w:fldSimple');
-  assert.deepEqual(field.map(n => n.attrs['w:instr'].trim()),['PAGE']);
-  assert.match(xmlOf(field[0]),/"w:sz".*"28"/);
-  assert.equal(all(foot,'w:p').map(textOf).join(''),'— 1 —');
+  // 分成几段写，每一段都带着来样的字号：写成 fldSimple 的，软件不理会里面的字号。
+  const foot = made('11 —'), codes = all(foot,'w:instrText');
+  assert.deepEqual(codes.map(n => textOf(n).trim()),['PAGE']);
+  const field = all(foot,'w:r').filter(r => all(r,'w:fldChar').length || all(r,'w:instrText').length || textOf(r) === '1');
+  assert.deepEqual(field.map(r => all(r,'w:sz')[0]?.attrs['w:val']),Array(5).fill('28'));
+  assert.equal(all(foot,'w:t').map(textOf).join(''),'— 1 —');
 });
 test('居中的一行靠空格隔开时，变长了同样缩短空格',()=>{
   const line = para('〔2026〕3号'+' '.repeat(34)+'签发人：张明',{jc:'center'}), masthead = para('示例市教育局文件',{jc:'center',fmt:'<w:color w:val="FF0000"/><w:sz w:val="72"/>'});
@@ -537,6 +539,12 @@ test('只有附件那一节有页码时，拿掉附件后页码留给正文，�
   const apart = portrait.replace('w:w="11906"','w:w="11907"').replace('w:left="1440"','w:left="1800"'), zip = footers(head+closing+sectionEnd(portrait)+oldAppendix,{foot:pageField});
   zip.set(MAIN,zip.get(MAIN).toString().replace(new RegExp(portrait+'(?=</w:sectPr></w:body>)'),apart));
   assert.deepEqual(write(drop(parseDocx(writeZip(zip)),'附件')).sections.map(refsOf),[[['default','foot']]]);
+  // 借来的页脚连离纸边多远一起借；自己原来就有的不变。
+  const far = n => portrait.replace('w:left="1440"','w:left="1440" w:footer="'+n+'"'), edge = (own,lent) => { const zip = footers(head+closing+sectionEnd(far(own))+oldAppendix,{foot:pageField}); zip.set(MAIN,zip.get(MAIN).toString().replace(new RegExp(portrait+'(?=</w:sectPr></w:body>)'),far(lent))); return write(drop(parseDocx(writeZip(zip)),'附件')).sections.map(s => child(s,'w:pgMar').attrs['w:footer']); };
+  assert.deepEqual(edge(0,1004),['1004']);
+  const both = footers(head+closing+sectionEnd(footRef('foot')+far(1004))+para('意见反馈表',{jc:'center'}),{foot:pageField});
+  both.set(MAIN,both.get(MAIN).toString().replace(new RegExp(portrait+'(?=</w:sectPr></w:body>)'),footRef('foot')+landscape.replace('w:left="1440"','w:left="1440" w:footer="500"')));
+  assert.deepEqual(write(settled(parseDocx(writeZip(both)),b => b.text === '意见反馈表' ? keep : undefined)).sections.map(s => child(s,'w:pgMar').attrs['w:footer']),['1004','500']);
 });
 test('落款排成表格时，也不会单独占一页',()=>{
   const names = ['示例市教育局','示例市公安局'], parsed = settled(parseDocx(sample(head+grid(names.map(x => [x]))+para(''))),b => names.includes(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:['signer','field_2'][names.indexOf(b.text)],label:['落款机关','落款机关2'][names.indexOf(b.text)],start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : undefined);
@@ -661,10 +669,12 @@ test('带着栏目名的签字一行，名称太长放不下时整行往左让�
   const label = '作者（签字）：', made = ind => { const q = settled(parseDocx(sample(head+para(label,{ind})+para('2026年10月7日',{ind:'w:firstLine="5120" w:firstLineChars="1600"'}))),b => b.text === label ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:label.length,end:label.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{signer:'云溪区住房和城乡建设局办公室'}).body,label); };
   for (const ind of ['w:left="4737"','w:firstLine="4737"']) { const p = made(ind); assert.ok(spotOf(p).right <= 28.2 && spotOf(p).left > 4,ind+JSON.stringify(indent(p))); }
   // 中间只隔两三个空格的，收空格收不下，也是整行往左让；前面用空格推过去的，收前面的空格。
-  const dated = (before, more) => { const text = before+'日期：   2026年10月7日', q = settled(parseDocx(sample(head+para('单位（盖章）：')+para(text,more))),b => b.text === text ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:text.indexOf('2026'),end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{date:'2027年11月15日'}).body,'日期'); };
-  const pushed = dated('',{ind:'w:firstLine="5760" w:firstLineChars="1800"'}), spaced = dated(' '.repeat(36),{ind:'w:left="19" w:hanging="19"'});
+  const dated = (before, more, day = '2026年10月7日') => { const text = before+'日期：   '+day, q = settled(parseDocx(sample(head+para('单位（盖章）：')+para(text,more))),b => b.text === text ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:text.indexOf('2026'),end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{date:'2027年11月15日'}).body,'日期'); };
+  const pushed = dated('',{ind:'w:firstLine="5760" w:firstLineChars="1800"'}), spaced = dated(' '.repeat(36),{ind:'w:left="19" w:hanging="19"'},'2026 年 10 月 17 日   ');
   assert.ok(Number(indent(pushed)['w:firstLine']) < 5760 && spotOf(pushed).right <= 28.2,JSON.stringify([indent(pushed),spotOf(pushed)]));
   assert.ok(/^ {20,35}日期：   2027/.test(textOf(spaced)),textOf(spaced));
+  // 居中的一行前面垫着空格、缩进是零点几个字的负数，也一样收。
+  assert.ok(/^ {10,40}日期：   2027/.test(textOf(dated(' '.repeat(49),{jc:'center',ind:'w:left="-20" w:leftChars="-6" w:firstLine="7" w:firstLineChars="2"'}))));
   const short = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:firstLine="4480" w:firstLineChars="1400"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;
   assert.deepEqual([indent(paragraphOf(short,'盖单位公章'))['w:firstLine'],indent(paragraphOf(short,'盖单位公章'))['w:firstLineChars']],['4480','0']);
   const hung = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:left="2240" w:leftChars="700" w:hanging="640" w:hangingChars="200"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;

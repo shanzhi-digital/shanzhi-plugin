@@ -771,8 +771,8 @@ test('header copy number and urgency take precedence over fixed page numbers',()
   const c=compileTemplate(parsed);
   // 写死的页码改成会自己变的。
   const made=xml(renderDocument({...c,fields:{title:'通知'}}).docx,header);
-  assert.match(made,/<w:t[^>]*>— <\/w:t><\/w:r><w:fldSimple w:instr=" PAGE ">/);
-  assert.equal(textOf(parseXml(made)),'— 1 —');
+  assert.match(made,/<w:t[^>]*>— <\/w:t><\/w:r><w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText[^>]*> PAGE </);
+  assert.equal(all(parseXml(made),'w:t').map(textOf).join(''),'— 1 —');
 });
 
 test('OLE2 signature and legacy file extensions share the conversion message',async t=>{
