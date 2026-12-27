@@ -201,6 +201,27 @@ function result(f,role,only,i) {
     {role:extra,start:cut+text.slice(cut).search(/\S/),end}]};
 }
 
+// 印发机关和日期那一行：前面是单位，后面是日期，末尾常写着「印发」「印制」。
+const printed = new RegExp('^[^:。;,、《》]{3,40}?'+day+'日([印编制发刷]{0,4})$');
+/**
+ * 版记里印发机关和日期那一行是第几行。按它在页面上的样子认：正文写完以后，一行两头分别是单位和日期，
+ * 排在成文日期或抄送后面、字比正文小、被空行或线推开，凑够两样才算。写着「印发」「印制」的本身就够，但写在正文前面的是标题。
+ */
+export function printRows(lines) {
+  if (!lines.length) return [];
+  const all = lines.map(l => ({...l,t:normal(l.text)})), size = bodySize(all), rows = [];
+  let begun = false, behind = false;
+  for (const [i,f] of all.entries()) {
+    if (f.cell) continue;
+    const row = printed.exec(blanks(f.t)), named = /印发$/.test(f.t) && !/关于印发$/.test(f.t) && f.t.length <= 60;
+    if ((begun || i >= all.length-3) && (named || row && (row[1] || /\S(?:\s{3,}|\s*\t\s*)\S+\s*年/.test(f.text)))
+      && (named || /印/.test(row[1]) || [behind,f.size < size,f.gap > 2 || f.rule || f.newPage].filter(Boolean).length > 1)) { rows.push(i); continue; }
+    begun ||= f.t.length >= 25 && /[。;:!?]$/.test(f.t) || /^抄[送报]:/.test(f.t);
+    behind ||= begun && (/^抄[送报]:/.test(f.t) || f.t.length <= 40 && dateIndex(f.text) >= 0);
+  }
+  return rows;
+}
+
 // 用文字量估计正文的常用字号，避免短标题和表格栏名主导比较。
 function bodySize(lines) {
   const weights = new Map();
@@ -292,7 +313,7 @@ function foresee(lines) {
     // 附件说明后面还有落款的，不管怎么排都在正文里。落款后面补写一行「附：」的不算。
     if (f.appended || f.marker) signed = false;
     else if (f.alone || f.joined || f.party || f.joint) signed = true;
-    if (f.appended || f.marker || /^\(?(?:抄送|抄报|印发):|印发$/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
+    if (f.appended || f.marker || f.print || /^\(?(?:抄送|抄报|印发):/.test(f.t) || (f.alone || f.joined) && (f.right || f.center || f.indent > f.size*80)) more = false;
     else if (f.remark || f.party || f.joint || f.reach === 'aux') continue;
     else if (f.listed && signed || !f.right && !f.center && !f.bracket && !f.sign && !/^注\d*:/.test(f.t) && (f.listed && !/^附:/.test(f.t) || f.heading || f.punct && f.t.length >= 12 || f.t.length >= 32 || /(?:为盼|为荷|为感|批示|批复|支持|审批|认定)[。!]$/.test(f.t))) more = true;
   }
@@ -483,7 +504,7 @@ function score(lines,size,i) {
   // 单列的印章、印制信息和联系人栏目容易与右排落款相邻。
   // 「（盖章）」后面就是日期、前面又没有单位名称时，它占的就是落款的位置。
   const seal = /^[(〔【\[]此处.{0,10}章[)〕】\]]$/.test(t) || /章[〕)]$/.test(t) && (red || bracket) && !(bracket && after?.alone && !before?.right && !(before?.center && !before.punct));
-  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|印发$|日印$|^(?:报送|分送):.*(?:编发|印发|分送|抄送):/.test(t);
+  const imprint = /^\(?(?:抄送|抄报|印发|主题词):|^(?:报送|分送):.*(?:编发|印发|分送|抄送):/.test(t);
   // 正文后面的签字栏，和写明了是哪一家出的文的那一行。括号里写着单位的，要靠右又挨着日期才算。
   // 单位名称还空着的，括号里写的是「行业主管部门或属地政府等」。
   const vacant = bracket && right && after?.alone && after.right && !before?.right && !sealHint.test(t) && len <= 30;
@@ -550,7 +571,7 @@ function score(lines,size,i) {
   const folded = (center || right) && f.gap && after && !after.gap && (after.center || after.right) && !after.punct && after.t.length <= 32 && lines[i+2]?.alone;
   const near = after?.alone || before?.alone && !bracket || after && /章[〕)]$/.test(after.t) || folded;
   const signer = (f.joint ? 48 : right ? 25 : center ? 5 : -11)+(near && !seal ? 38 : 0)+(joined ? 56 : 0)+(signed ? 50 : 0)-(f.more && !right && !center && !after?.alone && !before?.alone ? 40 : 0)
-    -(!signed && (punct || heading || len > 32 && !joined || alone || seal || aux || doc || bracket || red || f.listed || ending || remark || caption || labelled || topic || colon && (!after?.alone || /(?:号码?|电话|类型|地址|邮箱|时间)(?:\([^()]*\))?:$/.test(t))) ? 62 : 0);
+    -(!signed && (punct || heading || len > 32 && !joined || alone || seal || aux || doc || bracket || red || f.listed || ending || remark || caption || labelled || topic || center && large && !near || colon && (!after?.alone || /(?:号码?|电话|类型|地址|邮箱|时间)(?:\([^()]*\))?:$/.test(t))) ? 62 : 0);
   // 日期后的小字和括号行多为附注，印章提示不占落款一行。
   // 附注写在落款下面。紧跟在正文后面、和正文一样大的括号行，下面又是落款的，是正文的最后一句。
   const inside = bracket && f.afterBody && !f.closed && !right && !center && !red && !seal && !sealHint.test(t) && f.size === before?.size && !before.bracket && !/^(?:特此|专此|此致)/.test(before.t) && !/^\((?:联系|注|备注|此|以下|本页)|(?:主动|申请|不予|免予)公开|公开(?:方式|形式|属性|选项|类别)|正文.{0,3}(?:结束|到此)/.test(t) &&
@@ -645,7 +666,7 @@ function mend(main, path, rows) {
   const day = path.findIndex((_,i) => has(i,'date')), first = path.indexOf('signer');
   // 双方协议里，后一方的落款后面还有自己的日期。日期后面另有一栏等人签字的也留着。
   if (day >= 0 && first >= 0 && first <= day) for (let i = day+1; i < path.length; i++) {
-    if (path[i] === 'signer' && !main[i].sign && !path.slice(i,i+6).some((_,k) => has(i+k,'date') && !(k === 0 && /印发/.test(main[i].t)))) adjust(i,'signer',-160);
+    if (path[i] === 'signer' && !main[i].sign && !path.slice(i,i+6).some((_,k) => has(i+k,'date'))) adjust(i,'signer',-160);
   }
   // 标题是连着的几行。中间隔着文号的，上面的单位名称、刊名是红头，下面才是标题。
   const number = path.indexOf('doc_no'), below = number < 0 ? -1 : path.indexOf('title',number);
