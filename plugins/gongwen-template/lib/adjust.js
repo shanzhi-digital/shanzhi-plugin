@@ -258,13 +258,14 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   let at = 0, han = true, used = f.left+f.first+slack*u+textWidth(text.replace(/ /g,''),f.size)+seams*u;
   for (const t of nodes) {
     if (!textOf(t)) continue;
-    const own = spaceWidth(owner.get(t),p);
+    // 加宽、紧缩的字距每个字都有。
+    const own = spaceWidth(owner.get(t),p), pitch = Number(child(child(owner.get(t),'w:rPr'),'w:spacing')?.attrs['w:val']) || 0;
     // 生僻字占两个位置，统一按字符串里的位置数。
     for (const ch of textOf(t)) {
       if (ch !== ' ') han = ch.codePointAt(0) > 255;
       // 汉字后面的空格，Word 按西文字体排，预览用的 LibreOffice 按中文字体排，宽一倍。按宽的算，至多少几个空格，不会折行。
       const size = ch === ' ' ? u*(han ? Math.max(own,0.5) : own) : u;
-      if (ch === ' ' && at < end) used += size;
+      if (at < end) used += pitch+(ch === ' ' ? size : 0);
       wide.set(at,size);
       at += ch.length;
     }

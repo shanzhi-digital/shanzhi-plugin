@@ -228,6 +228,9 @@ export function keepClosing(doc, blank, flow, join, count) {
   let from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
   for (let rows = flow.has(list[from]) ? count(list[from]) : 2; rows < 2 && flow.has(list[from-1]) && open(list[from-1]); rows += count(list[from])) from--;
   if (last-from < 20) for (const p of list.slice(from,last)) if (!mark(p)) join(p);
+  // 附注跟着落款，不自己占一页。中间画着线的，线也跟着。
+  const note = list.findIndex((n,i) => i > last && solid(n) && (n.name !== 'w:p' || textOf(n).trim()));
+  if (note > 0 && note-last < 6 && list[note].keys?.[0] === 'note') for (const p of list.slice(last,note)) if (!mark(p)) join(p);
   // 单位和日期写在同一段里、用换行隔开的，这一段也不从中间断开。
   for (const n of list.slice(0,last+1)) if (n.filled === 'closing' && all(n,'w:br').length) join(n,'w:keepLines');
 }

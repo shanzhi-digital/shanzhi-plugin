@@ -668,6 +668,9 @@ test('空格多得照算放不下的、分成两栏排的，位置量不准，�
 test('带着栏目名的签字一行，名称太长放不下时整行往左让；往右推了好几个字的栏目名只写磅值，和日期对得齐',()=>{
   const label = '作者（签字）：', made = ind => { const q = settled(parseDocx(sample(head+para(label,{ind})+para('2026年10月7日',{ind:'w:firstLine="5120" w:firstLineChars="1600"'}))),b => b.text === label ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:label.length,end:label.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{signer:'云溪区住房和城乡建设局办公室'}).body,label); };
   for (const ind of ['w:left="4737"','w:firstLine="4737"']) { const p = made(ind); assert.ok(spotOf(p).right <= 28.2 && spotOf(p).left > 4,ind+JSON.stringify(indent(p))); }
+  // 字之间加宽了的，照加宽以后的长度让。
+  const loose = made('w:left="4737"'), airy = (() => { const q = settled(parseDocx(sample(head+para(label,{ind:'w:left="4737"',fmt:'<w:spacing w:val="40"/><w:sz w:val="32"/>'})+para('2026年10月7日',{ind:'w:firstLine="5120"'}))),b => b.text === label ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:label.length,end:label.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{signer:'云溪区住房和城乡建设局办公室'}).body,label); })();
+  assert.ok(Number(indent(loose)['w:left'])-Number(indent(airy)['w:left']) > 40*15,JSON.stringify([indent(loose),indent(airy)]));
   // 中间只隔两三个空格的，收空格收不下，也是整行往左让；前面用空格推过去的，收前面的空格。
   const dated = (before, more, day = '2026年10月7日') => { const text = before+'日期：   '+day, q = settled(parseDocx(sample(head+para('单位（盖章）：')+para(text,more))),b => b.text === text ? {disposition:'FIELD',role:'date',slots:[{key:'date',label:'成文日期',start:text.indexOf('2026'),end:text.length,kind:'single',required:false,policy:'user_only'}]} : undefined); return paragraphOf(write(q,{date:'2027年11月15日'}).body,'日期'); };
   const pushed = dated('',{ind:'w:firstLine="5760" w:firstLineChars="1800"'}), spaced = dated(' '.repeat(36),{ind:'w:left="19" w:hanging="19"'},'2026 年 10 月 17 日   ');
@@ -683,6 +686,10 @@ test('带着栏目名的签字一行，名称太长放不下时整行往左让�
 test('附注靠一长串空行推到页底的，只留两行空行，免得掉到下一页；只隔三四行的照来样',()=>{
   const gap = n => { const {body} = write(settled(parseDocx(sample(head+closing+para('').repeat(n)+para('（此件公开发布）'))),b => b.text === '（此件公开发布）' ? {...keep} : undefined)), at = body.findIndex(p => /公开发布/.test(textOf(p))); return body.slice(0,at).reverse().findIndex(p => textOf(p).trim()); };
   assert.deepEqual([12,3].map(gap),[2,3]);
+});
+test('附注和落款排在一页上，不自己占一页',()=>{
+  const {body} = write(settled(parseDocx(sample(head+closing+para('').repeat(2)+para('（联系人：王某某，电话：0571-88886666）'))),b => /^（联系人/.test(b.text) ? {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined),{note:'（此件公开发布）'}), at = body.findIndex(p => /公开发布/.test(textOf(p))), from = body.findIndex(p => textOf(p) === fields.date);
+  assert.deepEqual(body.slice(from,at).map(p => all(p,'w:keepNext').some(n => n.attrs['w:val'] !== '0')),[true,true,true]);
 });
 test('几家单位并排写在一行里、后面没有日期的，还从来样的地方写起',()=>{
   const row = '示例市教育局        示例市财政局', {body} = write(settled(parseDocx(sample(head+para(row,{ind:'w:firstLine="640"'}))),b => b.text === row ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:row.length,kind:'single',required:false,policy:'user_only'}]} : undefined));
