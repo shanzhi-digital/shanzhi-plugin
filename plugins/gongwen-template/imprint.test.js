@@ -76,10 +76,21 @@ test('线的粗细和颜色照来样；画得有点斜的线不会变粗',()=>{
   assert.deepEqual(of(vml(10,'<v:stroke weight="1.5pt"/>')),[['',200,'12']]);
   assert.deepEqual(of(anchor('page',127000,wsp('','','rect'),900000)),[]);
 });
+test('版记的字离上下两条线一样远，不压着下面的线；折成几行的行与行照来样的行距',()=>{
+  const roomy = '<w:spacing w:line="560" w:lineRule="exact"/>', gap = list => child(child(all(list.findLast(n => n.name === 'w:tbl'),'w:p').find(p => /抄送/.test(textOf(p))),'w:pPr'),'w:spacing').attrs, pick = a => ['before','after','line','lineRule'].map(key => a['w:'+key]);
+  const made = values => gap(write(blanks(2)+para(cc,{props:roomy,inner:anchor('paragraph',12700)})+para(print,{props:roomy,inner:anchor('paragraph',12700)}),values));
+  // 16 磅的字写在 28 磅一行里，字自己占 22.4 磅，多出来的上下各 2.8 磅。
+  assert.deepEqual(pick(made({})),['56','56','448','exact']);
+  assert.deepEqual(pick(made({cc:'抄送：'+'区委办公室，'.repeat(8)+'区政协办公室。'})),['0','56','560','exact']);
+});
 test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页底；紧跟正文的照来样',()=>{
   const line = {inner:anchor('paragraph',12700)}, table = props => '<w:tbl><w:tblPr>'+props+'</w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>'+para(print)+'</w:tc></w:tr></w:tbl>'+para('');
   assert.equal(sunk(write(blanks(8)+para(print,line))),true);
   assert.equal(sunk(write(blanks(2)+para(print,line))),false);
+  // 空行写着「编号 0」的就是没有编号；空行和版记之间隔着一行附注的，也是推下去的。
+  const numbered = id => para('',{props:'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>'}).repeat(8), note = b => /^信息公开/.test(b.text) ? field('note','附注',b) : undefined, open = para('信息公开选项：主动公开');
+  assert.equal(sunk(write(numbered(0)+para(print,line))),true);
+  assert.deepEqual([8,2].map(n => sunk(write(blanks(n)+open+para(print,line),{note:'信息公开选项：依申请公开'},note))),[true,false]);
   assert.equal(sunk(write(para('',{inner:'<w:r><w:br w:type="page"/></w:r>'})+para(print,line))),true);
   assert.equal(sunk(write(blanks(8)+table(''))),true);
   assert.equal(sunk(write(para(cc)+para(print,{inner:anchor('page',9600000)}))),true);

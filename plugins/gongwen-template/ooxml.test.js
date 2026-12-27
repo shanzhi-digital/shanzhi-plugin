@@ -252,7 +252,7 @@ test('a section break inside the body no longer pushes the signature onto a new 
   const plain=read(size+'<w:pgNumType w:start="1"/>'+grid,ref('footer','ft1')+size+'<w:pgNumType w:start="2"/>'+grid);
   assert.deepEqual(plain.sections,['<w:sectPr>'+ref('footer','ft1')+size+'<w:pgNumType w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
   assert.deepEqual(plain.notes,[]);
-  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p><w:pPr><w:keepNext\/><w:jc w:val="right"\/><\/w:pPr><w:r><w:t>新单位</);
+  assert.match(plain.out,/新正文。<\/w:t><\/w:r><\/w:p><w:p><w:pPr><w:keepNext\/><w:ind [^>]*w:right="0"[^>]*\/><w:jc w:val="right"\/><\/w:pPr><w:r><w:t>新单位</);
   // 页码样式以后一节为准，节类型排在脚注设置之后。
   const ordered=read('<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="upperRoman" w:start="1"/>'+grid,ref('footer','ft1')+'<w:footnotePr/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="2"/>'+grid);
   assert.deepEqual(ordered.sections,['<w:sectPr>'+ref('footer','ft1')+'<w:footnotePr/><w:type w:val="nextPage"/>'+size+'<w:pgNumType w:fmt="numberInDash" w:start="1"/><w:titlePg/>'+grid+'</w:sectPr>']);
@@ -638,7 +638,7 @@ test('placeholder dates and manually indented signatures stay outside the body',
     const c=compileTemplate(parsed);
     assert.deepEqual(c.manifest.fields.filter(s=>!s.required).map(s=>s.key),['signer','date']);
     const {docx}=renderDocument({...c,fields,bodyMarkdown:'新正文'});
-    assert.deepEqual(all(parseXml(xml(docx)),'w:p').slice(-2).map(textOf),[indent+fields.signer,indent+fields.date]);
+    assert.deepEqual(all(parseXml(xml(docx)),'w:p').slice(-2).map(n=>[textOf(n),Number(all(n,'w:ind')[0].attrs['w:left']) > 500]),[[fields.signer,true],[fields.date,true]]);
   }
   const invalid=parseDocx(fixture(p('校办〔    〕×号')+p('关于项目的通知')+p('     请按时办理。')+p('20__年__月__日')));
   assert.equal(invalid.blocks[0].slots[0].key,'doc_no');

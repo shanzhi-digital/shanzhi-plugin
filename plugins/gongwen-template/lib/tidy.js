@@ -132,8 +132,10 @@ export function keepImprint(doc, imprint, flow, join) {
   }
 }
 export const turns = n => sectionOf(n) || all(n,'w:br').some(pageBreak) || all(n,'w:pageBreakBefore').some(b => !['0','false','off'].includes(val(b)));
+/** 有自动编号。写着「编号 0」的是没有编号。 */
+export const counted = n => Number(val(child(child(child(n,'w:pPr'),'w:numPr'),'w:numId'))) > 0;
 // 带下划线的空格、带编号的空段是留给人手写的，不算空行。
-export const idle = (n, blank) => blank(n) && !turns(n) && !child(child(n,'w:pPr'),'w:numPr') && !ruled(n);
+export const idle = (n, blank) => blank(n) && !turns(n) && !counted(n) && !ruled(n);
 /** 从 list 里去掉 gone。去掉的段落前后都有空行时只留较多的一处，免得叠成一大片空白。 */
 function closeUp(list, gone, blank) {
   const extra = new Set(gone), loose = n => n && !turns(n) && (gone.has(n) || idle(n,blank));
@@ -163,6 +165,14 @@ export function dropUnfilled(doc, blank, flow) {
   const line = n => separator(n) || n.name === 'w:p' && !n.keys && !bare(n) && hollow(n) && !hasRedLine(n) && !turns(n);
   for (const n of [...gone]) for (let i = list.indexOf(n)-1; i > last && line(list[i]); i--) gone.add(list[i]);
   if (gone.size) body.children = closeUp(list,gone,blank);
+  // 落款、日期还没填的，留着给人补；上下垫着的空行只留上面一行，不然会把后面的栏目推到下一页。
+  const rest = body.children, open = n => n.filled === 'closing' && blank(n) && !turns(n), loose = n => solid(n) && (open(n) || !n.keys && idle(n,blank)), extra = new Set();
+  for (let i = rest.findLastIndex(n => flow.has(n))+1, to; i > 0 && i < rest.length; i = to+1) {
+    for (to = i; rest[to] && loose(rest[to]);) to++;
+    const run = rest.slice(i,to), spare = run.filter(n => !open(n));
+    if (spare.length < run.length) for (const n of spare.slice(open(run[0]) ? 0 : 1)) extra.add(n);
+  }
+  if (extra.size) body.children = rest.filter(n => !extra.has(n));
 }
 /** 来样靠一长串空行把版记推到页底，换了正文以后常被推到下一页。正文到版记之间连着的空行太多时只留几行。分页以后、最后一处填写内容以后的不动。 */
 export function trimRuns(doc, blank, flow) {
@@ -192,8 +202,8 @@ export function trimCover(doc, blank, flow, longer) {
   });
   body.children = list.filter(n => !gone.has(n));
 }
-/** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。 */
-export function keepClosing(doc, blank, flow, join) {
+/** 落款和日期不分在两页，也不单独占一页：正文最后一段到日期的上一段，都和下一段排在一起。中间有分页、分节的照来样。count 数一段排成几行：前面至少带两行正文。 */
+export function keepClosing(doc, blank, flow, join, count) {
   const list = bodyOf(doc).children, body = list.findLastIndex(n => flow.has(n));
   let last = list.findLastIndex(n => n.filled === 'closing');
   // 落款排成表格的，只认紧跟在正文后面的那一张。附件里的回执、申请表也有日期栏，不算。
@@ -211,7 +221,9 @@ export function keepClosing(doc, blank, flow, join) {
     return from;
   };
   // 正文和落款之间可能夹着联系人等栏目，一直连到正文。连不到时至少连上前面有字的一段。
-  const near = reach(n => flow.has(n)), from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
+  const near = reach(n => flow.has(n));
+  let from = flow.has(list[near]) ? near : reach(n => !blank(n) && n.filled !== 'closing');
+  for (let rows = flow.has(list[from]) ? count(list[from]) : 2; rows < 2 && flow.has(list[from-1]) && open(list[from-1]); rows += count(list[from])) from--;
   if (last-from < 20) for (const p of list.slice(from,last)) if (!mark(p)) join(p);
   // 单位和日期写在同一段里、用换行隔开的，这一段也不从中间断开。
   for (const n of list.slice(0,last+1)) if (n.filled === 'closing' && all(n,'w:br').length) join(n,'w:keepLines');

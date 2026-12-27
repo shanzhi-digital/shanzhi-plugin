@@ -4,7 +4,7 @@ import { border, containers, hasImage, hasRed, hasRedLine, hasShape, isPicture, 
 import { isRed, sectionWidth, textWidth } from './format.js';
 import { continued } from './blocks.js';
 import { across, sectionsOf, turnsPage } from './settings.js';
-import { bodyOf, breakAt, edged, hollow, idle, own, ruled, sectionOf, solid, turns } from './tidy.js';
+import { bodyOf, breakAt, counted, edged, hollow, idle, own, ruled, sectionOf, solid, turns } from './tidy.js';
 
 // 来样分成几个区域，每个区域先说清拥有哪些东西：几行字、几条线、在页面什么位置。来样怎么画的，都在这里认；写成品时只看读出来的结果，不再问来样是怎么画的。
 const val = n => n?.attrs['w:val'], keys = /^(?:cc|print_info)$/;
@@ -68,9 +68,9 @@ export function readImprint(main, blocks, formatter, stylesDoc, atBottom) {
   let above = from;
   while (above > 0 && empty(list[above-1])) above--;
   while (below > to+1 && !empty(list[below-1])) below--;
-  const blanks = list.slice(above,from).filter(solid), before = list[above-1], alone = before?.name === 'w:p' && !!turns(before) && hollow(before);
-  // 浮动的、按页面摆线的、靠一长串空行推下去的、自己另起一页的，都是要放在页底。atBottom 是画出来量到的：正文正好写到那里，文件里没有写明。
-  const bottom = atBottom || paged || alone || blanks.length > 4 || nodes.some(n => child(child(n,'w:tblPr'),'w:tblpPr') || child(child(n,'w:pPr'),'w:framePr'));
+  const blanks = list.slice(above,from).filter(solid), before = list[above-1], pushed = from => { let i = from; while (i > 0 && empty(list[i-1])) i--; return list.slice(i,from).filter(solid).length; }, alone = before?.name === 'w:p' && !!turns(before) && hollow(before), note = before?.name === 'w:p' && !blanks.length && written(before).some(b => b.role === 'note' || b.slots.some(s => /^note/.test(s.key)));
+  // 浮动的、按页面摆线的、靠一长串空行推下去的（中间可以隔着一行附注）、自己另起一页的，都是要放在页底。atBottom 是画出来量到的：正文正好写到那里，文件里没有写明。
+  const bottom = atBottom || paged || alone || pushed(note ? above-1 : from) > 4 || nodes.some(n => child(child(n,'w:tblPr'),'w:tblpPr') || child(child(n,'w:pPr'),'w:framePr'));
   const own = new Set([...(bottom ? blanks : []),...[...marks].filter(n => n.name === 'w:p' && !written(n).length && !turns(n)),...nodes,...list.slice(to+1,below).filter(solid)]);
   // 一格里写了几段的，一段算一行：抄送没填时才好只去掉那一段。
   const split = [], edges = [];
@@ -276,7 +276,6 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   const red = n => all(n,'w:pBdr').concat(all(n,'w:tblBorders'),all(n,'w:tcBorders')).some(b => b.children.some(c => c.attrs && visible(c) && isRed(c.attrs['w:color'])));
   // 没有字、又看得见的一段：边框、下划线画的横线，等人手写的带编号的空段。红头里红色的一定留；别处挨着要留的字才留。
   const boxed = n => ['w:left','w:right'].some(side => visible(child(child(child(n,'w:pPr'),'w:pBdr'),side)));
-  const counted = n => Number(val(child(child(child(n,'w:pPr'),'w:numPr'),'w:numId'))) > 0;
   const line = (n, i) => {
     if (n.name !== 'w:p' || (said[i] ? !edged(child(n,'w:pPr')) : blank(n,stray) && !ruled(n) && !(i > last && counted(n)))) return false;
     if (flow < 0) return !said[i];
@@ -317,7 +316,8 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
       if (empty > half) turn();
       between.push('toc');
     // 红头那里的图形和框去掉以后，原来的位置留着给人补。
-    } else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(i < titled && n.name === 'w:p' && (fixed || containers.some(name => all(n,name).length)) ? n : 'gone');
+    } else if (i > titled && titled >= 0 && i < front && said[i] === 'gone' && of(n).some(b => b.text.trim().length > 60)) between.push('prose');
+    else if (said[i] === 'gone' || n.name === 'w:tbl') between.push(i < titled && n.name === 'w:p' && (fixed || containers.some(name => all(n,name).length)) ? n : 'gone');
     else if (!breaks.only && !(section && turnsPage(section,sections[place+1]))) between.push(!drawn(n) && all(n,'w:r').some(r => r.children.some(c => stray.has(c) && i >= titled && !(i < front && unwanted(c,approved)))) ? 'gone' : n);
     if (i < front && !claimed(n,i)) {
       const high = rowsIn(n).reduce((sum,cells) => sum+Math.max(0,...cells.map(list => list.reduce((x,p) => x+heightOf(p,look,sections[place]),0))),0);
@@ -334,7 +334,9 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
   let open = true;
   parts.forEach((part,i) => {
     // 目录排在标题和主送、正文之间的，和标题在同一页上：后面的换页是目录带来的，跟着目录去掉，标题不单独占一页。
-    part.turn = part.between.includes('turn') && !((part.host || of(part.node).some(b => b.slots.some(s => s.key === 'addressee'))) && part.between.slice(0,part.between.indexOf('turn')).includes('toc'));
+    // 标题下面写着整段文字、清掉以后才换页的，那一页也不是封面。
+    const early = part.between.slice(0,part.between.indexOf('turn'));
+    part.turn = part.between.includes('turn') && !((part.host || of(part.node).some(b => b.slots.some(s => s.key === 'addressee'))) && (early.includes('toc') || early.includes('prose')));
     // 另起一页的固定文字、和附件在同一页上的附注，跟着后面的附件，不跟落款。
     const after = parts[i+1];
     if (part.turn && part.region === 'closing' && (of(part.node).filter(stays).every(b => b.disposition === 'KEEP') || !part.closes && after?.region === 'other' && !after.between.includes('turn'))) part.region = 'other';

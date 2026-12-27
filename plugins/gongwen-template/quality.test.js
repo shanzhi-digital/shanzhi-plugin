@@ -172,10 +172,11 @@ test('手写编号的标点跟着来样走',()=>{
 test('联合落款和分行的主送，每行都和第一行同样缩进',()=>{
   const signer = para('　　　　　　　　　　　　　　示例市教育局',{ind:'w:firstLine="640"'})+para('　　　　　　　　　　　　　　2026年10月7日',{ind:'w:firstLine="640"'});
   const {body,texts} = write(parseDocx(sample(head+signer)),{signer:'云溪区应急管理局\n云溪区消防救援大队',addressee:'各镇人民政府：\n区直各部门'});
-  const at = texts.indexOf('　'.repeat(14)+'云溪区应急管理局');
+  const at = texts.indexOf('云溪区应急管理局');
   assert.ok(at > 0,texts.join('|'));
-  assert.equal(texts[at+1],'　'.repeat(14)+'云溪区消防救援大队');
+  assert.equal(texts[at+1],'云溪区消防救援大队');
   assert.deepEqual(indent(body[at+1]),indent(body[at]));
+  assert.ok(spotOf(body[at]).left > 14);
   // 段前空两行的落款，只有第一行前面空。
   const spaced = write(parseDocx(sample(head+para('示例市教育局',{jc:'right',props:'<w:spacing w:before="1120" w:after="80"/>'})+para('2026年10月7日',right))),{signer:'云溪区应急管理局\n云溪区消防救援大队'}).body;
   assert.deepEqual(['云溪区应急管理局','云溪区消防救援大队'].map(t => child(propsOf(paragraphOf(spaced,t)),'w:spacing').attrs).map(a => [a['w:before'],a['w:after']]),[['1120','0'],['0','80']]);
@@ -236,8 +237,11 @@ test('来样正文开头是让人填写的下划线空白时，不当成首行�
 });
 test('落款和日期不分在两页，也不会单独占一页',()=>{
   const {body} = write(parseDocx(sample(head+para('')+para('')+closing)),{signer:'云溪区应急管理局\n云溪区消防救援大队'}), at = body.findIndex(n => textOf(n).includes('新正文第二段'));
-  // 正文最后一段、空行、两行落款都跟着下一段走，日期不用。
-  assert.deepEqual(body.slice(at-1,at+6).map(n => !!child(propsOf(n),'w:keepNext')),[false,true,true,true,true,true,false]);
+  // 正文最后两段（最后一段只有一行）、空行、两行落款都跟着下一段走，日期不用。
+  assert.deepEqual(body.slice(at-1,at+6).map(n => !!child(propsOf(n),'w:keepNext')),[true,true,true,true,true,true,false]);
+  // 最后一段自己就有两行的，前面一段不用跟。
+  const long = write(parseDocx(sample(head+closing)),{},'新正文第一段。\n'+'新正文第二段写得比较长，'.repeat(6)+'。').body;
+  assert.equal(!!child(propsOf(paragraphOf(long,'新正文第一段')),'w:keepNext'),false);
   // 几个单位分开写的落款都算。
   const joint = parseDocx(sample(head+para('示例市教育局',right)+para('示例市公安局',right)+para('2026年10月7日',right))), second = joint.blocks.find(b => b.text === '示例市公安局');
   Object.assign(second,{disposition:'FIELD',role:'signer',slots:[{key:'field_2',label:'落款机关2',start:0,end:6,kind:'single',required:false,policy:'user_only'}]});
@@ -534,9 +538,6 @@ test('只有附件那一节有页码时，拿掉附件后页码留给正文，�
 test('落款排成表格时，也不会单独占一页',()=>{
   const names = ['示例市教育局','示例市公安局'], parsed = settled(parseDocx(sample(head+grid(names.map(x => [x]))+para(''))),b => names.includes(b.text) ? {disposition:'FIELD',role:'signer',slots:[{key:['signer','field_2'][names.indexOf(b.text)],label:['落款机关','落款机关2'][names.indexOf(b.text)],start:0,end:6,kind:'single',required:false,policy:'user_only'}]} : undefined);
   assert.ok(child(propsOf(paragraphOf(write(parsed,{field_2:'云溪区消防救援大队'}).body,'新正文第二段')),'w:keepNext'));
-  // 单位和日期写在同一段里时，这一段也不从中间断开。
-  const joined = '<w:p><w:pPr><w:jc w:val="right"/></w:pPr>'+run('示例市教育局')+'<w:r><w:br/></w:r>'+run('2026年10月7日')+'</w:p>', both = b => ({disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,kind:'single',required:false,policy:'user_only'},{key:'date',label:'成文日期',start:b.text.indexOf('2026'),end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
-  assert.ok(child(propsOf(paragraphOf(write(settled(parseDocx(sample(head+joined)),b => /^示例市教育局/.test(b.text) ? both(b) : undefined)).body,fields.date)),'w:keepLines'));
 });
 test('红线画在页眉里时，标题上面的旧文字清掉后留着空行，标题不会压到红线上',()=>{
   const lead = para('内部资料　注意保存')+para('第三次会议材料'), choose = b => /^(?:内部资料|第三次)/.test(b.text) ? remove : b.part !== MAIN ? {...keep} : undefined;
@@ -560,6 +561,25 @@ test('来样正文多数段落没有首行缩进、只是让人填写的续行�
   const flush = title+para('第一条为了加强管理工作，保障各方面合法权益，根据有关规定，结合实际，制定本办法。')+para('第二条本行政区域内的管理活动，适用本办法。')+para('各单位可以结合实际制定实施细则。',first)+closing;
   assert.equal(indent(paragraphOf(write(settled(parseDocx(sample(flush)),b => /^(?:第.条|各单位可)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)).body,'新正文第一段'))['w:firstLine'],undefined);
 });
+test('正文样子从真正的正文取：主送和正文写在一段里的，看换行以后那一截；样板顶格、长段落多数空两个字的，空两个字',()=>{
+  const flow = re => b => re.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined, lead = (body,re) => spotOf(paragraphOf(write(settled(parseDocx(sample(title+body+closing)),flow(re))).body,'新正文第一段')).left;
+  const long = '为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实，确保按期完成。', big = '<w:rPr><w:sz w:val="32"/></w:rPr>', line = '<w:r><w:br w:type="textWrapping"/></w:r>';
+  assert.equal(lead('<w:p><w:pPr/>'+run('各县区人民政府：',big)+line+run('　　'+long,big)+'</w:p>',/^各县区/),2);
+  // 换行以后那一截顶格的照来样，不拿第一行的首行缩进去套。
+  assert.equal(lead('<w:p><w:pPr/>'+run('　　各县区人民政府：',big)+line+run(long,big)+'</w:p>',/各县区/),0);
+  const short = para('领取人：'+'张三，'.repeat(20)), body = [first,{...first,ind:'w:firstLine="600"'},{...first,ind:'w:firstLine="660"'}].map((x,i) => para((i ? '各单位要按照要求，' : '')+long,x)).join('');
+  assert.equal(lead(short+body,/^(?:领取|各单位要按|为做好)/),2);
+});
+test('标题下面清掉了一整段文字、再换一页才到主送的，标题不单独占一页',()=>{
+  const turn = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>', made = words => { const {body} = write(settled(parseDocx(sample(title+para(words)+turn+rest+closing)),b => b.text === words ? remove : !b.text ? {...keep} : /^各有关单位/.test(b.text) ? {disposition:'FIELD',role:'addressee',slots:[{key:'addressee',label:'主送',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined)); return turnsAt(body).length; };
+  assert.deepEqual([made('旧会议纪要的内容写在标题下面，'.repeat(6)),made('旧编制单位')],[0,1]);
+});
+test('没填的落款、日期上下垫着的空行只留一行，不把后面的栏目推到下一页',()=>{
+  const gap = para('').repeat(4), parsed = () => settled(parseDocx(sample(head+gap+para('示例市教育局',right)+gap+para('2026年10月7日',right)+gap+para('（公开方式：主动公开）',first))),b => /^（公开/.test(b.text) ? {...keep} : undefined);
+  const between = values => { const {body} = write(parsed(),values), at = text => body.findIndex(n => textOf(n).includes(text)); return at('公开方式')-at('新正文第二段')-1; };
+  // 一行空白加两行没填的；都填了的照来样。
+  assert.deepEqual([between({signer:'',date:''}),between({})],[3,14]);
+});
 test('版记前一长串空行不把版记推到下一页',()=>{
   const made = n => write(parseDocx(sample(head+closing+para('').repeat(n)+stamped))).body, gap = body => body.findIndex(n => textOf(n).includes('印发'))-body.findIndex(n => textOf(n) === fields.date)-1;
   // 靠空行推下去的，改成贴着页底，空行不要了。
@@ -582,22 +602,59 @@ test('正文里没有保留的图片不留空行，文末白色边框的空段�
   assert.deepEqual(texts.slice(-4),['新正文第一段。','新正文第二段。',fields.signer,fields.date]);
   assert.ok(!body.some(n => all(n,'w:drawing').length));
 });
+// 一行字看上去在哪：左边、中点、右边离版心左边多少个 16 磅的字。不管是用空格、缩进还是对齐摆的。
+const spotOf = (p, area = 11906-2880) => {
+  const f = indent(p) || {}, n = key => Number(f['w:'+key]) || 0, text = textOf(p), wide = t => [...t].reduce((sum,c) => sum+(c.codePointAt(0) > 255 ? 1 : 0.5),0), own = wide(text.trim()), lead = wide(/^\s*/.exec(text)[0]);
+  const from = n('left')/320+n('firstLine')/320+lead, right = (area-n('right'))/320, jc = child(propsOf(p),'w:jc')?.attrs['w:val'], left = jc === 'center' ? (from+right-own)/2 : jc === 'right' ? right-own : from;
+  return { left, mid:left+own/2, right:left+own };
+};
 test('靠缩进或空格摆在右边的落款，单位名称长短变了仍和日期对齐',()=>{
-  const center = p => { const f = indent(p), text = textOf(p); return Number(f['w:firstLine'] || 0)/320+(text.length-text.trimStart().length)/2+text.trim().length/2; };
-  const placed = lead => write(parseDocx(sample(head+lead('示例市高新技术产业开发区管理委员会')+para('2026年10月7日',{ind:'w:firstLine="5120"'})))).body;
+  const both = (body, name = fields.signer) => [name,fields.date].map(t => spotOf(paragraphOf(body,t)));
+  const placed = lead => both(write(parseDocx(sample(head+lead('示例市高新技术产业开发区管理委员会')+para('2026年10月7日',{ind:'w:firstLine="5120"'})))).body);
   for (const lead of [text => para(text,{ind:'w:firstLine="3200"'}),text => para(' '.repeat(20)+text)]) {
-    // 原来的中点在第 18.5 个字。
-    const spot = center(paragraphOf(placed(lead),fields.signer));
-    assert.ok(Math.abs(spot-18.5) <= 0.6,String(spot));
+    // 两行原来的中点都在第 19 个字上下，换了名称还对着同一条中线。
+    const [name,date] = placed(lead);
+    assert.ok(Math.abs(name.mid-date.mid) <= 0.1 && Math.abs(date.mid-19.5) <= 0.6,JSON.stringify([name,date]));
   }
   // 来样一行并排写两个单位、只填一个时，对着日期居中。
-  const pair = body => center(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{ind:'w:firstLine="1280"'})+para('2026年10月7日',{ind:'w:firstLine="5760"'})))).body,fields.signer));
-  assert.ok(Math.abs(pair()-21.5) <= 0.6,String(pair()));
-  // 带着右缩进、日期右对齐的，挪过去也不能折行。
-  const tight = write(parseDocx(sample(head+para(' '.repeat(11)+'示例市教育局'+' '.repeat(8)+'示例市公安局',{ind:'w:right="316" w:firstLine="960"'})+para('2026年10月7日',{jc:'right',ind:'w:right="1263"'})))).body, spot = paragraphOf(tight,fields.signer);
-  assert.ok(Number(indent(spot)['w:firstLine'])+(11*0.5+8)*320 <= 11906-2880-316,xmlOf(indent(spot)));
-  // 右对齐的不用管。
-  assert.equal(indent(paragraphOf(write(parseDocx(sample(head+closing))).body,fields.signer))['w:firstLine'],undefined);
+  const [name,date] = both(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{ind:'w:firstLine="1280"'})+para('2026年10月7日',{ind:'w:firstLine="5760"'})))).body);
+  assert.ok(Math.abs(name.mid-date.mid) <= 0.1 && Math.abs(date.left-18) <= 1,JSON.stringify([name,date]));
+  // 右边齐的，换长换短都是右边齐。
+  for (const signer of ['云溪区应急管理局','云溪区住房和城乡建设局综合行政执法大队']) assert.deepEqual(both(write(parseDocx(sample(head+para('示例市教育局',{jc:'right',ind:'w:right="640"'})+para('2026年10月7日',{jc:'right',ind:'w:right="640"'}))),{signer}).body,signer).map(x => x.right.toFixed(1)),['26.2','26.2']);
+  // 单位在左、日期在右，本来就各摆各的，照各自的位置。
+  const [far,day] = both(write(parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'right'})))).body);
+  assert.deepEqual([far.left,day.right.toFixed(1)],[0,'28.2']);
+});
+test('单位和日期写在一段里的，各自成段，日期跟着单位；一行里并排的两栏不拆',()=>{
+  const slot = (key,start,end) => ({key,label:key === 'date' ? '成文日期' : '落款机关',start,end,kind:'single',required:false,policy:'user_only'}), day = '2026年10月7日';
+  const made = (name,gap,props = {},inner = '') => { const text = gap+name, whole = para(text,{...props,inner:inner+run(day)}), at = gap.length; return write(settled(parseDocx(sample(head+whole)),b => b.text.endsWith(day) ? {disposition:'FIELD',role:'signer',slots:[slot('signer',at,at+name.trimEnd().length),slot('date',b.text.length-day.length,b.text.length)]} : undefined)).body; };
+  // 中间一长串空格、排不进一行，日期折到最左边的；用换行分开的；什么都不隔、靠窄缩进折行的。
+  for (const [name,gap,props,inner] of [['示例市教育局'+' '.repeat(38),' '.repeat(30)],['示例市教育局','',{jc:'right'},'<w:r><w:br/></w:r>'],['示例市教育局办公室','',{ind:'w:left="5696"'}]]) {
+    const body = made(name,gap,props,inner), [one,two] = [fields.signer,fields.date].map(t => paragraphOf(body,t));
+    assert.ok(one !== two && textOf(one) === fields.signer && textOf(two) === fields.date,name);
+    assert.ok(spotOf(two).left > 14 && Math.min(Math.abs(spotOf(one).mid-spotOf(two).mid),Math.abs(spotOf(one).right-spotOf(two).right)) <= 0.1,JSON.stringify([spotOf(one),spotOf(two)]));
+  }
+  const body = made('示例市教育局'+' '.repeat(10),'');
+  assert.equal(paragraphOf(body,fields.signer),paragraphOf(body,fields.date));
+});
+test('空格多得照算放不下的、分成两栏排的，位置量不准，单位跟着日期；半角空格按半个字宽算',()=>{
+  const both = (signer, date, more = '') => { const {body} = write(settled(parseDocx(sample(head+signer+date+more)))); return [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t))); };
+  // 单位前面空了七十多格，一行放不下；日期空得正好。
+  const [far,day] = both(para(' '.repeat(73)+'示例市人民政府办公室',{ind:'w:firstLine="1800"'}),para('2026年10月7日',{ind:'w:firstLine="5000"'}));
+  assert.ok(Math.abs(far.mid-day.mid) <= 0.1 && Math.abs(day.mid-(5000/320+3.9)) <= 0.8,JSON.stringify([far,day]));
+  // 右对齐的不管空多少，都顶到右边。
+  assert.deepEqual(both(para(' '.repeat(73)+'示例市人民政府办公室',right),para(' '.repeat(20)+'2026年10月7日',right)).map(x => x.right.toFixed(1)),['28.2','28.2']);
+  // 西文字体里的空格只有四分之一个字宽，单位靠空格、日期靠缩进摆在同一条中线上的，按半个字宽才对得齐。
+  const narrow = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="32"/>', [name,own] = both(para(' '.repeat(32)+'示例市教育局',{fmt:narrow}),para('2026年10月7日',{ind:'w:firstLine="4850"'}));
+  assert.ok(Math.abs(name.mid-own.mid) <= 0.1 && Math.abs(own.mid-19) <= 0.6,JSON.stringify([name,own]));
+  // 分两栏排的，看不出在哪一栏，照常见的写法：日期右边空四个字，单位对着日期。
+  const parsed = parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'left'}),portrait+'<w:cols w:num="2" w:space="425"/>')), {body} = write(settled(parsed)), [one,two] = [fields.signer,fields.date].map(t => spotOf(paragraphOf(body,t)));
+  assert.ok(Math.abs(one.mid-two.mid) <= 0.1 && one.left > 14,JSON.stringify([one,two]));
+});
+test('没有线、只用来摆落款的小表格拆开，换成一行一段；有线的表单不动',()=>{
+  const made = side => write(settled(parseDocx(sample(head+'<w:tbl><w:tblPr><w:tblBorders><w:top w:val="'+side+'"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>'+para('示例市教育局',{jc:'right'})+para('2026年10月7日',{jc:'right'})+'</w:tc></w:tr></w:tbl>'+para(''))))).body;
+  assert.deepEqual([made('none'),made('single')].map(body => body.filter(n => n.name === 'w:tbl').length),[0,1]);
+  assert.ok(Math.abs(spotOf(paragraphOf(made('none'),fields.signer)).right-28.2) <= 0.1);
 });
 test('版记的文字都清除以后，画的线也不留下',()=>{
   const line = '<w:r><w:pict><v:line from="0,0" to="440,0" style="position:absolute"/></w:pict></w:r>', drawn = text => '<w:p>'+line+run(text)+'</w:p>';
@@ -618,7 +675,7 @@ test('改动段落属性时，来样里次序不对的属性一并按规范排�
   assert.deepEqual(names,['w:keepNext','w:spacing','w:ind','w:jc']);
   // 没有改动过的段落、照来样写的正文同样排好。
   const loose = text => '<w:p><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="640"/></w:pPr>'+run(text)+'</w:p>';
-  const {body} = write(parseDocx(sample(title+loose('为做好相关工作，现将有关事项通知如下，请结合实际抓好落实。')+loose('各单位要对照任务清单逐项推进，确保按期完成。')+closing)));
+  const {body} = write(parseDocx(sample(title+loose('为做好相关工作，现将有关事项通知如下，请结合实际抓好落实。')+loose('各单位要对照任务清单逐项推进，确保按期完成。')+closing)),{},'新正文第一段。\n新正文第二段。\n新正文第三段。');
   assert.deepEqual(propsOf(paragraphOf(body,'新正文第一段')).children.map(n => n.name),['w:ind','w:jc']);
 });
 const letterHead = redHead+drawnLine(redLine(60000))+title+rest, lineAt = body => body.flatMap((n,i) => all(n,'wp:positionV').map(v => [i,v.attrs.relativeFrom,Number(textOf(v))]));
@@ -864,14 +921,6 @@ test('连着的几处分页只留一处，最前面的和分节前后多出来�
   assert.equal(beside.sections.length,2);
   assert.ok(at(double) >= 0);
 });
-test('来样的落款只写了缩进多宽、没写几个字的，挪位以后也只写多宽',()=>{
-  const at = (props,name = '示例市人民政府办公室') => indent(paragraphOf(write(parseDocx(sample(head+para(name,{ind:props})+para('2026年10月7日',{ind:'w:firstLine="5200"'})))).body,fields.signer));
-  // 排版软件按样式的字号算字数，样式和正文字号不同时会差出好几个字。
-  const wide = at('w:firstLine="4899"');
-  assert.equal(wide['w:firstLineChars'],undefined);
-  assert.equal(wide['w:firstLine'],'5219');
-  assert.deepEqual([at('w:firstLineChars="1500" w:firstLine="4800"')['w:firstLineChars'],at('w:firstLineChars="1500" w:firstLine="4800"')['w:firstLine']],['1600','5120']);
-});
 test('版记单独成一节、页边距又和正文不同时，旧附件清掉后版记接着落款排',()=>{
   const imprint = para('抄送：市委办公室。')+para('示例市教育局办公室　　　2026年10月7日印发'), other = portrait.replace('w:left="1440"','w:left="1700"');
   const {sections,body} = write(settled(longDoc([[head+closing,portrait],[para('附件')+para('一、逐项列出旧任务和旧责任人。',first),footLink('arab')+portrait],[imprint,footLink('arab')+other]]),b => /^附件$|旧责任人/.test(b.text) ? {...remove,drop:true} : undefined));
@@ -884,11 +933,11 @@ test('版记单独成一节、页边距又和正文不同时，旧附件清掉�
 test('几家单位分两行并排写的落款，第二行填了也对着日期',()=>{
   const parsed = parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局')+para('示例市文化馆')+para('2026年10月7日',{ind:'w:firstLine="5760"'}))), second = parsed.blocks.find(b => b.text === '示例市文化馆');
   Object.assign(second,{disposition:'FIELD',role:'signer',slots:[{key:'field_2',label:'落款机关2',start:0,end:6,kind:'single',required:false,policy:'user_only'}]});
-  const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => { const p = paragraphOf(body,text); return (Number(indent(p)?.['w:firstLine']) || 0)/320+[...textOf(p).trim()].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0)/2; };
+  const {body} = write(parsed,{field_2:'云溪区消防救援大队'}), middle = text => spotOf(paragraphOf(body,text)).mid;
   assert.ok(Math.abs(middle('云溪区消防救援大队')-middle(fields.date)) <= 0.6,[middle('云溪区消防救援大队'),middle(fields.date)].join());
 });
 test('新正文的小标题和下面一段排在同一页，不留在页底；普通段落不受影响',()=>{
-  const {body} = write(parseDocx(sample(head+closing)),{},'# 一、突出重点\n新正文第一段。\n新正文第二段。\n新正文第三段。'), next = text => !!child(propsOf(paragraphOf(body,text)),'w:keepNext');
+  const {body} = write(parseDocx(sample(head+closing)),{},'# 一、突出重点\n新正文第一段。\n新正文第二段。\n新正文第三段。\n新正文第四段。'), next = text => !!child(propsOf(paragraphOf(body,text)),'w:keepNext');
   assert.deepEqual([next('突出重点'),next('新正文第一段'),next('新正文第二段')],[true,false,false]);
 });
 test('旧正文里的流程图、单独的线条，不留在新正文后面',()=>{
@@ -935,11 +984,6 @@ test('正文分两栏的来样，版记那一节不照着分栏排',()=>{
   assert.equal(sections.length,2);
   assert.equal(child(sections.at(-1),'w:cols')?.attrs['w:num'],undefined);
 });
-test('落款原来靠空格摆位的，缩进的写法跟着日期那一行',()=>{
-  const at = ind => indent(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局')+para('2026年10月7日',{ind})))).body,fields.signer));
-  assert.ok(Number(at('w:firstLineChars="1800" w:firstLine="5760"')['w:firstLineChars']) > 0);
-  assert.equal(at('w:firstLine="5760"')['w:firstLineChars'],undefined);
-});
 test('艺术字换成的文本框写明是哪种图形，不写的话小智办公自带的转换器整份打不开',()=>{
   const art = (id,name,more) => '<w:p><w:r><w:pict><v:shapetype id="_x0000_t136" path="m@7,l@8,m@5,21600l@6,21600e"><v:textpath on="t" fitshape="t"/></v:shapetype><v:shape id="'+id+'" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:430pt;height:60pt" '+more+'><v:textpath on="t" fitshape="t" style="font-family:&quot;宋体&quot;" string="'+name+'"/></v:shape></w:pict></w:r></w:p>';
   // 来样声明过和没声明过这个命名空间的都要能用。
@@ -953,17 +997,11 @@ test('艺术字换成的文本框写明是哪种图形，不写的话小智办�
   }
 });
 test('单位名称很长、只好往左让的落款，留一点余量，最后一个字不会掉到下一行',()=>{
-  const name = '云溪区住房和城乡建设局综合行政执法大队', width = 11906-2880;
-  for (const [was,ind,left] of [['示例市教育局示例处','w:firstLineChars="1700" w:firstLine="5440"',1],['示例市教育局示例处','w:firstLine="5440"',0],['示例市教育局'+' '.repeat(12)+'示例市公安局','w:firstLineChars="0" w:firstLine="0"',0]]) {
-    const {body} = write(parseDocx(sample(head+para(was,{ind})+para('2026年10月7日',{ind:'w:firstLineChars="2000" w:firstLine="6400"'}))),{signer:name}), at = indent(paragraphOf(body,name));
-    for (const start of [Number(at['w:firstLine']),(Number(at['w:firstLineChars']) || 0)*3.2]) assert.ok(start+name.length*320 <= width-20,was+JSON.stringify(at));
-    if (left) assert.ok(Number(at['w:firstLine']) > 2500,JSON.stringify(at));
+  const name = '云溪区住房和城乡建设局综合行政执法大队', width = (11906-2880)/320;
+  for (const [was,ind] of [['示例市教育局示例处','w:firstLineChars="1700" w:firstLine="5440"'],['示例市教育局示例处','w:firstLine="5440"'],['示例市教育局'+' '.repeat(12)+'示例市公安局','w:firstLineChars="0" w:firstLine="0"']]) {
+    const {body} = write(parseDocx(sample(head+para(was,{ind})+para('2026年10月7日',{ind:'w:firstLineChars="2000" w:firstLine="6400"'}))),{signer:name}), at = paragraphOf(body,name), f = indent(at), room = width-(Number(f['w:left'])+Number(f['w:right']))/320;
+    assert.ok(room >= name.length+0.06 && spotOf(at).right > width-4,was+JSON.stringify(f));
   }
-});
-test('落款和日期字号不同时，挪位只写多宽，不照日期写几个字',()=>{
-  const at = indent(paragraphOf(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(12)+'示例市公安局',{fmt:'<w:sz w:val="18"/>'})+para('2026年10月7日',{ind:'w:firstLineChars="1800" w:firstLine="5760"'})))).body,fields.signer));
-  assert.ok(Number(at['w:firstLine']) > 4000,JSON.stringify(at));
-  assert.equal(at['w:firstLineChars'],undefined);
 });
 test('封面上的旧文字清掉以后，换页前面剩下的一长串空行不会多撑出一页',()=>{
   const gap = para('').repeat(12), title = '<w:p><w:pPr><w:pageBreakBefore/><w:jc w:val="center"/></w:pPr>'+run('关于做好示例工作的通知','<w:rPr><w:sz w:val="44"/></w:rPr>')+'</w:p>';
@@ -1027,13 +1065,13 @@ test('落款那一节横排、分栏，或者还有保留的内容时，落款�
 });
 test('日期那一行前面还有别的栏目，或者带着左缩进居中的，落款对着日期本身',()=>{
   const wide = text => [...text].reduce((n,c) => n+(c.codePointAt(0) > 255 ? 1 : 0.5),0), pair = '示例市教育局'+' '.repeat(13)+'示例财政局', width = (11906-2880)/320;
-  const spot = (date,props) => { const {body} = write(parseDocx(sample(head+para(pair)+para(date,props)))), p = paragraphOf(body,fields.signer), day = body.find(n => textOf(n).includes(fields.date)); return [(Number(indent(p)['w:firstLine']) || 0)/320+wide(fields.signer)/2,textOf(day)]; };
+  const spot = (date,props) => { const {body} = write(parseDocx(sample(head+para(pair)+para(date,props)))), p = paragraphOf(body,fields.signer), day = body.find(n => textOf(n).includes(fields.date)); return [spotOf(p).mid,textOf(day),spotOf(day).mid]; };
   // 「联系电话：」后面空出一大段才是日期，中点只看日期。
   const [name,text] = spot('联系电话：'+' '.repeat(18)+'2026年10月7日',{}), at = text.indexOf(fields.date);
   assert.ok(Math.abs(name-(wide(text.slice(0,at))+wide(fields.date)/2)) <= 1,[name,text].join());
   // 居中的一行，左缩进和行首的空格都会把字往右推。
-  const [other] = spot(' '.repeat(14)+'2026年10月7日',{jc:'center',ind:'w:left="2100"'}), left = 2100/320;
-  assert.ok(Math.abs(other-(left+(width-left)/2+14*0.5/2)) <= 1,String(other));
+  const [other,,day] = spot(' '.repeat(14)+'2026年10月7日',{jc:'center',ind:'w:left="2100"'}), left = 2100/320;
+  assert.ok(Math.abs(other-day) <= 0.1 && Math.abs(day-(left+(width-left)/2+14*0.5/2)) <= 1,[other,day].join());
 });
 test('空白的落款、日期控件挨着旧附件时，不当成空段落删掉，模板照样能存',()=>{
   const control = (name,inner = para('')) => '<w:sdt><w:sdtPr><w:alias w:val="'+name+'"/><w:tag w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+inner+'</w:sdtContent></w:sdt>', old = para('附件')+para('旧附件内容若干，应当清除。');
@@ -1099,23 +1137,23 @@ test('样式继承只看起作用的几层，先后不变：近的盖住远的�
 });
 test('双方各写各的日期，第二处也按落款日期排，不会被挪去对齐第一处',()=>{
   // 单位和日期居中对齐：日期右边空四个字，单位右边空三个字。
-  const day = {jc:'right',ind:'w:right="1280"'}, unit = {jc:'right',ind:'w:right="1440"'}, other = {jc:'right',ind:'w:right="640"'};
-  const parsed = settled(parseDocx(sample(head+para('示例市教育局',unit)+para('2026年10月7日',day)+para('示例市公安局',unit)+para('2026年10月9日',other))));
+  const day = {jc:'right',ind:'w:right="1280"'}, unit = {jc:'right',ind:'w:right="1440"'}, far = {jc:'right',ind:'w:right="800"'}, other = {jc:'right',ind:'w:right="640"'};
+  const parsed = settled(parseDocx(sample(head+para('示例市教育局',unit)+para('2026年10月7日',day)+para('示例市公安局',far)+para('2026年10月9日',other))));
   const slotOf = text => parsed.blocks.find(b => b.text === text).slots[0], second = slotOf('2026年10月9日');
   assert.match(second.label,/^成文日期/);
   assert.notEqual(second.key,'date');
   const {body} = write(parsed,{[slotOf('示例市公安局').key]:'云溪区公安局',[second.key]:'2027年1月8日'}), of = text => propsOf(paragraphOf(body,text));
   // 右边留的空照来样，不跟着第一处改。
-  assert.equal(child(of('2027年1月8日'),'w:ind').attrs['w:right'],'640');
+  assert.ok(Math.abs(spotOf(paragraphOf(body,'2027年1月8日')).right-26.2) <= 0.8);
   // 第二家单位跟着它的日期走，不会单独留在上一页。
   assert.ok(child(of('云溪区公安局'),'w:keepNext'));
   // 第一处是几家并排落款、只填了一家时，要挪到日期上方。另一方的日期不跟着挪。
   const joint = parseDocx(sample(head+para('示例市教育局      示例市公安局')+para('2026年10月7日',{ind:'w:firstLine="5400"'})+para('示例市法院')+para('2026年10月9日',{ind:'w:firstLine="960"'})));
   const field = (text,key,label) => Object.assign(joint.blocks.find(b => b.text === text),{disposition:'FIELD',role:/日/.test(text) ? 'date' : 'signer',slots:[{key,label,start:0,end:text.length,kind:'single',required:false,policy:'user_only'}]});
   field('示例市教育局      示例市公安局','signer','落款机关'); field('2026年10月7日','date','成文日期'); field('示例市法院','field_2','落款机关2'); field('2026年10月9日','field_3','成文日期（乙方）');
-  const moved = write(settled(joint),{field_2:'云溪区法院',field_3:'2027年1月8日'}).body, left = text => Number(child(propsOf(paragraphOf(moved,text)),'w:ind')?.attrs['w:firstLine'] ?? 0);
-  assert.ok(left('云溪区应急管理局') > 2000);
-  assert.equal(left('2027年1月8日'),960);
+  const moved = write(settled(joint),{field_2:'云溪区法院',field_3:'2027年1月8日'}).body, left = text => spotOf(paragraphOf(moved,text)).left;
+  assert.ok(left('云溪区应急管理局') > 14);
+  assert.ok(Math.abs(left('2027年1月8日')-3) <= 1,String(left('2027年1月8日')));
 });
 test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
   const wide = ' '.repeat(2500), parsed = settled(parseDocx(sample(head+closing+para('旧的抄送'+wide+'（')))), b = parsed.blocks.find(x => x.text.startsWith('旧的抄送'));
