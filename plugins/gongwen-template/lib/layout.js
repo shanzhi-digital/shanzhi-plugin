@@ -1,8 +1,12 @@
 import { inflateSync } from 'node:zlib';
+import { MAIN } from './blocks.js';
 import { sha256 } from './common.js';
 import { packageGraphics } from './ooxml-compiler.js';
 import { missingPosition } from './graphics.js';
+import { TYPES } from './package.js';
 import { lookAt } from './paint.js';
+import { all, child, el, parseXml, serializeXml, txt } from './xml.js';
+import { readZip, writeZip } from './zip.js';
 
 // 用小智办公自带的 LibreOffice 引擎（ctx.officeKit）在本机渲染，量出每样东西在哪一页的什么位置。
 // 引擎的字体和分页与 Word/WPS 不完全相同，所以只比较同一台机器上的渲染结果，不判断绝对位置。
@@ -65,13 +69,32 @@ export function decodePng(input) {
   return { width,height,rgb };
 }
 
+// 新一节的页码是单是双，和它落在第几张纸对不上时，引擎先补一张空白页，后面的正文只排一页就停了，转图会少画后面几页。
+// 对不对得上要排完才知道，所以后面的节只要自己定了页码就算。
+export const skipsPages = main => all(main,'w:sectPr').slice(1).some(s =>
+  child(s,'w:pgNumType')?.attrs['w:start'] != null || /^(?:odd|even)Page$/.test(child(s,'w:type')?.attrs['w:val']));
+/** 拿去画的那一份。会少画的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完。写几都一样，不影响正文和页码。 */
+function whole(docx) {
+  const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/';
+  if (!skipsPages(parseXml(files.get(MAIN)))) return docx;
+  const put = (name, root, node, old) => {
+    const doc = parseXml(files.get(name)), list = child(doc,root);
+    list.children = [...list.children.filter(n => !old(n.attrs || {})),node];
+    files.set(name,serializeXml(doc));
+  };
+  put(TYPES,'Types',el('Override',{ PartName:'/'+part, ContentType:'application/vnd.openxmlformats-officedocument.'+kind+'+xml' }),a => a.PartName === '/'+part);
+  put('_rels/.rels','Relationships',el('Relationship',{ Id:'gwtStats', Type:office+'relationships/'+kind, Target:part }),a => a.Type?.endsWith('/'+kind));
+  files.set(part,serializeXml(el('Properties',{ xmlns:office+kind },[el('Paragraphs',{},[txt('1')])])));
+  return writeZip(files);
+}
 /**
  * 渲染并量出位置。引擎不可用、超时、几次结果不一致时返回 null，表示没查成，不影响导入和生成。
  */
 export function createLayoutChecker(ctx, options = {}) {
   const measured = new Map();
   let round = 0;
-  async function render(kit, docx, signal, long) {
+  async function render(kit, input, signal, long) {
+    const docx = whole(input);
     // 小智办公按内容和参数留着最近几份结果。每一遍的上限差一个字节，逼它真的重画，不然「再量一遍」拿到的还是上次那张图。
     const version = sha256(docx), maxBytes = LIMIT.bytes-(round++%4096);
     let bytes = docx;
@@ -101,11 +124,11 @@ export function createLayoutChecker(ctx, options = {}) {
     };
     try {
       // 不指定页码就画全部页，页数超过上限时引擎报错。太长的只看头两页和末两页。
-      const whole = async () => { const pages = await measure(await request()); return { count:pages.length, pages }; };
-      if (!long) try { return await whole(); } catch (error) { if (error?.code !== 'output-too-large') throw error; }
+      const every = async () => { const pages = await measure(await request()); return { count:pages.length, pages }; };
+      if (!long) try { return await every(); } catch (error) { if (error?.code !== 'output-too-large') throw error; }
       let front;
       // 字多却只有一页的，没有第二页可画。
-      try { front = await request([1,2]); } catch (error) { if (long && error?.code === 'invalid-request') return await whole(); throw error; }
+      try { front = await request([1,2]); } catch (error) { if (long && error?.code === 'invalid-request') return await every(); throw error; }
       const count = front.pageCount, tail = [count-1,count].filter(n => n > 2), pages = await measure(front,[1,2]);
       need(Number.isSafeInteger(count) && count > 1);
       return { count, pages:tail.length ? [...pages,...await measure(await request(tail),tail)] : pages };
