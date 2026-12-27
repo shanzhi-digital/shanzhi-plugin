@@ -81,6 +81,8 @@ test('版记的字离上下两条线一样远，不压着下面的线；折成�
   const made = (values, re = /抄送/) => gap(write(blanks(2)+para(cc,{props:roomy,inner:anchor('paragraph',12700)})+para(print,{props:roomy,inner:anchor('paragraph',12700)}),values),re);
   // 16 磅的字写在 28 磅一行里，字自己占 22.4 磅，多出来的上下各 2.8 磅。
   assert.deepEqual(pick(made({})),['56','56','448','exact']);
+  // 来样把字提升几磅躲开线的，平分以后不再提升。
+  assert.equal(all(write(blanks(2)+para(print,{props:roomy,inner:anchor('paragraph',12700)}).replaceAll('<w:rPr>','<w:rPr><w:position w:val="12"/>')).findLast(n => n.name === 'w:tbl'),'w:position').length,0);
   // 机关靠左、日期靠右的一行，中间隔着右对齐的制表位，不算两行。
   assert.deepEqual(pick(made({},/印发/)),['56','56','448','exact']);
   assert.deepEqual(pick(made({cc:'抄送：'+'区委办公室，'.repeat(8)+'区政协办公室。'})),['0','56','560','exact']);

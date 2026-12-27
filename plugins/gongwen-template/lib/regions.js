@@ -407,8 +407,9 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     // 一页上最前面清掉的占了大半页以上的，是封面、前言这些，后面垫着的空行也不要。红头和标题上面清掉一行文号、单位的，空行都留着：位置是照着版头摆的。
     // 别处中间清掉了东西的，上下两处空行只留一处，太多的是在把后面的内容往下推；原来隔着分页的，照前面那一处。贴着页底的版记前面不用空。
     const upper = part.region === 'head' || part.titled, few = [above,below].filter(list => list.length < 5), sunk = part.region === 'imprint' && child(child(part.node,'w:tblPr'),'w:tblpPr');
-    const cover = fresh && stops.length && part.tall > half;
-    part.gap = cover ? [] : sunk ? lines.slice(-1) : upper || !stops.length ? lines : part.region === 'title' ? long : between.includes('turn') ? few[0] || [] : few.sort((a,b) => b.length-a.length)[0] || [];
+    // 附注前面靠五行以上的空行推到页底的，正文长短一变就会掉到下一页，只留两行。
+    const cover = fresh && stops.length && part.tall > half, low = part.region === 'closing' && !part.closes && !fresh && lines.length > 4;
+    part.gap = cover ? [] : sunk ? lines.slice(-1) : low ? lines.slice(-2) : upper || !stops.length ? lines : part.region === 'title' ? long : between.includes('turn') ? few[0] || [] : few.sort((a,b) => b.length-a.length)[0] || [];
     if (!part.gap.length && !fresh && !['head','title'].includes(part.region)) part.gap = lines.slice(-1);
   }
   const emptied = list.filter((n,i) => n.name === 'w:tbl' && i < flow && said[i] === 'gone' && !tables.get(n) && rowsOf(n).length > 2).length;

@@ -16,7 +16,7 @@ export const rebuilt = table => {
 export const freed = parents => { const at = parents.findLastIndex(n => n.name === 'w:tbl'); return at >= 0 && rebuilt(parents[at]) && cellsOf(parents[at+1]).length === 1; };
 // 版记里的一段只带这几样排版属性。图文框、边框、分页、分节都归版记自己管。
 const kept = /^w:(?:pStyle|snapToGrid|wordWrap|autoSpaceDE|autoSpaceDN|spacing|ind|jc|tabs|rPr)$/;
-/** 段前、段后的空白由行高和表格外面的空白代替，留在格子里会把线和字推开。行距里比字高多出来的，软件都放在字的上面，字就压着下面的线，改成上下平分。tall 是一行最高多高。 */
+/** 段前、段后的空白由行高和表格外面的空白代替，留在格子里会把线和字推开。行距里比字高多出来的，软件都放在字的上面，字就压着下面的线，改成上下平分；来样为这个把字提升几磅的，不用再提升。tall 是一行最高多高。 */
 function plain(p, formatter, pitch, most) {
   const props = child(p,'w:pPr'), size = formatter.paragraph(p).size*20, tall = Math.round(Math.min(lineHeight(p,formatter,pitch),most || Infinity));
   if (props) props.children = props.children.filter(n => kept.test(n.name));
@@ -24,7 +24,7 @@ function plain(p, formatter, pitch, most) {
   setProp(p,el('w:spacing',{'w:line':String(line),'w:lineRule':'exact','w:before':pad,'w:after':pad}));
   setProp(p,el('w:snapToGrid',{'w:val':'0'}));
   if (formatter.setting(p,'w:pBdr')) setProp(p,el('w:pBdr',{},['top','left','bottom','right'].map(side => el('w:'+side,{'w:val':'nil'}))));
-  for (const r of all(p,'w:r')) r.children = r.children.filter(n => !containers.includes(n.name) && n.name !== 'w:br');
+  for (const r of all(p,'w:r')) { r.children = r.children.filter(n => !containers.includes(n.name) && n.name !== 'w:br'); const own = child(r,'w:rPr'); if (own) own.children = own.children.filter(n => n.name !== 'w:position'); }
   return p;
 }
 /** 机关靠左、日期靠右：换了机关名称日期也还在右边。 */

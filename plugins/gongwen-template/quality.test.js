@@ -680,6 +680,10 @@ test('带着栏目名的签字一行，名称太长放不下时整行往左让�
   const hung = write(settled(parseDocx(sample(head+para('（盖单位公章）',{ind:'w:left="2240" w:leftChars="700" w:hanging="640" w:hangingChars="200"'})+closing)),b => b.text.startsWith('（盖') ? {...keep} : undefined)).body;
   assert.deepEqual(['w:leftChars','w:hangingChars'].map(key => indent(paragraphOf(hung,'盖单位公章'))[key]),['0','0']);
 });
+test('附注靠一长串空行推到页底的，只留两行空行，免得掉到下一页；只隔三四行的照来样',()=>{
+  const gap = n => { const {body} = write(settled(parseDocx(sample(head+closing+para('').repeat(n)+para('（此件公开发布）'))),b => b.text === '（此件公开发布）' ? {...keep} : undefined)), at = body.findIndex(p => /公开发布/.test(textOf(p))); return body.slice(0,at).reverse().findIndex(p => textOf(p).trim()); };
+  assert.deepEqual([12,3].map(gap),[2,3]);
+});
 test('几家单位并排写在一行里、后面没有日期的，还从来样的地方写起',()=>{
   const row = '示例市教育局        示例市财政局', {body} = write(settled(parseDocx(sample(head+para(row,{ind:'w:firstLine="640"'}))),b => b.text === row ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:row.length,kind:'single',required:false,policy:'user_only'}]} : undefined));
   assert.equal(spotOf(paragraphOf(body,fields.signer)).left,2);
