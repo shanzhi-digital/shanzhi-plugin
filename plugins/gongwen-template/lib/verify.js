@@ -244,11 +244,12 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   const alone = (p, l) => Math.min(...p.texts.map(t => t.top <= l.top && t.bottom >= l.top ? 0 : Math.min(Math.abs(t.top-l.bottom),Math.abs(l.top-t.bottom))),9999) > 14;
   // 来样也有这么一条旁边没有字的线，照原样留着不算，函的页底红线就是这样。没有来样可比时，红线不说。
   const usual = l => sample ? sample.look.pages.some(p => p.lines.some(k => near(k.left,l.left,3) && near(k.right,l.right,3) && k.red === l.red && alone(p,k))) : l.red;
-  const bare = new Set(), struck = new Set();
+  // 来样同一处的线也有字压着，比如函的页脚，不算。
+  const bare = new Set(), struck = new Set(), through = (p, l) => p.texts.some(t => t.top < l.top && t.bottom > l.bottom && t.left < l.right && t.right > l.left);
   for (const p of look.pages) for (const l of p.lines) {
     if (p.page < title.page || p.page === title.page && l.top < title.bottom || l.top < 22 || l.bottom > p.height-22) continue;
     if (alone(p,l) && !usual(l)) bare.add(p.page);
-    if (l.crossed && !sample?.look.pages.some(p => p.lines.some(k => k.crossed))) struck.add(p.page);
+    if (l.crossed && !sample?.look.pages.some(p => p.lines.some(k => k.crossed || near(k.top,l.top,1) && through(p,k)))) struck.add(p.page);
   }
   if (bare.size) add('第 '+[...bare].join('、')+' 页有一条线，旁边没有字');
   if (struck.size) add('第 '+[...struck].join('、')+' 页有一条线压在字上');
@@ -291,20 +292,14 @@ export function judge({ look, ids, manifest, fields, body }, sample) {
   };
   if (inside(look,here) && !inside(sample.look,source)) add('正文里多出一条线','body');
   if (was.length && foot.length) {
-    // 最上面那条线常离字很远（格子高、字靠下），中间没有别的字的也可能是版记的：wide 为真时一起数，两种数法都对不上才算多了、少了。
-    const around = (look, texts, wide) => look.pages.flatMap(page => {
-      const own = texts.filter(t => t.page === page.page), first = Math.min(...own.map(t => t.top)), above = Math.max(22,...page.texts.filter(t => t.bottom < first).map(t => t.bottom));
-      const top = wide ? Math.min(first-9,above) : first-9, bottom = Math.max(...own.map(t => t.bottom))+9;
-      return own.length ? page.lines.filter(l => l.top > top && l.top < bottom && l.right-l.left > 60) : [];
-    });
-    // 函的页底红线位置是固定的，稿子写短了会挨着版记，不算版记的线。
-    const own = around(sample.look,was), fixed = sample.look.pages.flatMap(p => p.lines).filter(l => l.red && !own.includes(l)), same = (a, b) => near(a.top,b.top,2) && near(a.left,b.left,3) && near(a.right,b.right,3);
-    // 来样的版记有哪一行没找到位置，或者正好从新一页开头、上面的线留在了前一页，就没法比。跨了页的，断开的地方会多画两条线，也没法比。
-    const cut = sample.look.pages.some(p => p.page === was[0].page && p.texts.every(t => t.color === EDGE || t.top >= was[0].top) && !p.lines.some(l => l.bottom < was[0].top+1 && l.top > was[0].top-9));
-    const whole = texts => texts.every(t => t.page === texts[0].page);
-    const made = wide => around(look,foot,wide).filter(l => !l.red || !fixed.some(k => same(k,l))).length, few = made(false)-around(sample.look,was,true).length, many = made(true)-own.length;
-    const by = cut || !whole(was) || !whole(foot) || !imprint.every(k => source.has(k)) ? 0 : few > 0 ? few : many < 0 ? many : 0;
-    if (by) add('版记的线'+(by < 0 ? '少' : '多')+'了 '+Math.abs(by)+' 条');
+    // 红线是纸上固定的，不算版记的。来样跨了页的，断开处引擎会多画两条，没法比。
+    const around = (look, texts) => look.pages.reduce((sum,page) => {
+      const own = texts.filter(t => t.page === page.page), top = Math.min(...own.map(t => t.top))-9, bottom = Math.max(...own.map(t => t.bottom))+9;
+      return sum+page.lines.filter(l => !l.red && l.top > top && l.top < bottom && l.right-l.left > 60).length;
+    },0);
+    // 只说少了的。成品的线都照文件里写的来，比量到的来样还多，是引擎没把来样的线画出来。
+    const lost = was.every(t => t.page === was[0].page) ? around(sample.look,was)-around(look,foot) : 0;
+    if (lost > 0) add('版记的线少了 '+lost+' 条');
     if (sample.atBottom && footGap(look,foot) > 90) add('版记停在页面中间，来样的在页底');
   }
   for (const key of ['doc_no','signer','date','addressee']) {

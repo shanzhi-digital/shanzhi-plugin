@@ -171,30 +171,30 @@ test('red lines are compared with the title beside them, and the line at the foo
   // 正文写到第二页，第一页页底来样本来就有的线不是多出来的。
   assert.deepEqual(notes(first(100,80),second),[]);
   assert.deepEqual(notes(first(100,80,line(180,false)),{texts:[text(1,40)]}),['第 1 页有一条线，旁边没有字','正文里多出一条线']);
+  // 页脚里的字压着页底那条线，来样也是这样。换了涂的颜色，线露出来的长短差一点，不能当成压在字上。
+  const foot=(color,top=258)=>[{...text(color,top-3),left:165,right:184},{...line(top),right:color===2?168:165.3,crossed:color===2}],[mark,under]=foot(12),[now,over]=foot(2);
+  source.pages[0].texts.push(mark);source.pages[0].lines.push(under);
+  assert.deepEqual(notes({texts:[text(0,100),text(1,120),now],lines:[line(80),over]}),[]);
+  assert.deepEqual(notes({texts:[text(0,100),text(1,120),now],lines:[line(80),foot(2,200)[1],under]}),['第 1 页有一条线，旁边没有字','第 1 页有一条线压在字上']);
   // 每一页都有的，合成一句说。
   const stray={texts:[text(1,40)],lines:[line(150,false)]};
   assert.ok(notes(first(100,80),stray,stray,stray).includes('第 2、3、4 页有一条线，旁边没有字'));
 });
-test('an imprint that a page break cut in half in the sample is not compared line by line',()=>{
-  const ids=new Map([['title',0],['BODY_FLOW',1],['edge',2],['cc',3]]),manifest={fields:[{key:'title',label:'标题'},{key:'cc',label:'抄送机关'}]},text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),line=top=>({top,bottom:top+0.4,left:28,right:182,red:false,crossed:false});
+test('only lines the imprint lost are reported, never where a page break or the engine makes the counts differ',()=>{
+  const ids=new Map([['title',0],['BODY_FLOW',1],['edge',2],['cc',3]]),manifest={fields:[{key:'title',label:'标题'},{key:'cc',label:'抄送机关'}]},text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),line=(top,red=false)=>({top,bottom:top+0.4,left:28,right:182,red,crossed:false});
   const page=(texts,lines,n=1)=>({page:n,width:210,height:297,texts,lines}),title=text(0,60),body=text(1,80),cc=text(3,250);
   const look={count:1,pages:[page([title,body,cc],[line(247),line(258)])]},run=(...pages)=>{
     const by=new Map([['title',[{page:1,...title}]],['BODY_FLOW',[{page:1,...body}]],['cc',pages.flatMap(p=>p.texts.filter(t=>t.color===3).map(t=>({page:p.page,...t})))]]);
     return judge({look,ids,manifest,fields:{title:'关于示例的通知',cc:'抄送：示例市财政局。'},body:true},{look:{count:pages.length,pages},by,foot:by.get('cc'),shared:new Set()}).map(n=>n.text);
   };
-  assert.deepEqual(run(page([title,body],[line(262)]),page([text(3,30)],[line(38)],2)),[]);
-  // 上面那条线也在这一页的，照样能比。
   assert.deepEqual(run(page([title,body],[]),page([text(3,30)],[line(28),line(33),line(38)],2)),['版记的线少了 1 条']);
-  assert.deepEqual(run(page([title,body,cc],[line(258)])),['版记的线多了 1 条']);
-  // 版记自己跨了页，断开的地方引擎多画两条线。
+  // 来样的线留在了前一页，或者文件里写着、引擎没有画出来。
+  assert.deepEqual(run(page([title,body],[line(262)]),page([text(3,30)],[line(38)],2)),[]);
+  assert.deepEqual(run(page([title,body,cc],[])),[]);
+  // 来样的版记自己跨了页，断开的地方引擎多画两条线。
   assert.deepEqual(run(page([title,body,cc],[line(247),line(258)]),page([text(3,30)],[line(28),line(38)],2)),[]);
-  // 来样版记第一行很高、字靠下，上面那条线离字二十毫米，中间没有别的字，也是版记的线。隔着别的字的不是。
-  assert.deepEqual(run(page([title,body,cc],[line(230),line(258)])),[]);
-  assert.deepEqual(run(page([title,body,text(9,235),cc],[line(230),line(258)])),['版记的线多了 1 条']);
-  // 函的页底红线位置固定：来样的版记在第二页，稿子写短了排在第一页，正好挨着它。
-  const red=top=>({...line(top),red:true});look.pages[0].lines.push(red(262));
-  assert.deepEqual(run(page([title,body],[red(262)]),page([text(3,200)],[line(197),line(208)],2)),[]);
-  assert.deepEqual(run(page([title,body,cc],[line(247),line(258)])),['版记的线多了 1 条']);
+  // 函的页底红线在来样里正好挨着版记。
+  assert.deepEqual(run(page([title,body,cc],[line(247),line(258),line(262,true)])),[]);
 });
 test('a value written after its column name is not judged by where the whole line sat',()=>{
   const rows=[...usual.slice(0,-1),p('日　　期：')],{parsed}=make(rows),line=parsed.blocks.find(b=>b.text.startsWith('日'));
