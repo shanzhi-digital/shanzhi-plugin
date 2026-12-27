@@ -141,10 +141,12 @@ const lostEnd = (place, { words, pictures } = {}) => '来样的'+place+(pictures
 function droppedNotes(dropped = [], parsed) {
   const place = region => spots[region] || '来样', names = new Map();
   for (const {region,kind,text} of dropped) if (kind === 'label') names.set(region,[...(names.get(region) || []),clip(text)]);
+  // 标题以上的图片，有没有勾得了的。
+  const ends = b => b.slots.some(s => s.key === 'title'), at = parsed.blocks.findIndex(parsed.blocks.some(ends) ? ends : b => b.disposition === 'FLOW'), top = new Set(parsed.blocks.slice(0,Math.max(0,at)).map(b => b.id)), tickable = parsed.images.some(i => top.has(i.blockId) && i.supported && !i.keep);
   const told = new Set(goneHead(parsed).map(b => tight(b.text))), words = dropped.filter(x => x.region === 'head' && x.kind === 'text' && !told.has(tight(x.text))).map(x => '「'+clip(x.text)+'」');
   return [...[...names].map(([region,list]) => ({text:place(region)+'的栏目名「'+list.join('」「')+'」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上'})),
     ...(words.length ? [{text:'红头里的'+words.slice(0,3).join('')+(words.length > 3 ? '等 '+words.length+' 处字' : '')+'没有留进模板。请在「逐段查看和修改」里，把每份都一样的改成固定保留，每份不一样的（比如文号）改成字段'}] : []),
-    ...(dropped.some(x => x.region === 'head' && x.kind === 'image') ? [{text:'标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，请在「固定图片」里勾选'}] : []),
+    ...(dropped.some(x => x.region === 'head' && x.kind === 'image') ? [{text:'标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，'+(tickable ? '请在「固定图片」里勾选' : '这种格式的图片留不住，请在成品里补上')}] : []),
     ...dropped.filter(x => x.kind !== 'label' && !(x.region === 'head' && /^(?:text|image)$/.test(x.kind))).map(({region,kind,text}) => ({...(region === 'head' && kind === 'line' ? {place:'红线'} : {}),
       text:place(region)+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}))];
 }

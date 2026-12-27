@@ -157,7 +157,9 @@ test('what the compiler reports as dropped reaches the user in plain words',()=>
   const cleared={id:'x',part:MAIN,box:'b',text:'示例市民政局',disposition:'REMOVE',role:'body',slots:[]},blocks=[cleared,...parsed.blocks];
   assert.ok(sourceNotes({...parsed,blocks}).some(n=>/「示例市民政局」会清掉/.test(n.text)));
   assert.ok(!told([word('示例市民政局')],{blocks}).some(t=>/没有留进模板/.test(t)));
-  assert.deepEqual(told([{region:'head',kind:'image'}]),['标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，请在「固定图片」里勾选']);
+  // 整张红头是图片的：勾得了就说在哪里勾，勾不了的才说补上。正文里的图不算。
+  const [head,flow]=[parsed.blocks[0],parsed.blocks.find(b=>b.disposition==='FLOW')],big=(block,supported)=>told([{region:'head',kind:'image'}],{images:[{id:'i',part:MAIN,placement:'body',blockId:block.id,supported,keep:false}]}),lead='标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，',mend=lead+'这种格式的图片留不住，请在成品里补上';
+  assert.deepEqual([big(head,true),big(head,false),big(flow,true)],[[lead+'请在「固定图片」里勾选'],[mend],[mend]]);
   // 和量出来的「红线少了」是同一处。
   assert.deepEqual(checkTemplate(parsed,{...compiled,dropped:[{region:'head',kind:'line'}]}).notes,[{place:'红线',text:'红头里有一条线没有放进模板，需要时请在成品里补上'}]);
   assert.deepEqual(told(dropped),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','红头里的「内部资料」'+how,'版记里有一条线没有放进模板，需要时请在成品里补上','来样里有一个表格没有放进模板，需要时请在成品里补上']);
