@@ -252,9 +252,10 @@ test('attachments named in the list or starting with a form title are not body',
   // 「附件1：某某表」下面紧接着表格，说不准是清单还是附件本身，要提醒。
   assert.match(reason(parse(...notice,blank,body('附件1：示例储备情况'),form),'body_end'),/看看是不是附件/);
 });
-test('the parties at the head of an agreement belong to its text, front matter of a letter does not',()=>{
+test('the parties at the head of an agreement are columns to fill, not part of its text',()=>{
   const q=parse(title('示例土地使用协议'),blank,para('甲方：（经营者）'),para('法定代表人或委托代理人：'),para('联系电话：'),para('乙方：（示例组织）'),para('联系电话：'),body(long),body(more),body('一、'+long),body('二、'+more),body('三、'+long));
-  assert.deepEqual([flow(q)[0],told(q)],['甲方：（经营者）',[]]);
+  assert.deepEqual([flow(q)[0],told(q)],[long,[]]);
+  assert.deepEqual(['甲方：（经营者）','乙方：（示例组织）','联系电话：'].map(t=>state(q,t)),['FIELD aux','FIELD aux','KEEP aux']);
   assert.equal(flow(parse(title('示例承租承诺书'),blank,para('承租方：'),para('法定代表人：'),para('联系电话：'),para('联系地址：'),blank,body(long),body(more),closing))[0],long);
 });
 test('blank columns beside a signature and names after the body are not signers or body',()=>{
@@ -343,9 +344,9 @@ test('common spellings around the signature, the head and the imprint are all re
   assert.equal(parse(title('示例学校报考指南'),blank,...[long,more,long+more].map(body)).structure.kind,'single');
   // 正文是分章写的，章名排在右边也还是正文。
   assert.equal(reason(parse(title('示例管理办法'),blank,right('第一章　总则'),body('第一条 '+long),body('第二条 '+more)),'body_start'),'');
-  // 委托书先写双方，不问是不是主送，也不提醒没有空两格。
+  // 委托书先写双方，那几栏留给人手写，不算正文，不问是不是主送，也不提醒没有空两格。
   const party=parse(title('示例委托书'),blank,para('委托人：'),para('受委托人：'),para('身份证号：'),body(long),body(more),closing);
-  assert.deepEqual([flow(party)[0],told(party).filter(k=>['addressee','body_start'].includes(k)),clue(party,'body_start')],['委托人：',[],[]]);
+  assert.deepEqual([flow(party)[0],told(party).filter(k=>['addressee','body_start'].includes(k)),clue(party,'body_start')],[long,[],[]]);
   // 联系人和电话写在说完的一句话下面，排得和正文一样也不奇怪。
   assert.deepEqual(clue(parse(...notice,body('联系人：王小明'),body('联系电话：0000-0000000'),closing),'body_end').filter(r=>/排得一样/.test(r)),[]);
   // 占位的日期只换日期，「日期：」留下；不带冒号的「日期」不是单位名称。

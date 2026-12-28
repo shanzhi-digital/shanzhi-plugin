@@ -432,7 +432,7 @@ function settleNames(blocks, manual, rows) {
     const before = {...b};
     if (b.disposition === 'FIELD') leaveNames(b);
     else if (b.disposition === 'REVIEW' && !text.has(b) && (rows.has(b) || !b.apart)) {
-      const sure = rows.has(b) && columnsIn(b.text,b.names)?.every(x => columnName.test(x.label));
+      const sure = /^(?:head|tail)$/.test(b.column) || rows.has(b) && columnsIn(b.text,b.names)?.every(x => columnName.test(x.label));
       // 识别时没看出是什么、名称又不常见的，独立检查照样要看它。
       if (bindRow(b,rows.get(b) || 'aux') && !sure) b.loose = true;
     }
@@ -1016,6 +1016,71 @@ function imprintStart(main, start) {
   for (const b of main.slice(stop)) if (ruled(b) || b.disposition === 'REVIEW' && !b.cell && headPattern.test(b.text)) Object.assign(b,{disposition:'REMOVE',gone:ruled(b) ? 'line' : undefined,role:'banji',slots:[]});
   return stop;
 }
+/**
+ * 正文区里成组的栏目：标出在开头、结尾还是中间。开头和结尾的移出正文，每次都要填；中间的移走会把正文断成两截，只标不动。
+ * 用户指过正文从哪里开始、到哪里结束的，正文区里的照用户的，不再移；above 是这时紧挨在正文上面的那一组，见 columnsAbove。
+ * stay 里的开头或结尾那一组留在正文里，见 recognize 里的 unnamed。
+ */
+function moveColumns(blocks, rows, picks, above, stay) {
+  const main = blocks.filter(b => b.part === MAIN && !b.box), flows = main.filter(b => b.disposition === 'FLOW');
+  if (!flows.length) return;
+  const flow = flows.filter(b => b.text.trim()), before = new Map(main.map((b,i) => [b,main[i-1]]));
+  const places = columnGroups(flow.map(b => ({text:b.text,heading:/^h[1-3]$/.test(b.role),listed:b.listed,gap:!before.get(b)?.text.trim()})));
+  for (const [i,b] of flow.entries()) if (places[i]) b.column = places[i];
+  // 单独看像签名栏的「申请人：」，在这一组里也只是一栏。
+  for (const b of above) Object.assign(b,{disposition:'REVIEW',slots:[],column:'head'});
+  for (const place of ['head','tail']) if (!stay.has(place)) {
+    const own = main.filter(b => b.column === place && (b.disposition === 'REVIEW' || !picks[place === 'head' ? 'body_start' : 'body_end']));
+    let last;
+    for (const b of own) {
+      // 名单折到下面几行的，跟着上一栏一起换。
+      if (last && !/[:：]|\t|\s{3,}\S/.test(b.text.trim())) { Object.assign(b,{disposition:'REMOVE',gone:'joined',role:'aux'}); last.folds = true; continue; }
+      Object.assign(b,{disposition:'REVIEW',role:'body'});
+      rows.set(b,'aux');
+      last = b;
+    }
+    // 栏目和正文之间的空行不再算正文。
+    const left = flows.filter(b => b.disposition === 'FLOW'), from = left.findIndex(b => b.text.trim()), to = left.findLastIndex(b => b.text.trim());
+    for (const [i,b] of left.entries()) if (i < from || i > to) b.disposition = 'KEEP';
+  }
+}
+/**
+ * 用户确认过正文从哪一段开始，重新识别时上面那一组栏目不再是正文，要先定下来，不然会被认成主送、副标题。
+ * 从正文上面往回数，整组刚好接到正文为止，中间不能有别的行。返回它们在 lines 里的位置。
+ */
+function columnsAbove(lines, byId, id) {
+  const to = lines.findIndex(x => x.id === id);
+  const free = x => !x.cell && byId.get(x.id).disposition === 'REVIEW' && !byId.get(x.id).slots.length;
+  let from = to, best = [];
+  while (from > 0 && free(lines[from-1])) {
+    const near = lines.slice(--from,to+1).map((x,i) => ({text:x.text,gap:!i || x.gap > 0}));
+    // 正文那一段只用来看分不分得开。
+    const places = columnGroups([...near.slice(0,-1),{...near.at(-1),heading:true}]);
+    if (places.slice(0,-1).every(x => x === 'head')) best = lines.slice(from,to).map((_,i) => from+i);
+  }
+  return best;
+}
+// 「大会提案工作组联系人：」「本支部联系电话：」：前面那几个字说的是哪一家、哪件事，不能留在模板里。
+const contactLead = /^(?:e-?mail|[^:,。;!?]{1,20}?(?:联系人|联络人|电话|手机|邮箱|传真|联系方式)(?:及(?:联系)?(?:电话|方式))?(?:姓名|号码)?(?:\([^()]*\))?):/i;
+/** 认得出是联系信息、栏目名又留不下的一行，整行换成「联系信息」来填，原文一个字都不进名称。几行各填各的。只写着名称、后面空着的不换，换掉就没有名称了，由用户定。 */
+function bindContacts(blocks, skip) {
+  let count = 0;
+  for (const b of blocks) {
+    const t = normal(b.text);
+    if (b.part !== MAIN || b.cell || b.box || b.twin || b.disposition !== 'REVIEW' || b.old || b.apart || skip(b) || t.length > 80 || /[。;](?!$)|^\d/.test(t) || !contactLead.test(t) || !t.slice(t.indexOf(':')+1).replace(/[_\-—]/g,'')) continue;
+    bind(b,'联系信息'+(++count > 1 ? count : ''),true,[lead(b),b.text.trimEnd().length]);
+    Object.assign(b,{role:'aux'});
+    b.slots[0].policy = 'user_only';
+  }
+}
+/** 移出正文的栏目，来样里写着内容的每次都要填，不能默认空着；只留了空白和横线的，等人手写。名单折成几行的，可以填几行。 */
+function requireColumns(blocks, skip) {
+  for (const b of blocks) if (/^(?:head|tail)$/.test(b.column) && b.disposition === 'FIELD' && !skip(b)) for (const s of b.slots) {
+    if (/[^\s_—\-:：，,、；;。.]/.test(b.text.slice(s.start,s.end))) s.required = true;
+    if (b.folds && s === b.slots.at(-1)) s.kind = 'multi';
+  }
+  for (const b of blocks) delete b.folds;
+}
 function bindBody(blocks, lines, roles, fixed) {
   if (blocks.some(b => b.disposition === 'FLOW')) return;
   const main = blocks.filter(b => b.part === MAIN && !b.box), body = new Set(lines.filter((_,i) => roles[i].role === 'body').map(x => x.id));
@@ -1111,7 +1176,7 @@ function headRules(blocks, skip) {
   for (const b of found) if (b !== main[0] && typedLine.test(b.text)) Object.assign(b,{disposition:'REMOVE',gone:'line',role:'divider'});
   return found;
 }
-export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
+export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits, stay = new Set() } = {}) {
   // given 是来样里写明的字段标记和表格栏目，字段旁边的文字由来样自己负责。
   const blocks = base.map(b => ({...b,slots:b.slots.map(s => ({...s})),...(b.slots.length ? {given:true} : {})}));
   const styles = new Map(all(docs.get('word/styles.xml'),'w:style').map(n => [n.attrs['w:styleId'],n]));
@@ -1156,25 +1221,31 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
     const role = picked.get(line.id) || settledRole(byId.get(line.id)) || marked.has(line.id) && only.body.has(i) && 'body';
     if (role) fixed[i] = role;
   }
+  const above = picks.body_start?.length ? columnsAbove(lines,byId,picks.body_start[0]) : [];
+  for (const i of above) fixed[i] ??= 'aux';
   const result = outline(lines,{pins:fixed,only,settled:new Set(Object.keys(picks)),whole,marked:base.some(b => b.text.includes('{{')),titled:blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title'))});
   // 只写着 {{正文}} 的段落，正文不在这里时就没有用了。
   for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) Object.assign(byId.get(line.id),{disposition:'REMOVE',gone:'filler'});
   for (const [i,f] of result.lines.entries()) if (f.listed) byId.get(lines[i].id).listed = true;
   const rows = apply(blocks,lines,result,itemised,picked,picking,manual);
+  moveColumns(blocks,rows,picks,above.map(i => byId.get(lines[i].id)),stay);
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
   release(blocks,picks);
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{gone:rest.disposition === 'REMOVE' ? 'user' : undefined,slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
+  requireColumns(blocks,b => manual.has(b.id));
+  bindContacts(blocks,b => manual.has(b.id));
+  // 一组里有一栏认不出名称的，移出去这一栏就没了，整组留在正文里跟着重写。用户指明正文在这一组下面的，照用户的。
+  const unnamed = ['head','tail'].filter(place => !stay.has(place) && !(place === 'head' && above.length) && blocks.some(b => b.column === place && b.disposition === 'REVIEW' && !manual.has(b.id)));
+  if (unnamed.length) return recognize(base,docs,{picks,whole,itemised,manual,edits,stay:new Set([...stay,...unnamed])});
   bindCopies(blocks,b => picked.has(b.id) || manual.has(b.id));
   joinList(blocks,manual);
   keepPaste(blocks,manual);
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));
-  const flow = blocks.filter(b => b.part === MAIN && !b.box).map((b,i,main) => ({b,gap:!main[i-1]?.text.trim()})).filter(({b}) => b.disposition === 'FLOW' && b.text.trim());
-  for (const [i,place] of columnGroups(flow.map(({b,gap}) => ({text:b.text,heading:/^h[1-3]$/.test(b.role),listed:b.listed,gap}))).entries()) if (place) flow[i].b.column = place;
   // 理由只跟着清掉的段落走，后来又留下、改成字段的不带。
   for (const b of blocks) if (b.disposition !== 'REMOVE' || !b.gone) delete b.gone;
   const isTitle = b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title');
@@ -1218,6 +1289,8 @@ const byBlock = (doubts,lines) => doubts.map(d => ({ ...d, lines:d.lines.map(i =
 /** 按当前归属再独立检查一遍。用户改过归属后也用它复核。 */
 export function recheck({ blocks, docs, structure }) {
   if (structure.kind === 'form') return [];
-  const lines = describeLines(blocks,docs);
-  return byBlock(checkStructure(blocks,lines),lines).filter(d => !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length && !(d.points < 0)));
+  const lines = describeLines(blocks,docs), start = blocks.find(b => b.disposition === 'FLOW' && b.text.trim())?.id, led = blocks.some(b => b.column === 'head' && b.disposition !== 'FLOW');
+  // 上面刚移出去一组栏目的，正文第一行居中写着「议定事项」也不是标题，写着「某某：」也不是主送。
+  const settled = d => led && ['body_start','addressee'].includes(d.item) && d.alternatives.length && d.alternatives.every(a => Object.keys(a.pins).every(id => id === start));
+  return byBlock(checkStructure(blocks,lines),lines).filter(d => !settled(d) && !(structure.outside && d.item === 'title') && !(structure.tagged && !d.lines.length && !(d.points < 0)));
 }
