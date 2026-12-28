@@ -755,11 +755,11 @@ export function harmonize(blocks, edits = new Map()) {
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
   mirror(blocks);
 }
-/** 贴证件的地方每份都一样。上面那一段留在模板里的，它也留下；上面是旧附件、还没定的，跟着一起走。 */
+/** 贴证件的地方每份都一样。上面那一段留在模板里的，它也留下；上面是旧附件、还没定的，跟着一起走。字多到核对那一关不放行的，照旧由用户定。 */
 function keepPaste(blocks, manual) {
   let above;
   for (const b of blocks) if (b.part === MAIN && b.text.trim() && !b.twin) {
-    if (!b.cell && !manual.has(b.id) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD') && ['KEEP','FIELD'].includes(above?.disposition) && pastePlace(b.text,b.box)) Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]});
+    if (!b.cell && !manual.has(b.id) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD') && ['KEEP','FIELD'].includes(above?.disposition) && pastePlace(b.text,b.box) && !judge(b.text).problem) Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]});
     if (!b.box) above = b;
   }
 }

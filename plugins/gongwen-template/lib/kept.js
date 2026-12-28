@@ -1,7 +1,7 @@
 import { normal } from './blocks.js';
 import { spelled } from './carry.js';
 import { isSurname, personIn, startsWithSurname } from './person.js';
-import { headingWords, isLabel, onlyLabels, pastePlace, rarer } from './columns.js';
+import { headingWords, isLabel, onlyLabels, rarer } from './columns.js';
 
 // 原样留在母版里的文字，全部由这里判断。上传以后收不回来，所以只放行说得清的，拿不准的都列出来请用户核对。
 const general = /^(?:各|本|贵|我|该|你|有关|相关|上级|下级|所属|直属)|^.{0,2}(?:单位|机关|部门|公司|领导|同志)$/;
@@ -85,7 +85,7 @@ export function judge(text, loose = false) {
   if (writtenDate.test(t)) return { problem:'「'+t.slice(0,20)+'」里有具体日期' };
   const column = filledColumn(text);
   if (column) return { problem:'「'+column+'」后面还有来样的内容' };
-  const whole = stock.test(t) || nameList(t) || formName(t) || pastePlace(text,true);
+  const whole = stock.test(t) || nameList(t) || formName(t);
   if (!whole && t.split(/[。!?;]/).some((x,i,all) => x.length >= 12 && !nameList(x) && !formName(x) || i < all.length-1 && x.length >= 4)) return { problem:'这是来样的原句' };
   return { ask:[text.trim().replace(/\s+/g,' ')] };
 }

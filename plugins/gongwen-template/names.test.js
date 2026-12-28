@@ -385,14 +385,16 @@ test('a printed place for a seal is kept, whatever its spacing',()=>{
 });
 test('the place to paste a copy of a card stays, and goes with what it hangs under',()=>{
   const box=(...rows)=>'<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wps:txbx xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:txbxContent>'+rows.join('')+'</w:txbxContent></wps:txbx></wp:anchor></w:drawing></w:r></w:p>';
-  const places=['身份证复印件粘贴处','被授权人身份证复印件（正反面）','居民身份证复印件（反面）粘贴处','法定代表人身份证背面复印件贴于此处','提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章。','营业执照复印件粘贴处'];
+  const places=['身份证复印件粘贴处','被授权人身份证正面','身份证反面粘贴区','法人身份证复印件','居民身份证复印件（反面）粘贴处','营业执照复印件','近期照片粘贴处'];
   for(const t of places){
     const q=parse(box(para(t))), b=at(q,t); assert.equal(b.disposition,'KEEP',t);
     // 用户也可以照旧清掉；留下的字编译时放行。
     assert.ok(master(q).text.includes(t),t); assert.ok(!master(change(q,[{id:b.id,disposition:'REMOVE'}])).text.includes(t));
   }
-  // 带着姓名、单位、号码的，说别的事的，不放行，还是由用户定。
-  for(const t of ['王小明身份证复印件粘贴处','示例集团营业执照复印件粘贴处','法定代表人和志强身份证复印件（正反面）','身份证复印件粘贴处110101199001011234','照片与网报照片为同一模板','请携带身份证复印件到示例大厦办理']) assert.notEqual(at(parse(box(para(t))),t)?.disposition,'KEEP',t);
+  // 带着姓名、单位、号码的，写成一句话的，说别的事的，不认，还是由用户定。
+  for(const t of ['王小明身份证复印件粘贴处','示例集团营业执照复印件粘贴处','和志强身份证正面','身份证复印件粘贴处110101199001011234','提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章。','照片与网报照片为同一模板','请携带身份证复印件到示例大厦办理','身份证','照片']) assert.ok(!pastePlace(t,true),t);
+  // 认得出、可是核对那一关不放行的，也由用户定，不为它另开口子。
+  const longer='被授权人身份证复印件（正反面）', q=parse(box(para(longer))); assert.ok(pastePlace(longer,true)); assert.equal(at(q,longer).disposition,'REVIEW');
   // 写成普通一段的，要写明贴在这里；附件材料的名称不算。
   assert.equal(at(parse(para('委托人身份证复印件粘贴区')),'委托人身份证复印件粘贴区').disposition,'KEEP');
   assert.notEqual(at(parse(body('营业执照复印件')),'营业执照复印件').disposition,'KEEP');
@@ -400,5 +402,5 @@ test('the place to paste a copy of a card stays, and goes with what it hangs und
   const old=parse('<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1'),para('示例授权书','center'),body(long),body(long),box(para(places[0])));
   assert.notEqual(at(old,places[0]).disposition,'KEEP');
   // 故意重复很多遍的，也很快认完。
-  const from=cpu(); for(let i=0;i<300;i++) assert.ok(!pastePlace('身份证'+'在此处'.repeat(12)+'强',true)); assert.ok(cpu()-from<500);
+  const from=cpu(); for(let i=0;i<300;i++) assert.ok(!pastePlace('身份证'+'在此处'.repeat(500)+'强',true)); assert.ok(cpu()-from<500);
 });
