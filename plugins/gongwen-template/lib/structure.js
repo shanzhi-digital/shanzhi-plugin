@@ -755,6 +755,17 @@ export function harmonize(blocks, edits = new Map()) {
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
   mirror(blocks);
 }
+/** 名单写到行末是顿号，还没写完，下一行接着写的是同一栏。并到上一行一起填，那一栏可以填几行。下一行自己另有栏目名的不算。 */
+function joinList(blocks, manual) {
+  let above;
+  for (const b of blocks) if (b.part === MAIN && !b.box && !b.cell && b.text.trim()) {
+    const last = above?.slots.at(-1), open = last && ['aux','note'].includes(above.role) && above.disposition === 'FIELD' && !above.text.slice(last.end).trim();
+    if (open && /、\s*$/.test(above.more || above.text) && !manual.has(b.id) && !/[:：]/.test(b.text) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD')) {
+      Object.assign(b,{disposition:'REMOVE',role:above.role,slots:[]}); last.kind = 'multi'; above.more = b.text;
+    } else above = b;
+  }
+  for (const b of blocks) delete b.more;
+}
 /** 贴证件的地方每份都一样。上面那一段留在模板里的，它也留下；上面是旧附件、还没定的，跟着一起走。字多到核对那一关不放行的，照旧由用户定。 */
 function keepPaste(blocks, manual) {
   let above;
@@ -1129,6 +1140,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
+  joinList(blocks,manual);
   keepPaste(blocks,manual);
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);

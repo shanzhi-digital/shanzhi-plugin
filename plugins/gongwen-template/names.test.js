@@ -404,3 +404,21 @@ test('the place to paste a copy of a card stays, and goes with what it hangs und
   // 故意重复很多遍的，也很快认完。
   const from=cpu(); for(let i=0;i<300;i++) assert.ok(!pastePlace('身份证'+'在此处'.repeat(500)+'强',true)); assert.ok(cpu()-from<500);
 });
+test('a list that breaks after a pause mark goes on in the next line',()=>{
+  const people='参加人员：甲某、乙某、丙某、', next='丁某、戊某', q=parse(body(people),body(next),body('会议记录：己某')), b=at(q,people);
+  assert.deepEqual([b.disposition,b.slots.length,b.slots[0].kind],['FIELD',1,'multi']); assert.deepEqual([at(q,next).disposition,at(q,next).slots.length],['REMOVE',0]);
+  assert.equal(at(q,'会议记录：己某').disposition,'FIELD'); const {text}=master(q); assert.match(text,/参加人员：/); assert.doesNotMatch(text,/某/);
+  // 连着断几行的，都并上来；写完了的那一行以后不再并。
+  const many=parse(body(people),body('丁某、戊某、'),body('庚某'),body('（此件公开发布）'));
+  assert.deepEqual(['丁某、戊某、','庚某'].map(t=>at(many,t).disposition),['REMOVE','REMOVE']); assert.equal(at(many,'（此件公开发布）').role,'note');
+  // 行末不是顿号的、下一行自己另有栏目名的，各是各的。
+  assert.equal(at(parse(body('参加人员：甲某、乙某'),body('（此件公开发布）')),'（此件公开发布）').disposition,'FIELD');
+  for(const t of ['会议记录：己某','备注：己某请假']) assert.equal(at(parse(body(people),body(t)),t).disposition,'FIELD',t);
+  // 用户自己定过的那一行不动。
+  const again=x=>apply(x,pick(x,'title',[x.blocks.find(b=>b.slots.some(s=>s.key==='title')).id])), up=at(q,people).id, low=at(q,next).id;
+  // 给这一栏改了名，重新识别以后续行还是并着的。
+  const named=again(change(q,[{id:up,slots:[{key:at(q,people).slots[0].key,label:'到会人员'}]}])); assert.equal(at(named,people).slots[0].label,'到会人员'); assert.equal(at(named,next).disposition,'REMOVE');
+  let set=again(change(q,[{id:up,disposition:'REMOVE'}])); assert.equal(at(set,next).role,'note');
+  set=change(set,[{id:low,slots:[{key:at(set,next).slots[0].key,label:'续写人员'}]}]);
+  set=again(change(set,[{id:up,disposition:'FIELD'}])); assert.equal(at(set,next).disposition,'FIELD'); assert.equal(at(set,next).slots[0].label,'续写人员');
+});
