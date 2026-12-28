@@ -110,7 +110,7 @@ test('multiple tags retain intervening text and footer page fields',()=>{
   const c=compileTemplate(parsed);
   const {docx}=renderDocument({...c,fields:Object.fromEntries(c.manifest.fields.map(s=>[s.key,s.label]))});
   assert.match(xml(docx),/项目事项 · 部门/);
-  assert.match(xml(docx,'word/footer1.xml'),/w:fldSimple w:instr=" PAGE "/);
+  assert.match(xml(docx,'word/footer1.xml'),/begin.*<w:instrText[^>]*> PAGE <.*separate.*<w:t[^>]*>1<.*end/s);
 });
 
 test('fields without a stored result vanish together with their operands',()=>{

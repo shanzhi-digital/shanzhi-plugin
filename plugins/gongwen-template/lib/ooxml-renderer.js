@@ -6,7 +6,7 @@ import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
 import { freed, settleImprint } from './imprint.js';
-import { areaWidths, charSize, extraLines, fitLine, follow, keepCenter, setHanging, setProp } from './adjust.js';
+import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { fitClosing, linesOf } from './closing.js';
@@ -104,8 +104,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
     if (level) setProp(p,el('w:keepNext'));
     if (!hang) return [p];
     look ??= createFormatter(stylesDoc).paragraph(p);
-    const start = (look.left+look.first)/look.size/20, [from,to] = hang;
-    setHanging(p,start+from,start+to,look.size);
+    const [from,to] = hang, u = look.size*20;
+    setIndent(p,{left:look.left+look.first+to*u,first:(from-to)*u});
     if (!gap || style.gap === false) return [p];
     const space = structuredClone(formats.get(style));
     space.children = space.children.filter(n => n.name === 'w:pPr');
@@ -139,6 +139,14 @@ const sampleBodyMarkdown = `为掌握全市重点工作进展，及时协调解�
 督查组将采取实地走访、查阅资料等方式，重点了解群众反映集中的问题。各单位应如实提供情况，已有工作台账可直接使用，无需另行编制材料。
 特此通知。`;
 const badges = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫';
+/** 下划线按来样那一截的写。属性有规定的先后，删掉旧的，放回字号后面。 */
+function underline(run, on) {
+  if (!child(run,'w:rPr')) run.children.unshift(el('w:rPr'));
+  const props = child(run,'w:rPr'), after = /^w:(?:effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang|eastAsianLayout|specVanish|oMath|rPrChange)$/;
+  props.children = props.children.filter(c => c.name !== 'w:u');
+  const at = props.children.findIndex(c => after.test(c.name));
+  props.children.splice(at < 0 ? props.children.length : at,0,el('w:u',{'w:val':on ? 'single' : 'none'}));
+}
 function shade(run, fill) {
   if (!child(run,'w:rPr')) run.children.unshift(el('w:rPr'));
   const props = child(run,'w:rPr');
@@ -203,13 +211,13 @@ function pieces(value, attrs) {
 const isTurn = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /**
  * 联合落款、几个主送分行写时，每行单独成段，和第一行一样的缩进和前导空格。用换行符的话第二行会掉到最左边。
- * 前面写着「单位名称：」一类栏目名的，后面几行对着栏目名后面排。标题居中，仍用换行。段落里另有固定文字的也不拆。
+ * 前面写着「单位名称：」一类栏目名的，后面几行对着栏目名后面排。后面跟着「（盖章）」一类说明的，说明留在最后一行。标题居中，仍用换行。段落里另有固定文字的也不拆。
  */
 function splitLines(p, values, { paragraph }) {
   const text = logical(p), tokens = [...text.matchAll(/⟦GWT:(\w+)⟧/g)], slot = tokens.length === 1 && values.get(tokens[0][1]);
   if (!slot || slot.kind === 'cell' && !/^(?:cc|print_info)$/.test(slot.key) || slot.key === 'title') return [p];
-  const label = text.slice(0,tokens[0].index), named = !!label.trim();
-  if (text.slice(label.length+tokens[0][0].length).trim() || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
+  const label = text.slice(0,tokens[0].index), named = !!label.trim(), tail = text.slice(label.length+tokens[0][0].length).trim();
+  if (tail && !/^(?:[（(][^（）()]+[）)]\s*)+[：:]?$/.test(tail) || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
   if (count < 2) return [p];
   dropHollow(p);
@@ -223,6 +231,16 @@ function splitLines(p, values, { paragraph }) {
     copy.line = i;
     copy.shared = shared;
     if (i) copy.attrs = {};
+    if (tail) {
+      copy.under = true;
+      copy.tail = last ? 0 : textWidth(tail,1)/20;
+      let seen = false;
+      if (!last) for (const t of runs(copy)) {
+        const text = textOf(t), at = text.indexOf(tokens[0][0]);
+        if (seen || at >= 0) setText(t,seen ? '' : text.slice(0,at+tokens[0][0].length));
+        seen ||= at >= 0;
+      }
+    }
     // 栏目名换成一样宽的空格，不另算缩进：有的软件按字数、有的按宽度算，两种写法混着就对不齐。
     if (i && named) {
       copy.under = true;
@@ -249,8 +267,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
   p.alone = !p.under && !text.replace(/⟦GWT:\w+⟧/g,'').trim();
-  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。
-  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim())) {
+  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。来样本来就空着等人手填的留下。
+  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim() && !values.get(key).blank)) {
     for (const t of nodes) setText(t,'');
     return;
   }
@@ -271,16 +289,20 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
         known = {whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)};
         if (p.shared) p.shared.known = known;
       }
-      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
-      if (!annotated && copyName(slot) && !value && dedicatedCc(before,after)) {
+      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      if (!annotated && copyName(slot) && !filled && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
       }
-      parts.push({value:slot.badge+value,fill:slot.fill});
+      // 没填的：来样印着横线、「年　月　日」的，原样写回去给人手填。一行里写几栏的，后面隔着空格还有字时，空出来样那么宽，后面的不往左跑。
+      const printed = !annotated && !filled && slot.blank, value = printed ? printed.map(([t]) => t).join('') : !annotated && !filled && /^[ \u3000]{2,}\S/.test(after.replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value || '')) ? '\u3000'.repeat(Math.round(slot.was || 0)) : filled;
+      parts.push(...printed ? printed.map(([value,under]) => ({value,under})) : [{value:slot.badge+value,fill:slot.fill}]);
       // 分成几行的按最长的一行算，各行挪动一样多，才对得齐。
       const widest = p.line === undefined ? textWidth(value,1)/20 : most;
       p.grown = (p.grown || 0)+widest-(slot.was ?? Infinity);
-      p.slack = widest-textWidth(line.trim(),1)/20;
+      // 空着没垫的栏目只让这一行短一截，中间该收多少空格不因此少算。
+      p.gone = (p.gone || 0)+(value ? 0 : slot.was || 0);
+      p.slack = widest-textWidth(line.trim(),1)/20+(p.tail || 0);
     }
     if (parts.length) {
       p.filled = p.keys.every(key => /^(?:signer|date)(?:_\d+)?$/i.test(key) || /^(?:落款|成文日期)/.test(values.get(key)?.label)) ? 'closing' : 'line';
@@ -290,20 +312,21 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
     offset += raw.length;
   }
 }
-// 同一 run 可能混排多个槽位和固定文字，只在标注预览中按槽位拆分。
-function annotatedRuns(run, replacements) {
+// 同一 run 可能混排多个槽位和固定文字。标注预览按槽位拆分，写回手填的空白时按有没有下划线拆分。
+function splitRuns(run, replacements, annotated) {
   const props = child(run,'w:rPr');
   const result = [];
-  function append(node, fill) {
+  function append(node, fill, under) {
     const r = el('w:r',{...run.attrs},props ? [structuredClone(props),node] : [node]);
     if (fill) shade(r,fill);
+    if (under !== undefined) underline(r,under);
     result.push(r);
   }
   for (const t of run.children) {
     if (t === props) continue;
     if (!replacements.has(t)) { append(t); continue; }
-    for (const {value,fill} of replacements.get(t)) {
-      for (const node of pieces(value,t.attrs)) append(node,fill);
+    for (const {value,fill,under} of replacements.get(t)) {
+      for (const node of pieces(value,t.attrs)) append(node,annotated && fill,under);
     }
   }
   return result;
@@ -331,8 +354,8 @@ function fill(doc, values, body, annotated, formatter) {
         if (fixed.length) body[0].children.splice(body[0].children.findIndex(x => x.name === 'w:pPr')+1,0,...fixed);
         return body;
       }
-      if (annotated && c.name === 'w:r' && c.children.some(t=>replacements.has(t))) {
-        return annotatedRuns(c,replacements);
+      if (c.name === 'w:r' && c.children.some(t => replacements.has(t) && (annotated || replacements.get(t).some(part => part.under !== undefined)))) {
+        return splitRuns(c,replacements,annotated);
       }
       return [c];
     });
@@ -370,9 +393,9 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   check(slots.every(s => keys.has(s.key)) && keys.has('BODY_FLOW') === !!manifest.flow, 'BAD_BINDINGS','槽位清单不完整。');
   const annotated = preview && mode !== 'clean';
   // 来样里各字段原来有几个字宽。以前保存的模板没有记，就不调整空格。
-  const { was = {}, aim = 0, closing:placed = false } = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body || {};
-  const values = new Map(slots.map((s,i) => [s.key,{
-    key:s.key, label:s.label, kind:s.kind, was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
+  const { was = {}, closing:placed = false } = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body || {};
+  const { blanks = {} } = bindings, values = new Map(slots.map((s,i) => [s.key,{
+    key:s.key, label:s.label, kind:s.kind, blank:Object.hasOwn(blanks,s.key) && blanks[s.key], was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
@@ -407,11 +430,9 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (story.test(part)) fill(doc,values,body,annotated,formatter);
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
-      const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim()), date = closing.find(p => p.keys[0] === 'date'), chars = date ? charSize(date,formatter) : 0;
-      walk(doc,(n,parents) => { if (free(n,parents)) { if (placed && closing.includes(n) && n.keys.length === 1) return; if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown,n.keys[0] === 'signer' ? aim : 0,chars); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
+      const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim());
+      walk(doc,(n,parents) => { if (free(n,parents)) { if (placed && closing.includes(n) && n.keys.length === 1) return; if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown+(n.gone || 0),n.line === undefined ? 0 : n.slack); } });
       if (placed) fitClosing(closing.filter(p => p.keys.length === 1),formatter,width);
-      // 并排写几家单位的落款分成几行时，后面几行也对着日期。另一方的日期照来样的位置。
-      if (aim && date) for (const p of closing) if (!/^(?:signer|date(?:_\d+)?)$/.test(p.keys[0]) && !/^成文日期/.test(values.get(p.keys[0])?.label)) follow(p,date,formatter,width(p));
       const blank = blankTest(stylesDoc), flow = new Set(body);
       const join = (p,name = 'w:keepNext') => setProp(p,el(name));
       const inImprint = key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; };

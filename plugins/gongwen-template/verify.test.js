@@ -416,7 +416,7 @@ test('a page number written as a simple field takes its colour in the painted co
     assert.doesNotMatch(xml,/w:fldSimple/);
     assert.match(xml,/begin.*PAGE.*separate.*<w:color w:val="\w{6}"\/>.*<w:t[^>]*>1<.*end/s);
   }
-  assert.match(readZip(compiled.cleanDocx).get('word/footer1.xml').toString(),/w:fldSimple/);
+  assert.doesNotMatch(readZip(compiled.cleanDocx).get('word/footer1.xml').toString(),/w:fldSimple|<w:color/);
 });
 test('a page number the engine works out by itself never borrows the colour of the last paragraph',()=>{
   // 域写在一个 run 里、没有现成结果的，引擎现算出来的数字沿用正文最后一段的颜色，会被认成版记写在页脚的位置。

@@ -31,19 +31,40 @@ export function partsOf(p) {
   walk(p,n => { if (n !== p && n.name === 'w:p') return false; if (n.name === 'w:t') parts[parts.length-1] += textOf(n); else if (isBreak(n)) parts.push(''); });
   return parts.filter(t => t.trim());
 }
-/** 首行缩进写成字数和磅值两种，字号变了也对得上。字数往下取整，同样是怕放不下。 */
-export function setFirstLine(p, twips, size, was, chars) {
-  const {'w:hanging':_,'w:hangingChars':__,...kept} = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, first = Math.max(0,Math.round(twips));
-  // 有的软件按样式的字号算字数，样式和正文字号不同时会差出好几个字。来样只写了多宽的，也只写多宽。was 是原来的宽度，样式里另有缩进时对不上。
-  // 原来没有缩进、靠空格摆位的，跟着日期那一行：chars 是它的字号，没写字数的是 0。字号不同时按字数算会各偏各的，只写多宽。
-  const plain = kept['w:firstLineChars'] === undefined && was !== undefined && was === (Number(kept['w:firstLine']) || 0) && !(chars === size && !was);
-  setProp(p,el('w:ind',{...kept,...(plain ? {} : {'w:firstLineChars':String(Math.floor(first*5/size+1e-6))}),'w:firstLine':String(first)}));
+/**
+ * 写缩进只走这里：只写磅值，字数写 0，盖住样式里带来的。写成「几个字」的，有的软件一律按段落样式的字号算，会偏出去一大截。
+ * 没给的那几边照旧。first 小于 0 是悬挂。
+ */
+export function setIndent(p, { left, right, first }) {
+  const attrs = {...child(child(p,'w:pPr'),'w:ind')?.attrs};
+  const put = (value, name, other) => {
+    if (value === undefined) return;
+    for (const tail of ['','Chars']) delete attrs['w:'+other+tail];
+    attrs['w:'+name] = String(Math.round(value));
+    attrs['w:'+name+'Chars'] = '0';
+  };
+  put(left,'left','start');
+  put(right,'right','end');
+  // 首行和悬挂是同一项，样式里写的是另一种的，也要写 0 盖住。
+  if (first < 0) { put(-first,'hanging','firstLine'); attrs['w:firstLineChars'] = '0'; }
+  else if (first !== undefined) { put(first,'firstLine','hanging'); attrs['w:hangingChars'] = '0'; }
+  setProp(p,el('w:ind',attrs));
 }
-/** 生成时把首行起点挪到 first。样式的字比实际的大时，预览按样式的字算字数，会顶到版心外面、一行只剩一个字，这时只写宽度。 */
-function moveTo(p, first, f, { styleSize }, chars) {
-  setFirstLine(p,first,f.size,f.first,chars);
-  const own = child(child(p,'w:pPr'),'w:ind').attrs;
-  if (own['w:firstLineChars'] && styleSize(p) > f.size) own['w:firstLineChars'] = '0';
+/**
+ * 按字数写的缩进换成磅值，看到的宽度不变。返回有没有改动。
+ * 首行的字和段落样式一样大的，怎么算都一样，照旧写字数，在 Word 里改了字号还会跟着变。
+ * 自己挂着自动编号、又没写缩进的也不换：编号的缩进压过样式，写到段落上反而盖掉它。自己写了磅值的照换：来样里这样的 78 段，磅值都正好等于样式的字数。
+ */
+export function inPoints({ paragraph, styleSize }, doc) {
+  let changed = false;
+  for (const p of all(doc,'w:p')) {
+    const f = paragraph(p), props = child(p,'w:pPr'), own = child(props,'w:ind')?.attrs || {}, usual = styleSize(p), size = Number(val(child(child(all(p,'w:r')[0],'w:rPr'),'w:sz')))/2 || usual, numbered = Number(val(child(child(props,'w:numPr'),'w:numId'))) > 0;
+    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => (side !== 'first' || size !== usual) && (!numbered || names[side].some(name => ['','Chars'].some(tail => own['w:'+name+tail] !== undefined))));
+    if (!sides.length) continue;
+    setIndent(p,Object.fromEntries(sides.map(side => [side,f[side]])));
+    changed = true;
+  }
+  return changed;
 }
 // 底色是提醒人填写用的，写进成品就成了瑕疵。底是白的，上面铺着灰点的也算。
 const tinted = n => n.name === 'w:highlight' && val(n) !== 'none' || n.name === 'w:shd' && (!/^(?:auto|ffffff)?$/i.test(n.attrs['w:fill'] || '') || /^(?:pct|solid|.+(?:Stripe|Cross)$)/.test(val(n)));
@@ -90,6 +111,13 @@ export function fieldSpans(b) {
     return {...s,start,end:s.end-tail};
   });
 }
+/** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。 */
+export function printedBlank(b, { start, end }) {
+  const text = b.text.slice(start,end), lined = underlines(b.node), marks = Array.from(text,(ch,i) => lined.has(start+i)), found = [];
+  if (/[^\s_＿年月日时分至到:：—\-~～]/.test(text) || !/[年月日时分至_＿]/.test(text) && !marks.includes(true)) return;
+  marks.forEach((on,i) => { if (found.at(-1)?.[1] === on) found.at(-1)[0] += text[i]; else found.push([text[i],on]); });
+  return found;
+}
 /** 字段原来的文字分成几行时，中间的换行和制表符跟着旧文字一起去掉。 */
 export function dropBreaks(p, spans) {
   const gone = new Set();
@@ -114,11 +142,6 @@ export function areaWidths(main) {
   });
   return p => found.get(p) ?? width;
 }
-/** WPS 有时把首行缩进的磅值写成上限 31680，这时只有字数是真的。 */
-const spotOf = (p, f) => {
-  const chars = Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']);
-  return f.first >= 31680 && chars > 0 ? {...f,first:chars*f.size/5} : f;
-};
 /** 行网格一行多高，没有网格的是 0。 */
 export function pitchOf(section) {
   const grid = child(section,'w:docGrid')?.attrs;
@@ -158,18 +181,16 @@ function leadWidth(p, usual) {
 }
 /** 标题没有设居中、靠空格或缩进摆在中间的，改成真正的居中。几行标题要都在中间才算。 */
 export function centerTitle(lines, { paragraph, styleSize }, width) {
-  const first = lines[0]?.node, looks = lines.map(b => ({b,f:spotOf(b.node,paragraph(b.node))}));
+  const first = lines[0]?.node, looks = lines.map(b => ({b,f:paragraph(b.node)}));
   if (!first) return;
   const spots = looks.map(({b,f}) => {
-    // 左缩进同时写了字数和磅值时，字数是按正文字号算的，换成标题字号会偏大，以磅值为准。
-    const left = Number(child(child(b.node,'w:pPr'),'w:ind')?.attrs['w:left']) || f.left;
-    const offset = left+f.first+leadWidth(b.node,styleSize(b.node) || f.size)+f.tabs*420, u = f.size*20;
+    const offset = f.left+f.first+leadWidth(b.node,styleSize(b.node) || f.size)+f.tabs*420, u = f.size*20;
     // 占位的 × 有的软件按一个字宽排，有的按半个，两种都量，取更像居中的那种。
     return [b.text.trim(),b.text.trim().replace(/×/g,'一')].map(text => {
       const own = textWidth(text,f.size);
       // 一段写成两行、靠悬挂缩进让第二行落在中间的，看第二行的位置。
-      const rest = f.first < 0 ? own-Math.floor((width-rightOf(b.node,f.size)-offset)/u)*u : 0;
-      if (rest > 0) return { own:rest, offset:left, off:Math.abs(left+rest/2-width/2) };
+      const rest = f.first < 0 ? own-Math.floor((width-f.right-offset)/u)*u : 0;
+      if (rest > 0) return { own:rest, offset:f.left, off:Math.abs(f.left+rest/2-width/2) };
       return { own, offset, off:f.align === 'center' ? 0 : Math.abs(offset+own/2-width/2) };
     }).reduce((a,b) => b.off < a.off ? b : a);
   });
@@ -179,7 +200,7 @@ export function centerTitle(lines, { paragraph, styleSize }, width) {
   if (!placed && looks[0].f.align !== 'center') return;
   // 居中又带悬挂缩进的，标题一折行，后面几行就偏到右边。
   if (placed || looks[0].f.first < 0) {
-    setProp(first,el('w:ind',Object.fromEntries(['left','leftChars','right','rightChars','firstLine','firstLineChars'].map(key => ['w:'+key,'0']))));
+    setIndent(first,{left:0,right:0,first:0});
     setProp(first,el('w:jc',{'w:val':'center'}));
   }
   // 字段前后剩下的空格和制表符会让居中偏向一边。
@@ -219,21 +240,16 @@ export function restart({ lvl, override }) {
   for (const n of [child(lvl,'w:start'),child(override,'w:startOverride')]) if (n) n.attrs['w:val'] = '1';
 }
 /** 不用自动编号以后，编号那一级带来的缩进补到段落上。 */
-export function foldIndent(p, { lvl }, size) {
+export function foldIndent(p, { lvl }) {
   const own = child(child(p,'w:pPr'),'w:ind')?.attrs || {}, ind = child(child(lvl,'w:pPr'),'w:ind')?.attrs;
   if (!ind || Object.keys(own).some(key => /left|start|first|hang/i.test(key))) return;
   const n = key => Number(ind['w:'+key]) || 0;
-  setFirstLine(p,(n('left') || n('start'))-n('hanging')+n('firstLine'),size);
+  setIndent(p,{first:Math.max(0,(n('left') || n('start'))-n('hanging')+n('firstLine'))});
 }
 // 手写编号沿用来样的标点，如「1．」「(一)」。和默认写法相同时不记。
 export function markOf(role, text) {
   if (role === 'h2') return /^\s*\(/.test(text) ? '()' : '';
   return role === 'h3' && /^\s*\d+([.．、] ?)/.exec(text)?.[1].replace(/^\.$/,'') || '';
-}
-/** 几个字的悬挂缩进：首行从 start 开始，折行后从 left 开始，单位都是字。leftChars 按 Word 的写法记首行的起点，left 才是折行后的。 */
-export function setHanging(p, start, left, size) {
-  const n = chars => String(Math.round(chars*100)), twips = chars => String(Math.round(chars*size*20));
-  setProp(p,el('w:ind',{'w:leftChars':n(start),'w:left':twips(left),'w:hangingChars':n(left-start),'w:hanging':twips(left-start)}));
 }
 /** 一段填好以后比来样多占几行。以前保存的模板没有记来样有多长，算 0。 */
 export function extraLines(p, { paragraph }, width) {
@@ -246,9 +262,9 @@ export function extraLines(p, { paragraph }, width) {
  * 放不下时减少空格，仍放不下的不管。空格实际多宽要看用户的字体，估不准，来样原来放得下，所以最多只减比来样多出来的宽度 grown（几个字）。没有空格、靠首行缩进定位的落款和日期减少缩进。居中的一行同样处理。
  */
 export function fitLine(p, formatter, area, movable, grown, slack = 0) {
-  const { paragraph, spaceWidth } = formatter, f = spotOf(p,paragraph(p)), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-rightOf(p,f.size);
+  const { paragraph, spaceWidth } = formatter, f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-f.right;
   // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
-  if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setFirstLine(p,0,f.size);
+  if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setIndent(p,{first:0});
   if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
@@ -273,8 +289,8 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const least = gap?.index && text.slice(0,gap.index).trim() ? 2 : 0, spots = gap ? Array.from({length:gap[0].length-least},(_,i) => gap.index+gap[0].length-1-i) : [], room = spots.reduce((sum,i) => sum+wide.get(i),0), need = used-width+spare*u;
   // 靠缩进摆过去的，整行往左让。中间空着一大截、收得下的，收中间。
   if (movable && need > 0 && room < used-width && grown > -Infinity) {
-    if (f.first >= need) moveTo(p,f.first-need,f,formatter);
-    else if (!f.first && f.left >= need) setProp(p,el('w:ind',{...child(child(p,'w:pPr'),'w:ind').attrs,'w:left':String(Math.round(f.left-need)),'w:leftChars':'0'}));
+    if (f.first >= need) setIndent(p,{first:f.first-need});
+    else if (!f.first && f.left >= need) setIndent(p,{left:f.left-need});
     return;
   }
   // 前面空一大截推过去的，收的也是整行往左让，照实际超出的收。
@@ -289,48 +305,40 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
     if (t.children[0]) t.children[0].value = kept;
   }
 }
-/** 段落自己写的右缩进。 */
-const rightOf = (p, size) => { const own = child(child(p,'w:pPr'),'w:ind')?.attrs || {}; return Number(own['w:right'] ?? own['w:end']) || (Number(own['w:rightChars']) || 0)*size/5; };
-/** 一行里并排写着几个名称，中间用空格隔开。 */
-const sideBySide = text => /\S\s{3,}\S/.test(text.trim());
-/** 缩进是按字数写的，返回字号；不是的返回 0。 */
-export const charSize = (p, { paragraph }) => Number(child(child(p,'w:pPr'),'w:ind')?.attrs['w:firstLineChars']) > 0 ? paragraph(p).size : 0;
-/** 一行字的中点离版心左边多远。from 表示只看从第几个字开始的一段，如「联系电话：」后面的日期。 */
-function middleOf({ node, text, from = 0 }, paragraph, width) {
-  const f = spotOf(node,paragraph(node)), line = text.trimEnd(), at = from+/^\s*/.exec(line.slice(from))[0].length, start = f.left+f.first;
-  const room = width-rightOf(node,f.size)-textWidth(line,f.size), side = f.align === 'right' ? room : f.align === 'center' ? (start+room)/2 : start;
-  return side+textWidth(line.slice(0,at),f.size)+textWidth(line.slice(at),f.size)/2;
-}
-/** 几家单位分两行并排写的，第一行已经改为对着日期，后面几行也对过去。 */
-export function follow(p, date, formatter, width) {
-  const { paragraph } = formatter, f = spotOf(p,paragraph(p)), text = textOf(p), day = textOf(date), gap = middleOf({node:date,text:day,from:Math.max(0,day.search(/\S{4}年/))},paragraph,width)-middleOf({node:p,text},paragraph,width);
-  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(text.trimEnd(),f.size)-spare*f.size*20, shift = Math.min(gap,Math.max(0,room));
-  if (f.align === 'left' && !f.tabs && f.first >= 0 && shift > f.size*20) moveTo(p,f.first+shift,f,formatter,charSize(date,formatter));
-}
 /**
  * 靠空格或缩进摆在右边的落款，本来是对着日期居中的。换成长短不同的单位名称后从同一处写起就会偏到一边，
  * 所以按差出来的一半挪动缩进，中点留在原处。grown 是比来样多出几个字。
- * 来样一行并排写几个单位的，只填一个时改为对着日期，aim 是两者的中点差几个字。
  */
-export function keepCenter(p, formatter, width, grown, aim, chars) {
-  const { paragraph } = formatter, f = spotOf(p,paragraph(p)), u = f.size*20;
-  if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || !aim && f.left+f.first+leadOf(f.text)*u < width*0.3) return;
-  const room = width-rightOf(p,f.size)-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2+(sideBySide(f.text) ? 0 : aim*u),Math.max(0,room));
-  if (f.first+shift >= 0) moveTo(p,f.first+shift,f,formatter,chars);
+export function keepCenter(p, { paragraph }, width, grown) {
+  const f = paragraph(p), u = f.size*20;
+  if (!Number.isFinite(grown) || Math.abs(grown) < 2 || f.align !== 'left' || f.tabs || f.first < 0 || f.left+f.first+leadOf(f.text)*u < width*0.3) return;
+  const room = width-f.right-f.left-f.first-textWidth(f.text.trimEnd(),f.size)-spare*u, shift = Math.min(-grown*u/2,Math.max(0,room));
+  if (f.first+shift >= 0) setIndent(p,{first:f.first+shift});
 }
-/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。分成几段写：写成 fldSimple 的，软件不理会里面的字体和字号。 */
+export const inField = n => /^w:(?:fldChar|instrText)$/.test(n.name);
+/** 引擎不理会 fldSimple 里的字体、字号和颜色，整个域挤在一个 run 里的也一样，页码会变小、变色。都换成意思一样的分段写法。 */
+export const openFields = doc => walk(doc,n => {
+  if (!n.children?.some(c => c.name === 'w:fldSimple' || c.name === 'w:r' && c.children.some(inField))) return;
+  n.children = n.children.flatMap(c => {
+    if (c.name === 'w:r' && c.children.some(inField)) { const own = child(c,'w:rPr'); return c.children.filter(x => x !== own).map(x => el('w:r',{...c.attrs},own ? [structuredClone(own),x] : [x])); }
+    if (c.name !== 'w:fldSimple') return [c];
+    const props = child(all(c,'w:r')[0],'w:rPr'), part = node => el('w:r',{},props ? [structuredClone(props),node] : [node]), mark = type => part(el('w:fldChar',{'w:fldCharType':type}));
+    return [mark('begin'),part(el('w:instrText',{'xml:space':'preserve'},[txt(c.attrs['w:instr'] || '')])),mark('separate'),...c.children,mark('end')];
+  });
+});
+/** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
   const text = runs(p).map(textOf).join(''), numbers = [...text.matchAll(/\d+/g)];
   if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.—–―－-]+$/.test(text)) return;
   let at = 0;
   const renew = r => {
-    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]), mark = type => put([el('w:fldChar',{'w:fldCharType':type})]);
+    const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]);
     for (const n of r.children) if (n !== props) {
       if (n.name !== 'w:t') { made.push(put([n])); continue; }
       for (const part of textOf(n).split(/(\d+)/)) {
         const start = numbers.findIndex(m => m.index <= at && at < m.index+m[0].length);
         // 一个页码的几位数字可能分在几处，只在第一处放域。
-        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(mark('begin'),put([el('w:instrText',{'xml:space':'preserve'},[txt(start ? ' NUMPAGES ' : ' PAGE ')])]),mark('separate'),put([el('w:t',{},[txt('1')])]),mark('end')); }
+        if (/^\d/.test(part)) { if (numbers[start].index === at) made.push(el('w:fldSimple',{'w:instr':start ? ' NUMPAGES ' : ' PAGE '},[put([el('w:t',{},[txt('1')])])])); }
         else if (part) made.push(put([el('w:t',{'xml:space':'preserve'},[txt(part)])]));
         at += part.length;
       }
@@ -339,4 +347,5 @@ export function livePageNumber(p) {
   };
   const visit = n => { n.children = n.children.flatMap(c => c.name === 'w:r' && child(c,'w:t') ? renew(c) : c.name === 'w:p' || !c.children ? [c] : (visit(c),[c])); };
   visit(p);
+  openFields(p);
 }
