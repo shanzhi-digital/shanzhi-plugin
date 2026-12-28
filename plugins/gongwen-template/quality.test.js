@@ -238,6 +238,9 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   assert.deepEqual(made([row(['第一条 ',bold],[rest,plain]),row(['第二条 ',bold],[rest,plain])],'# 部署\n## 加强领导'),[['楷粗 第一条 ','仿 加强领导']]);
   // 分界不在句号、冒号上的是强调，不当标题；填空的下划线不带走。
   assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain+'<w:u w:val="single"/>'])],lines)[0],['楷粗 （一）','仿 加强领导。','仿 成立工作专班。']);
+  // 小标题都是深红色的，颜色照来样；字数比后面的正文少，不算偶然。
+  const deep = bold.replace('<w:b/>','<w:b/><w:color w:val="C00000"/>'), tone = write(settled(parseDocx(sample(head+title+['一','二'].map(n => row(['（'+n+'）加强旧领导。',deep],[rest,plain])).join('')+closing)),b => /^(?:一、旧|（.）)/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一、') ? 'h1' : 'h2',slots:[]}),{},lines).body.find(n => /^（一）/.test(textOf(n)));
+  assert.deepEqual(all(tone,'w:r').map(r => all(r,'w:color')[0]?.attrs['w:val']),['C00000','C00000',undefined]);
   // 整段都是一个样子、末尾有几个字不一样的，照整段的。
   assert.deepEqual(made([row(['（一）'+rest+'其中，',bold],['示例某某',plain])],lines)[0],['楷粗 （一）','楷粗 加强领导。','楷粗 成立工作专班。']);
   // 来样这一级只有单独成行的标题时，后面照正文的样子。

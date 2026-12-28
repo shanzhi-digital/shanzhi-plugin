@@ -366,8 +366,8 @@ function blankOut({ node, text }) {
   for (const t of runs(node)) { const end = at+textOf(t).length; setText(t,text.slice(at,end)); at = end; }
 }
 /** 样板那一截带着下划线、斜体、字距、颜色，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
-function oddMarks(run, blocks) {
-  const own = r => child(r,'w:rPr'), texts = blocks.flatMap(b => all(b.node,'w:r')).map(r => ({r,n:textOf(r).replace(/\s/g,'').length})), total = texts.reduce((n,x) => n+x.n,0);
+function oddMarks(run, blocks, runs = blocks.flatMap(b => all(b.node,'w:r'))) {
+  const own = r => child(r,'w:rPr'), texts = runs.map(r => ({r,n:textOf(r).replace(/\s/g,'').length})), total = texts.reduce((n,x) => n+x.n,0);
   return ['w:u','w:i','w:iCs','w:strike','w:caps','w:w','w:spacing','w:color'].filter(name => {
     const mark = child(own(run),name), alike = r => { const n = child(own(r),name); return n && n.attrs['w:val'] === mark.attrs['w:val']; };
     return mark && texts.reduce((n,x) => n+(alike(x.r) ? x.n : 0),0) < total*0.6;
@@ -497,7 +497,9 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     const turned = !!peers && peers.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > peers.length;
     styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,peers || blocks.filter(b => b.disposition === 'FLOW' && !/^h[1-3]$/.test(b.role))) : [] });
     if (long) {
-      const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers)]));
+      // 小标题一截的颜色只和各段的小标题比，不和后面的正文比。
+      const parts = peers.flatMap(b => look.pieces(b.node)), key = x => JSON.stringify(x?.format), like = r => { const own = key(parts.find(x => x.run === r)); return parts.filter(x => key(x) === own).map(x => x.run); };
+      const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers,like(r))]));
       styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
