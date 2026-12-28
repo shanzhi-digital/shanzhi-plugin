@@ -537,7 +537,8 @@ function score(lines,size,i) {
   if (f.sole) title += 40;
   // 靠左排、和正文一样大的红字，是范本里提醒人填写的，不是红头。
   const prompt = red && !center && !right && !large && !mast && !f.afterBody && !after?.doc;
-  const redHead = (f.sole ? -44 : prompt ? -8 : red ? 44 : after?.doc ? -8 : -24)+(mast ? 60 : 0)+issued-(f.afterBody ? 90 : 0);
+  // 「某某办公室　2026年3月8日」是刊头下的编印单位和日期，印成红字也不是红头。
+  const redHead = (f.sole ? -44 : prompt ? -8 : red && !issued ? 44 : after?.doc ? -8 : -24)+(mast ? 60 : 0)+issued-(f.afterBody ? 90 : 0);
   if (red && after?.doc && (lines[i+2]?.center && lines[i+2].size > size || lines[i+2]?.type)) title -= 56;
   // 副题、署名和通过日期通常在主标题下缩小一号或加括号。
   const sub = (center ? 13 : -14)-(f.afterBody ? 42 : 0)+(cited ? 0 : bracket || alone || /^—/.test(t) ? 44 : 0)

@@ -117,3 +117,20 @@ test('the brackets around a document number stay, only the number inside is repl
   for(const back of [pick(away,'doc_no',[id]),change(away,[{id,disposition:'FIELD',label:'发文字号'}])]){ const b=having(back,line)[0]; assert.equal(b.text.slice(b.slots[0].start,b.slots[0].end),'示政规〔2026〕1号'); }
   }
 });
+test('an issue number stays an issue number when the line of the editors below it is red too',()=>{
+  const news=[para('示例大学暑期实践活动',{a:'center',c:'FF0000',s:44}),para('简    报',{a:'center',c:'FF0000',s:110})], top=para('示例市扎实推进示例工作',{a:'center',s:44});
+  for(const no of ['第3期','第（ 3 ）期','第〔12〕期','2026年第（3）期','示教简〔2026〕5号']) for(const day of ['2026年11月8日','2026年11月']) for(const c of ['','FF0000']) for(const a of ['left','center','distribute']) for(const mast of [news,news.slice(1)]){
+    const editors='示例市教育局办公室              '+day, q=parse(...mast,para(no,{a:'center',c,s:36}),para(editors,{a,c:'FF0000',s:30}),top,body(long),body(long)), [b]=having(q,no);
+    assert.deepEqual([b.disposition,...keys(b)],['FIELD','doc_no'],no+day+c);
+    assert.ok(q.blocks.filter(b=>b.role==='red_head').length===mast.length); assert.deepEqual(keys(having(q,'示例市扎实推进示例工作')[0]),['title']);
+    if(day.endsWith('日')) assert.deepEqual(having(q,editors.trim())[0].disposition,'FIELD');
+  }
+  // 正文里说第几期工程、第几期培训班的，不是期号。
+  for(const t of ['第（1）期工程','第（二）期培训班','第（二）期','第（1）期工程已经完工，现安排验收。']){
+    const q=parse(head,number,title,rest[0],body(long),body(t),body(long),body(t),...rest.slice(1));
+    assert.ok(having(q,t).every(b=>!keys(b).includes('doc_no')),t); assert.equal(q.blocks.filter(b=>keys(b).includes('doc_no')).length,1);
+  }
+  // 没有写日期的红字单位仍是红头。
+  const units=parse(para('示例市教育局',{a:'center',c:'FF0000',s:72}),para('示例市财政局',{a:'center',c:'FF0000',s:72}),number,title,...rest);
+  assert.deepEqual(units.blocks.filter(b=>b.role==='red_head').length,2);
+});
