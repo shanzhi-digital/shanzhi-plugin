@@ -62,7 +62,8 @@ export function pageNumber(b) {
   const {found,depth,outside,cached} = pageParts(b);
   // 页码域里存着上次的显示结果，混入其他文字时交给用户核对。
   if (longNumber(cached) || longNumber(outside) || found && !/^[\dIVXLCivxlc—\-–－|｜\s\u0001]*$/.test(cached)) return false;
-  if (found) return !depth && /^[—\-–－|｜\s第页共/\d·.\u0001]*$/.test(outside);
+  // 「第1页，共10页」中间有逗号、顿号的也是。写死的数字不放宽：编译时换不成会变的，每一页都会印着同一个数。
+  if (found) return !depth && /^[—\-–－|｜\s第页共/\d·.，,、\u0001]*$/.test(outside);
   return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
 }
 const live = b => ['w:fldSimple','w:instrText'].some(name => all(b.node,name).length);
