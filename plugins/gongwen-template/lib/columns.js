@@ -272,6 +272,26 @@ const plain = t => {
 };
 /** 不全是通用词、靠分词才认出来的，要列给用户核对。 */
 export const guessed = t => /^[\u4e00-\u9fa5]+$/.test(t) && !readsAsTitle(t) && restOf(t)?.length !== 0;
+const lookHead = /(^\s*[（(]?|\s{2,}|\t|[，,；;。)）])\s*(?:\d{1,2}[.、．]\s*)?([^\s:：，,。；;]{2,20}(?:\s[^\s:：，,。；;]{1,6}){0,3})\s*[:：]/g;
+const lookSign = /(?:^|\s{2,}|\t)\s*([^\s:：，,。；;]{2,20}(?:签字|签名|签章|盖章|[（(][^（()）]{0,4}(?:签字|签名|签章|盖章|公章|章)[^（()）]{0,4}[）)]))(?=\s*$|\s{2,}|\s*[:：])/g;
+/**
+ * 只看原文怎么排，像栏目名的都算，认不认得都行：几个字加冒号，后面空着或者隔一段又是一栏；一栏里只写着「某某签字」。
+ * 只用来查「有没有栏目名被填的内容盖住」，多报一句不要紧。能不能留在母版里另有规矩，不能用这个。返回名称和它在原文里的起止。
+ */
+export function namesByLook(text) {
+  if (text.length > 300) return [];
+  const found = [], add = (name, start) => { const own = normal(name).replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1'), t = own.replace(/\([^()]*\)/g,'');
+    if (t.length > 1 && t.length <= 16 && !/[\d〇○【】]|^(?:附件|附表|附录|附?注$|对于|关于|根据|按照)|(?:如下|以下)$/.test(t) && !/^[^:]{4,}(?:公司|集团|基金会|协会|大学|医院|委员会|中心)$/.test(t)) found.push({name:own,start,end:start+name.length}); };
+  const heads = [...text.matchAll(lookHead)].map(m => ({gap:m[1].trim(),name:m[2],start:m.index+m[0].lastIndexOf(m[2]),next:m.index+m[0].length}));
+  // 这一行开头就是一栏，后面才算接着下一栏；逗号后面的长句子不算。
+  const listed = heads.length > 1 && !text.slice(0,heads[0].start).replace(/[\s（(\d.、．]/g,'');
+  for (const [i,h] of heads.entries()) {
+    const value = text.slice(h.next,heads[i+1]?.start ?? text.length), blank = !value.replace(/[\s_＿年月日；;，,）)]/g,'') || /^[\s_＿]{3}/.test(value);
+    if ((blank || listed && !/。/.test(value)) && !(/[，,。]/.test(h.gap) && (!listed || normal(h.name).length > 6))) add(h.name,h.start);
+  }
+  for (const m of text.matchAll(lookSign)) { const start = m.index+m[0].lastIndexOf(m[1]); if (!heads.some(h => h.start < start+m[1].length && start < h.next)) add(m[1],start); }
+  return found;
+}
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
 function pairsIn(text) {
   const found = [];
