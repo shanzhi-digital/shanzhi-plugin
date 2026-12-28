@@ -710,6 +710,29 @@ function mend(main, path, rows) {
  * @param {{pins?:Record<number,Role>, only?:Record<Role,{has(i:number):boolean}>, settled?:Set<string>, whole?:boolean, titled?:boolean}} options pins 是已经确定的段落身份，必须遵守。only 限定某种身份只能落在哪些行，settled 是用户已经定下、不必再问的项。whole 表示用户已确认整份就是一份公文，titled 表示标题的位置已经写明
  * @returns {{ kind:Kind, lines:Result[], doubts:Doubt[], margins:Record<string,number> }} margins 是每一项再差多少分就会认成别的样子，越小越没把握
  */
+// 「附件：」「附：」「附表：」开头的一行，后面写着名称或者条目。写成一整句的说明不算。
+const attaching = /^附(?:件|表|图|录)?(?:[一二三四五六七八九十]|\d{1,2})?:/;
+/**
+ * 正文末尾附件说明的每一行：开头那一行，下面编了号的条目，条目太长折下来的半行。只传出去作记号，不改归类。
+ * 折下来的半行没有编号，也没有写完一句话；遇到编号更大的章节、一整句话、等人填的「某某：」就停。
+ */
+function entries(lines, path) {
+  const own = new Set(), told = x => /[。;]$/.test(x.t) && x.t.length > 40;
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i];
+    if (own.has(i) || !['body','note'].includes(path[i]) || f.cell || !attaching.test(f.t) || told(f)) continue;
+    const rows = [];
+    for (let k = i+1; k < lines.length && k <= i+30; k++) {
+      const x = lines[k];
+      if (path[k] !== path[i] || x.cell || told(x) || /^(?:特此|专此)|:$/.test(x.t) || attaching.test(x.t) || !/^(?:\d+[.、]|[表图][一二三四五六七八九十\d]+:?)/.test(x.t) && (x.heading || x.t.length > 40 || x.t.includes(':'))) break;
+      rows.push(k);
+    }
+    // 只写着「附件：」的，下面要有条目。
+    if (/:$/.test(f.t) && !rows.length) continue;
+    for (const k of [i,...rows]) own.add(k);
+  }
+  return own;
+}
 export function outline(lines, options = {}) {
   if (!lines.length) return {kind:'other',lines:[],doubts:[]};
   const groups = gather(lines,options), first = groups.map(g => g[0]);
@@ -815,5 +838,6 @@ function read(lines, options) {
     doubts.push(...found.doubts);
     margins = found.margins;
   }
-  return {kind,...(guess.nature ? {nature:guess.nature} : {}),lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {})})),doubts,margins};
+  const attached = entries(all,path);
+  return {kind,...(guess.nature ? {nature:guess.nature} : {}),lines:all.map((f,i) => ({...result(f,path[i] || pins[i] || 'unknown',only,i),...(f.frame ? {frame:true} : {}),...(attached.has(i) ? {listed:true} : {})})),doubts,margins};
 }

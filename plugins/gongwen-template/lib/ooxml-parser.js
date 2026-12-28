@@ -391,7 +391,8 @@ function formRows(doc, byNode) {
     if (!approvals.some(Boolean) && /^(?:抄送|分送|送)[:：]/.test(rowText)) {
       for (const b of groups.flat()) {
         b.role = 'banji';
-        if (!b.slots.length) b.disposition = 'REMOVE';
+        // 抄送的机关写在旁边几格、下面几段的，跟着那一栏一起换。
+        if (!b.slots.length) Object.assign(b,{disposition:'REMOVE',gone:'joined'});
       }
       continue;
     }
@@ -524,7 +525,7 @@ export function parseDocx(bytes) {
         const block = { id:'b' + (blocks.length+1), part, cell, box, ...(table ? {table:tables.get(table)} : {}), text, node:n, slots: flow ? [] : slots,
           disposition, role: divider ? 'divider' : 'body', numbering:'manual',
           // 旧目录的文字已经去掉，连同段落一起清除。画着图形的段落留下。
-          ...(n.toc && part === MAIN ? { toc:true, disposition:'REMOVE', drop:!containers.some(name => all(n,name).length) } : {}) };
+          ...(n.toc && part === MAIN ? { toc:true, disposition:'REMOVE', gone:'contents', drop:!containers.some(name => all(n,name).length) } : {}) };
         if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
         }

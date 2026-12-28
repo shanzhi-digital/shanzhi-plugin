@@ -107,6 +107,37 @@ function ownLabels(text, titled) {
   // 几栏之间没有冒号的，隔着一大段空格或者后面跟着括号的再拆开看。
   return onlyLabels(rest) || rest.length <= 2000 && rest.split(/[:：_]/).every(x => is(x) || x.split(/\s{2,}|\t|(?=[（(][^（()）]*[）)]\s*$)/).every(is));
 }
+// 「时　间：」「参会人员：」一类短名称带着冒号的一行，和用制表位、一大段空格隔开的「时间　　　上午9点」。名称是什么都行，只看排法；能不能留在母版里另由 onlyLabels 定。
+const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：]\s*(.*?)\s*$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(\S.*?)?\s*$/s;
+const vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]〔〕【】]*$/, leads = /(?:如下|下列|以下|包括|分别(?:为|是)|其中|名单)[^。]{0,12}[:：。]?$|[:：]$/, sentence = /[。；;!！?？]$/;
+/**
+ * 正文区里成组的栏目：连着两行以上都是「短名称：内容」，名称不相同，后面和叙述分得开；或者有空着等人填的。
+ * rows 是正文区里有字的每一段，按先后排：text、heading（标题或编了号的一条）、listed（附件条目）、gap（上面空了一行）。返回每一段的 'head'、'tail'、'mid' 或空。
+ * 不算的：上一行是引出清单的话；在编了号的一节里面；一半以上写成完整的一句话；整个正文区只有这几行，拿走就没有正文了。
+ */
+export function columnGroups(rows) {
+  const place = rows.map(() => ''), texts = rows.map(r => r.text.trim()), numbered = rows.findIndex(r => r.heading), read = i => {
+    const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]);
+    return name && name.length <= 14 && !/如下|下列|以下/.test(name) && (shaped.test(r.text) || readsAsTitle(name)) ? {name,value:m[2] || ''} : null;
+  };
+  // 名单、说明写不下，折到下面的几行，跟着上一栏。再往下还要有别的栏目。
+  const folded = i => { let j = i; while (j < i+4 && rows[j] && !rows[j].heading && !rows[j].listed && texts[j].length <= 60 && !/[:：。]/.test(texts[j])) j++; return j > i && !!read(j); };
+  // 「陈某某　　吕某某」一排姓名接着一排，后面没有别的栏目也是同一栏的。
+  const roll = t => /^[\u4e00-\u9fa5、\s]+$/.test(t) && /[\u4e00-\u9fa5]\s+[\u4e00-\u9fa5]/.test(t);
+  for (let i = 0; i < rows.length; i++) {
+    const own = [];
+    let k = i;
+    for (let x, last = ''; (x = read(k)) || own.length >= 2 && (folded(k) || roll(last) && roll(texts[k] || '')); k++) { if (x) own.push(x); last = x ? x.value : texts[k]; }
+    const names = new Set(own.map(x => x.name)).size;
+    if (names < 2) continue;
+    // 分得开：后面空了一行，是标题、附件，或者一段写完整的话。
+    const below = rows[k], apart = !below || below.heading || below.listed || below.gap || texts[k].length >= 25 || sentence.test(texts[k]), blank = own.some(x => vacant.test(x.value));
+    const told = own.filter(x => sentence.test(x.value) && x.value.length >= 15).length*2 >= own.length, inside = i > 0 && (leads.test(texts[i-1]) || rows[i-1].heading || k < rows.length && numbered >= 0 && numbered < i);
+    if (names*2 >= own.length && !told && !inside && (blank || apart) && (i > 0 || rows.slice(k).some(r => !r.listed))) place.fill(i ? k < rows.length ? 'mid' : 'tail' : 'head',i,k);
+    i = k-1;
+  }
+  return place;
+}
 /** 整段只有栏目名和空白，等人手写。 */
 export const blankColumns = text => {
   // 「日期：＿＿年＿＿月＿＿日」也是空着的。
