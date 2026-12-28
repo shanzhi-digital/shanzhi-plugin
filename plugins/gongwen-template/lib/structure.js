@@ -1,7 +1,7 @@
 import { child, all, parseXml, walk, textOf } from './xml.js';
 import { readZip } from './zip.js';
 import { humanOnly, sha256 } from './common.js';
-import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fingerprints, flowSpacer, headPattern, normal, optionalHeadKey, placeholder, slot } from './blocks.js';
+import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fingerprints, flowSpacer, headPattern, inPlace, normal, optionalHeadKey, placeholder, slot } from './blocks.js';
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
@@ -125,6 +125,8 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
 // 「某某报告会」「首届运动会」是一次活动的名称，不是机关。
 const eventName = /(?:报告|运动|座谈|研讨|交流|发布|推进|动员|表彰|推介|洽谈|博览|培训)会$|首届/;
 const edgeText = /^(?!关于|各|请)[^\d,。;:]{2,30}(?:[局厅部委办会院校处科室所站]|中心|公司|政府|机关|大学|集团|支部)(?:规章|(?:行政)?规范性文件|文件|公报|发布)?$|^[\u4e00-\u9fa5]{2,10}(?:通知书|决定书|告知书|意见书|委托书|建议书|文书|稿纸)$/;
+// 「某某市行政规范性文件」写的是地名，不是机关，说的也是这一类文件，每一份都一样。
+const edgePlace = /^[\u4e00-\u9fa5]{2,12}(?:省|自治区|市|州|盟|地区|区|县|旗)(?:行政规范性文件|规范性文件|规章)$/;
 // 原文隔着空白写了几样东西的也不能整行留下。
 const sameEachTime = text => { const parts = text.trim().split(/\s+/); return !ownWords.test(normal(text)) && (parts.length === 1 || parts.every(x => x.length === 1)); };
 // 简报、纪要的刊头，下面跟着期号。
@@ -183,6 +185,7 @@ function bindKnown(blocks, styles, formatter) {
       else if (!b.slots.length && pageNumber(b) && (!/\d/.test(pageParts(b).outside) || lonePage(b,places.get(b)))) Object.assign(b,{disposition:'KEEP',role:'page'});
       // 红头也有画在页眉里的大红字，和写在正文上面的按同样的条件认。
       else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && headerMast.test(normal(t)) && bindMasthead(b,formatter.paragraph(b.node),true,false)) b.headed = true;
+      else if (b.disposition === 'REVIEW' && !b.slots.length && edgePlace.test(normal(b.text)) && sameEachTime(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && !eventName.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
@@ -223,11 +226,13 @@ function bindKnown(blocks, styles, formatter) {
 /** 标题之前的文本框和表格里也可能有红头、文号和密级。只看开头 12 段，标题之后的不算版头。 */
 function bindHead(blocks, formatter) {
   let position = 0;
+  // 发文字号也有写在文本框里的。正文里已经另有文号的不算；标题、正文以后的文本框是附件里别的文件，到那里就停了。
+  const numbered = blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'doc_no'));
   for (const b of blocks) {
-    if (b.part !== MAIN || !b.text.trim()) continue;
+    if (b.part !== MAIN || b.twin || !b.text.trim()) continue;
     if (++position > 12 || b.disposition === 'FLOW' || b.slots.some(s => s.key === 'title')) return;
     if (b.disposition !== 'REVIEW' || b.readOnly || !b.cell && !b.box) continue;
-    const optional = !b.box && optionalHeadKey(b.text.trim()), number = !b.box && headPattern.exec(b.text);
+    const optional = !b.box && optionalHeadKey(b.text.trim()), number = !(b.box && numbered) && headPattern.exec(b.text);
     if (optional) bind(b,optional,false);
     else if (number?.[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
     else if (number) bind(b,'doc_no');
@@ -237,19 +242,22 @@ function bindHead(blocks, formatter) {
 }
 /** 红头常写成几行，字有大有小。上下挨着红头、同样是红字、对齐也一样的一行，也是红头，漏了成品就少一行。 */
 function joinMasthead(blocks, formatter) {
-  const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), head = blocks.slice(0,title < 0 ? undefined : title).filter(b => b.part === MAIN && !b.cell && b.text.trim()).slice(0,12);
+  const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), head = blocks.slice(0,title < 0 ? undefined : title).filter(b => b.part === MAIN && !b.cell && b.text.trim()).slice(0,title < 0 ? 12 : 60);
   const look = new Map(head.map(b => [b,formatter.paragraph(b.node)]));
   const beside = (b, near) => {
-    if (!near || near.role !== 'red_head' || b.disposition !== 'REVIEW' || b.slots.length || !b.box !== !near.box) return;
+    if (!near || near.role !== 'red_head' || b.disposition !== 'REVIEW' || b.slots.length) return;
     const x = look.get(b), y = look.get(near);
     if (!x.red || !y.red || x.align !== y.align || x.size < 18 || x.align !== 'center' && x.align !== 'distribute' && x.size !== y.size || b.text.trim().length > 40 || notMasthead(b.text.trim())) return;
     if (unitBlank.test(b.text)) bind(b,'red_head'); else Object.assign(b,{disposition:'KEEP',role:'red_head'});
   };
-  head.forEach((b,i) => beside(b,head[i-1]));
-  head.reverse().forEach((b,i) => beside(b,head[i-1]));
+  // 几家单位中间常插着一个写「文件」的文本框，框里框外各看各的上下行。联合发文的有十几家，不限行数，挨不上就停。
+  for (const list of [head.filter(b => !b.box),head.filter(b => b.box)]) {
+    list.forEach((b,i) => beside(b,list[i-1]));
+    list.reverse().forEach((b,i) => beside(b,list[i-1]));
+  }
   // 几家联合发文的，各家的名称各填各的，用不着的一家可以空着。
   const names = [];
-  for (const b of head.reverse()) if (b.role === 'red_head' && b.disposition === 'FIELD' && !b.given && b.slots[0].key === 'red_head') {
+  for (const b of head) if (b.role === 'red_head' && b.disposition === 'FIELD' && !b.given && b.slots[0].key === 'red_head') {
     const name = normal(b.text), at = names.includes(name) ? names.indexOf(name) : names.push(name)-1;
     if (at) bindOptional(b,'发文机关标志'+(at+1),'red_head');
   }
@@ -290,7 +298,7 @@ function leaveNames(b, open = false) {
   // 抄送、印发整行填写，抬头由写作那一步补上。
   if (['cc','print_info'].includes(b.role) || !b.slots.length) return;
   const taken = new Set();
-  b.slots = b.slots.flatMap(s => {
+  b.slots = inPlace(b.slots.flatMap(s => {
     const list = columnsIn(b.text.slice(s.start,s.end),b.names);
     if (!list || wholeItem(s.key,list)) return [s];
     const sign = s.key === 'signer' || s.label === beforeDay, first = list.find(x => !x.label) || list[0];
@@ -313,7 +321,7 @@ function leaveNames(b, open = false) {
     if (open) return made.slice(0,1);
     // 同名的两栏只填前一栏，后一栏留空。
     return made.filter(x => { const again = x.column && taken.has(x.key); taken.add(x.key); if (again) setAside(b,x); return !again; });
-  });
+  }));
   if (!b.slots.length) b.disposition = 'KEEP';
   b.parted = true;
 }
@@ -547,7 +555,7 @@ function release(blocks, picks) {
 const holder = (b,key) => b.disposition === 'FIELD' && b.slots.some(s => s.key === key);
 /** 标题、文号、主送只写在一处。紧接着的几行算同一项的续行，隔开的退回待定。来样里写明的和用户亲手定的不动。 */
 function single(blocks, manual) {
-  const main = blocks.filter(b => b.part === MAIN && b.text.trim());
+  const main = blocks.filter(b => b.part === MAIN && !b.twin && b.text.trim());
   for (const key of ['title','doc_no','addressee']) {
     let last = main.some(b => manual.has(b.id) && holder(b,key)) ? -Infinity : undefined;
     for (const [i,b] of main.entries()) {
@@ -603,7 +611,7 @@ const trait = /^(?:性别|年龄|民族|籍贯|职务|职称|职级|岗位|学�
 const unwritten = text => !text.trim() || /[X×_*○□☐]|\.{3}|…/.test(text);
 /** 表格里、文末几处同名的栏目，写的不是同一个人时各填各的。用户清除其中几处以后重新排一遍。 */
 function separate(blocks, edits) {
-  const groups = new Map(), main = blocks.filter(b => b.part === MAIN), tables = [...new Set(main.filter(b => b.table).map(b => b.table))];
+  const groups = new Map(), main = blocks.filter(b => b.part === MAIN && !b.twin), tables = [...new Set(main.filter(b => b.table).map(b => b.table))];
   const outside = new Set(blocks.filter(b => b.part !== MAIN && b.disposition === 'FIELD').flatMap(b => b.slots.map(s => s.key)));
   for (const b of main) for (const s of [...b.disposition === 'FIELD' ? b.slots : [],...left(b)]) {
     // 来样里自己写的标记，同名的照来样的意思填一样的内容。
@@ -712,7 +720,7 @@ function splitDays(blocks, edits) {
  * 识别完和每次手动修改后都要走这一步，后面不再单独改字段。
  */
 export function harmonize(blocks, edits = new Map()) {
-  const main = blocks.filter(b => b.part === MAIN && b.disposition === 'FIELD'), counts = {};
+  const main = blocks.filter(b => b.part === MAIN && !b.twin && b.disposition === 'FIELD'), counts = {};
   splitDays(blocks,edits);
   separate(blocks,edits);
   // 来样里自己写了几处同名标记的，照来样的意思填同样的内容，编号时让开。
@@ -740,6 +748,16 @@ export function harmonize(blocks, edits = new Map()) {
   }
   // 有一处只许人填，同名的几处就都只许人填。
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
+  mirror(blocks);
+}
+/** 文本框存了新旧两种画法的，旧的那份从来不单独定，每次都照正本抄一遍，两份填的是同一个字段。 */
+function mirror(blocks) {
+  const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
+  for (const b of blocks) if (b.twin) {
+    const from = byId.get(b.twin);
+    for (const k of ['text','original','disposition','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
+    b.slots = from.slots.map(s => ({...s}));
+  }
 }
 // 留空给人手写的格子和栏目，用户后来把这一段设成别的就不算了。
 const left = b => b.spare && (b.slots.length ? b.disposition === 'FIELD' : b.disposition !== 'REVIEW') ? b.spare : [];
@@ -927,7 +945,7 @@ function imprintStart(main, start) {
   // 表格要整张都是版记才算，名单里碰巧有一行带「印发」字样的不算。
   const mixed = new Set(main.filter(b => b.table && b.text.trim() && !imprint(b)).map(b => b.table));
   // 用一整行横线字符隔开的，和排在最后单独一行的「某规字〔2026〕1号」，也是版记的。
-  const ruled = b => !b.cell && /^\s*(?:[—–―─━_＿－=-]\s*){8,}$/.test(b.text), coded = b => !b.cell && stop === main.length && headPattern.test(b.text);
+  const ruled = b => !b.cell && typedLine.test(b.text), coded = b => !b.cell && stop === main.length && headPattern.test(b.text);
   const belongs = b => !b.text.trim() || ruled(b) || coded(b) || (b.table ? !mixed.has(b.table) : imprint(b) || b.disposition === 'REMOVE');
   let stop = main.length;
   // 抄送和印发日期之间常单独写一行印发机关。
@@ -1024,6 +1042,26 @@ const boxedIn = (base, docs) => all(docs.get(MAIN),'w:tbl').some(table => {
   const own = new Set(all(table,'w:p'));
   return base.filter(b => own.has(b.node) && b.text.trim().length >= 60).length >= 3;
 });
+// 一整行横线字符。够长的，成品里照画成一条线，见 regions.js 的 slimLines。
+const typedLine = /^\s*(?:[—–―─━_＿－=-]\s*){8,}$/, strokes = /^\s*(?:[—–―─━═_＿－=~～-]\s*){4,}$/;
+/**
+ * 版头里一整行的横线是当线用的，不是一行字，不参加认标题。返回这几段，后面那一行算作上面有线。
+ * 「甲方：」下面、连着几行的横线是等人填写的，到了正文、栏目就不再往下找。
+ */
+function headRules(blocks, skip) {
+  const found = new Set(), main = blocks.filter(b => b.part === MAIN && !b.box && b.text.trim());
+  for (const [i,b] of main.slice(0,16).entries()) {
+    const t = normal(b.text), last = main[i-1];
+    if (b.cell || b.disposition === 'FLOW') break;
+    // 「______」六个字是还没填的份号。
+    if (optionalHeadKey(b.text.trim())) continue;
+    if (strokes.test(b.text)) { if (strokes.test(last?.text) || strokes.test(main[i+1]?.text)) break; if (!skip(b)) found.add(b); }
+    else if (t.length >= 30 && /[,。;]/.test(t) || /^(?:[一二三四五六七八九十]+、|第[一二三四五六七八九十]+[章条])/.test(t) || /:/.test(t) && !headPattern.test(b.text) && !/^(?:签发人|会签人|签发|会签)/.test(t)) break;
+  }
+  // 上面有字、够长的，成品里照画；别的留给用户决定。
+  for (const b of found) if (b !== main[0] && typedLine.test(b.text)) Object.assign(b,{disposition:'REMOVE',role:'divider'});
+  return found;
+}
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
   // given 是来样里写明的字段标记和表格栏目，字段旁边的文字由来样自己负责。
   const blocks = base.map(b => ({...b,slots:b.slots.map(s => ({...s})),...(b.slots.length ? {given:true} : {})}));
@@ -1048,7 +1086,9 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const place = !picks.title && !blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title')) &&
     blocks.find(b => b.part === MAIN && !b.box && b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
   if (place) bind(place,'title');
-  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
+  const rules = headRules(blocks,b => b.disposition !== 'REVIEW' || b.slots.length || picked.has(b.id) || manual.has(b.id)), under = new Set();
+  for (const b of rules) { const next = blocks.slice(blocks.indexOf(b)+1).find(x => x.part === MAIN && !x.box && x.text.trim()); if (next) under.add(next.id); }
+  const lines = describeLines(blocks.filter(b => !rules.has(b)).map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => under.has(l.id) ? {...l,rule:true} : l).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
   // 记下紧跟在旧目录后面的那一行。
   for (let i = 0, behind = false; i < blocks.length; i++) {
     if (blocks[i].toc) behind = true;
@@ -1073,7 +1113,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
   release(blocks,picks);
-  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:slots.map(s => ({...s}))}); }
+  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
   harmonize(blocks,edits);

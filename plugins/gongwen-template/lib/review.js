@@ -25,7 +25,7 @@ const pickable = (b,item) => b.part === MAIN && !!b.text.trim() && !b.readOnly &
 const holds = (b,item) => b.disposition === 'FIELD' && b.slots.some(s => s.key === item || item === 'date' && s.family === 'day') || continued(b) === item && b.disposition === 'REMOVE' ||
   item === 'signer' && b.role === 'signer' && ['FIELD','KEEP'].includes(b.disposition);
 // 主标题被清除或改成别的以后，它的第二行不再算标题。
-const owners = (blocks,item) => { const own = blocks.filter(b => holds(b,item)); return own.some(b => b.disposition !== 'REMOVE') ? own : []; };
+const owners = (blocks,item) => { const own = blocks.filter(b => !b.twin && holds(b,item)); return own.some(b => b.disposition !== 'REMOVE') ? own : []; };
 /** 这一项现在认在哪几段。 */
 function current({ blocks }, item) {
   if (item === 'body_start' || item === 'body_end') {
@@ -397,7 +397,9 @@ export function pick(parsed, item, ids) {
   const byId = new Map(parsed.blocks.map((b,i) => [b.id,[b,i]]));
   if (!Object.hasOwn(limits,item) || ids.length > limits[item] || !ids.length && item === 'body_end' || new Set(ids).size < ids.length) return null;
   if (!ids.every(id => byId.has(id) && pickable(byId.get(id)[0],item))) return null;
-  return place(parsed,{[item]:ids.slice().sort((a,b) => byId.get(a)[1]-byId.get(b)[1])});
+  // 指的是文本框旧画法那一份的，算在正本上。
+  ids = [...new Set(ids.map(id => byId.get(id)[0].twin || id))];
+  return place(parsed,{[item]:ids.sort((a,b) => byId.get(a)[1]-byId.get(b)[1])});
 }
 /** 供用户挑选的段落，按来样里的顺序。不指定从哪里开始时，停在这一项最可能出现的位置。 */
 export function pickList(parsed, item, { from, query = '', size = 30 } = {}) {

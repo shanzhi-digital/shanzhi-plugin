@@ -1,5 +1,5 @@
 import { check, humanOnly } from './common.js';
-import { flowEligible } from './blocks.js';
+import { flowEligible, inPlace } from './blocks.js';
 import { dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
@@ -8,6 +8,8 @@ const settable = ['label','required','policy','kind'];
 export function change(parsed, changes) {
   const blocks = parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
+  // 改的是文本框旧画法那一份的，算在正本上。
+  changes = changes.map(x => { const twin = blocks[at.get(x.id)]?.twin; return twin ? {...x,id:twin} : x; });
   for (const given of changes) {
     const i = at.get(given.id), before = blocks[i];
     // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称。
@@ -20,7 +22,7 @@ export function change(parsed, changes) {
     check(disposition !== 'FLOW' || before.disposition === 'FLOW' || flowEligible(before));
     const {spare,...rest} = before;
     // 超过上限时先留空的格子，改回来还填原来那一处，栏目名不动。
-    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:spare.map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
+    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:inPlace(spare).map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
     // drop 表示连同所在的段落和表格一起删掉，不留空表。
     blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
     for (const [index,s] of b.slots.entries()) {
