@@ -62,9 +62,9 @@ test('a row of dashes typed under the letterhead is a rule, not the title',()=>{
     assert.ok(isTitle(q),mark+c+a+s); assert.deepEqual([b.disposition,b.slots.length],['REMOVE',0]);
     assert.ok(overview(q).items.find(x=>x.item==='title').text.startsWith('关于开展'));
   }
-  // 字去掉，照原来的地方画一条线。
+  // 横线字符原样留下，位置、粗细都和来样一样。
   const c=compileTemplate(clear(parse(head,number,para('————————————————',{a:'center',c:'FF0000'}),title,...rest))), xml=readZip(c.cleanDocx).get('word/document.xml').toString();
-  assert.ok(!xml.includes('————')); assert.match(xml,/<w:pBdr>.*?<w:bottom [^>]*FF0000/s);
+  assert.match(xml,/FF0000(?:(?!<\/w:r>).)*————————————————</s); assert.ok(!xml.includes('<w:pBdr>'));
   // 太短的、最上面一行的、画不成线的，不当标题，去留由用户决定。
   for(const rows of [[head,number,para('————',{a:'center',s:44})],[para('————————————————',{a:'center',s:44}),head,number],[head,number,para('════════════',{a:'center',s:44})]]){
     const q=parse(...rows,title,...rest); assert.ok(isTitle(q)); assert.deepEqual(q.blocks.filter(b=>/^[—═]+$/.test(b.text)).map(b=>b.disposition),['REVIEW']);

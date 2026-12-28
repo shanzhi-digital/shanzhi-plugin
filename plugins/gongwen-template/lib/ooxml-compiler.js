@@ -12,7 +12,7 @@ import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './se
 import { createFormatter, sectionWidth, textWidth } from './format.js';
 import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
-import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
+import { countHead, keptIn, readImprint, readParts, slimLines, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { readClosing, unwrapClosing, writeClosing } from './closing.js';
@@ -471,6 +471,9 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   singleNote(blocks);
   for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
+  // 标题以上打出来的一串横线就是版头的线，字符原样留下，位置、粗细都和来样一样。
+  const typed = slimLines(blocks,approved,look);
+  for (const b of blocks) if (b.disposition === 'REMOVE' && typed.has(b.node)) b.disposition = 'KEEP';
   const imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));

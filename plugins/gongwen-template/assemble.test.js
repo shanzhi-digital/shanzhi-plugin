@@ -99,30 +99,31 @@ test('线跟着它挨着的内容走：旁边的内容清掉了就不留，紧�
 });
 const picture = cy => '<w:p><w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="5581650" cy="'+cy+'"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="im"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
 const slim = {rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',extra:{'word/media/a.png':Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=','base64')}};
-test('红头下面用扁图片画的红线：图片不带走，照样画一条红线',()=>{
+test('红头下面用扁图片画的红线：图片不带走，原处换成一条一样长、一样粗的红线',()=>{
   const made = (cy,color = 'FF0000') => write(para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="'+color+'"/><w:sz w:val="72"/></w:rPr>'})+para('示教发〔2026〕6号',{props:center})+picture(cy)+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined,values:{doc_no:'云应急发〔2027〕8号'},...slim});
   const thin = made(38100), at = thin.texts.indexOf(fields.title);
-  assert.deepEqual(all(thin.list[at-1],'w:pBdr').flatMap(n => n.children.map(c => [c.name,c.attrs['w:color']])),[['w:bottom','FF0000']]);
+  assert.deepEqual(all(thin.list[at-1],'v:rect').map(n => [n.attrs.style,n.attrs.fillcolor]),[['width:439.5pt;height:3pt','#FF0000']]);
+  assert.equal(all(thin.list[at-1],'w:pBdr').length,0);
   assert.ok(![...thin.files.keys()].some(name => name.startsWith('word/media/')));
   // 不是线的图片只空出原来的位置；上面没有红字的，照字的颜色画。
-  assert.equal(made(900000).list.flatMap(n => all(n,'w:pBdr')).length,0);
+  assert.equal(made(900000).list.flatMap(n => all(n,'v:rect')).length,0);
   const dark = made(38100,'000000');
-  assert.deepEqual(all(dark.list[dark.texts.indexOf(fields.title)-1],'w:bottom').map(c => c.attrs['w:color']),['auto']);
+  assert.deepEqual(all(dark.list[dark.texts.indexOf(fields.title)-1],'v:rect').map(n => n.attrs.fillcolor),['#000000']);
 });
 test('附注上面、红头表格里、页脚里用细长图片画的线，照样画线，颜色照挨着的字；旧字清掉了的不画',()=>{
-  const bottoms = (list, words) => { const at = list.flatMap(n => all(n,'w:p')), i = at.findIndex(p => textOf(p).includes(words)); return at.slice(0,i+1).flatMap(p => all(p,'w:bottom')).filter(n => n.attrs['w:sz']).map(n => n.attrs['w:color']); };
+  const bottoms = (list, words) => { const at = list.flatMap(n => all(n,'w:p')), i = at.findIndex(p => textOf(p).includes(words)); return at.slice(0,i+1).flatMap(p => all(p,'v:rect')).map(n => n.attrs.fillcolor); };
   const note = words => write(title+text+closing+picture(22860)+para(words),{...slim,decide:b => b.text === words ? /^旧/.test(words) ? gone : {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:words.length,kind:'single',required:false,policy:'user_only'}]} : undefined,values:{note:'本文书一式三份。'}});
-  assert.deepEqual(bottoms(note('本文书一式两份。').list,'本文书一式三份'),['auto']);
+  assert.deepEqual(bottoms(note('本文书一式两份。').list,'本文书一式三份'),['#000000']);
   // 线和下面的附注排在一页上。
-  assert.equal(all(note('本文书一式两份。').list.find(n => all(n,'w:pBdr').length),'w:keepNext').length,1);
-  assert.equal(note('旧说明').list.flatMap(n => all(n,'w:pBdr')).length,0);
+  assert.equal(all(note('本文书一式两份。').list.find(n => all(n,'v:rect').length),'w:keepNext').length,1);
+  assert.equal(note('旧说明').list.flatMap(n => all(n,'v:rect')).length,0);
   const red = '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>', head = '<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'+[para('示例市教育局文件',{props:center,fmt:red}),picture(38100)].map(p => '<w:tr><w:tc>'+p+'</w:tc></w:tr>').join('')+'</w:tbl>';
-  assert.deepEqual(bottoms(write(head+title+text+closing,{...slim,decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined}).list,fields.title),['FF0000']);
+  assert.deepEqual(bottoms(write(head+title+text+closing,{...slim,decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined}).list,fields.title),['#FF0000']);
   const foot = '<w:ftr '+ns+'>'+picture(24130)+para('示例市人民政府发布',{fmt:'<w:rPr><w:color w:val="005192"/></w:rPr>'})+'</w:ftr>', type = '<Relationship Id="ft9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer9.xml"/>';
   const {files} = write(title+text+closing,{last:'<w:footerReference w:type="default" r:id="ft9"/>'+page,rels:slim.rels+type,extra:{...slim.extra,'word/footer9.xml':foot,'word/_rels/footer9.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+slim.rels+'</Relationships>'},decide:b => b.text === '示例市人民政府发布' ? keep : undefined});
-  assert.deepEqual(all(parseXml(files.get('word/footer9.xml')),'w:bottom').map(n => n.attrs['w:color']),['005192']);
+  assert.deepEqual(all(parseXml(files.get('word/footer9.xml')),'v:rect').map(n => n.attrs.fillcolor),['#005192']);
 });
-test('红头搬完和来样对一遍：少了的单位、文号、红线记下来；一串横线照画成线',()=>{
+test('红头搬完和来样对一遍：少了的单位、文号、红线记下来；打出来的一串横线原样留着',()=>{
   const red = n => '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="'+n+'"/></w:rPr>', unit = words => para(words,{props:center,fmt:red(72)}), dashes = para('————————————————————',{fmt:red(32)}), ruled = '<w:pBdr><w:bottom w:val="single" w:sz="12" w:color="FF0000"/></w:pBdr>';
   const lost = (body, more) => write(body+title+text+closing,{...more,decide:b => /局$|文件$/.test(b.text) && b.text !== '示例市教育局' ? /^旧/.test(b.text) ? gone : {disposition:'KEEP',role:'red_head',slots:[]} : /^—|^旧|^注|号$/.test(b.text) ? gone : named(b)}).compiled.dropped.map(d => [d.region,d.kind,d.text].filter(Boolean).join(' '));
   assert.deepEqual(lost(unit('示例市公安局文件')+dashes),[]);
@@ -136,8 +137,9 @@ test('红头搬完和来样对一遍：少了的单位、文号、红线记下�
   assert.deepEqual(lost(picture(1500000),slim),['head image']);
   assert.deepEqual(lost(unit('示例市公安局文件')+picture(1500000),slim),[]);
   const made = write(unit('示例市公安局文件')+dashes+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : /^—/.test(b.text) ? gone : named(b)}), at = made.texts.indexOf(fields.title);
-  assert.ok(!made.texts.some(t => t.includes('—')));
-  assert.deepEqual(made.list.slice(0,at).flatMap(n => all(n,'w:bottom')).map(n => n.attrs['w:color']),['FF0000']);
+  // 换成段落的下边框会低半行，也细了。
+  assert.deepEqual(made.texts.slice(0,at).filter(t => t.includes('—')),['————————————————————']);
+  assert.equal(made.list.slice(0,at).flatMap(n => all(n,'w:bottom')).length,0);
 });
 test('封面照来样单独一页：换页写在后一样东西上，封面下面的空行不带走，正文第一页另起',()=>{
   const cover = title+para('').repeat(8);
