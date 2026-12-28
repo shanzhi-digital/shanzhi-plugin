@@ -1,7 +1,7 @@
 import { all, child, el, textOf, walk } from './xml.js';
 import { runs } from './ooxml-parser.js';
 import { containers } from './graphics.js';
-import { lineHeight, pitchOf, setProp } from './adjust.js';
+import { lineHeight, pitchOf, setIndent, setProp } from './adjust.js';
 import { bodyOf, flatten, own, solid, turns } from './tidy.js';
 import { cellsOf, rowsOf } from './regions.js';
 
@@ -31,8 +31,7 @@ function plain(p, formatter, pitch, most) {
 function spread({ p, left, right }, width) {
   if (left === undefined) return;
   setProp(p,el('w:jc',{'w:val':'left'}));
-  const { 'w:hanging':_, 'w:hangingChars':__, ...ind } = child(child(p,'w:pPr'),'w:ind')?.attrs || {};
-  setProp(p,el('w:ind',{...ind,'w:left':'0','w:leftChars':'0','w:right':'0','w:rightChars':'0','w:firstLineChars':'0','w:firstLine':String(Math.round(left))}));
+  setIndent(p,{left:0,right:0,first:left});
   setProp(p,el('w:tabs',{},[el('w:tab',{'w:val':'right','w:pos':String(Math.round(width-right))})]));
   // 日期后面剩下的空格会把日期往左顶。
   for (const t of runs(p).reverse()) {

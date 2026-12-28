@@ -37,6 +37,8 @@ function edgeOf(table, row, cell, side, inner, styles) {
   for (let id = val(child(child(table,'w:tblPr'),'w:tblStyle')); id && !seen.has(id); id = val(child(styles.get(id),'w:basedOn'))) { seen.add(id); layers.push(child(child(styles.get(id),'w:tblPr'),'w:tblBorders')); }
   for (const [i,layer] of layers.entries()) { const n = child(layer,i ? inner : side); if (n) return visible(n); }
 }
+// 附注的写法：整行括在括号里，或者「公开方式：」这样开头。只看写了什么，归在哪一类都算。
+const remark = /^\s*(?:[（(][^（）()]+[）)]\s*$|[^：:，。]{2,12}[：:])/;
 /**
  * 版记：抄送、印发机关和日期，连同隔开它们的线。线可以是表格边框、段落边框、画上去的直线、扁图片、带下划线的空格，也可以几条合成一个图形；可以按段落摆，也可以按页面摆。
  * rows 是从上到下的各行，每行几格、每格几段；lines[i] 是第 i 行上面那条线，最后一条在最下面。bottom 表示来样把它放在页底。
@@ -70,7 +72,7 @@ export function readImprint(main, blocks, formatter, stylesDoc, atBottom) {
   let above = from;
   while (above > 0 && empty(list[above-1])) above--;
   while (below > to+1 && !empty(list[below-1])) below--;
-  const blanks = list.slice(above,from).filter(solid), before = list[above-1], pushed = from => { let i = from; while (i > 0 && empty(list[i-1])) i--; return list.slice(i,from).filter(solid).length; }, alone = before?.name === 'w:p' && !!turns(before) && hollow(before), note = before?.name === 'w:p' && !blanks.length && written(before).some(b => b.role === 'note' || b.slots.some(s => /^note/.test(s.key)));
+  const blanks = list.slice(above,from).filter(solid), before = list[above-1], pushed = from => { let i = from; while (i > 0 && empty(list[i-1])) i--; return list.slice(i,from).filter(solid).length; }, alone = before?.name === 'w:p' && !!turns(before) && hollow(before), note = before?.name === 'w:p' && !blanks.length && written(before).some(b => remark.test(b.text));
   // 浮动的、按页面摆线的、靠一长串空行推下去的（中间可以隔着一行附注）、自己另起一页的，都是要放在页底。atBottom 是画出来量到的：正文正好写到那里，文件里没有写明。
   const bottom = atBottom || paged || alone || pushed(note ? above-1 : from) > 4 || nodes.some(n => child(child(n,'w:tblPr'),'w:tblpPr') || child(child(n,'w:pPr'),'w:framePr'));
   const own = new Set([...(bottom ? blanks : []),...[...marks].filter(n => n.name === 'w:p' && !written(n).length && !turns(n)),...nodes,...list.slice(to+1,below).filter(solid)]);
