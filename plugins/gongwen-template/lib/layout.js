@@ -106,19 +106,27 @@ function keepTails(formatter, doc) {
   }
   return changed;
 }
+// 名称里带汉字的，或者是中日韩字体的拼音、英文名。
+const eastern = /[^\x20-\x7e]|song|sun|kai|hei|fang|ming|li(?:su|ti)|yuan|deng|xinwei|hupo|caiyun|shuti|yaoti|quan|cjk|\bhan\b|unicode|gothic|mincho|hiragino|batang|gulim|dotum|malgun|^(?:st|fz|hy)[a-z]|\b(?:sc|tc|gbk?\d*)$/i;
+/** 汉字用的字体写成西文字体的（从网页复制来的常写 Arial），引擎照着找，里面没有汉字就画成方框。去掉不写，它自己会找画得出来的。返回有没有改动。 */
+function dropWestern(doc) {
+  let changed = false;
+  walk(doc,n => { const name = n.name === 'w:rFonts' && n.attrs['w:eastAsia']; if (name && !eastern.test(name)) { delete n.attrs['w:eastAsia']; changed = true; } });
+  return changed;
+}
 /**
  * 拿去画的那一份，来样、试写稿和成品都从这里过，绕开引擎和 Word 不一样的地方，两边才是同一把尺子。原文件不动。
- * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值；靠右的一行，行尾的空格换成右缩进。
+ * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值；靠右的一行，行尾的空格换成右缩进；汉字用的字体写成西文字体的，去掉这一项。
  */
 export function forEngine(docx) {
   const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
   const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'));
   let changed = false;
-  for (const [name,data] of files) {
-    const points = indented || chars(data), tails = /[ \u3000]<\/w:t>/.test(data);
-    if (!story.test(name) || !points && !tails) continue;
+  for (const [name,data] of files) if (story.test(name) || /^word\/(?:styles|numbering)\.xml$/.test(name)) {
+    const text = story.test(name), points = text && (indented || chars(data)), tails = text && /[ \u3000]<\/w:t>/.test(data), western = [...String(data).matchAll(/<w:rFonts [^>]*w:eastAsia="([^"]+)"/g)].some(([,font]) => !eastern.test(font));
+    if (!points && !tails && !western) continue;
     const doc = name === MAIN ? main : parseXml(data);
-    if ([points && inPoints(formatter,doc),tails && keepTails(formatter,doc)].some(Boolean)) { files.set(name,serializeXml(doc)); changed = true; }
+    if ([points && inPoints(formatter,doc),tails && keepTails(formatter,doc),western && dropWestern(doc)].some(Boolean)) { files.set(name,serializeXml(doc)); changed = true; }
   }
   if (!skipsPages(main)) return changed ? writeZip(files) : docx;
   const put = (name, root, node, old) => {
