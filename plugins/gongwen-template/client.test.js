@@ -1033,7 +1033,7 @@ test('blank signature and date open for confirmation, and content notes mark the
 });
 test('the first screen keeps every line of an item, small remarks, what stays fixed and what to look at',async()=>{
   const items=outline().items.map(x=>x.item==='title'?{...x,text:'第一行标题\n第二行标题'}:x.item==='body'?{...x,note:'来样分成 4 节，写作时按您给的提纲来'}:x);
-  const kept=['第一条','第二条','第三条'].map((t,i)=>({id:'k'+i,text:'固定保留'+t})),notes=['「电话」会和后面的旧内容一起换掉，新公文里要自己补上'];
+  const kept=['第一条','第二条','第三条'].map((t,i)=>({id:'k'+i,text:'固定保留'+t})),notes=['红头里的「示例市民政局」会清掉'];
   const card=await mountCard(review,{folded:true,respond:()=>({...draft,metaNotes:['模板名称里有「王小明」，会跟着模板一起上传'],outline:{...outline(),items,kept,notes}})});
   const cell=card.nodes.filter(n=>n.props?.title==='第一行标题\n第二行标题')[0];
   assert.deepEqual([cell.props.style.whiteSpace,cell.props.style.overflowWrap,cell.props.style.textOverflow],['pre-line','anywhere',undefined]);
@@ -1042,7 +1042,7 @@ test('the first screen keeps every line of an item, small remarks, what stays fi
   assert.match(card.text(),/固定保留第一条.*固定保留第二条/s);
   assert.doesNotMatch(card.text(),/固定保留第三条/);
   assert.equal(card.text().match(/建议看一眼/g).length,1);
-  assert.match(card.text(),/建议看一眼：.*「电话」会和后面的旧内容一起换掉/s);
+  assert.match(card.text(),/建议看一眼：.*「示例市民政局」会清掉/s);
   assert.match(card.text(),/模板名称里有「王小明」/);
 });
 test('what the trial drafts found is written beside its row, and a lost field keeps saving closed',async()=>{
