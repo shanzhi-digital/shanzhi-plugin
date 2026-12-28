@@ -25,6 +25,8 @@ export function change(parsed, changes) {
     const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:inPlace(spare).map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
     // drop 表示连同所在的段落和表格一起删掉，不留空表。
     blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
+    if (disposition === 'REMOVE') blocks[i].gone = 'user';
+    else delete blocks[i].gone;
     for (const [index,s] of b.slots.entries()) {
       const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : {}), label = asked.label ?? s.label;
       check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));

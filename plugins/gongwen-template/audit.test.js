@@ -142,7 +142,7 @@ test('clearing the old attachment in one go clears what was kept piece by piece'
 // 按占用的处理器时间算，机器忙的时候不会误报。
 const spent=fn=>{const t=process.cpuUsage(); fn(); const {user,system}=process.cpuUsage(t); return (user+system)/1000;};
 test('one odd line never holds the import up',()=>{
-  const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x'};
+  const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x',共印后面一长串空格:'共印5份'+' '.repeat(100000)+'x'};
   for(const [name,t] of Object.entries(lines)) assert.ok(spent(()=>parse(notice(body(t)),closing))<1000,name);
   // 写法没变的照样认。
   assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
