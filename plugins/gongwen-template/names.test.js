@@ -1,11 +1,11 @@
 // 栏目名留不留只看它是不是栏目名，和这一行归到哪一类没有关系；只有整块旧附件、封面、正文里的句子和用户亲手清除的不留。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture} from './fixtures.js';
+import {cpu,fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {pick} from './lib/review.js';
-import {columnsIn,columnTitle,namesByLayout,namesByLook,onlyLabels,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
+import {columnsIn,columnTitle,namesByLayout,namesByLook,onlyLabels,pastePlace,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
 import {lostNames,recheck,titleRow} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
@@ -364,4 +364,80 @@ test('any run of changes leaves the places on every line in order and apart',()=
       tidy(q);
     }
   }
+});
+test('a printed place for a seal is kept, whatever its spacing',()=>{
+  const seen=t=>cut(t);
+  assert.deepEqual(seen('负责人签名：　　　　公    章（党委）'),[['负责人签名',''],['公章(党委)','']]);
+  assert.deepEqual(seen('公　章　　　         负责人（签章）'),[['公章',''],['负责人(签章)','']]);
+  assert.deepEqual(seen('　　　科研管理部门公章　　　　　单位公章'),[['科研管理部门公章',''],['单位公章','']]);
+  assert.deepEqual(seen('单  位  公  章'),[['单位公章','']]);
+  // 填着内容的照旧换掉内容；带着具体名称的不算栏目，整个换掉，由核对单子去报。
+  assert.deepEqual(seen('负责人签名：李四　　　　公　章'),[['负责人签名','李四'],['公章','']]);
+  for(const t of ['负责人签名：　　　　示例集团公章','负责人签名：　　　　腾飞公司公　章','负责人签名：　　　　李四公章']) assert.ok(!seen(t).some(([name])=>/公章/.test(name)),t);
+  for(const t of ['负责人签名：　　　　　　　　公    章（党委）','公　章　　　         负责人（签章）','单  位  公  章']){
+    const q=parse(para(t)), b=at(q,t); assert.equal(b.disposition,'KEEP',t); assert.ok(master(q).text.includes(t.trim()),t);
+  }
+  // 旁边一栏要填的，只填那一栏，「公章」原样留着。
+  for(const t of ['党委负责人签字：　　　　　单位党委（党总支）公章','联系人：李四　　　　　单位公　章']){
+    const q=parse(body(t)), b=at(q,t); assert.equal(b.disposition,'FIELD',t); assert.equal(b.slots.length,1,t); assert.match(master(q).text,/单位(?:党委（党总支）)?公　?章/);
+  }
+  assert.deepEqual(master(parse(para('负责人：　　　　　　　　设站单位公章'))).dropped.filter(x=>x.kind==='label').map(x=>x.text),['设站单位公章']);
+});
+test('the place to paste a copy of a card stays, and goes with what it hangs under',()=>{
+  const box=(...rows)=>'<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wps:txbx xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:txbxContent>'+rows.join('')+'</w:txbxContent></wps:txbx></wp:anchor></w:drawing></w:r></w:p>';
+  const places=['身份证复印件粘贴处','被授权人身份证正面','身份证反面粘贴区','法人身份证复印件','居民身份证复印件（反面）粘贴处','营业执照复印件','近期照片粘贴处'];
+  for(const t of places){
+    const q=parse(box(para(t))), b=at(q,t); assert.equal(b.disposition,'KEEP',t);
+    // 用户也可以照旧清掉；留下的字编译时放行。
+    assert.ok(master(q).text.includes(t),t); assert.ok(!master(change(q,[{id:b.id,disposition:'REMOVE'}])).text.includes(t));
+  }
+  // 断成两行写着哪一面的，一起留，两个框才分得清；前面不是贴证件的地方的，不算。
+  const faces=parse(box(para(places[0]),para('（正面）')),box(para(places[0]),para('（反面）'))), shown=master(faces).text; for(const t of ['（正面）','（反面）']) { assert.equal(at(faces,t).disposition,'KEEP',t); assert.ok(shown.includes(t)); }
+  assert.notEqual(at(parse(box(para('示例说明文字'),para('（正面）'))),'（正面）').disposition,'KEEP'); assert.notEqual(at(parse(box(para(places[0]),para('示例姓名'))),'示例姓名').disposition,'KEEP');
+  // 带着姓名、单位、号码的，写成一句话的，说别的事的，不认，还是由用户定。
+  for(const t of ['王小明身份证复印件粘贴处','示例集团营业执照复印件粘贴处','和志强身份证正面','身份证复印件粘贴处110101199001011234','提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章。','照片与网报照片为同一模板','请携带身份证复印件到示例大厦办理','身份证','照片']) assert.ok(!pastePlace(t,true),t);
+  // 认得出、可是核对那一关不放行的，也由用户定，不为它另开口子。
+  const longer='被授权人身份证复印件（正反面）', q=parse(box(para(longer))); assert.ok(pastePlace(longer,true)); assert.equal(at(q,longer).disposition,'REVIEW');
+  // 写成普通一段的，要写明贴在这里；附件材料的名称不算。
+  assert.equal(at(parse(para('委托人身份证复印件粘贴区')),'委托人身份证复印件粘贴区').disposition,'KEEP');
+  assert.notEqual(at(parse(body('营业执照复印件')),'营业执照复印件').disposition,'KEEP');
+  // 在旧附件里的，跟着旧附件清掉。
+  const old=parse('<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1'),para('示例授权书','center'),body(long),body(long),box(para(places[0])));
+  assert.notEqual(at(old,places[0]).disposition,'KEEP');
+  // 故意重复很多遍的，也很快认完。
+  const from=cpu(); for(let i=0;i<300;i++) assert.ok(!pastePlace('身份证'+'在此处'.repeat(500)+'强',true)); assert.ok(cpu()-from<500);
+});
+test('a list that breaks after a pause mark goes on in the next line',()=>{
+  const people='参加人员：甲某、乙某、丙某、', next='丁某、戊某', q=parse(body(people),body(next),body('会议记录：己某')), b=at(q,people);
+  assert.deepEqual([b.disposition,b.slots.length,b.slots[0].kind],['FIELD',1,'multi']); assert.deepEqual([at(q,next).disposition,at(q,next).slots.length],['REMOVE',0]);
+  assert.equal(at(q,'会议记录：己某').disposition,'FIELD'); const {text}=master(q); assert.match(text,/参加人员：/); assert.doesNotMatch(text,/某/);
+  // 连着断几行的，都并上来；写完了的那一行以后不再并。
+  const many=parse(body(people),body('丁某、戊某、'),body('庚某'),body('（此件公开发布）'));
+  assert.deepEqual(['丁某、戊某、','庚某'].map(t=>at(many,t).disposition),['REMOVE','REMOVE']); assert.equal(at(many,'（此件公开发布）').role,'note');
+  // 行末不是顿号的、下一行自己另有栏目名的，各是各的。
+  assert.equal(at(parse(body('参加人员：甲某、乙某'),body('（此件公开发布）')),'（此件公开发布）').disposition,'FIELD');
+  for(const t of ['会议记录：己某','备注：己某请假']) assert.equal(at(parse(body(people),body(t)),t).disposition,'FIELD',t);
+  // 用户自己定过的那一行不动。
+  const again=x=>apply(x,pick(x,'title',[x.blocks.find(b=>b.slots.some(s=>s.key==='title')).id])), up=at(q,people).id, low=at(q,next).id;
+  // 给这一栏改了名，重新识别以后续行还是并着的。
+  const named=again(change(q,[{id:up,slots:[{key:at(q,people).slots[0].key,label:'到会人员'}]}])); assert.equal(at(named,people).slots[0].label,'到会人员'); assert.equal(at(named,next).disposition,'REMOVE');
+  let set=again(change(q,[{id:up,disposition:'REMOVE'}])); assert.equal(at(set,next).role,'note');
+  set=change(set,[{id:low,slots:[{key:at(set,next).slots[0].key,label:'续写人员'}]}]);
+  set=again(change(set,[{id:up,disposition:'FIELD'}])); assert.equal(at(set,next).disposition,'FIELD'); assert.equal(at(set,next).slots[0].label,'续写人员');
+});
+test('what is reported as lost is what is really lost',()=>{
+  const told=q=>(compileTemplate(settle(q)).dropped||[]).filter(x=>x.kind==='label').map(x=>x.text);
+  // 名称后面画着一长串下划线、整行都留着的，不算丢。
+  for(const t of ['承诺单位（盖章） _____________________ ','法定代表人或授权代表（签字） __________ ','签名_________']){
+    const q=parse(para(t)); assert.deepEqual(told(at(q,t).disposition==='KEEP'?q:change(q,[{id:at(q,t).id,disposition:'KEEP'}])),[],t);
+  }
+  // 一格里自己写着两栏、按左边一格的名称整格来填的，两栏都会换掉，都要报。
+  const cell=(...ts)=>'<w:tbl><w:tr>'+ts.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr></w:tbl>', both='固定：           移动：';
+  const q=parse(cell('联系电话',both)), b=at(q,both); assert.ok(b.given&&b.slots.length===1);
+  assert.deepEqual(told(q),['固定','移动']); assert.deepEqual(told(parse(cell('联系电话','0000-1234567'))),[]);
+  // 来样自己写的标记不算。
+  assert.deepEqual(told(parse(cell('联系电话','{{固定：移动：}}'))),[]);
+  // 逗号隔开的、字中间空开写的，也看得见。
+  assert.deepEqual(told(parse(body('姓名：王小明，性别：男，年龄：35，民族：汉族'))),['年龄','民族']);
+  assert.deepEqual(told(parse(body('年　　龄：35　　　性　　别：男'))),['年龄','性别']);
 });

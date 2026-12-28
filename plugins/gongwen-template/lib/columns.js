@@ -126,6 +126,8 @@ const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^
 // 「万元」「平方米」「人次」。
 const measure = /^(?:人民币)?[十百千万亿]{0,3}(?:元|美元|平方米|平方公里|公里|公顷|米|m|亩|吨|公斤|人次?|户|个|家|台|辆|套|件|次|天|岁|分|%|％|k?g|mg|m[²³23])(?:[/、·*]\S{1,8})?$/i;
 const spaced = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/;
+// 空开单独写着、等人盖章的地方：「公　章」「公　　章（党委）」「科研管理部门公章」。全是通用词才算，「某某公司公章」带着具体名称，不算。
+const spread = /(?:^|\s{2,}|\t)([^\s:：]*公\s*章(?:[（(][^（()）]{1,10}[）)])?)\s*$/, letters = /^\s*((?:[\u4e00-\u9fa5]\s+){2,}章)\s*$/, stampPlace = t => /公章(?:\([^()]*\))?$/.test(t) && columnTitle(t);
 /** 冒号前面一小截里，哪几个字是栏目名。上一栏的内容和这一栏的名称之间隔着空格或标点，先看一大段空格后面的，再看最后一个词，再看「联 系 人」这样字中间空开的。 */
 function nameBefore(front, whole, title) {
   const piece = spaced.exec(front)?.[1], ahead = piece ? front.slice(0,front.trimEnd().length-piece.length) : '';
@@ -184,10 +186,10 @@ export function columnsIn(text, own) {
     };
     // 单独写着「承诺人签字」「单位盖章」没有括号、没有冒号的。这一行后面另有栏目的，前面空开写着的「单位名称」也是一栏。
     const bare = (a, b) => {
-      const piece = spaced.exec(text.slice(a,b))?.[1] || '', p = a+text.slice(a,b).trimEnd().length-piece.length;
-      if (!piece || /[:：]/.test(piece) || !(signLine.test(normal(piece)) || !column && names.length && normal(piece).length > 1 && title(piece))) return put(a,b);
+      const mark = letters.exec(text.slice(a,b))?.[1] || spread.exec(text.slice(a,b))?.[1], stamp = !!mark && stampPlace(normal(mark)), piece = stamp ? mark : spaced.exec(text.slice(a,b))?.[1] || '', p = a+text.slice(a,b).trimEnd().length-piece.length;
+      if (!piece || /[:：]/.test(piece) || !(stamp || signLine.test(normal(piece)) || !column && names.length && normal(piece).length > 1 && title(piece))) return put(a,b);
       if (p > a) bare(a,p);
-      list.push(now = {label:normal(piece),at:p,start:p+piece.length,end:p+piece.length});
+      list.push(now = {label:normal(piece),at:p,start:p+piece.length,end:p+piece.length,...(stamp ? {stamp} : {})});
     };
     for (const m of text.slice(start,stop).matchAll(bracket)) {
       // 一句话里提到「（盖章）」的不算，后面要空开或者到头了才是。
@@ -220,6 +222,8 @@ export function columnsIn(text, own) {
   if (list.some(x => !x.label && (x.end-x.start > 60 || /[，,。；;]/.test(text.slice(x.start,x.end))))) return null;
   return list.some(x => x.label) || list.some((x,i) => sealedAfter(text,x,list[i+1]?.at ?? end)) ? list : null;
 }
+/** 整行都是空着等人签字、盖章的地方：「负责人签名：　　公　章（党委）」。 */
+export const signSpots = text => { const list = columnsIn(text); return !!list && list.every(x => x.label && x.start === x.end && (signLine.test(x.label) || stampPlace(x.label))); };
 const sealedAfter = (text, x, stop) => [...text.slice(x.end,stop).matchAll(bracket)].find(m => sealed(m[0]));
 /** 一行栏目里要留下、columnTitle 又不认得的名称和盖章的括号，编译时只放行这几个。 */
 export const extraNames = (text, list) => [...new Set([...namesOf(text,list),...(text.match(bracket) || []).filter(sealed).map(x => normal(x).replace(/:$/,''))])].filter(x => !columnTitle(x));
@@ -272,15 +276,15 @@ const plain = t => {
 };
 /** 不全是通用词、靠分词才认出来的，要列给用户核对。 */
 export const guessed = t => /^[\u4e00-\u9fa5]+$/.test(t) && !readsAsTitle(t) && restOf(t)?.length !== 0;
-const lookHead = /(^\s*[（(]?|\s{2,}|\t|[，,；;。)）])\s*(?:\d{1,2}[.、．]\s*)?([^\s:：，,。；;]{2,20}(?:\s[^\s:：，,。；;]{1,6}){0,3})\s*[:：]/g;
-const lookSign = /(?:^|\s{2,}|\t)\s*([^\s:：，,。；;]{2,20}(?:签字|签名|签章|盖章|[（(][^（()）]{0,4}(?:签字|签名|签章|盖章|公章|章)[^（()）]{0,4}[）)]))(?=\s*$|\s{2,}|\s*[:：])/g;
+const lookHead = /(^\s*[（(]?|\s{2,}|\t|[，,；;。)）])\s*(?:\d{1,2}[.、．]\s*)?([^\s:：，,。；;]{2,20}(?:\s[^\s:：，,。；;]{1,6}){0,3}|[\u4e00-\u9fa5](\s{1,6})[\u4e00-\u9fa5](?:\3[\u4e00-\u9fa5]){0,3})\s*[:：]/g;
+const lookSign = /(?:^|\s{2,}|\t)\s*([^\s:：，,。；;]{2,20}(?:签字|签名|签章|盖章|公章|[（(][^（()）]{0,4}(?:签字|签名|签章|盖章|公章|章)[^（()）]{0,4}[）)]))(?=\s*$|\s{2,}|\s*[:：])/g;
 /**
- * 只看原文怎么排，像栏目名的都算，认不认得都行：几个字加冒号，后面空着或者隔一段又是一栏；一栏里只写着「某某签字」。
+ * 只看原文怎么排，像栏目名的都算，认不认得都行：几个字（「年　　龄」空开写的也算）加冒号，后面空着或者隔一段又是一栏；一栏里只写着「某某签字」。
  * 只用来查「有没有栏目名被填的内容盖住」，多报一句不要紧。能不能留在母版里另有规矩，不能用这个。返回名称和它在原文里的起止。
  */
 export function namesByLook(text) {
   if (text.length > 300) return [];
-  const found = [], add = (name, start) => { const own = normal(name).replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1'), t = own.replace(/\([^()]*\)/g,'');
+  const found = [], add = (name, start) => { const own = normal(name).replace(/_/g,'').replace(/^\((?!.*\))/,'').replace(/^([^(]*)\)$/,'$1'), t = own.replace(/\([^()]*\)/g,'');
     if (t.length > 1 && t.length <= 16 && !/[\d〇○【】]|^(?:附件|附表|附录|附?注$|对于|关于|根据|按照)|(?:如下|以下)$/.test(t) && !/^[^:]{4,}(?:公司|集团|基金会|协会|大学|医院|委员会|中心)$/.test(t)) found.push({name:own,start,end:start+name.length}); };
   const heads = [...text.matchAll(lookHead)].map(m => ({gap:m[1].trim(),name:m[2],start:m.index+m[0].lastIndexOf(m[2]),next:m.index+m[0].length}));
   // 这一行开头就是一栏，后面才算接着下一栏；逗号后面的长句子不算。
@@ -292,6 +296,14 @@ export function namesByLook(text) {
   for (const m of text.matchAll(lookSign)) { const start = m.index+m[0].lastIndexOf(m[1]); if (!heads.some(h => h.start < start+m[1].length && start < h.next)) add(m[1],start); }
   return found;
 }
+// 贴证件的地方：「身份证复印件粘贴处」「被授权人身份证正面」。只认一种写法：谁的（通用的称呼，可以没有）、什么证件、复印件还是照片、哪一面、贴在这里，按这个次序写完，不多一个字。姓名、单位写不进来。
+const holder = '(?:'+personName+'|法人|授权人|代理人|办理人|考生|学生|投标人|供应商|单位|企业|监护人)', side = '(?:\\(?(?:[正反背]面|正、?反面|人像面|国徽面)\\)?)';
+const card = '(?:(?:居民)?身份证|营业执照|(?:事业单位)?法人证书|资质证书|资格证书?|毕业证书?|学位证书?|学生证|工作证|户口[本簿]|驾驶证|(?:近期|免冠|[一二两]寸)?照片)', stick = '(?:(?:粘贴|张贴|贴)(?:[在于]此)?(?:处|区域?|位置))';
+const pasted = new RegExp('^(?:'+holder+'(?:\\('+holder+'\\))?)?'+card+side+'?(原件|复印件|扫描件|影印件|照片)?'+side+'?('+stick+')?$'), sided = new RegExp(side), alone = new RegExp('^'+side+'$');
+/** 整段只写着「（正面）」「反面」。 */
+export const cardSide = text => alone.test(normal(text));
+/** 这一段是不是贴证件的地方。boxed 是画在文本框里的，只写「身份证正面」也算；写成普通一段的，要说明贴在这里，免得把附件材料的名称当成它。 */
+export const pastePlace = (text, boxed = false) => { const m = pasted.exec(normal(text)); return !!m && !!(m[2] || boxed && (m[1] || sided.test(m[0]))); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
 function pairsIn(text) {
   const found = [];
