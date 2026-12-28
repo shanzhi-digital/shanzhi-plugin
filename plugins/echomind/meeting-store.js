@@ -105,18 +105,133 @@ export function minutesRevision(minutes) {
   return `${minutes.generation?.generatedAt || ''}|${minutes.editedAt || ''}`;
 }
 
-/** 逐字稿版本号：句子编号、起止、说话人和正文的指纹。重新转写或分离后会变，前端据此判断已加载的分页能不能接着拼。 */
-export function transcriptRevision(transcript) {
-  const segments = Array.isArray(transcript?.segments) ? transcript.segments : [];
+export function manualEditsRevision(meeting) {
+  const revision = minutesRevision(meeting?.minutes);
+  return meeting?.todosEditedAt ? `${revision}|todos:${meeting.todosEditedAt}` : revision;
+}
+
+/** 按行计算 FNV-1a 指纹，避免拼出整场逐字稿。 */
+function listRevision(list, lineOf) {
   let hash = 0x811c9dc5;
-  const feed = (text) => {
+  for (const item of list) {
+    const text = lineOf(item) + '\n';
     for (let i = 0; i < text.length; i += 1) {
       hash ^= text.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193) >>> 0;
     }
+  }
+  return `${list.length}-${hash.toString(16)}`;
+}
+
+/** 逐字稿版本号：句子编号、起止、说话人和正文的指纹。重新转写或分离后会变，前端据此判断已加载的分页能不能接着拼。 */
+export function transcriptRevision(transcript) {
+  const segments = Array.isArray(transcript?.segments) ? transcript.segments : [];
+  return listRevision(segments, (seg) => `${seg?.id}|${seg?.start}|${seg?.end}|${seg?.speakerId}|${seg?.text ?? ''}`);
+}
+
+const TODO_FIELDS = [
+  'title', 'detail', 'ownerPersonId', 'ownerMention', 'external', 'due', 'dueText', 'status', 'feishuTaskId', 'feishuTaskUrl',
+];
+
+export function todosRevision(todos) {
+  const list = Array.isArray(todos) ? todos : [];
+  // 分别编码各字段，标题和说明里的竖线、换行也能和分隔符区分开。
+  return listRevision(list, (t) => [t?.id, ...TODO_FIELDS.map((key) => t?.[key]), t?.editedAt]
+    .map((value) => JSON.stringify(value)).join('|'));
+}
+
+function todoDue(value) {
+  if (value == null || value === '') return null;
+  if (typeof value === 'string' && /^(?!0000)\d{4}-\d{2}-\d{2}$/u.test(value)) {
+    const date = new Date(value + 'T00:00:00Z');
+    if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value) return value;
+  }
+  throw invalidEdit('待办截止日期必须是有效的公历日期（YYYY-MM-DD），也可以留空。');
+}
+
+function editDraftTodo(edit, original, editedAt) {
+  const title = editText(edit.title, '待办标题', 500, cleanLine);
+  if (!title) throw invalidEdit('待办标题不能为空。');
+  const {
+    detail: rawDetail = original?.detail,
+    external = original?.external ?? false,
+    ownerPersonId: rawOwner = original?.external ? null : original?.ownerPersonId ?? null,
+    due: rawDue = original?.due,
+  } = edit;
+  const detail = editText(rawDetail ?? '', '待办补充说明', 5000, cleanBlock);
+  if (typeof external !== 'boolean') throw invalidEdit('待办的外部跟进标记必须是布尔值。');
+  // 已匹配的外部联系人只能从原记录继承，改称呼后解除原关联。
+  let ownerPersonId = external ? (original?.external ? original.ownerPersonId ?? null : null)
+    : rawOwner === null ? null : editText(rawOwner, '负责人编号', 128, (s) => s.trim());
+  if (ownerPersonId === '') throw invalidEdit('负责人编号不能为空，请选择通讯录成员或待定。');
+  const changedAssignment = ownerPersonId !== (original?.ownerPersonId ?? null) || external !== Boolean(original?.external);
+  const mention = edit.ownerMention === undefined && !changedAssignment ? original?.ownerMention : edit.ownerMention;
+  const ownerMention = editText(mention ?? '', '负责人称呼', 100, cleanLine) || null;
+  const mentionChanged = ownerMention !== (original?.ownerMention ?? null);
+  if (external && mentionChanged) ownerPersonId = null;
+  const ownerChanged = changedAssignment || mentionChanged;
+  const due = todoDue(rawDue);
+  const dueChanged = due !== (original?.due || null);
+
+  // 仅采用表单可编辑字段。出处、推送状态和 sourceTitle 等信息只能来自本机原记录。
+  const todo = original ? { ...original } : {
+    id: 'todo-' + randomUUID().slice(0, 12), manual: true, evidence: [], status: 'draft', ownerSpeakerId: null,
   };
-  for (const seg of segments) feed(`${seg?.id}|${seg?.start}|${seg?.end}|${seg?.speakerId}|${seg?.text ?? ''}\n`);
-  return `${segments.length}-${hash.toString(16)}`;
+  if (original && !original.feishuTaskId && !original.manual && title !== original.title) {
+    todo.sourceTitle = original.sourceTitle || original.title;
+  }
+  Object.assign(todo, { title, ownerPersonId, ownerMention, external, due, dueText: dueChanged ? null : original?.dueText ?? null });
+  if (detail) todo.detail = detail;
+  else delete todo.detail;
+  if (!original || ownerChanged) {
+    const assigned = Boolean(ownerPersonId || external);
+    todo.ownerBasis = assigned ? 'assigned' : 'unresolved';
+    todo.ownerConfidence = assigned ? 1 : 0;
+    if (!assigned) todo.ownerSpeakerId = null;
+  }
+  if (!original || ownerChanged || dueChanged || title !== original.title || detail !== (original.detail || '')) {
+    todo.editedAt = editedAt;
+  }
+  return todo;
+}
+
+/** 全量替换待办列表。已推送的条目逐项核对、原样保留，其余条目只允许编辑本地草稿。 */
+export function applyTodosEdit(meeting, nextTodos, editedAt, baseRevision) {
+  if (!Array.isArray(nextTodos) || nextTodos.length > 200) throw invalidEdit('待办必须是列表，最多 200 条。');
+  const current = Array.isArray(meeting.todos) ? meeting.todos : [];
+  if (baseRevision != null && baseRevision !== todosRevision(current)) {
+    throw new ApiError('待办在你编辑期间更新过，请先复制修改内容，关闭编辑并刷新后再试。', { code: 'TODOS_CHANGED' });
+  }
+  const remaining = new Map(current.map((t) => [t.id, t]));
+  const protectedMessage = '已推送到飞书的待办不可在本地删除或修改。';
+  const todos = [];
+  for (const edit of nextTodos) {
+    if (!edit || typeof edit !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(edit))) {
+      throw invalidEdit('待办条目的格式不对。');
+    }
+    let original;
+    if (Object.hasOwn(edit, 'id')) {
+      original = remaining.get(edit.id);
+      if (typeof edit.id !== 'string' || !original) throw invalidEdit('待办编号不存在或重复，请刷新会议详情后再修改。');
+      remaining.delete(edit.id);
+    }
+    if (original?.feishuTaskId) {
+      if (TODO_FIELDS.some((key) => edit[key] !== original[key])) throw invalidEdit(protectedMessage);
+      todos.push(original);
+    } else {
+      todos.push(editDraftTodo(edit, original, editedAt));
+    }
+  }
+  for (const todo of remaining.values()) {
+    if (todo.feishuTaskId) throw invalidEdit(protectedMessage);
+  }
+  let status = meeting.status;
+  if (['review', 'ready', 'pushed'].includes(status)) {
+    if (todos.some((t) => !t.feishuTaskId)) status = 'review';
+    else if (todos.length) status = 'pushed';
+    else if (meeting.minutes) status = 'ready';
+  }
+  return { todos, status };
 }
 
 /**
@@ -133,7 +248,7 @@ export function applyMinutesEdit(meeting, patch, editedAt, baseRevision) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     throw invalidEdit('纪要修订内容的格式不对。');
   }
-  if (baseRevision !== undefined && baseRevision !== null && baseRevision !== minutesRevision(current)) {
+  if (baseRevision !== undefined && baseRevision !== null && baseRevision !== manualEditsRevision(meeting)) {
     throw new ApiError('这场会议的纪要在你编辑期间更新过，请关闭编辑器、刷新后再修改。', { code: 'MINUTES_CHANGED' });
   }
   // 能引用的句子：有逐字稿时只认逐字稿里真实存在的编号；只剩纪要的旧会议只认纪要里原有的编号。
@@ -493,6 +608,15 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     return saveMeeting({ ...meeting, title, minutes });
   }
 
+  function updateTodos(meetingId, nextTodos, baseRevision) {
+    const meeting = getMeeting(meetingId, { includeTranscript: true });
+    if (!meeting) return null;
+    // 同一毫秒内的连续保存也要使上一次覆盖许可失效，删除最后一条时仍保留修订标记。
+    const editedAt = new Date(Math.max(now(), parseTimestamp(meeting.todosEditedAt) + 1)).toISOString();
+    const patch = applyTodosEdit(meeting, nextTodos, editedAt, baseRevision);
+    return saveMeeting({ ...meeting, ...patch, todosEditedAt: editedAt }, { writeTranscript: false });
+  }
+
   /**
    * 面向模型工具的本地离线逐字稿证据检索：
    * 仅返回命中的局部片段（含前后 1 句上下文），严格限制条数与总字数，绝不吐出整场会议全文。
@@ -626,6 +750,7 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     renameSpeaker,
     getTranscriptPage,
     updateMinutes,
+    updateTodos,
     searchTranscript,
     loadDirectoryCache,
     saveDirectoryCache,

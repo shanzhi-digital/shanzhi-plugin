@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { applyTodosEdit, todosRevision } from './meeting-store.js';
 import { RPC_METHOD_NAMES } from './remote-service.js';
 
 const ROOT = fileURLToPath(new URL('./', import.meta.url));
@@ -572,6 +573,313 @@ test('stale directory results cannot populate another account’s todo owner lis
   assert.ok(options.some((el) => el.props.value === 'b1'));
   assert.ok(!options.some((el) => el.props.value === 'a1'));
   ui.unmount();
+});
+
+async function mountTodoDetail(t, todos, overrides = {}) {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  const store = ui.mod.createAccountStore(() => null);
+  store.applyState({ activeAccountId: 'a', activeAccount: { openId: 'ou_a' } });
+  const view = {
+    store, saves: [], loads: 0, requests: [],
+    meeting: {
+      id: 'm', ownerAccountId: 'a', title: '例会', status: 'review', speakers: [{ id: 'S1', label: '甲' }],
+      minutes: { overview: '会上讨论了回款计划。', editedAt: '2026-12-01T00:00:00Z' },
+      todos, todosRevision: todosRevision(todos), transcriptRevision: 'tr-1', ...overrides,
+    },
+  };
+  const props = {
+    store, meetingId: 'm',
+    services: mockServices(async (method, args) => {
+      view.requests.push([method, args]);
+      if (method === 'listDirectory') {
+        const people = store.getSnapshot().state.activeAccountId === 'a'
+          ? [{ id: 'a1', name: '李四' }, { id: 'a2', name: '王五' }] : [{ id: 'b1', name: '其他公司成员' }];
+        return { people: view.people || people };
+      }
+      if (method === 'renameSpeaker') return view.renameGate;
+      if (method === 'updateMeetingMinutes') return view.minutesGate;
+      if (method === 'getTranscriptPage') return { segments: [{ id: 'seg-0001', start: 400, text: '原话' }] };
+      if (method === 'getMeetingDetail') {
+        view.loads++;
+        const meeting = view.meeting;
+        if (view.refreshGate) await view.refreshGate;
+        return { meeting };
+      }
+      if (method === 'updateMeetingTodos') {
+        const request = structuredClone(args);
+        view.saves.push(request);
+        if (view.saveGate) await view.saveGate;
+        const result = applyTodosEdit(view.meeting, request.todos, 'now', request.baseRevision);
+        const saved = { ...result, meetingId: args.meetingId, todosRevision: todosRevision(result.todos),
+          todosEditedAt: 'now', minutesRevision: 'rev|todos:now' };
+        view.meeting = { ...view.meeting, ...saved };
+        return saved;
+      }
+    }),
+  };
+  view.switchMeeting = async (meeting) => {
+    props.meetingId = meeting.id;
+    view.meeting = meeting;
+    view.render();
+    await flush();
+  };
+  view.render = () => ui.render(ui.mod.MeetingDetailModal, props);
+  view.click = (label) => button(view.render(), label).onClick();
+  view.field = (label, idx = 0) => elements(view.render()).filter((el) => el.props['aria-label'] === label)[idx].props;
+  view.change = (label, value, idx) => view.field(label, idx).onChange({ target: { value } });
+  view.hasText = (text) => elements(view.render()).some((el) => el.children.includes(text));
+  view.render();
+  await flush();
+  return view;
+}
+
+test('MeetingDetailModal edits local todos inline, keeps pushed rows read-only and saves the opening revision', async (t) => {
+  const pushed = {
+    id: 'sent', title: '已提交的报告', ownerPersonId: 'a1', due: '2026-12-01', status: 'pushed',
+    feishuTaskId: 'task1', feishuTaskUrl: 'https://example.org/task1',
+  };
+  const todos = [
+    { id: 'd', title: '原事项', ownerMention: '小王', evidence: ['seg-0001'] },
+    pushed, { id: 'remove', title: '待删除' },
+  ];
+  const view = await mountTodoDetail(t, todos);
+  const { click, render, change, field, hasText } = view;
+  click('重新生成纪要');
+  assert.ok(hasText('仍然重新生成'));
+  click('编辑待办');
+  assert.ok(hasText('会上讨论了回款计划。'));
+  assert.equal(render().props.dismissOnBackdrop, false);
+  assert.equal(button(render(), '编辑纪要').disabled, true);
+  assert.equal(button(render(), '重新生成纪要').disabled, true);
+  assert.ok(!hasText('仍然重新生成'));
+  assert.ok(hasText('待定（原提及：小王）'));
+  const rows = elements(render()).filter((el) => el.props.className === 'emu-todo-row');
+  assert.equal(rows.length, 3);
+  assert.ok(elements(rows[1]).some((el) => el.children.includes('已推送飞书')));
+  assert.ok(elements(rows[1]).some((el) => el.children.includes('负责人：李四 · 截止：2026-12-01')));
+  assert.ok(button(rows[1], '打开飞书任务'));
+  assert.ok(!elements(rows[1]).some((el) => ['input', 'select'].includes(el.type) || el.children.includes('删除')));
+  button(rows[2], '删除').onClick();
+  change('待办事项标题', '核实回款');
+  change('负责人', 'a2');
+  change('截止日期', '2026-12-28');
+  change('补充说明', '核对流水');
+  click('seg-0001');
+  assert.ok(hasText('原话'));
+  click('结构化纪要');
+  assert.equal(field('待办事项标题').value, '核实回款');
+  click('+ 添加待办');
+  change('待办事项标题', '联系对方', 1);
+  change('负责人', '__external__', 1);
+  change('外部联系人', '刘经理');
+  const save = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  view.saveGate = save.promise;
+  view.refreshGate = refresh.promise;
+  click('保存待办');
+  await flush();
+  assert.equal(button(render(), '正在保存…').disabled, true);
+  assert.equal(field('待办事项标题').disabled, true);
+  assert.deepEqual(view.saves, [{
+    meetingId: 'm', baseRevision: todosRevision(todos),
+    todos: [
+      { id: 'd', title: '核实回款', ownerPersonId: 'a2', ownerMention: null, external: false, due: '2026-12-28', detail: '核对流水' },
+      pushed,
+      { title: '联系对方', ownerPersonId: null, ownerMention: '刘经理', external: true, due: null, detail: '' },
+    ],
+  }]);
+  save.resolve();
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.ok(hasText('已保存待办修改。'));
+  assert.ok(hasText('核实回款') && hasText('联系对方') && !hasText('待删除'));
+  assert.equal(render().props.dismissOnBackdrop, true);
+  assert.equal(button(render(), '编辑纪要').disabled, false);
+  assert.equal(button(render(), '重新生成纪要').disabled, false);
+  const savedRevision = view.meeting.todosRevision;
+  click('编辑待办');
+  view.refreshGate = null;
+  change('截止日期', '');
+  click('保存待办');
+  await flush();
+  assert.equal(view.saves[1].baseRevision, savedRevision);
+  assert.equal(view.saves[1].todos[0].due, null);
+  assert.equal(view.loads, 3);
+  refresh.resolve(); // 第一次保存触发的刷新最后才回来，不能把刚清空的日期带回来。
+  await flush();
+  click('编辑待办');
+  assert.equal(field('截止日期').value, '');
+});
+
+test('MeetingDetailModal supports the first todo, validates titles, and skips unchanged saves', async (t) => {
+  const view = await mountTodoDetail(t, []);
+  const { click, render, change, hasText } = view;
+  assert.ok(hasText('待办（0）') && hasText('暂无待办事项'));
+  click('编辑纪要');
+  assert.equal(button(render(), '编辑待办').disabled, true);
+  assert.equal(render().props.dismissOnBackdrop, false);
+  click('取消');
+  click('编辑待办');
+  click('+ 添加待办');
+  change('待办事项标题', '  ');
+  click('保存待办');
+  assert.ok(hasText('有待办标题为空，请填写或删除后再保存。'));
+  click('删除');
+  click('保存待办');
+  assert.ok(hasText('待办没有改动。'));
+  assert.ok(!hasText('有待办标题为空，请填写或删除后再保存。'));
+  assert.equal(view.saves.length, 0);
+  click('编辑待办');
+  click('+ 添加待办');
+  change('待办事项标题', '第一条');
+  click('保存待办');
+  await flush();
+  assert.ok(hasText('待办（1）') && hasText('第一条'));
+  assert.equal(view.saves[0].baseRevision, todosRevision([]));
+});
+
+test('MeetingDetailModal retains the draft on TODOS_CHANGED until cancel and refreshes the next edit', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'd', title: '原记录', evidence: ['seg-0001'] }]);
+  const { click, render, change, field } = view;
+  click('编辑待办');
+  change('待办事项标题', '本机草稿');
+  const newer = [{ id: 'd', title: '别人刚保存的内容' }];
+  view.meeting = { ...view.meeting, todos: newer, todosRevision: todosRevision(newer), transcriptRevision: 'tr-2' };
+  click('保存待办');
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.match(elements(render()).find((el) => el.props.role === 'alert').children[0], /更新过.*复制.*取消.*刷新/u);
+  assert.equal(field('待办事项标题').value, '本机草稿');
+  assert.equal(render().props.dismissOnBackdrop, false);
+  const requests = view.requests.length;
+  click('seg-0001');
+  await flush();
+  assert.ok(view.hasText('逐字稿已更新，原话出处可能已变化，请取消编辑并刷新后再查看。'));
+  assert.equal(field('待办事项标题').value, '本机草稿');
+  assert.equal(view.requests.length, requests);
+  click('取消');
+  click('编辑待办');
+  assert.equal(field('待办事项标题').value, '别人刚保存的内容');
+  assert.ok(!elements(render()).some((el) => el.props.role === 'alert'));
+});
+
+test('MeetingDetailModal keeps unsaved input across account switches and limits owner choices', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'd', title: '对账', ownerPersonId: 'a1', ownerMention: '小李' }]);
+  const { click, render, change, field } = view;
+  click('编辑待办');
+  change('待办事项标题', '对账草稿');
+  change('负责人', 'a2');
+  view.store.applyState({ activeAccountId: 'b' });
+  render();
+  await flush();
+  assert.equal(field('待办事项标题').value, '对账草稿');
+  assert.equal(button(render(), '保存待办').disabled, true);
+  const options = elements(render()).filter((el) => el.type === 'option' && !el.props.disabled);
+  assert.deepEqual(options.map((el) => el.props.value), ['', '__external__', 'a1']);
+  assert.ok(elements(render()).some((el) => el.children.join('').includes('请切回会议所属账户')));
+  change('负责人', '');
+  assert.equal(button(render(), '保存待办').disabled, false);
+  click('保存待办');
+  await flush();
+  assert.equal(view.saves[0].todos[0].ownerPersonId, null);
+  assert.equal(view.saves[0].todos[0].ownerMention, null);
+});
+
+test('MeetingDetailModal blocks legacy-account, signed-out, external and disappeared directory choices', async (t) => {
+  const view = await mountTodoDetail(t, [
+    { id: 'd', title: '内部待办' },
+    { id: 'e', title: '外部待办', external: true, ownerPersonId: 'ext', ownerMention: '我' },
+  ], { ownerAccountId: null, recorderId: 'ou_a' });
+  const { click, render, change, store } = view;
+  const options = () => elements(render()).filter((el) => el.type === 'option').map((el) => el.props.value);
+  click('编辑待办');
+  assert.ok(!options().includes('ext'));
+  change('负责人', 'a2');
+  for (const state of [{ activeAccountId: 'b', activeAccount: { openId: 'ou_b' } }, {}]) {
+    store.applyState(state);
+    render();
+    await flush();
+    assert.ok(!options().includes('b1') && !options().includes('a1'));
+    assert.equal(button(render(), '保存待办').disabled, true);
+  }
+  view.people = [{ id: 'a1', name: '李四' }, { id: 'ext', external: true }];
+  store.applyState({ activeAccountId: 'a', activeAccount: { openId: 'ou_a' } });
+  render();
+  await flush();
+  assert.ok(options().includes('a1') && !options().includes('ext'));
+  assert.equal(button(render(), '保存待办').disabled, true);
+  change('负责人', 'a1');
+  assert.equal(button(render(), '保存待办').disabled, false);
+});
+
+test('MeetingDetailModal confirms a todo-only overwrite with the latest revision before detail refresh', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'd', title: '待删除' }], { minutes: { overview: '未修订纪要' } });
+  const refresh = Promise.withResolvers();
+  view.refreshGate = refresh.promise;
+  view.click('编辑待办');
+  view.click('删除');
+  view.click('保存待办');
+  await flush();
+  view.click('重新生成纪要');
+  assert.ok(view.hasText('这场纪要或待办人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。'));
+  assert.ok(!view.requests.some(([method]) => method === 'regenerateMinutes'));
+  view.click('仍然重新生成');
+  await flush();
+  const [, args] = view.requests.find(([method]) => method === 'regenerateMinutes');
+  assert.equal(args.baseRevision, 'rev|todos:now');
+  assert.equal(args.overwriteEdits, true);
+  refresh.resolve();
+});
+
+test('MeetingDetailModal drops late rename callbacks, detail loads and stale draft handlers across meetings', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'a', title: '甲事项' }]);
+  const { click, render, change } = view;
+  const rename = Promise.withResolvers();
+  view.renameGate = rename.promise;
+  click('甲');
+  click('保存');
+  click('编辑待办');
+  change('待办事项标题', '甲草稿');
+  const staleSave = button(render(), '保存待办').onClick;
+  const second = { ...view.meeting, id: 'b', title: '乙会议', todos: [], todosRevision: todosRevision([]) };
+  await view.switchMeeting(second);
+  rename.resolve({});
+  staleSave();
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.equal(view.saves.length, 0);
+  assert.equal(render().props.title, '乙会议');
+  assert.ok(view.hasText('暂无待办事项'));
+  const refresh = Promise.withResolvers();
+  view.refreshGate = refresh.promise;
+  click('甲');
+  click('保存');
+  await flush();
+  assert.equal(view.loads, 3);
+  view.refreshGate = null;
+  await view.switchMeeting({ ...second, id: 'c', title: '丙会议' });
+  refresh.resolve();
+  await flush();
+  assert.equal(render().props.title, '丙会议');
+  assert.equal([...clientSource.matchAll(/h\(MeetingDetailModal,\s*\{\s*key:/gu)].length, 4);
+});
+
+test('MeetingDetailModal never applies a delayed minutes save to another meeting', async (t) => {
+  const view = await mountTodoDetail(t, []);
+  const gate = Promise.withResolvers();
+  view.minutesGate = gate.promise;
+  view.click('编辑纪要');
+  elements(view.render()).find((el) => el.type === 'textarea').props.onChange({ target: { value: '甲修订' } });
+  view.click('保存修订');
+  await flush();
+  assert.ok(view.requests.some(([method]) => method === 'updateMeetingMinutes'));
+  await view.switchMeeting({ ...view.meeting, id: 'b', title: '乙会议', minutes: { overview: '乙概要' } });
+  gate.resolve({ title: '甲会议', minutes: { overview: '甲修订' } });
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.equal(view.render().props.title, '乙会议');
+  assert.ok(view.hasText('乙概要'));
 });
 
 test('live transfer progress reports real MB and keeps unknown totals indeterminate', () => {
