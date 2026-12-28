@@ -41,7 +41,7 @@ export function checkStructure(blocks, lines) {
   const items = lines.map((line,index) => {
     const b = byId.get(line.id), text = normal(line.text);
     return { ...line, index, t:text, disposition:b.disposition, role:b.loose ? 'body' : b.role, loose:!!b.loose, old:b.old, keys:b.disposition === 'FIELD' ? b.slots.map(s => s.family === 'day' ? 'date' : s.key) : [],
-      cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly };
+      cleared:b.disposition === 'REMOVE' && !continued(b) && !b.readOnly, joined:b.gone === 'joined' };
   });
   const free = items.filter(x => !x.cell), has = key => items.filter(x => x.keys.includes(key));
   // 主标题被清除或改成别的以后，它的第二行不再算标题。
@@ -120,7 +120,7 @@ export function checkStructure(blocks, lines) {
     }
     const banner = flow.slice(1).find(x => x.align === 'center' && x.size >= usual*1.25 && x.t.length <= 60 && (x.newPage || /^附件/.test(x.t)));
     if (banner) add('appendix',[banner],[pin([banner],'appendix')],'从'+name(banner)+'开始可能是附件或另一份文件');
-    const outside = free.filter(x => x.t.length >= 40 && !['KEEP','FIELD','FLOW'].includes(x.disposition) && !x.old && !['subtitle','aux'].includes(x.role));
+    const outside = free.filter(x => x.t.length >= 40 && !x.joined && !['KEEP','FIELD','FLOW'].includes(x.disposition) && !x.old && !['subtitle','aux'].includes(x.role));
     const before = outside.find(x => x.index < start.index && (!title.length || x.index > title.at(-1).index));
     if (before) add('body_start',[start],[pin([before],'body')],name(before)+'是一大段文字，现在没有算进正文');
     const closing = Math.min(...['signer','date'].flatMap(key => has(key).map(x => x.index)).filter(i => i > end.index),Infinity);

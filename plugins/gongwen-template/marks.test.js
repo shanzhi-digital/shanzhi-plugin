@@ -176,3 +176,43 @@ test('short lines left over are listed one by one when asked about',()=>{
   if (d) for(const t of ['示例附言一','示例附言二','示例附言三']) assert.match(d.reason,new RegExp(t));
   else assert.fail('没有问');
 });
+test('the lines under a title are filled as one, and none of the old words stay',()=>{
+  const lines=['——2026年1月5日在示例市第一届','人民代表大会第一次会议上','示例市市长　王小明'], q=read(title,...lines.map(t=>para(t,'center')),blank,to,body,body,closing);
+  assert.deepEqual(lines.map(t=>[at(q,t).disposition,at(q,t).gone||'',labelsOf(q,t)]),[['FIELD','','题注'],['REMOVE','joined',''],['REMOVE','joined','']]);
+  assert.equal(at(q,lines[0]).slots[0].kind,'multi');
+  const out=written(q,{题注:'——在示例大会上\n示例县县长　李小红'});
+  assert.match(out,/——在示例大会上示例县县长　李小红/); assert.doesNotMatch(out,/王小明|第一届|人民代表/);
+  // 只有一行的还叫副标题。标题下面写着单位和日期、文末又没有的，仍是落款和日期。
+  assert.equal(labelsOf(read(title,para(lines[0],'center'),blank,to,body,body,closing),lines[0]),'副标题');
+  const plan=read(para('示例市林业发展规划','center',22),para('（征求意见稿）','center'),para('示例市林业局','center'),para('2026年11月','center'),blank,body,body);
+  assert.deepEqual(['（征求意见稿）','示例市林业局','2026年11月'].map(t=>labelsOf(plan,t)),['副标题','落款机关','成文日期']);
+  // 文末另有落款的，单位和日期也并进题注。
+  const both=read(title,para('（征求意见稿）','center'),para('10月10日','center'),blank,to,body,body,closing);
+  assert.deepEqual([labelsOf(both,'（征求意见稿）'),at(both,'10月10日').gone],['题注','joined']);
+});
+test('a list or a line of columns under the title does not swallow what follows it',()=>{
+  const list=['（示例目录）','教学类','课堂类','作业类','辅导类','答疑类'], q=read(title,...list.map(t=>para(t,'center')),blank,to,body,body,closing);
+  assert.ok(q.blocks.every(b=>!b.slots.some(s=>s.label==='题注')));
+  const from='来源：示例网站　　时间：2026-04-02', p=read(title,para(from,'center'),para('（试行）','center'),blank,to,body,body,closing);
+  assert.notEqual(at(p,'（试行）').gone,'joined');
+  const pack='包　号：　示例一', s=read(title,para('（正、副本）','center'),para(pack,'center'),blank,to,body,body,closing);
+  assert.notEqual(at(s,pack).gone,'joined');
+});
+test('marks above the title have a place of their own',()=>{
+  const mark=t=>labelsOf(read(para(t),title,blank,to,body,body,closing),t);
+  for(const t of ['附件3','附件１','附件1-1','附2：','附件']) assert.equal(mark(t),'附件序号',t);
+  for(const t of ['ABCD2026-00012','ABCD00-2026-0001','ABCD99L-2026-0001']) assert.equal(mark(t),'文件登记号',t);
+  for(const t of ['A类','B 类','类　别 A','类别：C']) assert.equal(mark(t),'类别',t);
+  for(const t of ['丙类','附近']) assert.notEqual(mark(t),'类别',t);
+});
+test('notes written on several lines are one note, and separate ones do not replace each other',()=>{
+  const notes=['（示例信息依法向社会公示）','本文书一式三份，一份送达，一份归档，一份留存。'], q=read(title,blank,to,body,body,closing,...notes.map(t=>para(t)));
+  assert.deepEqual(notes.map(t=>[at(q,t).disposition,at(q,t).gone||'',labelsOf(q,t)]),[['FIELD','','附注'],['REMOVE','joined','']]);
+  assert.equal(at(q,notes[0]).slots[0].kind,'multi');
+  assert.match(written(q,{附注:'第一条附注\n第二条附注'}),/第一条附注第二条附注/);
+  const apart=read(title,blank,to,body,body,closing,para(notes[0]),para('联系电话：0000-1234567'),para('注：'+notes[1]));
+  const own=apart.blocks.filter(b=>b.role==='note'&&b.disposition==='FIELD').flatMap(b=>b.slots.map(s=>s.label));
+  assert.deepEqual(own,['附注','附注2']);
+  assert.equal(new Set(apart.blocks.flatMap(b=>b.slots.map(s=>s.key))).size,apart.blocks.flatMap(b=>b.slots).length);
+  assert.ok(apart.blocks.filter(b=>b.role==='note').flatMap(b=>b.slots).every(s=>!s.required));
+});

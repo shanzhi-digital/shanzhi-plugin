@@ -147,8 +147,8 @@ test('one odd line never holds the import up',()=>{
   const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x',共印后面一长串空格:'共印5份'+' '.repeat(100000)+'x'};
   for(const [name,t] of Object.entries(lines)) assert.ok(spent(()=>parse(notice(body(t)),closing))<1000,name);
   // 每加一条正则，都在这里放一行中间隔着一长串空格的。栏目、联系信息要排在正文开头和结尾才轮得到它们看。
-  const gap=' '.repeat(40000), rows={冒号后面:'时间：甲'+gap+'乙',名称后面:'时间'+gap+'乙',名称中间:'时'+gap+'间：甲',联系信息:'示例工作组联系人：王小明'+gap+'0000',编号中间:'第'+gap+'一条',编号后面:'第一条'+gap+'为了规范'};
-  for(const [name,t] of Object.entries(rows)) assert.ok(spent(()=>{ const q=parse(title('示例会议纪要'),body('地点：示例会议室'),body(t),body(long),body(long),closing,body(t)); openDoubts(q); hints(q); })<1000,name);
+  const gap=' '.repeat(40000), rows={冒号后面:'时间：甲'+gap+'乙',名称后面:'时间'+gap+'乙',名称中间:'时'+gap+'间：甲',联系信息:'示例工作组联系人：王小明'+gap+'0000',编号中间:'第'+gap+'一条',编号后面:'第一条'+gap+'为了规范',附件字样:'附件'+gap+'1',类别:'类别'+gap+'A'+gap+'类x'};
+  for(const [name,t] of Object.entries(rows)) assert.ok(spent(()=>{ const q=parse(left(t),title('示例会议纪要'),para(t,'center'),body('地点：示例会议室'),body(t),body(long),body(long),closing,body(t)); openDoubts(q); hints(q); })<1000,name);
   // 列给用户看的几行、栏目名有没有混进内容，也不怕一长串空格。
   for(const t of ['示例附注'+' '.repeat(100000)+'x','示例'+' '.repeat(100000)+'：','  '.repeat(50000)+'示例：x']){ const q=on(parse(notice(),closing,para('示例附注一行')),'示例附注一行',{disposition:'FIELD',label:'附注'}),b=q.blocks.find(b=>b.text==='示例附注一行'),c=compileTemplate(q); Object.assign(b,{text:t}); b.slots[0].end=t.length; assert.ok(spent(()=>checkTemplate(q,c))<1500,t.slice(0,4)); assert.ok(spent(()=>unsaid({...q,blocks:q.blocks.map(x=>x===b?{...x,disposition:'REVIEW',slots:[]}:x)}))<300,t.slice(0,4)); }
   // 写法没变的照样认。

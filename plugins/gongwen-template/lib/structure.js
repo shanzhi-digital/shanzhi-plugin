@@ -506,11 +506,12 @@ function bindOptional(b, label, role) {
   Object.assign(b,fieldBlock(b,label),{role});
   Object.assign(b.slots[0],{start:lead(b),end:b.text.trimEnd().length,required:false,policy:'user_only'});
 }
-// 标题前单独一行的「附件3」和规范性文件登记号。
+// 标题前单独一行的「附件3」「附件1-1」「附2：」，规范性文件登记号，和写着公开类别的「A类」「类别 B」。
 function bindMark(b, rows) {
-  const t = b.text.trim();
-  if (/^附件\s*[\d一二三四五六七八九十]*[:：.、]?$/.test(t)) bindOptional(b,'附件序号','pre');
-  else if (/^[A-Z]{2,6}-?\d{4}-?\d{5,}$/.test(t)) bindOptional(b,'文件登记号','pre');
+  const t = normal(b.text);
+  if (/^附件?[\d一二三四五六七八九十]{0,3}(?:-\d{1,2})?[:.、]?$/.test(t)) bindOptional(b,'附件序号','pre');
+  else if (/^[A-Z]{2,8}(?:\d{2}[A-Z]?)?-?\d{4}-?\d{4,}$/.test(t)) bindOptional(b,'文件登记号','pre');
+  else if (/^(?:类别:?)?[A-D]类?$/.test(t)) bindOptional(b,'类别','pre');
   else rows.set(b,'pre');
 }
 /** 用户指明是落款的段落。 */
@@ -591,6 +592,16 @@ function single(blocks, manual) {
       else if (last === i-1 && b.slots.length === 1) { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:key+'_continuation'}); last = i; }
       else Object.assign(b,{disposition:'REVIEW',slots:[],role:'body'});
     }
+  }
+}
+/** 附注写成挨着的几行，合成一栏，可以写几行。隔开的各填各的，另起名称。来样里写明的和用户亲手定的不动。 */
+function joinNotes(blocks, manual) {
+  let host, last, count = 0;
+  for (const b of blocks.filter(b => b.part === MAIN && !b.twin && b.text.trim())) {
+    const own = !b.cell && !b.box && !b.given && !manual.has(b.id) && b.disposition === 'FIELD' && b.role === 'note' && b.slots.length === 1 && b.slots[0].key === 'note';
+    if (own && last) { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[]}); host.slots[0].kind = 'multi'; }
+    else if (own) { host = b; if (++count > 1) Object.assign(b.slots[0],slot('附注'+count,b.slots[0].start,b.slots[0].end),{required:false,policy:b.slots[0].policy}); }
+    last = own;
   }
 }
 // 几家单位联合落款、几段日期前面都有文字时，各有各的字段。family 记下它们本来是同一类。
@@ -868,7 +879,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     if (run.length > 4 || run.reduce((n,b) => n+b.text.trim().length,0) > 120 && !(run.length === 1 && /^[（(].*[）)]$/s.test(run[0].text.trim()))) for (const b of run) remarks.add(b);
   }
   const rows = new Map();
-  let title = titled, opening = 0, cosigners = 0, issued = blocks.some(b => b.slots.some(s => s.key === 'issuer_person'));
+  let title = titled, caption, opening = 0, cosigners = 0, issued = blocks.some(b => b.slots.some(s => s.key === 'issuer_person'));
   for (const [i,line] of lines.entries()) {
     if (!open(i)) continue;
     const b = at(i), {parts} = roles[i], t = b.text.trim(), item = picked.get(b.id);
@@ -924,12 +935,19 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
       // 一句话断成几行的，跟着第一行一起换掉。
       // 「——在某某大会」下一行接着写「第二次会议上」的，也是同一句。
       const told = i && at(i-1).role === 'subtitle' && /^[—–-].*(?:大会|会议|全会)$/.test(at(i-1).text.trim()) && /(?:会议?上?|报告|讲话|发言)[)）]?$/.test(t) && !/^[—–(（-]/.test(t);
-      if (told || result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:'subtitle'}); continue; }
+      // 「在某某会上」「某某市市长　王某某」「（征求意见稿）」一行接一行的，合成一栏「题注」，可以写几行。
+      const under = caption?.at === i-1 && t.length <= 60 && !/[:：]/.test(t), join = () => { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:'subtitle'}); if (under) { const [s] = caption.host.slots; Object.assign(s,{...slot('题注',s.start,s.end),required:false,policy:'user_only',kind:'multi'}); caption.at = i; } };
+      if (told || result.lines[i].tail) { join(); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
       // 「（征求意见稿）（2026年1月）」写着两样，整行按副标题填。「——在某某大会上」「——某某大会」说的是在哪里讲的，不是落款。
       const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) && !/[)）][(（]/.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) && !/^[—–-].*(?:大会|会议|全会)$/.test(t) ? 'signer' : '';
       if (key && !closing.has(key)) { bind(b,key,false,[lead(b),b.text.trimEnd().length]); closing.add(key); }
-      else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle'); }
+      else if (!key && !closing.has('subtitle')) { bindOptional(b,'副标题','subtitle'); closing.add('subtitle');
+        // 写着「来源：」「包号：」这样带栏目名的，不并。一连六行以上的是目录、封面，不是题注。
+        const next = roles.findIndex((r,j) => j > i && r.role !== 'subtitle');
+        caption = /[:：]/.test(t) || (next < 0 ? roles.length : next)-i > 5 ? undefined : {host:b,at:i};
+      }
+      else if (under) join();
     } else if (role === 'contents') b.role = 'contents';
     else if (role === 'date') bindDay(b,line,true);
     else if (role === 'signer') bindSigner(b,line,false);
@@ -1237,6 +1255,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{gone:rest.disposition === 'REMOVE' ? 'user' : undefined,slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
+  joinNotes(blocks,manual);
   requireColumns(blocks,b => manual.has(b.id));
   bindContacts(blocks,b => manual.has(b.id));
   // 一组里有一栏认不出名称的，移出去这一栏就没了，整组留在正文里跟着重写。用户指明正文在这一组下面的，照用户的。
