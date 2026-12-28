@@ -80,3 +80,18 @@ test('blank lines to write on are not taken for a rule',()=>{
   const q=parse(head,number,para(line,{a:'center'}),title,...rest), r=pick(q,'doc_no',[at(q,line).id]);
   assert.ok(r&&!r.failed); assert.deepEqual(keys((r.changes?change(q,r.changes):r).blocks.find(b=>b.text===line)),['doc_no']);
 });
+test('a letterhead shared by a dozen bodies is kept whole',()=>{
+  const names=['教育局','发展和改革局','农业农村局','财政局','人力资源和社会保障局','自然资源和规划局','住房和城乡建设局','商务和投资促进局','行政审批服务局','市场监督管理局','税务局','消防救援大队'].map(x=>'示例市'+x), red=(t,more={})=>para(t,{a:'distribute',c:'FF0000',s:50,...more});
+  const word=boxed(para('文件',{c:'FF0000',s:100}));
+  // 「文件」两个字写在旁边的文本框里，插在第几家后面都一样。
+  for(const cut of [1,4,8]){
+    const q=parse(...names.slice(0,cut).map(t=>red(t)),word,...names.slice(cut).map(t=>red(t)),number,title,...rest);
+    assert.deepEqual(names.map(t=>at(q,t).disposition+at(q,t).role),names.map(()=>'KEEPred_head'),'第'+cut+'家后面');
+    const text=write(q); for(const t of names) assert.ok(text.includes(t),t);
+  }
+  // 中间换成黑字的、对齐不同的，后面就不是红头了；写着这一次事情的红字也不是。
+  const role=(t,...rows)=>at(parse(...names.slice(0,3).map(t=>red(t)),word,...rows,number,title,...rest),t)?.role;
+  assert.notEqual(role('示例市消防救援大队',para('示例市消防救援大队',{a:'distribute',s:50})),'red_head');
+  assert.notEqual(role('示例市消防救援大队',red('示例市消防救援大队',{a:'left'})),'red_head');
+  assert.notEqual(role('关于做好示例工作',red('关于做好示例工作')),'red_head');
+});

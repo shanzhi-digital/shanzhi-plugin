@@ -239,19 +239,22 @@ function bindHead(blocks, formatter) {
 }
 /** 红头常写成几行，字有大有小。上下挨着红头、同样是红字、对齐也一样的一行，也是红头，漏了成品就少一行。 */
 function joinMasthead(blocks, formatter) {
-  const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), head = blocks.slice(0,title < 0 ? undefined : title).filter(b => b.part === MAIN && !b.cell && b.text.trim()).slice(0,12);
+  const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), head = blocks.slice(0,title < 0 ? undefined : title).filter(b => b.part === MAIN && !b.cell && b.text.trim()).slice(0,title < 0 ? 12 : 60);
   const look = new Map(head.map(b => [b,formatter.paragraph(b.node)]));
   const beside = (b, near) => {
-    if (!near || near.role !== 'red_head' || b.disposition !== 'REVIEW' || b.slots.length || !b.box !== !near.box) return;
+    if (!near || near.role !== 'red_head' || b.disposition !== 'REVIEW' || b.slots.length) return;
     const x = look.get(b), y = look.get(near);
     if (!x.red || !y.red || x.align !== y.align || x.size < 18 || x.align !== 'center' && x.align !== 'distribute' && x.size !== y.size || b.text.trim().length > 40 || notMasthead(b.text.trim())) return;
     if (unitBlank.test(b.text)) bind(b,'red_head'); else Object.assign(b,{disposition:'KEEP',role:'red_head'});
   };
-  head.forEach((b,i) => beside(b,head[i-1]));
-  head.reverse().forEach((b,i) => beside(b,head[i-1]));
+  // 几家单位中间常插着一个写「文件」的文本框，框里框外各看各的上下行。联合发文的有十几家，不限行数，挨不上就停。
+  for (const list of [head.filter(b => !b.box),head.filter(b => b.box)]) {
+    list.forEach((b,i) => beside(b,list[i-1]));
+    list.reverse().forEach((b,i) => beside(b,list[i-1]));
+  }
   // 几家联合发文的，各家的名称各填各的，用不着的一家可以空着。
   const names = [];
-  for (const b of head.reverse()) if (b.role === 'red_head' && b.disposition === 'FIELD' && !b.given && b.slots[0].key === 'red_head') {
+  for (const b of head) if (b.role === 'red_head' && b.disposition === 'FIELD' && !b.given && b.slots[0].key === 'red_head') {
     const name = normal(b.text), at = names.includes(name) ? names.indexOf(name) : names.push(name)-1;
     if (at) bindOptional(b,'发文机关标志'+(at+1),'red_head');
   }
