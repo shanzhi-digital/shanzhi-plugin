@@ -756,11 +756,11 @@ body[data-ds-dark-theme] .gwt {
     const pickTitles = {title:"标题是哪几段？",doc_no:"文号是哪一段？",addressee:"主送机关是哪几段？",body_start:"正文从哪一段开始？",body_end:"正文到哪一段结束？",
       appendix:"附件从哪一段开始？",signer:"落款是哪几段？",date:"成文日期是哪一段？"};
     // 第一屏：六项识别结果，加上需要用户点一下的疑问。认错的可以直接指给它看。
-    function Overview({outline,layout,revision,reply,pick,listLines,reload,run,cancel}) {
-      const [all,showAll] = useState(false), [opened,setPicker] = useState(null);
+    function Overview({outline,layout,revision,reply,pick,settleLine,listLines,reload,run,cancel}) {
+      const [all,showAll] = useState(false), [opened,setPicker] = useState(null), [everyLine,showLines] = useState(false);
       // 草稿变了，先前打开的选择就作废，免得旧的选择盖掉新的结果。
       const picker = opened?.revision===revision ? opened : null;
-      const {doubts,cleared = [],kept = [],notes = []} = outline;
+      const {doubts,cleared = [],kept = [],unsaid = {total:0,lines:[]}} = outline;
       // 预览时查出来的问题，对得上哪一项就写在哪一项下面。
       const items = outline.items.map(x=>({...x,hint:[x.hint,...(layout?.issues || []).filter(n=>n.item===x.item).map(n=>n.text)].filter(Boolean).join("；")}));
       const hinted = items.filter(x=>x.hint && x.status!=="ask").length, shown = all ? doubts : doubts.slice(0,3);
@@ -819,6 +819,20 @@ body[data-ds-dark-theme] .gwt {
             item!=="body_end" && button(item==="appendix" ? "没有附件" : body ? "来样里没有正文" : "来样里没有",()=>settle(()=>pick(item,[]))),
             button("取消",()=>setPicker(null))));
       }
+      // 说不清是什么的几行，一行一行写全，少了什么一眼看得见。跟着旧正文一起清掉的排在后面。
+      function absent() {
+        const rows = [...unsaid.lines.filter(x=>!x.old),...unsaid.lines.filter(x=>x.old)], seen = everyLine ? rows : rows.slice(0,6), act = {...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0};
+        return h("div",{role:"group","aria-label":"不会出现在新公文里的内容",style:{border,borderRadius:9,padding:"6px 10px",margin:"8px 0"}},
+          h("strong",null,"这 "+unsaid.total+" 行不会出现在新公文里"),
+          h("div",{style:muted},"每份都一样的点「每份都留」，每次要换的点「每次填写」，用不上的不用点。"),
+          seen.map(x=>h("div",{key:x.id,style:{...line,borderTop:border,padding:"4px 0"}},
+            h("span",{style:{...muted,width:52,flexShrink:0}},x.old ? "旧正文里" : x.where),
+            h("span",{style:{flex:1,minWidth:0,overflowWrap:"anywhere"}},x.text),
+            x.keep && h("button",{type:"button","aria-label":"每份都留 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"KEEP"}))},"每份都留"),
+            !x.locked && h("button",{type:"button","aria-label":"每次填写 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"FIELD",policy:"user_only",required:false}))},"每次填写"))),
+          rows.length>seen.length && h("button",{type:"button",style:{...link,marginTop:4},onClick:()=>showLines(true)},"查看其余 "+(rows.length-seen.length)+" 行"),
+          everyLine && unsaid.total>rows.length && h("div",{style:muted},"后面还有 "+(unsaid.total-rows.length)+" 行没有列出，请在「逐段查看和修改」里翻页看。"));
+      }
       const question = d=>h("div",{key:d.id,style:{marginTop:10}},
         d.question && h("div",{style:{fontWeight:600}},d.question),
         h("div",{style:d.question ? muted : undefined},d.reason),
@@ -847,10 +861,10 @@ body[data-ds-dark-theme] .gwt {
               pickerBox(place));
           })),
         kept.slice(0,2).map(x=>h("div",{key:x.id,style:{...muted,overflowWrap:"anywhere"}},x.text)),
-        notes.map((text,i)=>h("div",{key:i,style:{fontSize:12,overflowWrap:"anywhere"}},h("span",{style:{...tones.amber,background:"none"}},"建议看一眼："),text)),
         cleared.map(x=>h("div",{key:x.id,style:{...line,...muted}},h("span",{style:{flex:1,minWidth:0}},x.text),
           h("button",{type:"button",style:{...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0},
             onClick:()=>settle(()=>reply(x.id,x.itemised ? 0 : null))},x.itemised ? "改回一起清除" : "改为逐段处理"))),
+        unsaid.total>0 && absent(),
         h("div",{style:muted},"请对照来样看一眼这六项。认错了点「改」，指给它看是哪一段，其余内容会跟着重新识别。"+
           (hinted ? "标着「建议看一眼」的 "+hinted+" 项不影响保存。" : "")),
         doubts.length>0 && h("div",{role:"group","aria-label":"需要确认的地方",style:{...tones.amber,borderRadius:9,padding:"8px 10px",margin:"8px 0"}},
@@ -1026,7 +1040,7 @@ body[data-ds-dark-theme] .gwt {
           finally { await load(page); }
         });
       }
-      const reply = (id,choice)=>send({answer:{id,choice}}), pick = (item,ids)=>send({pick:{item,ids}});
+      const reply = (id,choice)=>send({answer:{id,choice}}), pick = (item,ids)=>send({pick:{item,ids}}), settleLine = block=>send({blocks:[block]});
       const listLines = (item,from,query)=>rpcCall(connection,"listPickLines",{draftId,item,from,query});
       function changePage(target) {
         return act(async()=>{await persist();await load(target);});
@@ -1063,7 +1077,7 @@ body[data-ds-dark-theme] .gwt {
           merged.lost.length>0 && h("p",{role:"alert",style:tones.amber},"「"+merged.lost.flatMap(({old})=>old.slots.map(s=>s.label+" · #"+old.id.slice(1))).join("」「")+"」的修改对不上重新识别后的字段，没有放进去，先替您留着。请核对后重新修改；不需要的话，请点「放弃修改」。"),
           gone && h("p",{role:"alert",style:tones.amber},"您选的那份模板已经不在了，请重新选择保存方式。选好以后才能预览和保存。"),
           h("fieldset",{disabled:stale,style:fieldset},
-          d.outline && h(Overview,{outline:d.outline,layout:ready ? preview.layout : null,revision:d.draftRevision,reply,pick,listLines,reload:()=>load(page),run,cancel}),
+          d.outline && h(Overview,{outline:d.outline,layout:ready ? preview.layout : null,revision:d.draftRevision,reply,pick,settleLine,listLines,reload:()=>load(page),run,cancel}),
           h("div",{style:{display:"grid",gap:8,gridTemplateColumns:"minmax(0,1fr) 28%"}},
             field("模板名称",current.name,name=>edit({name})),field("文种",current.docType,docType=>edit({docType}))),
           (d.metaNotes || []).map(text=>h("div",{key:text,style:{...tones.amber,background:"none",fontSize:12}},text)),

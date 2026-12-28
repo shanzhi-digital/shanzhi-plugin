@@ -8,6 +8,8 @@ import {change} from './lib/edit.js';
 import {answer,openDoubts,overview,pick} from './lib/review.js';
 import {readZip} from './lib/zip.js';
 import {judge} from './lib/kept.js';
+import {unsaid} from './lib/ledger.js';
+import {checkTemplate} from './lib/verify.js';
 import {blankClosing,contentNotes} from './lib/content.js';
 const para=(t,align='left',size=16,indent=0,extra='')=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+extra+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), left=t=>para(t), right=t=>para(t,'right'), blank='<w:p/>';
@@ -144,6 +146,8 @@ const spent=fn=>{const t=process.cpuUsage(); fn(); const {user,system}=process.c
 test('one odd line never holds the import up',()=>{
   const lines={没闭合的标记:'{{'+' '.repeat(100000)+'无闭合',一串没闭合的:'{{甲 '.repeat(20000),文号后面一长串空格:'青政发〔2026〕'+' '.repeat(100000)+'待核',文号加第:'青政发〔2026〕第'+' '.repeat(50000)+'第'+' '.repeat(50000)+'x',数字和逗号:'1,'.repeat(50000)+'。',数字和点:'1.'.repeat(50000)+'元x',一串逗号:'1'+','.repeat(100000)+'x',共印后面一长串空格:'共印5份'+' '.repeat(100000)+'x'};
   for(const [name,t] of Object.entries(lines)) assert.ok(spent(()=>parse(notice(body(t)),closing))<1000,name);
+  // 列给用户看的几行、栏目名有没有混进内容，也不怕一长串空格。
+  for(const t of ['示例附注'+' '.repeat(100000)+'x','示例'+' '.repeat(100000)+'：','  '.repeat(50000)+'示例：x']){ const q=on(parse(notice(),closing,para('示例附注一行')),'示例附注一行',{disposition:'FIELD',label:'附注'}),b=q.blocks.find(b=>b.text==='示例附注一行'),c=compileTemplate(q); Object.assign(b,{text:t}); b.slots[0].end=t.length; assert.ok(spent(()=>checkTemplate(q,c))<1500,t.slice(0,4)); assert.ok(spent(()=>unsaid({...q,blocks:q.blocks.map(x=>x===b?{...x,disposition:'REVIEW',slots:[]}:x)}))<300,t.slice(0,4)); }
   // 写法没变的照样认。
   assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
   for(const t of ['示政发〔2026〕5号','示政发〔2026〕第5号','示政发 〔 2026 〕 第 5 号']) assert.equal(slot(parse(para(t,'center'),notice(),closing),t).key,'doc_no',t);
