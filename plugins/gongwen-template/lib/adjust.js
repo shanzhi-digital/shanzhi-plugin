@@ -1,6 +1,6 @@
 import { all, child, el, textOf, txt, walk } from './xml.js';
 import { logical, runs } from './ooxml-parser.js';
-import { sectionWidth, textWidth } from './format.js';
+import { levelOf, sectionWidth, textWidth } from './format.js';
 
 // 来样里靠空格、换行、手调缩进摆出来的样子，换了内容就会散掉。编译时改成同样效果、又不怕内容长短的写法。
 const val = n => n?.attrs?.['w:val'];
@@ -53,13 +53,12 @@ export function setIndent(p, { left, right, first }) {
 /**
  * 按字数写的缩进换成磅值，看到的宽度不变。返回有没有改动。
  * 首行的字和段落样式一样大的，怎么算都一样，照旧写字数，在 Word 里改了字号还会跟着变。
- * 自己挂着自动编号、又没写缩进的也不换：编号的缩进压过样式，写到段落上反而盖掉它。自己写了磅值的照换：来样里这样的 78 段，磅值都正好等于样式的字数。
  */
 export function inPoints({ paragraph, styleSize }, doc) {
   let changed = false;
   for (const p of all(doc,'w:p')) {
-    const f = paragraph(p), props = child(p,'w:pPr'), own = child(props,'w:ind')?.attrs || {}, usual = styleSize(p), size = Number(val(child(child(all(p,'w:r')[0],'w:rPr'),'w:sz')))/2 || usual, numbered = Number(val(child(child(props,'w:numPr'),'w:numId'))) > 0;
-    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => (side !== 'first' || size !== usual) && (!numbered || names[side].some(name => ['','Chars'].some(tail => own['w:'+name+tail] !== undefined))));
+    const f = paragraph(p), usual = styleSize(p), size = Number(val(child(child(all(p,'w:r')[0],'w:rPr'),'w:sz')))/2 || usual;
+    const sides = f.byChars.filter(side => side !== 'first' || size !== usual);
     if (!sides.length) continue;
     setIndent(p,Object.fromEntries(sides.map(side => [side,f[side]])));
     changed = true;
@@ -105,17 +104,20 @@ export function fieldSpans(b) {
     const text = b.text.slice(s.start,s.end), tail = text.length-text.trimEnd().length;
     if (!text.trim()) return s;
     const end = s.end-tail;
-    let start = s.start+text.length-text.trimStart().length;
+    const start = s.start+text.length-text.trimStart().length;
     // 文号两边都是带下划线的空白，是画在版头下面的一条线，前面的空白管着文号的位置，留着。
     const line = s.key === 'doc_no' && !b.text.slice(0,start).trim() && !b.text.slice(end).trim() && underlined.has(end);
-    // 前面带下划线的空格是等人填的线，和旧内容一起换掉。不带的是缩进，留着。
-    if (!b.given && !line) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
-    return {...s,start,end};
+    // 前面带下划线的空格是等人填的线，和旧内容一起换掉。不带的是缩进，留着。一直空到前一栏的，是隔开两栏用的，也留着。
+    let from = start;
+    if (!b.given && !line) while (from > 0 && underlined.has(from-1) && !b.text[from-1].trim()) from--;
+    return {...s,start:b.slots.some(o => o !== s && o.start < start && from <= o.end) ? start : from,end};
   });
 }
-/** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。 */
+/** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。
+ * 只印了年份、月日空着的也算，年份换成一样宽的空白，来样的数字不留。 */
 export function printedBlank(b, { start, end }) {
-  const text = b.text.slice(start,end), lined = underlines(b.node), marks = Array.from(text,(ch,i) => lined.has(start+i)), found = [];
+  const ruled = /[_＿]/.test(b.text.slice(start,end)), hollow = ch => ch.codePointAt(0) > 255 ? ruled ? '＿' : '\u3000' : ruled ? '_' : ' ';
+  const text = b.text.slice(start,end).replace(/^([\s_＿]*)([\d０-９〇○零一二三四五六七八九]{2,4})(?=[\s_＿]*年[\s_＿]*月[\s_＿日]*$)/,(_,lead,year) => lead+Array.from(year,hollow).join('')), lined = underlines(b.node), marks = Array.from(text,(ch,i) => lined.has(start+i)), found = [];
   if (/[^\s_＿年月日时分至到:：—\-~～]/.test(text) || !/[年月日时分至_＿]/.test(text) && !marks.includes(true)) return;
   marks.forEach((on,i) => { if (found.at(-1)?.[1] === on) found.at(-1)[0] += text[i]; else found.push([text[i],on]); });
   return found;
@@ -232,10 +234,8 @@ export function numberingOf(p, stylesDoc, numberingDoc) {
     id = val(child(style,'w:basedOn'));
   }
   const pick = name => found.map(n => val(child(n,name))).find(v => v !== undefined), numId = pick('w:numId'), level = pick('w:ilvl') || '0';
-  const root = child(numberingDoc,'w:numbering'), num = numId && all(root,'w:num').find(n => n.attrs['w:numId'] === numId);
-  const abstract = num && all(root,'w:abstractNum').find(n => n.attrs['w:abstractNumId'] === val(child(num,'w:abstractNumId')));
-  const override = num && all(num,'w:lvlOverride').find(n => n.attrs['w:ilvl'] === level);
-  return { numId, level:Number(level), override, lvl:child(override,'w:lvl') || all(abstract,'w:lvl').find(n => n.attrs['w:ilvl'] === level) };
+  const [lvl,override] = levelOf(numberingDoc,numId,level);
+  return { numId, level:Number(level), override, lvl };
 }
 /** 来样的列表可能从「二、」或第十二条接着往下数，新公文一律从头开始。 */
 export function restart({ lvl, override }) {
@@ -267,7 +267,7 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const { paragraph, spaceWidth } = formatter, f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-f.right;
   // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
   if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setIndent(p,{first:0});
-  if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
+  if (!['left','center','distribute'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
@@ -331,7 +331,7 @@ export const openFields = doc => walk(doc,n => {
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
   const text = runs(p).map(textOf).join(''), numbers = [...text.matchAll(/\d+/g)];
-  if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.—–―－-]+$/.test(text)) return;
+  if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.，,—–―－-]+$/.test(text)) return;
   let at = 0;
   const renew = r => {
     const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]);

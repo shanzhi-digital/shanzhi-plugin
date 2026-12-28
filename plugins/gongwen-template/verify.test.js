@@ -213,12 +213,16 @@ test('drafts are measured on the page: hidden text, moved items, lost lines, unc
   assert.ok(notes(each((b,ids)=>b.filter(x=>!is('edge',ids)(x)))).includes(emptied('页脚')));
   assert.ok(notes((pages,ids)=>[...pages,[[175,272,181,275,hue('edge',ids)]]]).some(t=>/页是空白的$/.test(t)));
 });
-test('dashes typed above the title are handed on as the red line the compiler draws',()=>{
-  const red='<w:rPr><w:color w:val="FF0000"/><w:sz w:val="44"/></w:rPr>',center='<w:pPr><w:jc w:val="center"/></w:pPr>',word=(t,fmt)=>'<w:p>'+center+run(t,fmt)+'</w:p>',drawn=dashes=>{const {parsed}=make([word('示例市教育局文件',red),word('—'.repeat(30),dashes),...usual]);parsed.blocks=parsed.blocks.map(b=>/^—/.test(b.text)?{...b,disposition:'REMOVE',slots:[]}:b);assert.deepEqual(sourceNotes(parsed),[]);return [parsed.blocks.find(b=>/^—/.test(b.text)).id,...checkTemplate(parsed,compileTemplate(parsed)).papers.full.ruled];};
-  const [id,...ruled]=drawn(red); assert.deepEqual(ruled,[id]);
-  assert.deepEqual(placeSample({count:0,pages:[]},['a','b'],[]).order,['a','b']);
-  // 黑色的画出来是黑线，不和红线一起数。
-  assert.equal(drawn('').length,1);
+test('dashes typed above the title stay as typed, so they are neither lost words nor a line to count',()=>{
+  const red='<w:rPr><w:color w:val="FF0000"/><w:sz w:val="44"/></w:rPr>',center='<w:pPr><w:jc w:val="center"/></w:pPr>',word=(t,fmt)=>'<w:p>'+center+run(t,fmt)+'</w:p>',{parsed}=make([word('示例市教育局文件',red),word('—'.repeat(30),red),...usual]);
+  parsed.blocks=parsed.blocks.map(b=>/^—/.test(b.text)?{...b,disposition:'REMOVE',slots:[]}:b);
+  assert.deepEqual(sourceNotes(parsed),[]);
+  const {notes,papers:{full}}=checkTemplate(parsed,compileTemplate(parsed));
+  assert.deepEqual(notes,[]); assert.match(readZip(full.docx).get(MAIN).toString(),/—{30}/);
+  // 横线两边都量成又细又长的一行字，红线一条都没少。
+  const {order}=paintSample(parsed),text=(color,top,high=5)=>({color,top,bottom:top+high,left:28,right:182}),at=words=>order.findIndex(id=>parsed.blocks.find(b=>b.id===id).text.startsWith(words)),page=texts=>({count:1,pages:[{page:1,width:210,height:297,texts,lines:[]}]});
+  const sample=placeSample(page(order.map((_,i)=>text(i%12,40+i*10,i===at('——')?0.7:5))),order,parsed.blocks),made=page([...full.ids].filter(([name])=>typeof name==='string').map(([,color],i)=>text(color,60+i*10)));
+  assert.deepEqual(judge({...full,look:made},sample).filter(n=>n.place==='红线'),[]);
 });
 test('red lines are compared with the title beside them, and the line at the foot of a letter belongs to the paper',()=>{
   const ids=new Map([['title',0],['BODY_FLOW',1],['edge',2]]),manifest={fields:[{key:'title',label:'标题'}]},text=(color,top)=>({color,top,bottom:top+5,left:40,right:170}),line=(top,red=true)=>({top,bottom:top+0.4,left:28,right:182,red,crossed:false});
@@ -229,10 +233,10 @@ test('red lines are compared with the title beside them, and the line at the foo
   // 红线上面清掉一行字，红线和标题一起往上走；只有红线动了才算偏。
   assert.deepEqual(notes(first(90,70)),[]);
   assert.deepEqual(notes(first(100,70)),['标题上面的红线偏上约 10 毫米']);
-  // 来样的红线是打出来的一串横线，量出来是又细又长的一行字，编译画成了线：算一条，不是多出来的。颜色隔几段才重复，短的、粗的、标题下面的不是它。
-  const typed=(...texts)=>judge({look:look({texts:[text(0,100),text(1,120)],lines:[line(80),line(268)]}),ids,manifest,fields:{title:'关于示例的通知'},body:'正文',ruled:['b']},{look:look({texts:[text(5,60),...texts,text(0,100),text(1,120)],lines:[line(268)]}),order:['a','b'],by,how:new Map()}).map(n=>[n.place,n.text]),dash={color:1,top:79.8,bottom:80.5,left:28,right:182},more=[['红线','标题上面的红线多了 1 条']];
-  assert.deepEqual(typed(dash),[]);
-  for(const other of [{...dash,color:2},{...dash,right:60},{...dash,bottom:85},{...dash,top:110,bottom:110.7}]) assert.deepEqual(typed(other),more);
+  // 打出来的一串横线，来样和成品里都是一行字，不和画的红线一起数。
+  const dash={color:2,top:79.8,bottom:80.5,left:28,right:182},kept=lines=>judge({look:look({texts:[dash,text(0,100),text(1,120)],lines}),ids,manifest,fields:{title:'关于示例的通知'},body:'正文'},{look:look({texts:[text(5,60),dash,text(0,100),text(1,120)],lines:[line(268)]}),by,how:new Map()}).map(n=>[n.place,n.text]);
+  assert.deepEqual(kept([line(268)]),[]);
+  assert.deepEqual(kept([line(80),line(268)]),[['红线','标题上面的红线多了 1 条']]);
   // 正文写到第二页，第一页页底来样本来就有的线不是多出来的。
   assert.deepEqual(notes(first(100,80),second),[]);
   assert.deepEqual(notes(first(100,80,line(180,false)),{texts:[text(1,40)]}),['第 1 页有一条线，旁边没有字','正文里多出一条线']);

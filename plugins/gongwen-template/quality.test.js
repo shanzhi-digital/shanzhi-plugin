@@ -7,7 +7,7 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
-import {createFormatter,textWidth} from './lib/format.js';
+import {createFormatter,describeLines,textWidth} from './lib/format.js';
 import {inPoints} from './lib/adjust.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
@@ -222,9 +222,16 @@ test('缩进写「几个字」的，母版和成品里一律换成磅值：字�
   // 来样这一段开头夹着一截小字，它自己只空出两个小字宽；新写的正文没有这截小字，照正文的字号空两个字。
   const mixed = '<w:p><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr>'+run('','<w:rPr><w:sz w:val="21"/></w:rPr>')+run('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
   assert.equal(indent(paragraphOf(write(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+mixed+mixed+closing))).body,'新正文第一段'))['w:firstLine'],'640');
-  // 自己挂着自动编号、没写缩进的，不写到段落上：编号的缩进压过样式。自己写着磅值的，和样式的字数是一回事，照换。
-  const charsLeft = own => points(own,32,'w:firstLineChars'), points = (own, big = 32, name = 'w:firstLine') => { const d = parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr><w:r><w:rPr><w:sz w:val="'+big+'"/></w:rPr><w:t>字</w:t></w:r></w:p></w:body></w:document>'); inPoints(createFormatter(parseXml(styles)),d); return all(d,'w:ind')[0]?.attrs[name]; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>';
-  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>',num+'<w:ind w:left="0" w:firstLine="640"/>'].map(own => points(own)),['640',undefined,'320','640']);
+  // 自己挂着自动编号的，编号那一级的缩进一项一项盖在样式上面：样式写着的字数照样算数，左缩进写几个字的还要加上编号的悬挂。
+  const charsLeft = own => points(own,32,'w:firstLineChars'), points = (own, big = 32, name = 'w:firstLine') => { const d = parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr><w:r><w:rPr><w:sz w:val="'+big+'"/></w:rPr><w:t>字</w:t></w:r></w:p></w:body></w:document>'); inPoints(createFormatter(parseXml(styles),parseXml(numbering)),d); return all(d,'w:ind')[0]?.attrs[name]; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>', numbering = '<w:numbering '+ns+'><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="900" w:hanging="420"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>',num+'<w:ind w:left="0" w:firstLine="640"/>'].map(own => points(own)),['640','640','320','640']);
+  assert.equal(points(num+'<w:ind w:leftChars="400" w:left="1260" w:firstLineChars="0"/>',32,'w:left'),'1260');
+  const bare = parseXml('<w:document '+ns+'><w:p><w:pPr>'+num+'</w:pPr></w:p></w:document>'), {left,first:dent} = createFormatter(parseXml(styles),parseXml(numbering)).paragraph(all(bare,'w:p')[0]);
+  assert.deepEqual([left,dent],[900,-420]);
+  // 识别看的那份清单不算编号的悬挂，编号顶格的小标题不会被说成没有空两格。
+  const docs = new Map([[MAIN,bare],['word/styles.xml',parseXml(styles)],['word/numbering.xml',parseXml(numbering.replace('w:left="900"','w:left="420"'))]]), node = all(bare,'w:p')[0];
+  node.children[0].children.unshift(el('w:pStyle',{'w:val':'two'}));
+  assert.equal(describeLines([{id:'p1',node,part:MAIN,text:'一、总体要求',slots:[]}],docs)[0].indent,420);
   assert.equal(charsLeft(num+'<w:ind w:left="0" w:firstLine="640"/>'),'0');
   // 字和样式一样大的，怎么算都是两个字，照旧写字数，改了字号还会跟着变。
   assert.equal(points('',21),undefined);
@@ -305,10 +312,10 @@ test('抄送和印发都没填时，不留下空的版记框；只填一样的�
 });
 test('页脚里写死的页码换成会自己变的页码',()=>{
   const footer = text => '<w:ftr '+ns+'><w:p><w:r><w:t>— </w:t></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>'+text+'</w:t></w:r></w:p></w:ftr>', link = '<Relationship Id="foot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';
-  const made = text => {
+  const made = (text, pick = q => q) => {
     const zip = readZip(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':footer(text)},link));
     zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
-    return parseXml(readZip(write(parseDocx(writeZip(zip))).docx).get('word/footer1.xml'));
+    return parseXml(readZip(write(pick(parseDocx(writeZip(zip)))).docx).get('word/footer1.xml'));
   };
   // 分成几段写，每一段都带着来样的字号：写成 fldSimple 的，软件不理会里面的字号。
   const foot = made('11 —'), codes = all(foot,'w:instrText');
@@ -316,6 +323,9 @@ test('页脚里写死的页码换成会自己变的页码',()=>{
   const field = all(foot,'w:r').filter(r => all(r,'w:fldChar').length || all(r,'w:instrText').length || textOf(r) === '1');
   assert.deepEqual(field.map(r => all(r,'w:sz')[0]?.attrs['w:val']),Array(5).fill('28'));
   assert.equal(all(foot,'w:t').map(textOf).join(''),'— 1 —');
+  // 总页数前面隔着逗号的也认。
+  const both = made('第10页，共12页',q => ({...q,blocks:q.blocks.map(b => /共12页/.test(b.text) ? {...b,disposition:'KEEP',role:'page',slots:[]} : b)}));
+  assert.deepEqual(all(both,'w:instrText').map(n => textOf(n).trim()),['PAGE','NUMPAGES']);
   // 来样自己写成 fldSimple 的，也换成分段的写法，字号照旧。
   const own = parseXml(readZip(write(parseDocx(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':'<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>3</w:t></w:r></w:fldSimple></w:p></w:ftr>'},link))).docx).get('word/footer1.xml'));
   assert.equal(all(own,'w:fldSimple').length,0);
@@ -811,9 +821,44 @@ test('来样印着横线、「年　月　日」等人手填的，不填时原�
   // 归成附注的也一样；来样写着具体内容的附注，不填时照旧整行去掉。
   assert.deepEqual(row('电子邮箱：',[['________',false]],'','note','note')[0],[['电子邮箱：',false],['________',false]]);
   assert.equal(row('电子邮箱：',[['办公室邮箱',false]],'','note','note')[0],undefined);
+  // 只印了年份、月日空着的，年份换成一样宽的空白；连月份都写着的是旧日期，照旧去掉。
+  assert.deepEqual(row('日期：',[['2026年____月____日',false]])[0],[['日期：',false],['____年____月____日',false]]);
+  assert.deepEqual(row('日期：',[['2026',false],['    ',true],['年　月　日',false]])[0],[['日期：',false],['    ',false],['    ',true],['年　月　日',false]]);
+  assert.deepEqual(row('日期：',[['二〇二六年　月　日',false]])[0],[['日期：',false],['　　　　年　月　日',false]]);
+  for (const old of ['2026年11月　日','2026年1月5日']) assert.deepEqual(row('日期：',[[old,false]])[0],[['日期：',false]]);
   // 没有横线、没有年月日的空格不算。
   assert.deepEqual(row('联系人：',[['      ',false]])[0].map(([t]) => t).join('').trim(),'联系人：');
   assert.doesNotMatch(JSON.stringify(compileTemplate(parseDocx(sample(head+closing))).bindings),/blanks/);
+});
+test('单位和日期写在一行、中间隔着带下划线的空格的，还是一行；分散对齐的填长了也收空格',()=>{
+  const name = '示例活动领导小组办公室', day = '2026年10月7日', text = name+' '.repeat(16)+day, rule = '<w:sz w:val="30"/><w:u w:val="single"/>';
+  const slot = (key,label,value) => ({key,label,start:text.indexOf(value),end:text.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'});
+  const line = signer => write(settled(parseDocx(sample(para(text,{jc:'distribute',fmt:rule})+head)),b => b.text === text ? {disposition:'FIELD',role:'signer',slots:[slot('signer','落款机关',name),slot('date','成文日期',day)]} : undefined),{signer}).body.find(n => textOf(n).startsWith(signer));
+  const same = line(fields.signer), long = line('云溪区冬季安全生产检查工作领导小组办公室');
+  assert.deepEqual([all(same,'w:br').length,textOf(same)],[0,fields.signer+' '.repeat(16)+fields.date]);
+  const gap = /(\s+)\d/.exec(textOf(long))[1].length;
+  assert.ok(gap >= 2 && gap < 16,textOf(long));
+});
+test('字段写在文本框里的，填得比来样多占几行，框就长高几行，新旧两种画法一起改；不多占的不动，旧模板照旧',()=>{
+  const words = '示教发〔2026〕12号', long = '云溪区应急管理局办公室综合协调发〔2027〕128号', inside = '<w:txbxContent>'+para(words,{jc:'center',props:'<w:spacing w:line="520" w:lineRule="exact"/>'})+'</w:txbxContent>';
+  const V = 'xmlns:v="urn:schemas-microsoft-com:vml"', D = 'http://schemas.openxmlformats.org/drawingml/2006/', W = 'http://schemas.microsoft.com/office/word/2010/wordprocessing';
+  const old = style => '<v:shape id="b" type="#_x0000_t202" style="'+style+'"><v:textbox>'+inside+'</v:textbox></v:shape>', wsp = (size, off = '') => '<wps:wsp xmlns:wps="'+W+'Shape"><wps:spPr><a:xfrm>'+off+size+'</a:xfrm></wps:spPr><wps:txbx>'+inside+'</wps:txbx><wps:bodyPr/></wps:wsp>';
+  const both = (shape, vml, uri = W+'Shape') => '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="'+D+'wordprocessingDrawing" xmlns:a="'+D+'main"><wp:extent cx="2876550" cy="428625"/><wp:wrapNone/><wp:docPr id="9" name="t"/><a:graphic><a:graphicData uri="'+uri+'">'+shape+'</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict '+V+'>'+vml+'</w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+  const made = (drawing, value, change = c => c) => {
+    const q = settled(parseDocx(sample(para('',{inner:drawing})+head+closing)),b => b.text === words ? {disposition:'FIELD',role:'doc_no',slots:[{key:'doc_no',label:'发文字号',start:0,end:words.length,kind:'single',required:false,policy:'user_only'}]} : undefined), c = change(compileTemplate(q));
+    const doc = parseXml(readZip(renderDocument({...c,fields:{...fields,doc_no:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)), of = (name, key) => all(doc,name).map(n => n.attrs[key]);
+    return {whole:of('wp:extent','cy'),own:of('a:ext','cy'),inner:of('a:chExt','cy'),style:[...of('v:group','style'),...of('v:shape','style')].map(t => /(?:^|;)height:([^;]*)/.exec(t)[1]),space:of('v:group','coordsize')};
+  };
+  // 一行 26 磅，就是 330200。
+  const plain = both(wsp('<a:ext cx="2876550" cy="428625"/>'),old('position:absolute;width:226.5pt;height:33.75pt'));
+  const same = {whole:['428625'],own:['428625'],inner:[],style:['33.75pt'],space:[]};
+  assert.deepEqual(made(plain,long),{...same,whole:['758825'],own:['758825'],style:['59.75pt']});
+  for (const value of ['','云应急发〔2027〕8号',words]) assert.deepEqual(made(plain,value),same,value);
+  assert.deepEqual(made(plain,long,c => ({...c,bindings:{anchors:c.bindings.anchors}})),same);
+  // 套在组合图形里、里外比例是一比二的：外框跟着长，比例不变。
+  const group = '<wpg:wgp xmlns:wpg="'+W+'Group"><wpg:grpSpPr><a:xfrm><a:ext cx="2876550" cy="428625"/><a:chExt cx="5753100" cy="857250"/></a:xfrm></wpg:grpSpPr>'+wsp('<a:ext cx="5753100" cy="857250"/>')+'</wpg:wgp>';
+  const joined = made(both(group,'<v:group style="width:226.5pt;height:33.75pt" coordsize="4530,675">'+old('position:absolute;left:0;top:0;width:4530;height:675')+'</v:group>',W+'Group'),long);
+  assert.deepEqual(joined,{whole:['758825'],own:['758825','1517650'],inner:['1517650'],style:['59.75pt','1195'],space:['4530,1195']});
 });
 test('单位名称后面带「（加盖公章）」的，填两家时第二家不掉到最左边，这几个字只写一次',()=>{
   const pair = '云溪区应急管理局\n云溪区消防救援大队', name = '示例市教育局';
