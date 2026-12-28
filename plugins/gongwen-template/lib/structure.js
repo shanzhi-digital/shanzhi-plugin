@@ -223,11 +223,13 @@ function bindKnown(blocks, styles, formatter) {
 /** 标题之前的文本框和表格里也可能有红头、文号和密级。只看开头 12 段，标题之后的不算版头。 */
 function bindHead(blocks, formatter) {
   let position = 0;
+  // 发文字号也有写在文本框里的。正文里已经另有文号的不算；标题、正文以后的文本框是附件里别的文件，到那里就停了。
+  const numbered = blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'doc_no'));
   for (const b of blocks) {
-    if (b.part !== MAIN || !b.text.trim()) continue;
+    if (b.part !== MAIN || b.twin || !b.text.trim()) continue;
     if (++position > 12 || b.disposition === 'FLOW' || b.slots.some(s => s.key === 'title')) return;
     if (b.disposition !== 'REVIEW' || b.readOnly || !b.cell && !b.box) continue;
-    const optional = !b.box && optionalHeadKey(b.text.trim()), number = !b.box && headPattern.exec(b.text);
+    const optional = !b.box && optionalHeadKey(b.text.trim()), number = !(b.box && numbered) && headPattern.exec(b.text);
     if (optional) bind(b,optional,false);
     else if (number?.[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
     else if (number) bind(b,'doc_no');
@@ -547,7 +549,7 @@ function release(blocks, picks) {
 const holder = (b,key) => b.disposition === 'FIELD' && b.slots.some(s => s.key === key);
 /** 标题、文号、主送只写在一处。紧接着的几行算同一项的续行，隔开的退回待定。来样里写明的和用户亲手定的不动。 */
 function single(blocks, manual) {
-  const main = blocks.filter(b => b.part === MAIN && b.text.trim());
+  const main = blocks.filter(b => b.part === MAIN && !b.twin && b.text.trim());
   for (const key of ['title','doc_no','addressee']) {
     let last = main.some(b => manual.has(b.id) && holder(b,key)) ? -Infinity : undefined;
     for (const [i,b] of main.entries()) {
@@ -603,7 +605,7 @@ const trait = /^(?:性别|年龄|民族|籍贯|职务|职称|职级|岗位|学�
 const unwritten = text => !text.trim() || /[X×_*○□☐]|\.{3}|…/.test(text);
 /** 表格里、文末几处同名的栏目，写的不是同一个人时各填各的。用户清除其中几处以后重新排一遍。 */
 function separate(blocks, edits) {
-  const groups = new Map(), main = blocks.filter(b => b.part === MAIN), tables = [...new Set(main.filter(b => b.table).map(b => b.table))];
+  const groups = new Map(), main = blocks.filter(b => b.part === MAIN && !b.twin), tables = [...new Set(main.filter(b => b.table).map(b => b.table))];
   const outside = new Set(blocks.filter(b => b.part !== MAIN && b.disposition === 'FIELD').flatMap(b => b.slots.map(s => s.key)));
   for (const b of main) for (const s of [...b.disposition === 'FIELD' ? b.slots : [],...left(b)]) {
     // 来样里自己写的标记，同名的照来样的意思填一样的内容。
@@ -712,7 +714,7 @@ function splitDays(blocks, edits) {
  * 识别完和每次手动修改后都要走这一步，后面不再单独改字段。
  */
 export function harmonize(blocks, edits = new Map()) {
-  const main = blocks.filter(b => b.part === MAIN && b.disposition === 'FIELD'), counts = {};
+  const main = blocks.filter(b => b.part === MAIN && !b.twin && b.disposition === 'FIELD'), counts = {};
   splitDays(blocks,edits);
   separate(blocks,edits);
   // 来样里自己写了几处同名标记的，照来样的意思填同样的内容，编号时让开。
@@ -740,6 +742,16 @@ export function harmonize(blocks, edits = new Map()) {
   }
   // 有一处只许人填，同名的几处就都只许人填。
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
+  mirror(blocks);
+}
+/** 文本框存了新旧两种画法的，旧的那份从来不单独定，每次都照正本抄一遍，两份填的是同一个字段。 */
+function mirror(blocks) {
+  const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
+  for (const b of blocks) if (b.twin) {
+    const from = byId.get(b.twin);
+    for (const k of ['text','original','disposition','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
+    b.slots = from.slots.map(s => ({...s}));
+  }
 }
 // 留空给人手写的格子和栏目，用户后来把这一段设成别的就不算了。
 const left = b => b.spare && (b.slots.length ? b.disposition === 'FIELD' : b.disposition !== 'REVIEW') ? b.spare : [];

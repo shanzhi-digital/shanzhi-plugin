@@ -8,6 +8,8 @@ const settable = ['label','required','policy','kind'];
 export function change(parsed, changes) {
   const blocks = parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
+  // 改的是文本框旧画法那一份的，算在正本上。
+  changes = changes.map(x => { const twin = blocks[at.get(x.id)]?.twin; return twin ? {...x,id:twin} : x; });
   for (const given of changes) {
     const i = at.get(given.id), before = blocks[i];
     // 先留空的格子改回字段时，核对卡带来的「字段14」只是默认名称，仍用它原来的名称。

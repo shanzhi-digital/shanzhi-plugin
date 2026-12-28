@@ -1,0 +1,57 @@
+// 版头和页眉：文本框里的文号、打出来的横线、联合发文的红头、每份都一样的页眉。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture} from './fixtures.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {change} from './lib/edit.js';
+import {overview,pick} from './lib/review.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {renderDocument,schema} from './lib/ooxml-renderer.js';
+import {readZip} from './lib/zip.js';
+const para=(t,{a='left',c='',s=32,i=0,inner=''}={})=>'<w:p><w:pPr>'+(i?'<w:ind w:firstLine="'+i+'"/>':'')+'<w:jc w:val="'+a+'"/></w:pPr>'+inner+(t?'<w:r><w:rPr>'+(c?'<w:color w:val="'+c+'"/>':'')+'<w:sz w:val="'+s+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r>':'')+'</w:p>';
+const long='为进一步规范示例工作，提高办理质量，经研究，现就有关事项安排如下，请各单位结合实际认真抓好落实。', body=t=>para(t,{i:640});
+const head=para('示例市教育局文件',{a:'center',c:'FF0000',s:72}), number=para('示教发〔2026〕5号',{a:'center'}), title=para('关于开展示例工作的通知',{a:'center',s:44});
+const rest=[para('各示例单位：'),body(long),body(long),para('示例市教育局',{a:'right'}),para('2026年11月8日',{a:'right'})];
+// 新旧两种画法各存一份的文本框，Word 存出来就是这样。
+const frame=content=>'<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wps:txbx xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:txbxContent>'+content+'</w:txbxContent></wps:txbx></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:200pt;height:40pt"><v:textbox><w:txbxContent>'+content+'</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+const boxed=(...rows)=>para('',{inner:frame(rows.join(''))});
+const parse=(...rows)=>parseDocx(fixture(rows.join(''))), having=(q,t)=>q.blocks.filter(b=>b.text.trim()===t), keys=b=>b.slots.map(s=>s.key);
+const clear=q=>{const wait=q.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'}));return wait.length?change(q,wait):q};
+const words=docx=>readZip(docx).get('word/document.xml').toString().replace(/<\/w:p>/g,'\n').replace(/<[^>]+>/g,'');
+const write=(q,fields={})=>{const c=compileTemplate(clear(q));return words(renderDocument({...c,fields:Object.fromEntries(schema(c.manifest).map(s=>[s.key,fields[s.key]??(s.required?'示例内容':'')])),bodyMarkdown:long}).docx)};
+test('a document number inside a text box is the number of the document, in both drawings of the box',()=>{
+  const no='示教字〔2026〕5号';
+  for(const rows of [[head,boxed(para(no)),title],[boxed(para(no)),head,title],[boxed(para(no)),title]]){
+    const q=parse(...rows,...rest), both=having(q,no);
+    assert.deepEqual(both.map(b=>[b.disposition,...keys(b)]),[['FIELD','doc_no'],['FIELD','doc_no']]);
+    assert.equal(overview(q).items.find(x=>x.item==='doc_no').count,1);
+    const text=write(q,{doc_no:'示教字〔2027〕18号'});
+    assert.equal(text.split('示教字〔2027〕18号').length-1,2); assert.ok(!text.includes(no));
+    // 两份只改了一份的，另一份跟着走。
+    for(const b of both){
+      const gone=change(q,[{id:b.id,disposition:'REMOVE'}]);
+      assert.deepEqual(having(gone,no).map(x=>x.disposition),['REMOVE','REMOVE']);
+      const back=pick(gone,'doc_no',[b.id]); assert.ok(back&&!back.failed);
+    }
+  }
+});
+test('a number in a box is left alone when it belongs to something else',()=>{
+  const no='示教字〔2026〕5号', cases=[
+    // 正文里已经写着文号的。
+    [head,number,boxed(para(no)),title,...rest],
+    [head,boxed(para(no)),number,title,...rest],
+    // 标题后面、附件里另一份文件的红头。
+    [title,...rest,'<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1：'),boxed(para('示例市教育局文件',{a:'center',c:'FF0000',s:72}),para(no,{a:'center'})),para('关于印发示例办法的通知',{a:'center',s:44}),body(long)],
+    // 一句话里提到的。
+    [head,boxed(para('根据《示例办法》（示教字〔2026〕5号）要求执行')),title,...rest]];
+  for(const rows of cases.slice(0,2)) assert.deepEqual(parse(...rows).blocks.filter(b=>b.text==='示教发〔2026〕5号').map(keys),[['doc_no']]);
+  for(const rows of cases) for(const b of parse(...rows).blocks.filter(b=>b.box&&b.text.includes(no))) assert.ok(!keys(b).includes('doc_no'),rows.length+b.text);
+});
+test('the two drawings of one box fill one place, not two',()=>{
+  const line='联系人：　　　　联系电话：', q=parse(title,...rest,boxed(para(line))), [a,b]=having(q,line);
+  assert.equal(b.twin,a.id); assert.equal(a.twin,undefined);
+  assert.deepEqual([b.disposition,b.role,b.slots],[a.disposition,a.role,a.slots]);
+  // 两种画法里字不一样的，各算各的。
+  const odd=parse(title,...rest,para('',{inner:frame(para(line)).replace(/(<mc:Fallback>[^]*?)联系人/,'$1经办人')}));
+  assert.ok(odd.blocks.every(x=>!x.twin));
+});
