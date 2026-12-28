@@ -365,3 +365,20 @@ test('any run of changes leaves the places on every line in order and apart',()=
     }
   }
 });
+test('a printed place for a seal is kept, whatever its spacing',()=>{
+  const seen=t=>cut(t);
+  assert.deepEqual(seen('负责人签名：　　　　公    章（党委）'),[['负责人签名',''],['公章(党委)','']]);
+  assert.deepEqual(seen('公　章　　　         负责人（签章）'),[['公章',''],['负责人(签章)','']]);
+  assert.deepEqual(seen('　　　科研管理部门公章　　　　　单位公章'),[['科研管理部门公章',''],['单位公章','']]);
+  // 填着内容的照旧换掉内容；带着具体名称的不算栏目，整个换掉，由核对单子去报。
+  assert.deepEqual(seen('负责人签名：李四　　　　公　章'),[['负责人签名','李四'],['公章','']]);
+  for(const t of ['负责人签名：　　　　示例集团公章','负责人签名：　　　　腾飞公司公　章','负责人签名：　　　　李四公章']) assert.ok(!seen(t).some(([name])=>/公章/.test(name)),t);
+  for(const t of ['负责人签名：　　　　　　　　公    章（党委）','公　章　　　         负责人（签章）']){
+    const q=parse(para(t)), b=at(q,t); assert.equal(b.disposition,'KEEP',t); assert.ok(master(q).text.includes(t.trim()),t);
+  }
+  // 旁边一栏要填的，只填那一栏，「公章」原样留着。
+  for(const t of ['党委负责人签字：　　　　　单位党委（党总支）公章','联系人：李四　　　　　单位公　章']){
+    const q=parse(body(t)), b=at(q,t); assert.equal(b.disposition,'FIELD',t); assert.equal(b.slots.length,1,t); assert.match(master(q).text,/单位(?:党委（党总支）)?公　?章/);
+  }
+  assert.deepEqual(master(parse(para('负责人：　　　　　　　　设站单位公章'))).dropped.filter(x=>x.kind==='label').map(x=>x.text),['设站单位公章']);
+});

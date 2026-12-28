@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, sealed, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
@@ -309,7 +309,8 @@ function leaveNames(b, open = false) {
       if (mine) return {...s,...at,required:s.required && !empty(x)};
       const own = columnSlot(x.label || (list[i+1]?.label || '盖章')+'前的内容',at.start,at.end);
       return b.role === 'note' ? {...own,key:noteKey(own.key,b.text.slice(s.start,s.end),list)} : own;
-    });
+      // 印好的「公章」是盖章的地方，没有东西可填。
+    }).filter((_,i) => !list[i].stamp || !empty(list[i]) || list.every(x => x.stamp));
     // 日期前面空着的签名栏留给人手写，只填日期。
     if (s.label === beforeDay) return made.filter(x => !empty(x));
     if (!open && made.length === 1 && (made[0].column || s.family === 'day' || s.key === 'date') && empty(made[0])) {
@@ -845,7 +846,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     }
     const optional = i < head && optionalHeadKey(t);
     // 「承诺单位（盖章）____」「承诺人：」只有栏目名和空白，是签名栏，原样留着。
-    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && (emptySpot(b.text) || blankColumns(b.text)))) {
+    if ((role === 'aux' || role === 'signer') && (signLine.test(normal(b.text)) || role === 'signer' && (emptySpot(b.text) || blankColumns(b.text) || signSpots(b.text)))) {
       Object.assign(b,{disposition:'KEEP',role:'signer'});
       continue;
     }
