@@ -9,15 +9,16 @@ import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
-import { createFormatter, sectionWidth, textWidth } from './format.js';
+import { alike, markOf, numberLength, numberShape, relevel } from './numbers.js';
+import { createFormatter, levelOf, sectionWidth, textWidth } from './format.js';
 import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
 import { countHead, keptIn, readImprint, readParts, slimLines, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
-import { readClosing, unwrapClosing, writeClosing } from './closing.js';
+import { besideOf, readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, openFields, partsOf, pitchOf, printedBlank, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
+import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, numberingOf, openFields, partsOf, pitchOf, printedBlank, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -100,6 +101,12 @@ function firstTextFormat(p) {
  * 正文和标题的样板。level 是要去掉的自动编号：正文不编号，否则每段都会冒出「第几条」；下级标题的编号不能随上级重新开始时改为手写。
  * lead 是来样段首打的空格，换算成首行缩进。
  */
+/** 样板里的一截：只要格式，提示用的底色、偶尔出现的下划线这些去掉。 */
+function plainRun(run, odd) {
+  const own = el('w:r',{},[el('w:rPr',{},(child(run,'w:rPr')?.children || []).filter(n => !odd.includes(n.name)).map(n => structuredClone(n)))]);
+  removeTint(own);
+  return serializeXml(own);
+}
 function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink, upright, look, odd = [] } = {}) {
   const props = structuredClone(child(p,'w:pPr'));
   if (props && !turned) props.children = props.children.filter(n => n.name !== 'w:pageBreakBefore' || /^(?:0|false|off)$/.test(n.attrs['w:val']));
@@ -369,17 +376,48 @@ const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
 const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
 /**
+ * 「（一）加强领导。各单位要……」：标题和正文写在一段里，编号、开头一句、后面的正文常是三种样子。按多数这样的段落定，返回三截各照哪里写，
+ * 和后面一截不分的不给；cut 是开头一句到哪个标点为止。
+ */
+function runIn(list, pieces) {
+  const key = x => JSON.stringify(x.format), kinds = new Map();
+  for (const b of list.slice(0,200)) {
+    let at = 0;
+    const cells = pieces(b.node).map(x => ({...x,at:(at += x.text.length)-x.text.length})), text = cells.map(x => x.text).join(''), from = b.numbering === 'auto' ? 0 : numberLength(text);
+    const shown = cells.filter(x => x.text.trim()), holds = i => shown.find(x => x.at <= i && i < x.at+x.text.length), begin = from+Math.max(0,text.slice(from).search(/\S/)), head = holds(begin);
+    if (!head) continue;
+    const turn = shown.find(x => x.at > begin && key(x) !== key(head)), sums = new Map();
+    if (turn) for (const x of shown) if (x.at >= turn.at) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
+    const most = [...sums.values()].sort((a,b) => b.n-a.n)[0]?.x, number = from && holds(text.search(/\S/));
+    // 分界不在句号、冒号上的，是正文里几个字的强调，不是标题。
+    const mark = most && key(most) !== key(head) && (/[。.：:]\s*$/.exec(text.slice(0,turn.at)) || /^\s*[。.：:]/.exec(text.slice(turn.at)))?.[0].trim(), main = !mark && most || head;
+    const own = { head:main.run, ...(mark && { rest:most.run, cut:/[：:]/.test(mark) ? '：' : '。' }), ...(number && key(number) !== key(main) && { number:number.run }) };
+    const id = [key(main),mark && key(most)+own.cut,own.number && key(number)].join('|'), found = kinds.get(id);
+    if (found) found.n++;
+    else kinds.set(id,{...own,n:1});
+  }
+  return [...kinds.values()].sort((a,b) => b.n-a.n)[0];
+}
+/**
  * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
  * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
  */
 export function flowSamples(blocks, stylesDoc, numberingDoc) {
-  const { paragraph } = createFormatter(stylesDoc,numberingDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
+  const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
   // 附件说明的各项按「附件：」后面对齐，不是标题的样子。
   const listing = flow.findIndex(b => /^\s*附\s*件\s*[：:]/.test(b.text)), after = listing < 0 ? -1 : flow.findIndex((b,i) => i > listing && !/^\s*\d{1,2}\s*[.．、]/.test(b.text));
-  for (const b of flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after)) {
-    const role = /^h[1-3]$/.test(b.role) ? b.role : 'body', format = paragraph(b.node), length = b.text.trim().length;
+  const used = flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after), brief = b => b.text.trim().length <= 40;
+  // 各级标题的编号写法先按多数定，样板从写法一样的几段里挑。
+  const levels = [1,2,3].map(n => used.filter(b => b.role === 'h'+n).map(b => ({ b, shape:numberShape(b,b.numbering === 'auto' && numberingOf(b.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))), shapes = relevel(levels), placed = new Map();
+  levels.forEach((list,i) => list.forEach(x => {
+    const fits = x => !shapes[i] || alike(x.shape,shapes[i]);
+    placed.set(x.b,{ role:'h'+(i+1), fits:fits(x), aside:!fits(x) && list.some(y => fits(y) && brief(y.b) === brief(x.b)) });
+  }));
+  for (const b of used) {
+    const own = placed.get(b), role = own?.role || 'body', format = paragraph(b.node), length = b.text.trim().length;
+    if (own?.aside) continue;
     // 「（一）加强领导。各单位要……」一类的段落，标题只是开头一截，后面是正文的样子。
-    const heading = role !== 'body' && length <= 40;
+    const heading = role !== 'body' && brief(b);
     const lead = leading(b,format), sample = { block:b, format, run:format.run, lead };
     const add = (key,weight) => {
       const group = (groups[key] ??= new Map()), id = looks(format,lead)+'|'+b.numbering, found = group.get(id);
@@ -425,10 +463,14 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
     const block = flow[listing] || flow.find(b => paragraph(b.node).align !== 'center'), format = block && paragraph(block.node);
     if (block) samples.body = { block, format, run:format.run, lead:leading(block,format) };
   }
-  for (const role of ['h1','h2','h3']) {
+  for (const [i,role] of ['h1','h2','h3'].entries()) {
     // 多数标题后面接着正文、个别居中的一行，常是表名图名。
     const long = top('long_'+role), short = top(role);
     samples[role] = short && !(short.format.align === 'center' && long?.format.align !== 'center' && long?.total > short.total*2) ? short : long && {...long,run:null};
+    // 这一级标题和正文写在一段里的。全是这样写的，标题照开头一句的样子。
+    const joined = runIn(levels[i].filter(x => !brief(x.b) && !placed.get(x.b).aside).map(x => x.b),pieces);
+    if (samples[role] && joined) Object.assign(samples[role],{ long:joined, ...(!samples[role].run && { run:joined.head, only:true }) });
+    if (samples[role]) Object.assign(samples[role],{ shape:shapes[i], fits:placed.get(samples[role].block).fits, peers:levels[i].map(x => x.b) });
   }
   return samples;
 }
@@ -488,14 +530,18 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { setting } = createFormatter(stylesDoc);
   let above = null;
   for (const [role,sample] of Object.entries(samples)) if (sample) {
-    const { block, run, lead, format } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
+    const { block, run, lead, format, shape, fits, peers, long, only } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
     // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
-    const follows = level && role !== 'body' && (!level.lvl || !above || above.level?.numId === level.numId && above.level.level < level.level);
+    const follows = level && fits && (!level.lvl || !above || above.level?.numId === level.numId && above.level.level < level.level);
     if (follows) restart(level);
     // 段前分页写在段落上的，只有多数同级标题都这样写才算样子。
-    const alike = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && b.role === role), turned = role !== 'body' && alike.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > alike.length;
-    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,blocks.filter(b => b.disposition === 'FLOW' && (role === 'body' ? !/^h[1-3]$/.test(b.role) : b.role === role))) : [] });
-    const mark = !level && markOf(role,block.text);
+    const turned = !!peers && peers.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > peers.length;
+    styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,peers || blocks.filter(b => b.disposition === 'FLOW' && !/^h[1-3]$/.test(b.role))) : [] });
+    if (long) {
+      const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(r,['w:u',...oddMarks(r,peers)]));
+      if (new Set([...cells,plainRun(run,oddMarks(run,peers))]).size > 1) styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
+    }
+    const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
     if (role !== 'body') above = { level:follows && level };
   }
@@ -660,8 +706,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
-  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
-  const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
+  const rowed = besideOf(closing), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
+  const protos = Object.values(styles).map(s => s.xml+(s.long?.xml || '')).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);

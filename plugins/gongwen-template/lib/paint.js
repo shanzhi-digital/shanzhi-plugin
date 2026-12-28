@@ -75,10 +75,11 @@ export function paintTemplate(template) {
   }
   const styles = JSON.parse(typeof template.prototypes === 'string' ? template.prototypes : JSON.stringify(template.prototypes ?? {}));
   const color = '<w:color w:val="'+colors[ids.get('BODY_FLOW')]+'"/>';
-  for (const style of Object.values(styles)) if (typeof style?.xml === 'string') {
+  // 标题和正文写在一段里的，样板里有几截，每截都涂。
+  for (const style of Object.values(styles).flatMap(s => [s,s?.long])) if (typeof style?.xml === 'string') {
     const at = style.xml.indexOf('<w:r>') < 0 ? style.xml.indexOf('<w:r/>') : style.xml.indexOf('<w:r>'), tail = style.xml.slice(at)
-      .replace(/<w:(?:color|shd|highlight)\b[^>]*\/>/g,'').replace(/(<w:u\b[^>]*?)(?: w:color="\w+")?\/>/g,'$1 w:color="000000"/>').replace(/^<w:r\/>/,'<w:r><w:rPr/></w:r>').replace(/^<w:r><\/w:r>/,'<w:r><w:rPr/></w:r>').replace(/<w:rPr\/>/,'<w:rPr></w:rPr>');
-    style.xml = style.xml.slice(0,at).replace(/<w:shd\b[^>]*\/>/g,'')+(tail.includes('<w:rPr>') ? tail.replace('</w:rPr>',color+'</w:rPr>') : tail.replace('<w:r>','<w:r><w:rPr>'+color+'</w:rPr>'));
+      .replace(/<w:(?:color|shd|highlight)\b[^>]*\/>/g,'').replace(/(<w:u\b[^>]*?)(?: w:color="\w+")?\/>/g,'$1 w:color="000000"/>').replace(/<w:r\/>/g,'<w:r></w:r>').replace(/<w:rPr\/>/g,'<w:rPr></w:rPr>').replace(/<w:r>(?!<w:rPr>)/g,'<w:r><w:rPr></w:rPr>');
+    style.xml = style.xml.slice(0,at).replace(/<w:shd\b[^>]*\/>/g,'')+tail.replaceAll('</w:rPr>',color+'</w:rPr>');
   }
   const cleanDocx = writeZip(files);
   return { template:{...template,cleanDocx,cleanHash:sha256(cleanDocx),prototypes:JSON.stringify(styles)}, ids };

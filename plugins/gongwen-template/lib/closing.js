@@ -136,7 +136,7 @@ export function readClosing(main, blocks, formatter) {
     // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。
-    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:spots(s,lines), hung:hung && spots(s,hung), area, u, align:f.align, beside:!isDate(s) && /\S\s{3,}\S/.test(b.text.slice(s.start,s.end).trim()), loose:i > 0 && on(s) === on(b.slots[i-1]) || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
+    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:spots(s,lines), hung:hung && spots(s,hung), area, u, align:f.align, beside:!isDate(s) && inColumns(b.text.slice(s.start,s.end)), loose:i > 0 && on(s) === on(b.slots[i-1]) || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
     // 双方各写一家单位、一个日期的，各算一组。
     if (!open || open[0].area !== area || open.some(r => !isDate(r.s)) && isDate(open.at(-1).s) && !isDate(rows[0].s)) groups.push(open = []);
     open.push(...rows);
@@ -167,8 +167,12 @@ export function readClosing(main, blocks, formatter) {
   }
   return found;
 }
+/** 几家单位并排写在一行里。 */
+export const inColumns = text => /\S\s{3,}\S/.test(text.trim());
+/** 来样并排写的那一行从哪里写起：填的也是并排写的，还从那里写。 */
+export const besideOf = closing => Object.fromEntries(closing.flatMap(({rows}) => rows).filter(r => r.beside && r.lines.length && r.side !== 'left').map(r => [r.s.key,Math.round(Math.max(0,r.lines[0].from))]));
 /** 对着竖线写。中线两边留得一样宽，字才会居中在它上面。 */
-function place(p, side, left, right) {
+export function place(p, side, left, right) {
   if (turned(p)) setProp(p,el('w:bidi',{'w:val':'0'}));
   setIndent(p,{left,right,first:0});
   setProp(p,el('w:jc',{'w:val':{left:'left',mid:'center',right:'right'}[side]}));

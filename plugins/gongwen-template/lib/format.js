@@ -111,6 +111,16 @@ export function createFormatter(stylesDoc, numberingDoc) {
     return { ...format, align:aligns[jc] || jc, indent:Math.max(0,left+first), left, right:Math.max(0,right), first, byChars, line:attr(list,'w:spacing','w:line') || '',
       text, tabs, run:main?.run || null };
   }
+  /** 一截一截地读：每截文字是什么格式。 */
+  function pieces(p) {
+    const style = val(child(child(p,'w:pPr'),'w:pStyle')) || normal, list = [];
+    walk(p,(n,parents) => {
+      if (n !== p && n.name === 'w:p') return false;
+      const run = n.name === 'w:t' && parents.findLast(a => a.name === 'w:r');
+      if (run) list.push({ text:textOf(n), run, format:runFormat(run,style) });
+    });
+    return list;
+  }
   /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
   function spaceWidth(run, p) {
     const own = child(run,'w:rPr'), list = layers(own,[val(child(own,'w:rStyle')),val(child(child(p,'w:pPr'),'w:pStyle')) || normal],'w:rPr',baseRun);
@@ -120,7 +130,7 @@ export function createFormatter(stylesDoc, numberingDoc) {
   const styleSize = p => runFormat(undefined,val(child(child(p,'w:pPr'),'w:pStyle')) || normal).size;
   /** 段落上实际起作用的一项设置，自己没写的看样式。 */
   const setting = (p, name) => { const props = child(p,'w:pPr'); return pick(layers(props,[val(child(props,'w:pStyle')) || normal],'w:pPr',basePara),name); };
-  return { paragraph, spaceWidth, styleSize, setting };
+  return { paragraph, pieces, spaceWidth, styleSize, setting };
 }
 /** 版心宽度，单位为二十分之一磅。读不到时按 A4 常用边距。 */
 export const textAreaWidth = mainDoc => sectionWidth(all(mainDoc,'w:sectPr').at(-1));

@@ -166,6 +166,52 @@ test('自动编号从头数起，下级标题不能随上级重新开始时改�
   assert.equal(textOf(paragraphOf(second,'分项三')),'（一）分项三');
   assert.equal(child(child(propsOf(paragraphOf(second,'分项三')),'w:numPr'),'w:numId').attrs['w:val'],'0');
 });
+test('标题的编号写法跟来样：章、条、分层数字、不编号的都照写',()=>{
+  // 每行写成 [文字, 第几级]，没有级别的是正文。
+  const made = (rows, markdown, levels) => {
+    const body = head+rows.map(([text,,num = '']) => para(text,{...first,num})).join('')+closing, parsed = levels ? listed(body,levels) : parseDocx(sample(body)), roles = new Map(rows.map(([text,level]) => [text,level ? 'h'+level : 'body']));
+    const {body:out,compiled} = write(settled(parsed,b => roles.has(b.text) && {disposition:'FLOW',role:roles.get(b.text),slots:[]}),{},markdown), texts = out.map(textOf), at = texts.indexOf(fields.addressee);
+    return {out,styles:JSON.parse(compiled.prototypes),max:compiled.manifest.maxHeadingLevel,texts:texts.slice(at+1,texts.indexOf(fields.signer)).filter(Boolean)};
+  };
+  const long = '旧内容按照有关规定办理，具体办法由各单位结合实际另行制定。';
+  // 条全篇连着数，换了章不从头。自己写了编号的不重复。
+  assert.deepEqual(made([['第三章　旧总则',1],['第八条　旧依据',2],['第九条　旧范围',2],['第四章　旧职责',1],['第十条　旧分工',2]],'# 总则\n## 依据\n## 范围\n# 第二章　职责\n## 分工').texts,['第一章　总则','第一条　依据','第二条　范围','第二章　职责','第三条　分工']);
+  // 1.1 前面的数是上一级的。
+  assert.deepEqual(made([['一、旧部署',1],['1.1 旧任务',2],['1.2 旧责任',2],['1.2.1 旧要求',3]],'# 部署\n# 保障\n## 经费\n### 来源\n### 用途\n## 人员').texts,['一、部署','二、保障','2.1 经费','2.1.1 来源','2.1.2 用途','2.2 人员']);
+  assert.deepEqual(made([['旧背景',1],['旧目标',1],['一、旧任务',1]],'# 背景\n# 目标').texts,['背景','目标']);
+  // 正文里自己写着「第×条」的，它下面的从头数，它上面的章接着数。
+  assert.deepEqual(made([['第一章 旧总则',1],['第一条 '+long,0],['（一）旧依据',2],['（二）旧范围',2],['第二条 '+long,0],['（一）旧分工',2],['第二章 旧职责',1]],'# 总则\n第一条 内容。\n## 依据\n## 范围\n第二条 内容。\n## 分工\n# 职责').texts,['第一章 总则','第一条 内容。','（一）依据','（二）范围','第二条 内容。','（一）分工','第二章 职责']);
+  // 识别放进同一级的「一、」和「（一）」，按写法分到上下级。只有一条的不算，照多数。
+  const mixed = made([['一、旧部署',1],['（一）旧任务',1],['（二）旧责任',1],['二、旧保障',1],['（一）旧经费',1]],'# 部署\n## 任务\n## 责任');
+  assert.deepEqual([mixed.texts,!!mixed.styles.h2],[['一、部署','（一）任务','（二）责任'],true]);
+  assert.equal(made([['一、旧部署',1],['二、旧保障',1],['（一）旧经费',1]],'# 部署').styles.h2,undefined);
+  // 自动编号的列表接不上上一级、要改成手写时，也照列表的写法。
+  const num = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
+  assert.deepEqual(made([['旧部署',1,num(1)],['旧任务',2,num(2)],['旧责任',2,num(2)],['旧保障',1,num(1)]],'# 部署\n## 任务\n## 责任',[[[1,'chineseCounting','第%1章']],[[1,'decimal','第%1条']]]).texts,['部署','第1条　任务','第2条　责任']);
+  // 同级标题一个挨一个的，不写「和下一段同页」，不然整串会一起挪到下一页。
+  const {out} = made([['一、旧部署',1],['二、旧保障',1]],'# 部署\n# 保障\n内容。');
+  assert.deepEqual(['一、部署','二、保障'].map(text => child(child(out.find(n => textOf(n) === text),'w:pPr'),'w:keepNext')?.attrs['w:val']),['0',undefined]);
+});
+test('标题和正文写在一段里的，开头一句是标题的样子，后面是正文的样子',()=>{
+  const bold = '<w:rFonts w:eastAsia="楷体"/><w:b/><w:sz w:val="32"/>', plain = '<w:rFonts w:eastAsia="仿宋"/><w:sz w:val="32"/>', cell = (text,fmt) => run(text,'<w:rPr>'+fmt+'</w:rPr>'), rest = '各单位要按照职责分工认真抓好落实，及时报告进展情况，确保按期完成各项任务，不得拖延。';
+  const row = (...cells) => '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+cells.map(([text,fmt]) => cell(text,fmt)).join('')+'</w:p>', title = '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+cell('一、旧部署','<w:rFonts w:eastAsia="黑体"/><w:sz w:val="32"/>')+'</w:p>';
+  const made = (rows, markdown) => {
+    const body = head+title+rows.join('')+closing, {body:out} = write(settled(parseDocx(sample(body)),b => /^(?:一、旧|（.）|第.条)/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一、') ? 'h1' : 'h2',slots:[]}),{},markdown);
+    const look = r => (/楷/.test(r['w:eastAsia']) ? '楷' : /黑/.test(r['w:eastAsia']) ? '黑' : '仿');
+    return out.filter(n => /^(?:（.）|第.条)/.test(textOf(n))).map(p => all(p,'w:r').map(r => look(all(r,'w:rFonts')[0]?.attrs || {})+(all(r,'w:b').length ? '粗' : '')+(all(r,'w:u').length ? '线' : '')+' '+textOf(r)));
+  };
+  const lines = '# 部署\n## 加强领导。成立工作专班。\n## 压实责任';
+  // 开头一句是楷体加粗的，只到句号为止；单独成行的标题整行都是。
+  assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain]),row(['（二）压实旧责任。',bold],[rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）','楷粗 压实责任']]);
+  // 来样到冒号为止的，也到冒号。
+  assert.deepEqual(made([row(['（一）旧目标：',bold],[rest,plain])],'# 部署\n## 目标：建成平台。按期交付。'),[['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。']]);
+  // 只有编号加粗的，后面的字不跟着加粗。
+  assert.deepEqual(made([row(['第一条 ',bold],[rest,plain]),row(['第二条 ',bold],[rest,plain])],'# 部署\n## 加强领导'),[['楷粗 第一条 ','仿 加强领导']]);
+  // 分界不在句号、冒号上的是强调，不当标题；填空的下划线不带走。
+  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain+'<w:u w:val="single"/>'])],lines)[0],['楷粗 （一）','仿 加强领导。','仿 成立工作专班。']);
+  // 来样这一级只有单独成行的标题时，后面照正文的样子。
+  assert.deepEqual(made([row(['（一）加强旧领导',bold]),row([rest,plain]),row([rest+rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）压实责任']]);
+});
 test('正文不带自动编号，条款由写作的人自己写',()=>{
   const clause = t => para(t,{num:num(1)});
   const parsed = listed(head.slice(0,head.indexOf('为做好')-200 > 0 ? head.lastIndexOf('<w:p>',head.indexOf('为做好')) : 0)+clause('为规范示例工作，提高办理质量，根据有关规定，结合实际制定本办法。')+clause('本办法适用于全市各级各类单位开展的示例工作，法律法规另有规定的从其规定。')+clause('示例工作坚持公开透明、注重实效的原则，按照职责分工推进。')+closing,[[[1,'chineseCounting','第%1条','w:left="640" w:hanging="0"']]]);
@@ -786,6 +832,15 @@ test('附注和落款排在一页上，不自己占一页',()=>{
   assert.deepEqual(['',newPage,sectionEnd(portrait)].map(joined),[true,false,false]);
   const {body} = write(settled(parseDocx(sample(head+closing+para('').repeat(2)+para('（联系人：王某某，电话：0571-88886666）'))),b => /^（联系人/.test(b.text) ? {disposition:'FIELD',role:'note',slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]} : undefined),{note:'（此件公开发布）'}), at = body.findIndex(p => /公开发布/.test(textOf(p))), from = body.findIndex(p => textOf(p) === fields.date);
   assert.deepEqual(body.slice(from,at).map(p => all(p,'w:keepNext').some(n => n.attrs['w:val'] !== '0')),[true,true,true]);
+});
+test('来样几家单位并排写在一行里，填的也是并排写的，还从来样的地方写起',()=>{
+  const gap = ' '.repeat(12), made = signer => write(parseDocx(sample(head+para('示例市教育局'+gap+'示例市公安局',{ind:'w:firstLine="1280"'})+para('2026年10月7日',{ind:'w:firstLine="5760"'}))),{signer});
+  const spot = (out, words) => { const p = paragraphOf(out.body,words), ind = child(child(p,'w:pPr'),'w:ind').attrs; return [child(child(p,'w:pPr'),'w:jc').attrs['w:val'],Number(ind['w:left'])+Number(ind['w:firstLine'] || 0)]; };
+  assert.deepEqual(spot(made('云溪区财政局'+gap+'云溪区公安局'),'云溪区财政局'),['left',1280]);
+  // 分两行写的，每行都从那里写起。只写一家的照旧对着日期。
+  const two = made('云溪区财政局'+gap+'云溪区公安局\n云溪区教育局'+gap+'云溪区民政局');
+  assert.deepEqual([spot(two,'云溪区财政局'),spot(two,'云溪区教育局')],[['left',1280],['left',1280]]);
+  assert.equal(spot(made('云溪区财政局'),'云溪区财政局')[0],'center');
 });
 test('几家单位并排写在一行里、后面没有日期的，还从来样的地方写起',()=>{
   const row = '示例市教育局        示例市财政局', {body} = write(settled(parseDocx(sample(head+para(row,{ind:'w:firstLine="640"'}))),b => b.text === row ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:row.length,kind:'single',required:false,policy:'user_only'}]} : undefined));
