@@ -671,6 +671,18 @@ test('靠缩进或空格摆在右边的落款，单位名称长短变了仍和�
   // 靠右的后面跟着几个空格的，字被往左顶；没有空格的、空格多得一行放不下的贴着右边。
   const pushed = tail => both(write(parseDocx(sample(head+para('示例市教育局'+tail,{jc:'right'})+para('2026年10月7日'+tail,{jc:'right'})))).body).map(x => x.mid.toFixed(1));
   assert.deepEqual(['\u2002'.repeat(8),' '.repeat(8),'\u3000'.repeat(4),'',' '.repeat(50)].map(pushed).map(([,date]) => Number(date)),[21,21,21,25,25]);
+  // 空格宽度是估的：日期这一行只多出一点点，和放得下的单位那一行一样算，两行仍对齐。
+  const full = {jc:'right',ind:'w:firstLine="5280"'}, close = both(write(parseDocx(sample(head+para('示例市教育局'+' '.repeat(8),full)+para('2026年10月7日'+' '.repeat(8),full)))).body);
+  assert.ok(Math.abs(close[0].right-close[1].right) <= 0.1 && close[1].right < 25,JSON.stringify(close));
+  // 单位靠缩进摆、日期靠右又带空格：不算空格两行才对得齐，就不算。
+  const mixed = both(write(parseDocx(sample(head+para('示例市芗城区人民政府',{ind:'w:right="842" w:firstLine="4640"'})+para('2024年12月17日        ',{jc:'right',ind:'w:right="1282"'})))).body);
+  assert.ok(Math.abs(mixed[0].mid-mixed[1].mid) <= 0.1 && Math.abs(mixed[1].mid-19.8) <= 0.6,JSON.stringify(mixed));
+  // 都靠右、只有日期带一长串空格的，算上就散了，写它的软件没算：照样都贴着右边。
+  const loose = both(write(parseDocx(sample(head+para('示例市教育局',{jc:'right'})+para('2026年10月7日'+'\u3000'.repeat(7),{jc:'right'})))).body);
+  assert.deepEqual(loose.map(x => x.right.toFixed(1)),['28.2','28.2']);
+  // 只有一个日期、写明靠右的，被空格顶到页面中间附近也不当成居中。
+  const lone = write(parseDocx(sample(head+para('2026年10月7日'+' '.repeat(20),{jc:'right'})))).body;
+  assert.equal(spotOf(paragraphOf(lone,fields.date)).right.toFixed(1),'18.2');
   // 单位在左、日期在右，本来就各摆各的，照各自的位置。
   const [far,day] = both(write(parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'right'})))).body);
   assert.deepEqual([far.left,day.right.toFixed(1)],[0,'28.2']);

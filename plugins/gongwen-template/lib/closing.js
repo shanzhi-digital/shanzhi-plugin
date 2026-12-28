@@ -18,9 +18,9 @@ function cutAt(list, limit) {
 }
 /**
  * 一段字实际排成几行、每行从哪到哪，单位是二十分之一磅，从版心左边量起。字号、字距、空格各按自己那一截算。
- * 写满一行自己折下去的也算一行。返回的每行是 { from, to, text, chars }，chars 是每个字在整段文字里的次序和左右位置。slip 是照算放不下、往左收了多少。wide 是半角空格按几个字宽算，不写的照字体。
+ * 写满一行自己折下去的也算一行。返回的每行是 { from, to, text, chars }，chars 是每个字在整段文字里的次序和左右位置。slip 是照算放不下、往左收了多少。wide 是半角空格按几个字宽算，不写的照字体。hang 是靠右的一行不算行尾空格。
  */
-export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width, wide) {
+export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width, wide, hang) {
   const f = paragraph(p), usual = styleSize(p) || f.size, stops = (setting(p,'w:tabs')?.children || []).filter(n => n.attrs && !/^(?:clear|bar)$/.test(val(n))).map(n => ({x:Number(n.attrs['w:pos']) || 0,kind:val(n)})).sort((a,b) => a.x-b.x);
   const lines = [], marks = [];
   walk(p,(n,parents) => {
@@ -57,13 +57,13 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
   const limit = width-f.right, first = Math.max(0,f.left+f.first);
   rows.forEach((row,i) => {
     let origin = i ? Math.max(0,f.left) : first, rest = row.filter(c => c.ch.trim());
-    // 靠右的一行，Word 把行尾的空格也算进宽度，字被往左顶；空格多得一行放不下的说不准，不算。居中的只有不间断空格这一类确定要算。
-    const ends = [rest.at(-1),row.findLast(c => f.align === 'right' || !/[ \u3000]/.test(c.ch))].map(c => c ? c.x+c.wide : 0), after = ends[1]-ends[0];
+    // 靠右的一行，Word 把行尾的空格也算进宽度，字被往左顶；空格多宽是估的，超出两个字以内当顶满一行，再多就说不准，不算。居中的只有不间断空格这一类确定要算。
+    const ends = [rest.at(-1),row.findLast(c => f.align === 'right' && !hang || !/[ \u3000]/.test(c.ch))].map(c => c ? c.x+c.wide : 0), after = ends[1]-ends[0];
     while (rest.length) {
       const last = rest.at(-1), over = last.x+last.wide-limit, lead = rest[0].x-origin;
       // 空格实际多宽要看用户的字体，估不准。前面空着、字也不多的一行，来样原来放得下，正好顶到右边。
       const slip = over > 0 && lead > 0 && last.x+last.wide-rest[0].x < limit*0.8 ? over : 0, part = rest.slice(0,over > slip+last.size*0.3 ? cutAt(rest,limit) : rest.length), end = part.at(-1), stop = part.length;
-      const from = part[0].x-slip, to = end.x+end.wide-slip, spare = limit-to, room = spare-(stop < rest.length || after > spare ? 0 : after), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
+      const from = part[0].x-slip, to = end.x+end.wide-slip, spare = limit-to, room = spare-(stop < rest.length || after > spare+last.size*2 ? 0 : Math.min(after,Math.max(0,spare))), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
       lines.push({slip,from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-slip+shift,to:c.x+c.wide-slip+shift}))});
       rest = rest.slice(stop);
       if (rest.length) { const back = rest[0].x-(origin = Math.max(0,f.left)); rest = rest.map(c => ({...c,x:c.x-back})); }
@@ -118,11 +118,11 @@ export function readClosing(main, blocks, formatter) {
     if (!plain && !dated) { open = null; continue; }
     // 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算；一段里有一行放得下就行，放不下的那行跟着它。
     const area = width(b.node), f = formatter.paragraph(b.node), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(b.node,formatter,area,wide)), split = list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0), lines = ways.find(list => split(list) === split(ways[2]) && list.some(l => l.slip <= u*2.5)) || ways[2];
-    const of = s => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
+    const spots = (s, lines) => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak), hung = f.align === 'right' && /[ \u3000]$/.test(b.text) && linesOf(b.node,formatter,area,0.5,true);
     // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。
-    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:of(s), area, u, align:f.align, beside:!isDate(s) && /\S\s{3,}\S/.test(b.text.slice(s.start,s.end).trim()), loose:i > 0 && on(s) === on(b.slots[i-1]) || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
+    const rows = (plain ? b.slots : [dated]).map((s,i) => ({ s, lines:spots(s,lines), hung:hung && spots(s,hung), area, u, align:f.align, beside:!isDate(s) && /\S\s{3,}\S/.test(b.text.slice(s.start,s.end).trim()), loose:i > 0 && on(s) === on(b.slots[i-1]) || columned.has(b.node), still:!plain, tight:f.align !== 'right' && lines.some(l => l.slip > u && l.chars.some(c => c.at >= s.start && c.at < s.end)) }));
     // 双方各写一家单位、一个日期的，各算一组。
     if (!open || open[0].area !== area || open.some(r => !isDate(r.s)) && isDate(open.at(-1).s) && !isDate(rows[0].s)) groups.push(open = []);
     open.push(...rows);
@@ -134,13 +134,17 @@ export function readClosing(main, blocks, formatter) {
     if (group.some(r => r.beside) && group.some(r => isDate(r.s))) for (const r of group) if (!isDate(r.s)) r.loose = true;
     // 照算放不下、往左收了一截的，位置不准，跟着量得准的。右对齐的不管空多少都顶到右边，不算。
     if (group.some(r => !r.tight && !r.still)) for (const r of group) if (r.tight) r.loose = true;
-    const { area } = group[0], u = Math.max(...group.map(r => r.u)), sure = group.filter(r => !r.loose && r.lines.length), firm = sure.some(r => !r.still) ? sure.filter(r => !r.still) : sure, lines = firm.flatMap(r => r.lines), last = (firm.findLast(r => isDate(r.s)) || firm.at(-1) || group[0]).lines.at(-1);
+    const { area } = group[0], u = Math.max(...group.map(r => r.u)), flush = group.every(r => r.align === 'right' && r.lines.length);
+    // 行尾的空格也有软件不算。算上以后几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。
+    const apart = key => { const list = group.flatMap(r => r[key] || r.lines); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
+    if (group.some(r => r.hung) && (flush ? apart('lines') >= u*2.5 : apart('hung') < apart('lines')-u/2)) for (const r of group) r.lines = r.hung || r.lines;
+    const sure = group.filter(r => !r.loose && r.lines.length), firm = sure.some(r => !r.still) ? sure.filter(r => !r.still) : sure, lines = firm.flatMap(r => r.lines), last = (firm.findLast(r => isDate(r.s)) || firm.at(-1) || group[0]).lines.at(-1);
     // 都看不出来的，照常见的写法：日期右边空四个字，单位对着日期。
     if (!firm.length) { for (const row of group) Object.assign(row,{side:'mid',from:u*8}); continue; }
-    const spread = side => { const at = lines.map(sides[side]); return (Math.max(...at)-Math.min(...at))/u; }, centered = lines.every(l => Math.abs(sides.mid(l)-area/2) < area*0.06), put = (row, side, at) => { row.side = side; row.from = side === 'left' ? at : side === 'mid' && Math.abs(at-area/2) < area*0.06 ? undefined : area-at; };
+    const spread = side => { const at = lines.map(sides[side]); return (Math.max(...at)-Math.min(...at))/u; }, centered = !flush && lines.every(l => Math.abs(sides.mid(l)-area/2) < area*0.06), put = (row, side, at) => { row.side = side; row.from = side === 'left' ? at : side === 'mid' && Math.abs(at-area/2) < area*0.06 ? undefined : area-at; };
     const one = lines.length === 1, tight = one || spread('right') < 0.8 && spread('mid') < 0.8;
     // 都写明靠右的，左边对得齐是碰巧。
-    const flush = group.every(r => r.align === 'right' && r.lines.length), best = flush && group.some(r => r.loose) ? 'right' : centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align === 'right' || area-last.to < u*(isDate(group[0].s) ? 1.5 : 3) : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).filter(side => side !== 'left' || !flush).sort((a,b) => spread(a)-spread(b))[0];
+    const best = flush && group.some(r => r.loose) ? 'right' : centered || group.some(r => r.loose) ? 'mid' : spread('left') < 2.5 && lines.every(l => l.from < u*2.5) ? 'left' : tight ? (one ? group[0].align === 'right' || area-last.to < u*(isDate(group[0].s) ? 1.5 : 3) : area-last.to < u*3) ? 'right' : 'mid' : Object.keys(sides).filter(side => side !== 'left' || !flush).sort((a,b) => spread(a)-spread(b))[0];
     const shared = centered || spread(best) < 2.5;
     for (const row of group) {
       const side = shared ? best : 'mid', at = side === 'right' ? Math.max(...lines.map(l => l.to)) : side === 'left' ? Math.min(...lines.map(l => l.from)) : sides.mid(last), own = !row.loose && side !== 'mid' && row.lines.length && (side === 'right' ? Math.max(...row.lines.map(l => l.to)) : Math.min(...row.lines.map(l => l.from)));
