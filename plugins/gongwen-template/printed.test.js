@@ -77,3 +77,29 @@ test('the same row inside a table keeps its place, and a cover of an attached fo
   const middle=read(head,blank(1),para('示例市教育局','center'),para('2026年11月8日','center'));
   assert.equal(keys(middle,'示例市教育局'),'signer');
 });
+const cells=rows=>'<w:tbl>'+rows.map(row=>'<w:tr>'+row.map(c=>'<w:tc>'+[c].flat().map(x=>para(x,'left',14)).join('')+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+test('a print row laid out in a table is found the same way, by its place and look',()=>{
+  const of=(q,t)=>{const b=q.blocks.find(b=>b.text===t);return b.slots.map(s=>s.key).join('/')||b.disposition+' '+b.role;};
+  const named='示例市教育局办公室印发', wait='示例市教育局办公室【待补：印发日期】印发', due=day+'印发';
+  assert.equal(of(read(head,closing,cells([[unit+wide+due]])),unit+wide+due),'print_info');
+  assert.equal(of(read(head,closing,cells([[named]])),named),'print_info');
+  assert.equal(of(read(head,closing,cells([[wait]])),wait),'print_info');
+  // 机关和日期各写一格的，合成一项填；同一格里分两段写的也一样。
+  for(const table of [cells([['抄送：示例市财政局。'],[unit,due]]),cells([['抄送：示例市财政局。'],[[unit,due]]]),cells([[unit,due,'印发']])]){
+    const q=read(head,closing,table);
+    assert.equal(of(q,due),'print_info');
+    assert.equal(of(q,unit),'REMOVE banji');
+  }
+  // 版记后面还有附件的，照样认。
+  assert.equal(of(read(head,closing,cells([[unit,due]]),para('附件'),para('示例表','center',22),body,body,body,body),due),'print_info');
+});
+test('rows that only mention 印发 are not the print row',()=>{
+  const at=(q,t)=>{const b=q.blocks.find(b=>b.text===t);return b.role;}, list=[['1','示例市人民政府办公室关于印发示例办法的通知','示政办〔2016〕28号'],['2','示例规划','2017年9月7日印发'],['3','示例方案','2018年3月2日印发']];
+  // 旧文件清单不是版记，和别的旧表格一样处理。
+  for(const [name,q] of [['正文后面',read(head,cells(list),closing)],['落款后面',read(head,closing,cells(list))]]) for(const row of list) for(const t of row) assert.notEqual(at(q,t),'banji',name+t);
+  const state=read(head,closing,cells([['示例措施','示例市商务局','已印发']]));
+  assert.ok(state.blocks.every(b=>b.role!=='banji'&&!b.slots.some(s=>s.key==='print_info')));
+  // 文件最前面的检索表里写着文件名称，栏目名和内容都不清掉。
+  const index=read(cells([['公文名称：','示例部关于印发《示例办法》的通知'],['索 引 号：','000013338']]),head,closing);
+  assert.ok(index.blocks.filter(b=>b.cell).every(b=>b.role!=='banji'));
+});

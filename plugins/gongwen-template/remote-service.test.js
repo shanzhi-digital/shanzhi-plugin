@@ -261,7 +261,7 @@ test('preview modes share one clean master and repeated field keys share one bad
   const titles=page.fieldSummary.filter(f=>f.key==='title');
   assert.equal(titles.length,3);
   assert.ok(titles.every(f=>f.index===2 && f.sample==='关于开展重点工作专项督查的通知'));
-  assert.deepEqual(page.fieldSummary.map(f=>f.index),[1,2,3,4,5,2,2]);
+  assert.deepEqual(page.fieldSummary.map(f=>f.index),[1,2,3,4,5,6,2,2]);
   const preview=async mode=>assertLossless(await rpc.previewImportDraft(draftId,1,mode));
   const initial=await preview(null);
   assert.equal(initial.mode,'annotated');
@@ -270,7 +270,7 @@ test('preview modes share one clean master and repeated field keys share one bad
   assert.equal(marked.draftRevision,1);
   const parts=readZip(await readFile(marked.previewPath));
   for(const f of page.fieldSummary) assert.ok(parts.get(f.id===titles[1].id||f.id===titles[2].id?'word/header1.xml':'word/document.xml')
-    .toString().includes('①②③④⑤'[f.index-1]+' '+f.sample));
+    .toString().includes('①②③④⑤⑥'[f.index-1]+' '+f.sample));
   const clean=await preview('clean');
   assert.equal(clean.mode,'clean');
   assert.equal(clean.cleanHash,marked.cleanHash);

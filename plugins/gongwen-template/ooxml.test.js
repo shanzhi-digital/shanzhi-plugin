@@ -42,7 +42,7 @@ test('B strips revisions, metadata, seal, print table and both text box branches
   assert.deepEqual([...zip.keys()].filter(k=>k.includes('media')),['word/media/image1.png']);
   assert.ok(!zip.has('word/comments.xml') && !zip.has('docProps/core.xml'));
   assert.match(xml(c.cleanDocx),/某市人民政府文件.*FF0000.*w:pgMar w:top="2222"/);
-  assert.equal(c.manifest.fields.length,5);
+  assert.equal(c.manifest.fields.length,6);
   assert.equal(JSON.parse(c.prototypes).h1.numbering,'manual');
   assert.doesNotMatch(c.prototypes,/bookmark|sectPr|drawing|历史/);
   const {docx}=renderDocument({...c,fields,bodyMarkdown});
@@ -400,7 +400,9 @@ test('two-column form fields keep their labels, including spaced cc and printing
   }
   const parsed=parseDocx(fixture(form(formRow(p('抄送'),p('')),formRow(p('文件标题'),p('关于印发旧文件的通知')),
     formRow(p('旧机关'),p('2024年5月7日印发')),formRow(p('抄送：某单位。')),formRow(p('旧机关印制')))));
-  assert.deepEqual(parsed.blocks.map(b=>b.disposition),['KEEP','FIELD','KEEP','FIELD','REMOVE','FIELD','FIELD','REMOVE']);
+  assert.deepEqual(parsed.blocks.map(b=>b.disposition),['KEEP','FIELD','KEEP','FIELD','REMOVE','FIELD','FIELD','REVIEW']);
+  // 写着日期的那一行是版记，另一行「旧机关印制」留给用户决定。
+  parsed.blocks.at(-1).disposition='REMOVE';
   assert.doesNotMatch(data(compileTemplate(parsed).cleanDocx),/旧机关|旧文件|某单位|2024/);
 });
 
