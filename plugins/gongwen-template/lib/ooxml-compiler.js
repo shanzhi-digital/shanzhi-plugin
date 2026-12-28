@@ -377,30 +377,33 @@ const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
 const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
 /**
- * 「（一）加强领导。各单位要……」：标题和正文写在一段里，编号、开头一句、后面的正文常是三种样子。按多数这样的段落定，返回三截各照哪里写，
- * 和后面一截不分的不给；cut 是开头一句到哪个标点为止。
+ * 「（一）加强领导。各单位要……」「第一条　为了……」：标题和正文写在一段里，编号、开头一句、后面的正文常是几种样子。list 是同一级的标题。
+ * head 是标题的字多数照哪里写。同级一半以上的段落开头一截和后面不一样时才有 long：几截各照哪里写。条只分编号和后面的全文。
  */
 function runIn(list, pieces) {
   const key = x => JSON.stringify(x.format), kinds = new Map();
-  for (const b of list.slice(0,200)) {
+  let total = 0, parted = 0;
+  for (const {b,shape} of list.slice(0,200)) {
     let at = 0;
     const cells = pieces(b.node).map(x => ({...x,at:(at += x.text.length)-x.text.length})), text = cells.map(x => x.text).join(''), from = b.numbering === 'auto' ? 0 : numberLength(text);
-    const shown = cells.filter(x => x.text.trim()), holds = i => shown.find(x => x.at <= i && i < x.at+x.text.length), begin = from+Math.max(0,text.slice(from).search(/\S/)), head = holds(begin);
-    if (!head) continue;
-    const turn = shown.find(x => x.at > begin && key(x) !== key(head)), number = from && holds(text.search(/\S/)), usual = list => {
+    const shown = cells.filter(x => x.text.trim()), begin = from+Math.max(0,text.slice(from).search(/\S/)), holds = i => shown.find(x => x.at <= i && i < x.at+x.text.length), first = holds(begin);
+    if (!first) continue;
+    total++;
+    const usual = from => {
       const sums = new Map();
-      for (const x of list) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
+      for (const x of shown) if (x.at+x.text.length > from) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
       return [...sums.values()].sort((a,b) => b.n-a.n)[0]?.x;
     };
-    const most = turn && usual(shown.filter(x => x.at >= turn.at));
-    // 分界不在句号、冒号上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
-    const mark = most && key(most) !== key(head) && (/[。.：:]\s*$/.exec(text.slice(0,turn.at)) || /^\s*[。.：:]/.exec(text.slice(turn.at)))?.[0].trim(), main = turn && !mark ? usual(shown.filter(x => x.at+x.text.length > begin)) : head;
-    const own = { from:b.node, head:main.run, ...(mark && { rest:most.run, cut:/[：:]/.test(mark) ? '：' : '。' }), ...(number && key(number) !== key(main) && { number:number.run }) };
-    const id = [key(main),mark && key(most)+own.cut,own.number && key(number)].join('|'), found = kinds.get(id);
+    const turn = countOf(shape) !== '条' && shown.find(x => x.at > begin && key(x) !== key(first)), rest = turn && usual(turn.at), number = from && holds(text.search(/\S/));
+    // 分界不在标点上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
+    const split = !!rest && key(rest) !== key(first) && (/[。.：:]\s*$/.test(text.slice(0,turn.at)) || /^\s*[。.：:]/.test(text.slice(turn.at))), head = split ? first : usual(begin);
+    const own = { from:b.node, head:head.run, ...(split && { rest:rest.run }), ...(number && key(number) !== key(head) && { number:number.run }) }, id = [key(head),split && key(rest),own.number && key(number)].join('|'), found = kinds.get(id);
+    if (own.rest || own.number) parted++;
     if (found) found.n++;
     else kinds.set(id,{...own,n:1});
   }
-  return [...kinds.values()].sort((a,b) => b.n-a.n)[0];
+  const most = [...kinds.values()].sort((a,b) => b.n-a.n);
+  return { head:most[0]?.head, long:parted*2 >= total ? most.find(x => x.rest || x.number) : undefined };
 }
 /**
  * 正文和各级标题各选一段作样板。附件条目、开头结尾成组的栏目各有各的排法，不参加。一段一票：先定多数是什么字体、字号、对齐，再从中挑缩进、行距最常见的一段。
@@ -424,11 +427,11 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
   samples.body = [whole,rows.filter(x => titled(x) && !brief(x)),steady,plain,all.filter(x => !titled(x)),all].map(list => vote(list,true)).find(Boolean);
   for (const [i,list] of levels.entries()) {
     // 样板从编号写法、对齐都和多数一样的几段里挑：个别居中的一行，常是表名图名。
-    const fits = x => !shapes[i] || alike(x.shape,shapes[i]), same = list.filter(fits), [able] = most((same.length ? same : list).map(({x}) => x),x => x.format.align);
+    const fits = x => !shapes[i] || alike(x.shape,shapes[i]), same = list.filter(fits), [group] = most(same.length ? same : list,({x}) => x.format.align), able = group?.map(({x}) => x);
     if (!able) continue;
-    const short = vote(able.filter(brief)), sample = short || vote(able), joined = runIn(able.filter(x => !brief(x)).map(x => x.block),pieces);
-    // 这一级标题和正文写在一段里的，另记一份。全是这样写的，标题照开头一句的样子。
-    samples['h'+(i+1)] = { ...sample, ...(joined && { long:joined, ...(!short && { run:joined.head, only:true }) }), shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
+    const short = vote(able.filter(brief)), sample = short || vote(able), { head, long } = runIn(group,pieces);
+    // 没有单独成行的，标题照各段里标题那一截的样子。
+    samples['h'+(i+1)] = { ...sample, ...(!short && head && { run:head }), long, shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
   }
   return samples;
 }
@@ -489,7 +492,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   let above = null;
   const order = blocks.filter(b => b.part === MAIN && !b.box), at = new Map(order.map((b,i) => [b,i])), empty = b => !!b && !b.cell && !b.text.trim() && !['w:drawing','w:pict','w:object','w:br'].some(name => all(b.node,name).length);
   for (const [role,sample] of Object.entries(samples)) if (sample) {
-    const { block, run, lead, format, shape, fits, peers, long, only } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
+    const { block, run, lead, format, shape, fits, peers, long } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
     // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
     const follows = level && fits && (!level.lvl || !above || above.level?.numId === level.numId && above.level.level < level.level);
     if (follows) restart(level);
@@ -500,11 +503,12 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       // 小标题一截的颜色只和各段的小标题比，不和后面的正文比。
       const parts = peers.flatMap(b => look.pieces(b.node)), key = x => JSON.stringify(x?.format), like = r => { const own = key(parts.find(x => x.run === r)); return parts.filter(x => key(x) === own).map(x => x.run); };
       const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers,like(r))]));
-      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
+      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.number && { number:true }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
-    if (countOf(shape)) styles[role].count = countOf(shape);
+    // full：这一级多数写着全文，不只是名称，如「第一条　为了……」。
+    if (countOf(shape)) Object.assign(styles[role],{ count:countOf(shape), ...(peers.filter(b => b.text.trim().length > 40).length*2 >= peers.length && { full:true }) });
     // 来样章名一类的标题前后多数都空一行的，记下来，成品也空：[前面, 后面]。
     const blank = [-1,1].map(d => peers?.length > 1 && peers.filter(b => empty(order[at.get(b)+d])).length*2 > peers.length ? 1 : 0);
     if (blank.some(Boolean)) styles[role].blank = blank;

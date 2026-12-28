@@ -229,7 +229,7 @@ test('body guide mirrors field permissions and available styles and gives precis
   const kept=server.detail.prototypes;
   server.detail.prototypes=JSON.stringify({...JSON.parse(kept),h1:{...JSON.parse(kept).h1,count:'章'}});
   const parted=await call('gwt_prepare',{templateName:'通知模板'});
-  assert.equal(parted.bodyGuide.levels['#'],'写章名，编号自动加「第几章」');
+  assert.equal(parted.bodyGuide.levels['#'],'写这一章的名称，编号自动加「第几章」');
   assert.equal((await call('gwt_render',{jobId:parted.jobId,bodyMarkdown:'# 第一章\n正文。'})).code,'BAD_BODY');
   server.detail.prototypes=kept;
   for(const title of ['标题\n换行','字'.repeat(501),'{{标记}}']){

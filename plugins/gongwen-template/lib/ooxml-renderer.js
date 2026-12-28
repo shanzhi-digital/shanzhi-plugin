@@ -66,9 +66,9 @@ function attachmentLines(lines) {
   for (let i = at+1; list[i] && !list[i].level && listed.test(list[i].value) && first.hang[1] > 3; i++) list[i].hang = [3,3+width(list[i].value)];
   return list;
 }
-/** 标题和正文写在一行里的，开头一句到第几个字为止；只有标题的是 0。 */
-function headEnd(value, cut = '。') {
-  const at = /[。：:][”’）)」』]?/.exec(cut === '。' ? value.replace(/[：:]/g,' ') : value), end = at ? at.index+at[0].length : 0;
+/** 标题和正文写在一行里的，标题到第几个字为止：第一个句号。没有句号、句号在最后的是单独一行的标题，返回 0。 */
+function headEnd(value) {
+  const at = /。[”’）)」』]?/.exec(value), end = at ? at.index+at[0].length : 0;
   return value.slice(end).trim() ? end : 0;
 }
 function flowParagraphs(doc, prototypes, lines, stylesDoc) {
@@ -82,6 +82,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   // 分章分条的模板，每一级写什么是说好了的，不挪级别。
   const heads = [1,2,3].filter(level => styles['h'+level]), own = heads[0] ?? 1, shift = heads.some(level => styles['h'+level].count) ? 0 : highest-(highest < own ? 1 : own);
   const formatter = createFormatter(stylesDoc), space = () => { const n = structuredClone(format(styles.body)); n.children = n.children.filter(x => x.name === 'w:pPr'); return n; };
+  // 0.1.7 存的模板没有这个记号，编号、分页照它原来的写。
+  const fresh = !!styles.body?.closing;
   let size = 0, look, spaced = true;
   const format = style => {
     if (!formats.has(style)) {
@@ -101,22 +103,22 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
     if (level) {
       over(k => k > level);
       counters[level]++;
-      value = dropNumber(value,style.mark);
+      value = dropNumber(value,fresh ? style.mark || '' : undefined);
       check(value);
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
-      // 「加强领导。各单位要……」：开头一句是标题的样子，后面是正文的样子。来样这一级自己有这样写的，照它的。
-      const { long } = style, at = headEnd(value,long?.cut);
-      whole = at || value.length > 40 || long && style.count === '条';
-      if (at || long && (long.only || whole)) {
-        const body = format(styles.body || style), runs = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),el('w:r',{},[formatter.carried(child(body,'w:r'),body,p)])], [first,main,rest] = runs;
+      // 「加强领导。各单位要……」：来样这一级就是这样写的，到第一个句号是标题的样子，后面是正文的样子。条只有编号是编号的样子。
+      const { long } = style, at = style.count === '条' ? 0 : headEnd(value);
+      whole = at || value.length > 40 || style.full;
+      if (long && (at || long.number)) {
+        const runs = all(format(long),'w:r'), [first,main,rest] = runs;
         check(runs.length === 3);
         cells = [[first,number],[main,value.slice(0,at || undefined)],[rest,at ? value.slice(at) : '']].filter(([,text]) => text).map(([r,text]) => { const own = structuredClone(r); put(own,text); return own; });
       }
-    } else over((k,mark) => opensPart(value,k,mark));
+    } else if (fresh) over((k,mark) => opensPart(value,k,mark));
     if (cells) p.children = [...p.children.filter(n => n.name !== 'w:r'),...cells];
     else put(child(p,'w:r'),number+value);
     // 小标题和下面一段排在同一页，不留在页底。下面还是同级标题的不用，一长串连在一起会整串挪到下一页；自己就带着正文的也不用。
-    if (level) setProp(p,el('w:keepNext',whole || list[i+1]?.level === given ? {'w:val':'0'} : {}));
+    if (level) setProp(p,el('w:keepNext',fresh && (whole || list[i+1]?.level === given) ? {'w:val':'0'} : {}));
     if (!hang) {
       // 来样标题前后空一行的照着空，两行标题挨着的只空一行。开头、末尾不空。
       const [up,down] = level && styles.body && style.blank || [], made = [...(up && !spaced ? [space()] : []),p];
