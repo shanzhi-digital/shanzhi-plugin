@@ -771,6 +771,19 @@ test('一行里写几栏的，前面一栏没填时后面的栏目还在来样�
   const row = write(settled(parseDocx(sample(head+para(long,{fmt:'<w:sz w:val="24"/>'})+closing)),b => b.text === long ? {disposition:'FIELD',role:'custom',slots:keys.map((value,i) => ({key:'k'+i,label:'第'+i+'栏',start:long.indexOf(value),end:long.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'}))} : undefined),{k0:'',k1:'',k2:'云应急发〔2027〕8号',k3:'',k4:''}).texts.find(t => t.startsWith('证券代码'));
   assert.ok(textWidth(row.slice(0,row.indexOf('8号')+2),1)/20 <= 9026/240,row);
 });
+test('单位名称后面带「（加盖公章）」的，填两家时第二家不掉到最左边，这几个字只写一次',()=>{
+  const pair = '云溪区应急管理局\n云溪区消防救援大队', name = '示例市教育局';
+  const place = (lead, signer = pair, mark = '（加盖公章）') => { const text = lead+name+mark, {body} = write(settled(parseDocx(sample(head+para(text)+para(' '.repeat(28)+'2026年10月7日'))),b => b.text === text ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+name.length,kind:'single',required:true,policy:'user_only'}]} : undefined),{signer}); return body.filter(p => /云溪区/.test(textOf(p)) && !/印发/.test(textOf(p))); };
+  for (const mark of ['（加盖公章）','（单位公章）：','（签字）（盖章）']) {
+    const rows = place(' '.repeat(24),pair,mark);
+    assert.deepEqual(rows.map(p => textOf(p).trim()),['云溪区应急管理局','云溪区消防救援大队'+mark]);
+    assert.equal(spotOf(rows[0]).left,spotOf(rows[1]).left);
+  }
+  // 太长放不下的，两行往左让得一样多。
+  const long = place(' '.repeat(30),'云溪区应急管理局\n云溪区住房和城乡建设局');
+  assert.equal(spotOf(long[0]).left,spotOf(long[1]).left);
+  assert.ok(spotOf(long[1]).right <= 28.3,JSON.stringify(long.map(p => spotOf(p))));
+});
 test('来样把日期一段写成从右往左排的，按它看上去的位置写，这个开关去掉',()=>{
   const {body} = write(settled(parseDocx(sample(head+para('示例市教育局',{jc:'right',ind:'w:right="1452"'})+para('2026年10月7日',{props:'<w:bidi/>',ind:'w:firstLine="1360"'})))));
   const date = paragraphOf(body,fields.date), signer = paragraphOf(body,fields.signer);

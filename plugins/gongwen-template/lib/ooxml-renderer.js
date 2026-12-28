@@ -203,13 +203,13 @@ function pieces(value, attrs) {
 const isTurn = n => n.name === 'w:br' && n.attrs['w:type'] === 'page';
 /**
  * 联合落款、几个主送分行写时，每行单独成段，和第一行一样的缩进和前导空格。用换行符的话第二行会掉到最左边。
- * 前面写着「单位名称：」一类栏目名的，后面几行对着栏目名后面排。标题居中，仍用换行。段落里另有固定文字的也不拆。
+ * 前面写着「单位名称：」一类栏目名的，后面几行对着栏目名后面排。后面跟着「（盖章）」一类说明的，说明留在最后一行。标题居中，仍用换行。段落里另有固定文字的也不拆。
  */
 function splitLines(p, values, { paragraph }) {
   const text = logical(p), tokens = [...text.matchAll(/⟦GWT:(\w+)⟧/g)], slot = tokens.length === 1 && values.get(tokens[0][1]);
   if (!slot || slot.kind === 'cell' && !/^(?:cc|print_info)$/.test(slot.key) || slot.key === 'title') return [p];
-  const label = text.slice(0,tokens[0].index), named = !!label.trim();
-  if (text.slice(label.length+tokens[0][0].length).trim() || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
+  const label = text.slice(0,tokens[0].index), named = !!label.trim(), tail = text.slice(label.length+tokens[0][0].length).trim();
+  if (tail && !/^(?:[（(][^（）()]+[）)]\s*)+[：:]?$/.test(tail) || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
   const count = slot.value.trim().split(/\r?\n/).length;
   if (count < 2) return [p];
   dropHollow(p);
@@ -223,6 +223,16 @@ function splitLines(p, values, { paragraph }) {
     copy.line = i;
     copy.shared = shared;
     if (i) copy.attrs = {};
+    if (tail) {
+      copy.under = true;
+      copy.tail = last ? 0 : textWidth(tail,1)/20;
+      let seen = false;
+      if (!last) for (const t of runs(copy)) {
+        const text = textOf(t), at = text.indexOf(tokens[0][0]);
+        if (seen || at >= 0) setText(t,seen ? '' : text.slice(0,at+tokens[0][0].length));
+        seen ||= at >= 0;
+      }
+    }
     // 栏目名换成一样宽的空格，不另算缩进：有的软件按字数、有的按宽度算，两种写法混着就对不齐。
     if (i && named) {
       copy.under = true;
@@ -284,7 +294,7 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       p.grown = (p.grown || 0)+widest-(slot.was ?? Infinity);
       // 空着没垫的栏目只让这一行短一截，中间该收多少空格不因此少算。
       p.gone = (p.gone || 0)+(value ? 0 : slot.was || 0);
-      p.slack = widest-textWidth(line.trim(),1)/20;
+      p.slack = widest-textWidth(line.trim(),1)/20+(p.tail || 0);
     }
     if (parts.length) {
       p.filled = p.keys.every(key => /^(?:signer|date)(?:_\d+)?$/i.test(key) || /^(?:落款|成文日期)/.test(values.get(key)?.label)) ? 'closing' : 'line';
