@@ -283,14 +283,17 @@ export function placeSample(look, order, blocks) {
   // 左右怎么比：版记里隔着一大段空白、写在两头的（比如印发机关和印发日期），两头都要对上。来样自己没有准位置的不比：
   // 写在表格里的跟着格子走；空着或者写着「****」「年　月　日」等人填的；两个单位并排写在一行的；前面敲一串半角空格推过去的，
   // 引擎换了字体，三号字的一个空格就差出一毫米半，八个往上比不准。
-  const how = new Map();
+  const how = new Map(), after = new Map();
   for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
     const apart = b.slots.length === 1 && /\S(?:\t|[ \u3000]{3,})[ \t\u3000]*(.*\S)/.exec(b.text)?.[1];
     if (b.cell || !/[^\s_*×X○〇年月日()（）]/i.test(b.text.slice(s.start,s.end)) || apart && !rows(b) || /^[ \u00a0]{8,}/.test(b.text)) how.set(s.key,'skip');
     else if (/(?:日|印发?)$/.test(apart || '')) how.set(s.key,'ends');
+    // 一行里写几栏、中间拿空格隔开的，前面一栏没填会用全角空格垫出原来那么宽。引擎换了字体，字窄了空格不窄，后面的就不在原处，等前面填了再比。
+    const padded = b.slots.filter(o => o.end <= s.start && /^[ \u3000]{2}/.test(b.text.slice(o.end))).map(o => o.key);
+    if (padded.length) after.set(s.key,padded);
   }
   const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
-  return { look, order, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, indented };
+  return { look, order, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, after, indented };
 }
 const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.map(t => t.left)), right:Math.max(...list.map(t => t.right)),
   top:Math.min(...list.filter(t => t.page === list[0].page).map(t => t.top)), bottom:Math.max(...list.filter(t => t.page === list[0].page).map(t => t.bottom)) } : null;
@@ -386,7 +389,7 @@ export function judge({ look, ids, manifest, fields, body, ruled = [], ends:held
     known.set(key,{a:rowsIn(old,was),b});
     // 写满一整行的看不出对齐，留给另一份稿子。标题写在正中间、主送顶格写、落款正对着下面的日期总是对的，日期自己另外比。来样中间夹着横放的纸，左右没法比。并排的几样只说一次。
     const last = parts.at(-1).at(-1), dated = /^signer/.test(key) && rowsIn(rows,here.get('date'))[0], proper = key === 'title' ? side(end) === '居中' : key === 'addressee' ? near(b[0].left,edgeLeft,3) : dated && near(middle(end),middle(dated),3);
-    if (how === 'skip' || told.has(end) || !near(last.width,end.width,5) || !how && end.right-end.left > reach*0.92 || proper) continue;
+    if (how === 'skip' || sample.after?.get(key)?.some(k => !fields[k]?.trim()) || told.has(end) || !near(last.width,end.width,5) || !how && end.right-end.left > reach*0.92 || proper) continue;
     // 折成几行的，头一行和头一行比，末一行和末一行比，对上一样就行。
     if (Math.min(...(key === 'title' ? parts.slice(-1) : parts).flatMap(a => [shift(a[0],b[0],how),shift(a.at(-1),end,how)])) > LIMIT.side) add('「'+label+'」不在来样的位置，来样是'+(how ? '写在两头' : side(last))+'的',itemOf(key));
     told.add(end);
