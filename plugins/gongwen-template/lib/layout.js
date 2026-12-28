@@ -112,7 +112,7 @@ function keepTails(formatter, doc) {
  */
 export function forEngine(docx) {
   const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
-  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'));
+  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), list = files.get('word/numbering.xml'), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'),list && parseXml(list));
   let changed = false;
   for (const [name,data] of files) {
     const points = indented || chars(data), tails = /[ \u3000]<\/w:t>/.test(data);

@@ -226,12 +226,13 @@ function strays(main, blocks, approved, look) {
   });
   return gone;
 }
+const slim = n => { const [wide,tall] = sizeOf(n); return wide > 60*mm && tall < 3*mm && wide > tall*30; };
 /**
  * 又细又长的图片、标题以上打出来的一串横线，其实是一条线：图和字不带走，线照画，返回画在哪一段下面。
  * 颜色照字的颜色：标题以上的，上面有红字、或者有整张红头图片的是红线；别处的照同一部分里挨着的字。上下的字都清掉了的不画；标题以后隔开两样东西的，要两样都还在。
  */
 export function slimLines(blocks, approved, look) {
-  const rules = new Map(), color = b => val(child(child(look.paragraph(b.node).run,'w:rPr'),'w:color')), slim = n => { const [wide,tall] = sizeOf(n); return wide > 60*mm && tall < 3*mm && wide > tall*30; };
+  const rules = new Map(), color = b => val(child(child(look.paragraph(b.node).run,'w:rPr'),'w:color'));
   for (const part of new Set(blocks.map(b => b.part))) {
     const list = blocks.filter(b => b.part === part && !b.box), title = part === MAIN ? list.findIndex(b => b.slots.some(s => s.key === 'title')) : -1, said = b => stays(b) && b.text.trim();
     list.forEach((b,i) => {
@@ -313,6 +314,16 @@ const rowsIn = n => n.name === 'w:tbl' ? rowsOf(n).map(row => cellsOf(row).map(c
  */
 export function readParts(main, blocks, { approved, blank, leads, pinned, rebuilt, look }) {
   const list = bodyOf(main).children.filter(n => solid(n) || n.name === 'w:sectPr'), byNode = new Map(blocks.map(b => [b.node,b])), stray = strays(main,blocks,approved,look), rules = slimLines(blocks,approved,look), sections = sectionsOf(main);
+  // 细图嵌在行里的，原处换成一条一样长、一样粗的线，位置才和来样一样。浮动的还画在那一段下面。
+  for (const [n,rule] of rules) walk(n,c => {
+    const at = c.children?.findIndex(x => (x.name === 'w:drawing' ? child(x,'wp:inline') : x.name === 'w:pict' && !x.children.some(s => /position:\s*absolute/.test(s.attrs?.style))) && unwanted(x,approved) && slim(x));
+    if (!(at >= 0)) return;
+    const [wide,tall] = sizeOf(c.children[at]).map(x => Math.round(x/127)/100), color = rule['w:color'];
+    // 左右不写 0 的话，预览会照默认的往右让出 3 毫米。
+    c.children[at] = el('w:pict',{'xmlns:v':'urn:schemas-microsoft-com:vml'},[el('v:rect',{style:'width:'+wide+'pt;height:'+tall+'pt;mso-wrap-distance-left:0;mso-wrap-distance-right:0',fillcolor:'#'+(color === 'auto' ? '000000' : color),stroked:'f'})]);
+    rules.delete(n);
+    return false;
+  });
   // 表格里的、页眉页脚里的不搬动，当场画上。
   for (const [n,rule] of rules) if (byNode.get(n).cell || byNode.get(n).part !== MAIN) setProp(n,el('w:pBdr',{},[el('w:bottom',rule)]));
   const of = n => own(n).map(p => byNode.get(p)).filter(Boolean), where = new Map(list.flatMap((n,i) => solid(n) ? own(n).map(p => [p,i]) : [])), at = b => b ? where.get(b.node) ?? -1 : -1;

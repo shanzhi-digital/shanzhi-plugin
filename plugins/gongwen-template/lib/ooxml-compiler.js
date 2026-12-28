@@ -10,8 +10,9 @@ import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainN
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
+import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
-import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
+import { countHead, keptIn, readImprint, readParts, slimLines, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { readClosing, unwrapClosing, writeClosing } from './closing.js';
@@ -371,8 +372,8 @@ const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b
  * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
  * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
  */
-export function flowSamples(blocks, stylesDoc) {
-  const { paragraph } = createFormatter(stylesDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
+export function flowSamples(blocks, stylesDoc, numberingDoc) {
+  const { paragraph } = createFormatter(stylesDoc,numberingDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
   // 附件说明的各项按「附件：」后面对齐，不是标题的样子。
   const listing = flow.findIndex(b => /^\s*附\s*件\s*[：:]/.test(b.text)), after = listing < 0 ? -1 : flow.findIndex((b,i) => i > listing && !/^\s*\d{1,2}\s*[.．、]/.test(b.text));
   for (const b of flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after)) {
@@ -469,7 +470,10 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainTheme(docs);
   singleNote(blocks);
   for (const b of blocks) if (b.wiped) blankOut(b);
-  const look = createFormatter(docs.get('word/styles.xml'));
+  const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
+  // 标题以上打出来的一串横线就是版头的线，字符原样留下，位置、粗细都和来样一样。
+  const typed = slimLines(blocks,approved,look);
+  for (const b of blocks) if (b.disposition === 'REMOVE' && typed.has(b.node)) b.disposition = 'KEEP';
   const imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
@@ -480,7 +484,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   const fields = new Map(), given = [], anchors = [], styles = {}, was = {}, blanks = {};
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
-  const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
+  const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc,numberingDoc);
   const { setting } = createFormatter(stylesDoc);
   let above = null;
   for (const [role,sample] of Object.entries(samples)) if (sample) {
@@ -497,6 +501,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   }
   // 样板取好以后，整份母版的缩进统一写成磅值，页码统一写成分段的域。
   for (const [part,doc] of docs) if (story.test(part)) { inPoints(look,doc); openFields(doc); }
+  // 文本框里要填的，记下来样的字排下来有多高，写作时填长了才知道框要长高多少。
+  const asked = new Set(blocks.filter(b => b.disposition === 'FIELD').map(b => b.node)), told = [...docs].filter(([part]) => story.test(part)), tall = new Map(told.flatMap(([,doc]) => textBoxes(doc,look,p => asked.has(p)).map(b => [b.node,b.tall])));
   // 来样的附件说明前面没有空行时，成品也不空。
   const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
@@ -512,7 +518,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const pinned = [...docs].some(([part,doc]) => part !== MAIN && /header/.test(part) && hasRedLine(doc));
   const { parts, stray, emptied } = readParts(main,blocks,{approved,blank,leads,rebuilt,pinned,look});
   if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
-  const { paragraph } = createFormatter(stylesDoc);
+  const { paragraph } = createFormatter(stylesDoc,numberingDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
   const titles = titleLines(blocks);
   const titleParts = titles.length ? partsOf(titles[0].node) : [];
@@ -653,7 +659,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
-  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }) }, prototypes = JSON.stringify(styles);
+  const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
+  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
