@@ -370,10 +370,11 @@ test('a printed place for a seal is kept, whatever its spacing',()=>{
   assert.deepEqual(seen('负责人签名：　　　　公    章（党委）'),[['负责人签名',''],['公章(党委)','']]);
   assert.deepEqual(seen('公　章　　　         负责人（签章）'),[['公章',''],['负责人(签章)','']]);
   assert.deepEqual(seen('　　　科研管理部门公章　　　　　单位公章'),[['科研管理部门公章',''],['单位公章','']]);
+  assert.deepEqual(seen('单  位  公  章'),[['单位公章','']]);
   // 填着内容的照旧换掉内容；带着具体名称的不算栏目，整个换掉，由核对单子去报。
   assert.deepEqual(seen('负责人签名：李四　　　　公　章'),[['负责人签名','李四'],['公章','']]);
   for(const t of ['负责人签名：　　　　示例集团公章','负责人签名：　　　　腾飞公司公　章','负责人签名：　　　　李四公章']) assert.ok(!seen(t).some(([name])=>/公章/.test(name)),t);
-  for(const t of ['负责人签名：　　　　　　　　公    章（党委）','公　章　　　         负责人（签章）']){
+  for(const t of ['负责人签名：　　　　　　　　公    章（党委）','公　章　　　         负责人（签章）','单  位  公  章']){
     const q=parse(para(t)), b=at(q,t); assert.equal(b.disposition,'KEEP',t); assert.ok(master(q).text.includes(t.trim()),t);
   }
   // 旁边一栏要填的，只填那一栏，「公章」原样留着。
@@ -398,4 +399,20 @@ test('the place to paste a copy of a card stays, and goes with what it hangs und
   // 在旧附件里的，跟着旧附件清掉。
   const old=parse('<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1'),para('示例授权书','center'),body(long),body(long),box(para(places[0])));
   assert.notEqual(at(old,places[0]).disposition,'KEEP');
+});
+test('what is asked about one person is a closed list, each name whole',()=>{
+  const traits=['性别','年龄','出生年月','出生日期','民族','籍贯','政治面貌','入党时间','参加工作时间','学历','学位','文化程度','毕业院校','毕业院校系及专业','所学专业','专业技术职务','现任职务','工作单位','工作单位及职务','健康状况','婚姻状况','户籍所在地','家庭住址','身高','特长','曾用名','最后学历','户籍地','档案所在地','族别','职业','移动电话'];
+  for(const t of traits){
+    assert.ok(columnTitle(t),t);
+    // 逗号隔开、空格隔开、字中间空开，都各归各的。
+    const line='姓名：王小明，'+t+'：示例内容，联系电话：0000-1234567'; assert.deepEqual(cut(line),[['姓名','王小明'],[t,'示例内容'],['联系电话','0000-1234567']],line);
+    if(t.length===2) assert.deepEqual(cut(t[0]+'　　'+t[1]+'：示例　　　姓　　名：王小明'),[[t,'示例'],['姓名','王小明']],t);
+    // 只认整个名称：前后多出来的字说的是谁、哪一家，都不放行。
+    for(const x of ['王小明'+t,'和'+t+'强','示例集团'+t,t+'王小明','腾飞'+t]) assert.ok(!columnTitle(x),x);
+  }
+  const line='姓名：王小明，性别：男，年龄：35，民族：汉族', q=parse(body(line)), {text,dropped=[]}=master(q);
+  assert.deepEqual(at(q,line).slots.map(s=>s.label),['姓名','性别','年龄','民族']);
+  assert.match(text,/姓名：，性别：，年龄：，民族：/); assert.deepEqual(dropped.filter(x=>x.kind==='label'),[]);
+  // 要写成一段的不是一项。
+  for(const t of ['简历','奖惩情况','家庭主要成员']) assert.ok(!cut('姓名：王小明，'+t+'：示例')?.some(([n])=>n===t),t);
 });
