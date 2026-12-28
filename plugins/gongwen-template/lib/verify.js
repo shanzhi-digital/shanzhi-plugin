@@ -1,7 +1,9 @@
 import { MAIN, fingerprints, normal } from './blocks.js';
+import { change } from './edit.js';
 import { createFormatter, isRed } from './format.js';
 import { hasImage, hasRedLine, isPlainLine } from './graphics.js';
 import { judge as nameLike } from './kept.js';
+import { compileTemplate } from './ooxml-compiler.js';
 import { sampleValueForSlot, renderDocument, schema } from './ooxml-renderer.js';
 import { runs, story } from './ooxml-parser.js';
 import { colors, CYCLE, EDGE, paintTemplate, PLACES } from './paint.js';
@@ -29,14 +31,13 @@ function expected({ blocks, files, docs }) {
     for (const s of [...b.slots].sort((x,y) => x.start-y.start)) {
       const before = b.text.slice(from,s.start).trim(), found = fields.get(s.key) || fields.set(s.key,{label:s.label,places:[]}).get(s.key);
       if (tight(before)) kept.push({part:b.part,text:before,key:s.key});
-      found.places.push({before,was:b.text.slice(s.start,s.end)});
+      found.places.push({before});
       from = s.end;
     }
     if (tight(b.text.slice(from))) kept.push({part:b.part,text:b.text.slice(from).trim()});
   }
   return { kept, fields, body:blocks.some(b => b.disposition === 'FLOW' && b.text.trim()) };
 }
-const inner = /[^\s，。；、:：（(）)]{2,20}(?:[（(][^（()）]{1,6}[）)])?\s*[:：]/g;
 // 打出来的一串横线、又细又长的图片，编译照画成线。返回画在哪一段、什么线。
 const redrawn = parsed => slimLines(parsed.blocks,new Set(parsed.images.filter(i => i.keep && i.supported).map(i => i.id)),createFormatter(parsed.docs.get('word/styles.xml')));
 /** 夹在红头里、会清掉的几行字。照画成线的那串横线没有丢，不算。 */
@@ -48,15 +49,9 @@ function goneHead(parsed) {
   // 同一个文本框常有新旧两种写法，只算一行。人名和「附件1」本来就不该固定保留，不提。两个字的人名单看字面分不清，签发人那几行识别时已经标明。
   return [...new Map(above.filter((b,i) => b.disposition === 'REMOVE' && !drawn.has(b.node) && (b.box || from >= 0 && i > from) && tight(b.text).length > 1 && !/_continuation$|^issuer_person$/.test(b.role) && !/^附件/.test(tight(b.text)) && !nameLike(b.text).problem).map(b => [tight(b.text),b])).values()];
 }
-/** 不用编译就看得出来的：会跟着旧内容一起换掉的栏目名，标题上面会清掉的字。 */
+/** 不用编译就看得出来的：标题上面会清掉的字。栏目名丢没丢，编译完由 dropped 说。 */
 export function sourceNotes(parsed) {
   const notes = [];
-  for (const [key,{label,places}] of expected(parsed).fields) {
-    if (/^(?:title|addressee|cc|note|print_info)$/.test(key) || label === '附件序号') continue;
-    // 夹在一项内容中间的，或者整项只有栏目名的。
-    const names = places.flatMap(({was}) => [...was.matchAll(inner)].filter(m => was.slice(0,m.index).trim() || !was.slice(m.index+m[0].length).trim()).map(m => m[0].replace(/\s*[:：]$/,'').trim()));
-    if (names.length) notes.push({item:itemOf(key),text:names.map(n => '「'+n+'」').join('')+'会和后面的旧内容一起换掉，新公文里要自己补上'});
-  }
   const gone = goneHead(parsed);
   if (gone.length) notes.push({text:'红头里的'+(gone.length > 1 ? ' '+gone.length+' 行字会清掉，第一行是' : '')+'「'+clip(gone[0].text)+'」'+(gone.length > 1 ? '' : '会清掉')+'。每份都要有的，请在「逐段查看和修改」里改成固定保留'});
   return notes;
@@ -137,14 +132,26 @@ const spots = { head:'红头', title:'标题区', body:'正文', closing:'落款
 /** 页眉或页脚没留进模板的话。有什么说什么：只有字的不提图，只有图的不提字。 */
 const lostEnd = (place, { words, pictures } = {}) => '来样的'+place+(pictures && !words ? '里有图，没有留进模板。每份公文都要有的（比如单位标志），请在「固定图片」里勾选' :
   words ? '有字'+(pictures ? '也有图' : '')+'，模板里是空的。每份都一样的字，可以在「逐段查看和修改」里改成固定保留，改不了的请在成品里补上'+(pictures ? '；要留的图，请在「固定图片」里勾选' : '') : '有内容，模板里是空的，需要时请在成品里补上');
-/** 编译时没放进母版的东西。同一块丢了几个栏目名的、红头里丢了几处字的，合成一句。红头里会清掉的字，单子上已经说过的不再说。 */
+/** 丢了的栏目名，全篇合成一句，最多点三个。叫人去改成固定保留的，先照着改一遍，编得成、名称回来了、别的没跟着丢才算；其余只说补上。 */
+function labelNotes(lost, parsed) {
+  const names = new Set(lost.map(x => tight(x.text))), regions = new Set(lost.map(x => x.region)), say = list => list.slice(0,3).map(t => '「'+clip(t)+'」').join('')+(list.length > 3 ? '等 '+list.length+' 个' : '');
+  if (!names.size) return [];
+  let fixed = [], moved = [];
+  // 只试点到名字的那几个。几个一起改也要编得成，不能把要填的位置改没了。
+  for (const name of [...names].slice(0,3)) {
+    const at = parsed.blocks.filter(b => b.disposition === 'FIELD' && tight(b.original ?? b.text).includes(name)), wanted = [...fixed,name], tried = [...moved,...at.map(b => ({id:b.id,disposition:'KEEP'}))];
+    try { if (at.length && compileTemplate(change(parsed,tried)).dropped.every(x => x.kind !== 'label' || names.has(tight(x.text)) && !wanted.includes(tight(x.text)))) [fixed,moved] = [wanted,tried]; } catch { /* 存不了，不叫人去改 */ }
+  }
+  const go = who => '请在「逐段查看和修改」里把'+who+'所在的段落改成固定保留，';
+  return [{text:(regions.size === 1 && spots[[...regions][0]] || '来样')+'的栏目名'+say([...names])+'没有放进模板。'+(!fixed.length ? '请在成品里补上' : fixed.length === names.size ? go(names.size > 1 ? '它们' : '它')+'或者在成品里补上' : go(say(fixed))+'其余的在成品里补上')}];
+}
+/** 编译时没放进母版的东西。红头里丢了几处字的，合成一句。红头里会清掉的字，单子上已经说过的不再说。 */
 function droppedNotes(dropped = [], parsed) {
-  const place = region => spots[region] || '来样', names = new Map();
-  for (const {region,kind,text} of dropped) if (kind === 'label') names.set(region,[...(names.get(region) || []),clip(text)]);
+  const place = region => spots[region] || '来样';
   // 标题以上的图片，有没有勾得了的。
   const ends = b => b.slots.some(s => s.key === 'title'), at = parsed.blocks.findIndex(parsed.blocks.some(ends) ? ends : b => b.disposition === 'FLOW'), top = new Set(parsed.blocks.slice(0,Math.max(0,at)).map(b => b.id)), tickable = parsed.images.some(i => top.has(i.blockId) && i.supported && !i.keep);
   const told = new Set(goneHead(parsed).map(b => tight(b.text))), words = dropped.filter(x => x.region === 'head' && x.kind === 'text' && !told.has(tight(x.text))).map(x => '「'+clip(x.text)+'」');
-  return [...[...names].map(([region,list]) => ({text:place(region)+'的栏目名「'+list.join('」「')+'」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上'})),
+  return [...labelNotes(dropped.filter(x => x.kind === 'label'),parsed),
     ...(words.length ? [{text:'红头里的'+words.slice(0,3).join('')+(words.length > 3 ? '等 '+words.length+' 处字' : '')+'没有留进模板。请在「逐段查看和修改」里，把每份都一样的改成固定保留，每份不一样的（比如文号）改成字段'}] : []),
     ...(dropped.some(x => x.region === 'head' && x.kind === 'image') ? [{text:'标题上面有一张大图，没有留进模板。它要是红头，写出来的公文就没有红头了，'+(tickable ? '请在「固定图片」里勾选' : '这种格式的图片留不住，请在成品里补上')}] : []),
     ...dropped.filter(x => x.kind !== 'label' && !(x.region === 'head' && /^(?:text|image)$/.test(x.kind))).map(({region,kind,text}) => ({...(region === 'head' && kind === 'line' ? {place:'红线'} : {}),
