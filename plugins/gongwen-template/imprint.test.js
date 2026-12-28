@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {fixture,ns,run} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
-import {renderDocument} from './lib/ooxml-renderer.js';
+import {renderDocument,sampleValueForSlot} from './lib/ooxml-renderer.js';
+import {humanOnly} from './lib/common.js';
 import {strokes} from './lib/graphics.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
@@ -219,6 +220,10 @@ test('版记里的「共印30份」只换份数：写在印发下面、上面、
   // 不挨着版记的，看不出是不是版记里的份数。一行里写着两个数的，也留给用户决定。
   assert.deepEqual(own(parsed(para('共印30份')+para('示例市教育局',{props:right})+para('2026年10月7日',{props:right}))),[]);
   assert.deepEqual(own(parsed(para(cc)+para(print)+para('共印 20 份，存档 2 份'))),[]);
+});
+test('共印份数只许人填，示例是一个数',()=>{
+  assert.equal(sampleValueForSlot({key:'copies',label:'共印份数'}),'30');
+  assert.ok(humanOnly('copies','份数') && humanOnly('field_1','共印份数') && humanOnly('field_1','印发份数'));
 });
 test('正文最后一段是「抄送：…」的，不并进下面的版记',()=>{
   const list = write(para('抄送：示例市公安局。')+para(cc)+para(print),{},b => /公安局/.test(b.text) ? {disposition:'FLOW',slots:[],role:'body'} : /^示例市教育局$|^2026/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined);
