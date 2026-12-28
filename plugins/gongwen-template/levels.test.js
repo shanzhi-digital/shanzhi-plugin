@@ -40,6 +40,14 @@ test('chapters numbered by Word take the same levels',()=>{
   const q=read([para('总则','center',0,num(0)),para(rest,'left',0,num(1)),para('（一）'+rest),para(rest,'left',0,num(1)),para('附则','center',0,num(0)),'第三条 '+rest],files,link);
   assert.deepEqual(levels(q),['h1','h2','body','h2','h1','h2']);
 });
+test('（一） and 1. numbered by Word take the same level as typed ones',()=>{
+  const list=(id,t)=>'<w:abstractNum w:abstractNumId="'+id+'"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="'+(/1/.test(t)?'decimal':'chineseCounting')+'"/><w:lvlText w:val="'+t.replace(/[一1]/,'%1')+'"/></w:lvl></w:abstractNum>', num=i=>'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+i+'"/></w:numPr>';
+  const files={'word/numbering.xml':'<w:numbering '+ns+'>'+['一、','（一）','1.','●'].map((t,i)=>list(i,t)).join('')+[0,1,2,3].map(i=>'<w:num w:numId="'+(i+1)+'"><w:abstractNumId w:val="'+i+'"/></w:num>').join('')+'</w:numbering>'}, link='<Relationship Id="nu" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>';
+  const auto=(t,i)=>para(t,'left',0,num(i));
+  assert.deepEqual(levels(read(['一、基本情况',auto('工作进展',2),'（二）存在问题',auto(rest,3),'2.'+rest,auto('下一步打算',1),auto('加强领导',2)],files,link)),['h1','h2','h2','h3','h3','h1','h2']);
+  // 不是编号的项目符号照旧看层号。
+  assert.deepEqual(levels(read(['一、基本情况',auto(rest,4),'二、其他情况'],files,link)),['h1','h1','h1']);
+});
 test('1.1 goes one level below 1.',()=>{
   assert.deepEqual(levels(read(['1.项目概况','1.1项目名称','1.2项目地点','2.响应要求','2.1 资格','2.1.1 '+rest,'2.1.2 '+rest,'（1）'+rest])),['h1','h2','h2','h1','h2','h3','h3','body']);
   assert.deepEqual(levels(read(['1 范围',rest,'2 要求','2.1 场地','2.2 设备'])),['h1','body','h1','h2','h2']);

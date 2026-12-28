@@ -8,7 +8,7 @@ const mention = new RegExp('^(?:所?规定|所[列称述]|的|修改为|改为|�
 const parts = new RegExp('^第\\s{0,4}('+zh+')\\s{0,4}(部分|[编篇章节条])(.{0,12})','s');
 // 「1.5万元」「3.12」一类的数字不是编号，由前后连不连得上来分。
 const plain = [['一、',new RegExp('^('+cn+')\\s?[、.]')],['（一）',new RegExp('^\\(\\s?('+cn+')\\s?\\)')],['1.1.1',/^\d{1,2}\.\d{1,2}\.(\d{1,2})(?![\d.])/],['1.1',/^\d{1,2}\.(\d{1,2})(?![\d.]|\s?(?:%|[万亿]?元|万|亿|年|米|分))/],['1.',/^(\d{1,2})[、.](?!\d)/]], bare = /^(\d{1,2})\s/;
-const digits = '零一二三四五六七八九';
+const usual = {'一、':'h1','（一）':'h2','1.':'h3'}, digits = '零一二三四五六七八九';
 /** 「十二」「二十」「一百零三」「12」是几。 */
 export function ordinal(text) {
   if (/^\d+$/.test(text)) return Number(text);
@@ -48,7 +48,7 @@ function marksOf(flow, docs) {
 /**
  * 正文分了部分、章、节、条，或者「1.」下面还分「1.1」的，有哪几种编号就按从大到小当一级、二级、三级标题，再往下的算正文。
  * 这几种要连着编号、出现两次以上才算。分到条为止，条下面的「（一）」「1.」是这一条里的项，按正文算。
- * 只有「一、」「（一）」「1.」的不归这里管。flow 是正文区里有字的段落。
+ * 只有「一、」「（一）」「1.」的，手打的在前面已经分好级。flow 是正文区里有字的段落。
  */
 export function numberLevels(flow, docs) {
   const marks = marksOf(flow,docs), all = [...marks.values()], own = kind => all.filter(m => m?.kind === kind);
@@ -59,7 +59,11 @@ export function numberLevels(flow, docs) {
   // 「3.1」上面要有「3.」。
   let last;
   const split = steady('1.1') && all.some(m => { if (m?.kind === '1.') last = m; return m?.kind === '1.1' && last && (last.auto || last.at === m.under); });
-  if ((!parted.length || told) && !split) return;
+  if ((!parted.length || told) && !split) {
+    // Word 自动编号的「（一）」「1.」和手打的一样分级，不看它在列表里是第几层。
+    for (const [b,m] of marks) if (m?.auto && usual[m.kind]) b.role = usual[m.kind];
+    return;
+  }
   const kinds = order.filter(kind => ['部分','章','节','条'].includes(kind) ? parted.includes(kind) && !told : !articles && own(kind).length && (kind !== '1.1' || split)).slice(0,3);
   for (const [b,m] of marks) {
     if (m && kinds.includes(m.kind)) b.role = 'h'+(kinds.indexOf(m.kind)+1);
