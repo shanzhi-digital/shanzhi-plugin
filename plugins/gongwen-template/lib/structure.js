@@ -335,7 +335,8 @@ const toFill = (text, list) => !!list && list.every(x => blankDay.test(text.slic
 const toSign = (text, list) => toFill(text,list) && new RegExp(signMark+'|\\([^()]*章\\)').test(normal(text));
 /** 留在母版里的字，编译时过不过得了核对。和编译用的是同一套：固定保留的整行都查，字段只查旁边的字。 */
 function stays(b) {
-  const rest = b.disposition === 'KEEP' ? b.text : [...b.slots].sort((x,y) => y.start-x.start).reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text);
+  // 两处从同一个字开始的（前一处空着），先换长的那一处，不然后面的位置会错开。
+  const rest = b.disposition === 'KEEP' ? b.text : [...b.slots].sort((x,y) => y.start-x.start || y.end-x.end).reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text);
   return !personIn(rest) && (b.disposition === 'KEEP' || onlyLabels(rest,b.names)) && !judge(rest,b.disposition !== 'KEEP').problem;
 }
 /** 说不清归到哪一类的一行，里面有栏目名的照栏目处理。一个栏目名都没有的不动，返回假。 */

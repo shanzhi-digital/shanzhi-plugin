@@ -187,6 +187,9 @@ test('a company known by an ordinary word is let through only with a warning, ne
   assert.ok(!(at(p,t).names||[]).includes('百度金额'));
   assert.ok(!master(p).text.includes('百度'));
   assert.ok(!(at(parse(body('百度金额：百度医院　　联系人：李四')),'百度金额：百度医院　　联系人：李四').names||[]).includes('百度金额'));
+  // 复姓加上一个普通词，单看哪个字都不像姓名，也是一个人。
+  for(const n of ['上官自然情况','百里未来编号','呼延前进类型','上官人员情况']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
+  assert.doesNotMatch(master(parse(body('（上官前进类型：示例内容）'))).text,/上官/);
   // 每个字都是取名常用的字，多半是没写姓的名字或者字号，提醒也不够，直接不认。
   for(const n of ['芳敏情况','志勇进度','浩然说明','晨光金额','新锐期限']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
   // 落实、情况都是公文套话，平时不用核对，靠分词才认出来的照样列出来。
@@ -198,6 +201,14 @@ test('a company known by an ordinary word is let through only with a warning, ne
   for(const n of ['高兴情况','黄昏说明','小明情况','白云说明','平安进度','东方金额','应进度','原说明']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+n+'：已完成'}]),[],n);
   // 省市名也是词，不认。
   for(const who of ['深圳','新疆','日照']) assert.deepEqual(namesByLayout([{text:'联系人：李四　　'+who+'金额：5.2万元'}]),[],who);
+});
+test('a line first set as the date, then as a note, then as the signer still keeps its name',()=>{
+  const t='授权委托日期：2026年11月9日', day=x=>at(x,t).id;
+  let q=parse(body(t)); q=apply(q,pick(q,'date',[day(q)]));
+  q=change(q,[{id:day(q),disposition:'FIELD',label:'附注',policy:'user_only',required:false}]);
+  q=apply(q,pick(q,'signer',[day(q)]));
+  assert.ok(at(q,t).slots.every(s=>s.start>=t.indexOf('2')));
+  const {text}=master(q); assert.ok(text.includes('授权委托日期：')); assert.doesNotMatch(text,/11月9日/);
 });
 test('titles are read more widely in the sample than they are let through at the end',()=>{
   // 识别时看得出是栏目名的格子和签字行照样留下，编译那一关只放行写在 names 里的。
