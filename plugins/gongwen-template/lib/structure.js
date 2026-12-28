@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, onlyLabels, roleWords, sealed, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, sealed, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
@@ -448,6 +448,7 @@ export function lostNames(parsed, master) {
   const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), flow = blocks.findIndex(b => b.disposition === 'FLOW'), found = [];
   // 抄送、印发只要还有一项要填，抬头由写作那一步补上，母版里没有。
   const written = role => ['cc','print_info'].includes(role) && blocks.some(b => b.role === role && b.disposition !== 'REMOVE');
+  const kept = [...lines.values()].flat(), place = (b,i) => b.part !== MAIN || b.cell ? 'other' : i < title ? 'head' : flow < 0 || i < flow ? 'title' : 'closing';
   for (const [i,b] of blocks.entries()) {
     const text = b.original ?? b.text, list = lines.has(b.part) && !skip(b) && !(manual.has(b.id) && b.disposition === 'REMOVE') && !written(b.role) && !continued(b) && columnsIn(text,[...ownNames(b,shared,whole),...b.names || []]);
     if (!list || b.slots.some(s => wholeItem(s.key,list))) continue;
@@ -455,9 +456,12 @@ export function lostNames(parsed, master) {
     // 落款写着「某某局（盖章）」的，单位名称换成新的，只看括号还在不在。
     const names = namesOf(text,b.role === 'signer' ? list.map(x => x.fill && empty(x) ? {...x,label:'',end:x.fill.end} : x) : list), rest = lines.get(b.part), at = rest.findIndex(t => names.every((x,k) => t.includes(x,k && t.indexOf(names[k-1])+1)));
     if (at >= 0) { rest.splice(at,1); continue; }
-    const region = b.part !== MAIN || b.cell ? 'other' : i < title ? 'head' : flow < 0 || i < flow ? 'title' : 'closing';
-    for (const x of new Set(names)) if (!rest.some(t => t.includes(x))) found.push({region,kind:'label',text:x});
+    for (const x of new Set(names)) if (!rest.some(t => t.includes(x))) found.push({region:place(b,i),kind:'label',text:x});
   }
+  // 认不得的名称，上面那一遍看不见。再只按排法找一遍：被要填的位置盖住、母版里哪儿都没有的，也要报。
+  for (const [i,b] of blocks.entries()) if (b.disposition === 'FIELD' && !b.twin && lines.has(b.part) && !skip(b) && !written(b.role) && !b.slots.some(s => /^(?:title|addressee|doc_no|cc|print_info)$/.test(s.key)))
+    for (const {name:t,start,end} of namesByLook(b.original ?? b.text))
+      if (b.slots.some(s => s.start <= start && s.end >= end) && !kept.some(x => x.includes(t)) && !found.some(x => x.text.includes(t) || t.includes(x.text))) found.push({region:place(b,i),kind:'label',text:t});
   return found;
 }
 // 简报、纪要刊头里同一行的「编印单位　日期」，返回两段文字的位置。

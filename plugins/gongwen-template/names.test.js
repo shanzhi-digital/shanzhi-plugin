@@ -5,7 +5,7 @@ import {fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {pick} from './lib/review.js';
-import {columnsIn,columnTitle,namesByLayout,onlyLabels,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
+import {columnsIn,columnTitle,namesByLayout,namesByLook,onlyLabels,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
 import {lostNames,recheck,titleRow} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
@@ -323,6 +323,25 @@ test('a name read off the layout has to be made of ordinary words',()=>{
 
 const tidy=q=>{for(const b of q.blocks) for(const [i,s] of b.slots.entries()) assert.ok(s.start<=s.end&&(!i||b.slots[i-1].end<=s.start),b.text+JSON.stringify(b.slots.map(x=>[x.label,x.start,x.end])))};
 const columns=['单位负责人','联系电话','货物规格','评价年度','供应商名称（盖章）','法定代表人（签字）','项目负责人','地址','邮箱','申请单位','线索来源','验收结论'];
+test('a name nobody knows is still reported when the new content covers it',()=>{
+  const lost=(...rows)=>{const q=settle(parse(...rows)),c=compileTemplate(q);return [(c.dropped||[]).filter(x=>x.kind==='label').map(x=>x.text),q,readZip(c.cleanDocx).get('word/document.xml').toString()]};
+  // 留不下来的照旧留不下来，只是要说一声。
+  for(const [line,names] of [['被征收人：　　　　　村代表：　　　　　街道（盖章）：',['被征收人','村代表']],['领取单位：　　　　　工行卡号:',['工行卡号']],['（牵头单位：示例县招商局；责任单位：示例县科工贸局、示例县发改局、示例县自然资源局等相关单位）',['责任单位']]]){
+    const [told,q,xml]=lost(body(line)), b=at(q,line);
+    assert.equal(b.disposition,'FIELD',line); for(const n of names){ assert.ok(told.includes(n),line+told); assert.ok(!xml.includes(n)); assert.ok(!(b.names||[]).includes(n)); }
+  }
+  // 已经留下的、整行就该换掉的、一句话里带冒号的，不报。
+  for(const line of ['联系人：李四　　联系电话：0000-1234567','附件3：','致：示例市人民医院，对于本项目我方郑重承诺满足以下要求：']) assert.deepEqual(lost(body(line))[0],[],line);
+  // 同名的一栏在别处留着的，不报。
+  const twice='领取单位：　　　　　工行卡号:', alone='工行卡号：'; let two=parse(body(twice),body('说明事项'),body(alone));
+  two=change(two,[{id:at(two,alone).id,disposition:'KEEP'}]);
+  assert.deepEqual((compileTemplate(settle(two)).dropped||[]).filter(x=>x.kind==='label'),[]);
+  const look=t=>namesByLook(t).map(x=>x.name);
+  assert.deepEqual(look('某某学院党总支书记签字：'),['某某学院党总支书记签字']);
+  assert.deepEqual(look('服务机构法定代表人）：'),['服务机构法定代表人']);
+  assert.deepEqual(look('审查人签名：　　　　招聘单位（章）'),['审查人签名','招聘单位(章)']);
+  for(const t of ['附件：','附注：','会议强调：要抓好落实。','2027年会费已交纳：','示例市残疾人福利基金会：','时间定于上午，地点如下：','会期一天，地点：','具体安排如下：','【待补：联系人】']) assert.deepEqual(look(t),[],t);
+});
 test('several places on one line stay in order whatever was left blank first',()=>{
   const line='单位负责人：李四，法定代表人（签字）：0000-1234567，法定代表人（签字）:张小明', many=['货物规格：甲类','申请单位：示例公司','联系电话：0000-1234567　　光谱范围：可见光','评价年度：2026年　　供应商名称（盖章）：示例公司','地址：示例路1号　　邮箱：a@example.com','项目负责人：王五　　验收结论：合格'];
   let q=parse(...[...many,line].map(t=>body(t))); const b=at(q,line); assert.ok(b.spare?.length>1);
