@@ -303,9 +303,10 @@ export function namesByLook(text) {
 }
 // 贴证件的地方：「身份证复印件粘贴处」「提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章」。每份都一样，整句由下面几组词拼成才算；姓名、单位拼不出来。
 const card = '(?:(?:居民)?身份证|营业执照|(?:事业单位)?法人证书|资质证书|资格证书?|毕业证书?|学位证书?|学生证|工作证|户口[本簿]|驾驶证|(?:近期|免冠|[一二两]寸|彩色)*照片)', face = '(?:[正反背]面|正、?反面|双面|人像面|国徽面)', stick = '(?:粘贴|张贴|贴)';
-const pasteWords = new RegExp('^(?:提示:|注:)?请?(?:'+[personName,'法人|授权人|委托代理人|代理人|办理人|考生|投标人|供应商|单位|企业|学生|监护人',card,face,'原件|复印件|扫描件|影印件',stick,'(?:在|于|到)?此?(?:处|区域?|位置)|(?:在|于)?此|[请将在于的及或并、,。()]|加盖(?:单位)?公章'].join('|')+')+$');
+// 从左到右一个词一个词去掉，不留字才算，再长也不会反复去试。
+const pasteWords = new RegExp(['^(?:提示|注):','加盖(?:单位)?公章',card,personName,'法人|授权人|委托代理人|代理人|办理人|考生|投标人|供应商|单位|企业|学生|监护人',face,'原件|复印件|扫描件|影印件',stick,'(?:在|于|到)?此(?:处|区域?|位置)?|处|区域?|位置|[请将在于的及或并、,。()]'].join('|'),'g');
 /** 这一段是不是贴证件的地方。boxed 是画在文本框里的，只写「身份证正面」也算；写成普通一段的，要说明贴在这里，免得把附件材料的名称当成它。 */
-export const pastePlace = (text, boxed = false) => { const t = normal(text); return t.length <= 45 && new RegExp(card).test(t) && pasteWords.test(t) && (new RegExp(stick+'(?:在|于|到)?此?(?:处|区|位置|此)').test(t) || boxed && new RegExp(face+'|复印件').test(t)); };
+export const pastePlace = (text, boxed = false) => { const t = normal(text); return t.length <= 45 && new RegExp(card).test(t) && !t.replace(pasteWords,'') && (new RegExp(stick+'(?:在|于|到)?此?(?:处|区|位置|此)').test(t) || boxed && new RegExp(face+'|复印件').test(t)); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */
 function pairsIn(text) {
   const found = [];

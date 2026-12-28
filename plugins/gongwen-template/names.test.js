@@ -1,11 +1,11 @@
 // 栏目名留不留只看它是不是栏目名，和这一行归到哪一类没有关系；只有整块旧附件、封面、正文里的句子和用户亲手清除的不留。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture} from './fixtures.js';
+import {cpu,fixture} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {change} from './lib/edit.js';
 import {pick} from './lib/review.js';
-import {columnsIn,columnTitle,namesByLayout,namesByLook,onlyLabels,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
+import {columnsIn,columnTitle,namesByLayout,namesByLook,onlyLabels,pastePlace,readsAsTitle,sealed,titlesOnly} from './lib/columns.js';
 import {lostNames,recheck,titleRow} from './lib/structure.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,schema} from './lib/ooxml-renderer.js';
@@ -399,6 +399,8 @@ test('the place to paste a copy of a card stays, and goes with what it hangs und
   // 在旧附件里的，跟着旧附件清掉。
   const old=parse('<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1'),para('示例授权书','center'),body(long),body(long),box(para(places[0])));
   assert.notEqual(at(old,places[0]).disposition,'KEEP');
+  // 故意重复很多遍的，也很快认完。
+  const from=cpu(); for(let i=0;i<300;i++) assert.ok(!pastePlace('身份证'+'在此处'.repeat(12)+'强',true)); assert.ok(cpu()-from<500);
 });
 test('what is asked about one person is a closed list, each name whole',()=>{
   const traits=['性别','年龄','出生年月','出生日期','民族','籍贯','政治面貌','入党时间','参加工作时间','学历','学位','文化程度','毕业院校','毕业院校系及专业','所学专业','专业技术职务','现任职务','工作单位','工作单位及职务','健康状况','婚姻状况','户籍所在地','家庭住址','身高','特长','曾用名','最后学历','户籍地','档案所在地','族别','职业','移动电话'];
