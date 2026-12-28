@@ -299,7 +299,9 @@ export function namesByLook(text) {
 // 贴证件的地方：「身份证复印件粘贴处」「被授权人身份证正面」。只认一种写法：谁的（通用的称呼，可以没有）、什么证件、复印件还是照片、哪一面、贴在这里，按这个次序写完，不多一个字。姓名、单位写不进来。
 const holder = '(?:'+personName+'|法人|授权人|代理人|办理人|考生|学生|投标人|供应商|单位|企业|监护人)', side = '(?:\\(?(?:[正反背]面|正、?反面|人像面|国徽面)\\)?)';
 const card = '(?:(?:居民)?身份证|营业执照|(?:事业单位)?法人证书|资质证书|资格证书?|毕业证书?|学位证书?|学生证|工作证|户口[本簿]|驾驶证|(?:近期|免冠|[一二两]寸)?照片)', stick = '(?:(?:粘贴|张贴|贴)(?:[在于]此)?(?:处|区域?|位置))';
-const pasted = new RegExp('^(?:'+holder+'(?:\\('+holder+'\\))?)?'+card+side+'?(原件|复印件|扫描件|影印件|照片)?'+side+'?('+stick+')?$'), sided = new RegExp(side);
+const pasted = new RegExp('^(?:'+holder+'(?:\\('+holder+'\\))?)?'+card+side+'?(原件|复印件|扫描件|影印件|照片)?'+side+'?('+stick+')?$'), sided = new RegExp(side), alone = new RegExp('^'+side+'$');
+/** 整段只写着「（正面）」「反面」。 */
+export const cardSide = text => alone.test(normal(text));
 /** 这一段是不是贴证件的地方。boxed 是画在文本框里的，只写「身份证正面」也算；写成普通一段的，要说明贴在这里，免得把附件材料的名称当成它。 */
 export const pastePlace = (text, boxed = false) => { const m = pasted.exec(normal(text)); return !!m && !!(m[2] || boxed && (m[1] || sided.test(m[0]))); };
 /** 「短词：内容」一处一处拆开。不全是这种写法的返回空。 */

@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, cardSide, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
@@ -770,9 +770,12 @@ function joinList(blocks, manual) {
 }
 /** 贴证件的地方每份都一样。上面那一段留在模板里的，它也留下；上面是旧附件、还没定的，跟着一起走。字多到核对那一关不放行的，照旧由用户定。 */
 function keepPaste(blocks, manual) {
-  let above;
+  let above, place;
   for (const b of blocks) if (b.part === MAIN && b.text.trim() && !b.twin) {
-    if (!b.cell && !manual.has(b.id) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD') && ['KEEP','FIELD'].includes(above?.disposition) && pastePlace(b.text,b.box) && !judge(b.text).problem) Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]});
+    // 框里「身份证复印件粘贴处」下一行写着「（正面）」的，是同一句断成两行。
+    if (place && b.box && b.disposition === 'REVIEW' && !manual.has(b.id) && cardSide(b.text)) Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]});
+    place = false;
+    if (!b.cell && !manual.has(b.id) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD') && ['KEEP','FIELD'].includes(above?.disposition) && pastePlace(b.text,b.box) && !judge(b.text).problem) { Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]}); place = !!b.box; }
     if (!b.box) above = b;
   }
 }

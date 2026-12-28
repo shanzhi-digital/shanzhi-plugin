@@ -391,6 +391,9 @@ test('the place to paste a copy of a card stays, and goes with what it hangs und
     // 用户也可以照旧清掉；留下的字编译时放行。
     assert.ok(master(q).text.includes(t),t); assert.ok(!master(change(q,[{id:b.id,disposition:'REMOVE'}])).text.includes(t));
   }
+  // 断成两行写着哪一面的，一起留，两个框才分得清；前面不是贴证件的地方的，不算。
+  const faces=parse(box(para(places[0]),para('（正面）')),box(para(places[0]),para('（反面）'))), shown=master(faces).text; for(const t of ['（正面）','（反面）']) { assert.equal(at(faces,t).disposition,'KEEP',t); assert.ok(shown.includes(t)); }
+  assert.notEqual(at(parse(box(para('示例说明文字'),para('（正面）'))),'（正面）').disposition,'KEEP'); assert.notEqual(at(parse(box(para(places[0]),para('示例姓名'))),'示例姓名').disposition,'KEEP');
   // 带着姓名、单位、号码的，写成一句话的，说别的事的，不认，还是由用户定。
   for(const t of ['王小明身份证复印件粘贴处','示例集团营业执照复印件粘贴处','和志强身份证正面','身份证复印件粘贴处110101199001011234','提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章。','照片与网报照片为同一模板','请携带身份证复印件到示例大厦办理','身份证','照片']) assert.ok(!pastePlace(t,true),t);
   // 认得出、可是核对那一关不放行的，也由用户定，不为它另开口子。
