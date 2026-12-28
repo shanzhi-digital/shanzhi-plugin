@@ -213,9 +213,12 @@ test('缩进写「几个字」的，母版和成品里一律换成磅值：字�
   // 来样这一段开头夹着一截小字，它自己只空出两个小字宽；新写的正文没有这截小字，照正文的字号空两个字。
   const mixed = '<w:p><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr>'+run('','<w:rPr><w:sz w:val="21"/></w:rPr>')+run('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。','<w:rPr><w:sz w:val="32"/></w:rPr>')+'</w:p>';
   assert.equal(indent(paragraphOf(write(parseDocx(sample(head.slice(0,head.indexOf('</w:p>')+6)+mixed+mixed+closing))).body,'新正文第一段'))['w:firstLine'],'640');
-  // 自己挂着自动编号、没写缩进的，不写到段落上：编号的缩进压过样式。自己写着磅值的，和样式的字数是一回事，照换。
-  const charsLeft = own => points(own,32,'w:firstLineChars'), points = (own, big = 32, name = 'w:firstLine') => { const d = parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr><w:r><w:rPr><w:sz w:val="'+big+'"/></w:rPr><w:t>字</w:t></w:r></w:p></w:body></w:document>'); inPoints(createFormatter(parseXml(styles)),d); return all(d,'w:ind')[0]?.attrs[name]; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>';
-  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>',num+'<w:ind w:left="0" w:firstLine="640"/>'].map(own => points(own)),['640',undefined,'320','640']);
+  // 自己挂着自动编号的，编号那一级的缩进一项一项盖在样式上面：样式写着的字数照样算数，左缩进写几个字的还要加上编号的悬挂。
+  const charsLeft = own => points(own,32,'w:firstLineChars'), points = (own, big = 32, name = 'w:firstLine') => { const d = parseXml('<w:document '+ns+'><w:body><w:p><w:pPr><w:pStyle w:val="two"/>'+own+'</w:pPr><w:r><w:rPr><w:sz w:val="'+big+'"/></w:rPr><w:t>字</w:t></w:r></w:p></w:body></w:document>'); inPoints(createFormatter(parseXml(styles),parseXml(numbering)),d); return all(d,'w:ind')[0]?.attrs[name]; }, num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>', numbering = '<w:numbering '+ns+'><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="900" w:hanging="420"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+  assert.deepEqual(['',num,num+'<w:ind w:firstLineChars="100"/>',num+'<w:ind w:left="0" w:firstLine="640"/>'].map(own => points(own)),['640','640','320','640']);
+  assert.equal(points(num+'<w:ind w:leftChars="400" w:left="1260" w:firstLineChars="0"/>',32,'w:left'),'1260');
+  const bare = parseXml('<w:document '+ns+'><w:p><w:pPr>'+num+'</w:pPr></w:p></w:document>'), {left,first:dent} = createFormatter(parseXml(styles),parseXml(numbering)).paragraph(all(bare,'w:p')[0]);
+  assert.deepEqual([left,dent],[900,-420]);
   assert.equal(charsLeft(num+'<w:ind w:left="0" w:firstLine="640"/>'),'0');
   // 字和样式一样大的，怎么算都是两个字，照旧写字数，改了字号还会跟着变。
   assert.equal(points('',21),undefined);

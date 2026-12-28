@@ -371,8 +371,8 @@ const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b
  * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
  * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
  */
-export function flowSamples(blocks, stylesDoc) {
-  const { paragraph } = createFormatter(stylesDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
+export function flowSamples(blocks, stylesDoc, numberingDoc) {
+  const { paragraph } = createFormatter(stylesDoc,numberingDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
   // 附件说明的各项按「附件：」后面对齐，不是标题的样子。
   const listing = flow.findIndex(b => /^\s*附\s*件\s*[：:]/.test(b.text)), after = listing < 0 ? -1 : flow.findIndex((b,i) => i > listing && !/^\s*\d{1,2}\s*[.．、]/.test(b.text));
   for (const b of flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after)) {
@@ -469,7 +469,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainTheme(docs);
   singleNote(blocks);
   for (const b of blocks) if (b.wiped) blankOut(b);
-  const look = createFormatter(docs.get('word/styles.xml'));
+  const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
   const imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));
@@ -480,7 +480,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
   const fields = new Map(), given = [], anchors = [], styles = {}, was = {}, blanks = {};
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
-  const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
+  const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc,numberingDoc);
   const { setting } = createFormatter(stylesDoc);
   let above = null;
   for (const [role,sample] of Object.entries(samples)) if (sample) {
@@ -512,7 +512,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const pinned = [...docs].some(([part,doc]) => part !== MAIN && /header/.test(part) && hasRedLine(doc));
   const { parts, stray, emptied } = readParts(main,blocks,{approved,blank,leads,rebuilt,pinned,look});
   if (emptied) notes.push('正文前面有 '+emptied+' 张表格的内容全部清除了，空表格没有放进模板。需要这张表格时，请把里面的栏目名设为固定保留');
-  const { paragraph } = createFormatter(stylesDoc);
+  const { paragraph } = createFormatter(stylesDoc,numberingDoc);
   // 标题的样子要在清空以前量好，几行标题一起看。
   const titles = titleLines(blocks);
   const titleParts = titles.length ? partsOf(titles[0].node) : [];

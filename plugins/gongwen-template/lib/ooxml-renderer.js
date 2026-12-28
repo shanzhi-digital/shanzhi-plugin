@@ -400,7 +400,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
   for (const {label,value} of values.values()) checkLines(label,value);
-  const files = readZip(cleanDocx), stylesDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : null, formatter = createFormatter(stylesDoc);
+  const files = readZip(cleanDocx), [stylesDoc,numberingDoc] = ['word/styles.xml','word/numbering.xml'].map(name => files.has(name) ? parseXml(files.get(name)) : null), formatter = createFormatter(stylesDoc,numberingDoc);
   // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串。
   const master = new Map(files), speaks = part => {
     if (!master.has(part)) return '';
