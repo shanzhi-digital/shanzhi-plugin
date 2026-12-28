@@ -102,8 +102,9 @@ function firstTextFormat(p) {
  * lead 是来样段首打的空格，换算成首行缩进。
  */
 /** 样板里的一截：只要格式，提示用的底色、偶尔出现的下划线这些去掉。 */
-function plainRun(run, odd) {
-  const own = el('w:r',{},[el('w:rPr',{},(child(run,'w:rPr')?.children || []).filter(n => !odd.includes(n.name)).map(n => structuredClone(n)))]);
+function plainRun(props, odd) {
+  props.children = props.children.filter(n => !odd.includes(n.name));
+  const own = el('w:r',{},[props]);
   removeTint(own);
   return serializeXml(own);
 }
@@ -394,7 +395,7 @@ function runIn(list, pieces) {
     const most = turn && usual(shown.filter(x => x.at >= turn.at));
     // 分界不在句号、冒号上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
     const mark = most && key(most) !== key(head) && (/[。.：:]\s*$/.exec(text.slice(0,turn.at)) || /^\s*[。.：:]/.exec(text.slice(turn.at)))?.[0].trim(), main = turn && !mark ? usual(shown.filter(x => x.at+x.text.length > begin)) : head;
-    const own = { head:main.run, ...(mark && { rest:most.run, cut:/[：:]/.test(mark) ? '：' : '。' }), ...(number && key(number) !== key(main) && { number:number.run }) };
+    const own = { from:b.node, head:main.run, ...(mark && { rest:most.run, cut:/[：:]/.test(mark) ? '：' : '。' }), ...(number && key(number) !== key(main) && { number:number.run }) };
     const id = [key(main),mark && key(most)+own.cut,own.number && key(number)].join('|'), found = kinds.get(id);
     if (found) found.n++;
     else kinds.set(id,{...own,n:1});
@@ -408,7 +409,7 @@ function runIn(list, pieces) {
 export function flowSamples(blocks, stylesDoc, numberingDoc) {
   const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), samples = {}, brief = x => x.length <= 40, sentence = /[。；;：:！!？?…][”’"）)》」』]?$/;
   const all = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && !b.listed).map(b => { const format = paragraph(b.node), text = b.text.trim(); return { block:b, format, run:format.run, lead:leading(b,format), length:text.length, ended:sentence.test(text) }; }), rows = all.filter(({block:b}) => b.column !== 'head' && b.column !== 'tail');
-  const levels = [1,2,3].map(n => rows.filter(x => x.block.role === 'h'+n).map(x => ({ x, b:x.block, shape:numberShape(x.block,x.block.numbering === 'auto' && numberingOf(x.block.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))), shapes = relevel(levels), titled = x => /^h[1-3]$/.test(x.block.role);
+  const levels = [1,2,3].map(n => rows.filter(x => x.block.role === 'h'+n).map(x => ({ x, b:x.block, shape:numberShape(x.block,x.block.numbering === 'auto' && numberingOf(x.block.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))).map(list => { const own = list.filter(({x,shape}) => brief(x) || shape !== '无'); return own.length ? own : list; }), shapes = relevel(levels), titled = x => /^h[1-3]$/.test(x.block.role);
   const most = (list, key) => { const groups = new Map(); for (const x of list) { const k = key(x); if (groups.has(k)) groups.get(k).push(x); else groups.set(k,[x]); } return [...groups.values()].sort((a,b) => b.length-a.length); };
   const vote = (list, body) => {
     const kinds = most(list,({format:f}) => [/[黑楷仿宋]/.exec(f.font)?.[0],f.align,f.size,f.bold].join('|')), [top] = kinds;
@@ -418,7 +419,7 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
   };
   // 像样的正文：写成话的一整段，没有居中，没有推到右边对着别处排，开头没有留着一长截空等人填。一句话拆成几行写的，后面几行顶格，不算。
   const plain = rows.filter((x,i) => { const above = rows[i-1]; x.goes = !!above && !titled(above) && above.length >= 20 && !above.ended && x.format.first <= 0 && !x.lead; return !titled(x); });
-  const steady = plain.filter(({format:f,lead}) => f.align !== 'center' && f.align !== 'right' && f.first+lead*f.size*20 <= f.size*90 && f.left <= f.size*120), whole = steady.filter(x => !x.goes && leadIn(x.block,x.format) < 6.5 && (x.length >= 25 || x.length >= 12 && x.ended));
+  const steady = plain.filter(({format:f,lead}) => f.align !== 'center' && f.align !== 'right' && f.first+lead*f.size*20 <= f.size*90 && f.left <= f.size*120), whole = steady.filter(x => !x.goes && leadIn(x.block,x.format) < 6.5 && (x.length >= 25 || x.length >= 12 && /[。！!？?]/.test(x.block.text)));
   // 一段也没有的，依次看：标题和正文写在一段里的、别的几行、栏目、标题。
   samples.body = [whole,rows.filter(x => titled(x) && !brief(x)),steady,plain,all.filter(x => !titled(x)),all].map(list => vote(list,true)).find(Boolean);
   for (const [i,list] of levels.entries()) {
@@ -495,7 +496,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     const turned = !!peers && peers.filter(b => child(child(b.node,'w:pPr'),'w:pageBreakBefore')).length*2 > peers.length;
     styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,peers || blocks.filter(b => b.disposition === 'FLOW' && !/^h[1-3]$/.test(b.role))) : [] });
     if (long) {
-      const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(r,['w:u',...oddMarks(r,peers)]));
+      const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers)]));
       styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);

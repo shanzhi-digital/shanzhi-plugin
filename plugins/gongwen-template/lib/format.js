@@ -1,4 +1,4 @@
-import { child, all, walk, textOf } from './xml.js';
+import { child, all, el, walk, textOf } from './xml.js';
 
 // 段落在 Word 里实际显示的样子。依次取直接设置、字符样式、段落样式（含继承）和文档默认值。
 const val = n => n?.attrs?.['w:val'];
@@ -18,6 +18,8 @@ export function levelOf(numberingDoc, numId, level = '0') {
   const abstract = num && all(root,'w:abstractNum').find(n => n.attrs['w:abstractNumId'] === val(child(num,'w:abstractNumId')));
   return [child(override,'w:lvl') || all(abstract,'w:lvl').find(n => n.attrs['w:ilvl'] === level),override];
 }
+// 字的各项格式在文件里有规定的先后。
+const runOrder = 'rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout'.split(' ').map(n => 'w:'+n);
 export function createFormatter(stylesDoc, numberingDoc) {
   const root = child(stylesDoc,'w:styles'), defaults = child(root,'w:docDefaults');
   const baseRun = child(child(defaults,'w:rPrDefault'),'w:rPr'), basePara = child(child(defaults,'w:pPrDefault'),'w:pPr');
@@ -121,6 +123,17 @@ export function createFormatter(stylesDoc, numberingDoc) {
     });
     return list;
   }
+  /** 一截字搬到另一段去要带的格式。两段样式不一样的，把样式里写的也写全，样式里没写的写明不要，样子才不变。 */
+  function carried(run, from, to) {
+    const own = child(run,'w:rPr'), [style,next] = [from,to].map(p => val(child(child(p,'w:pPr'),'w:pStyle')) || normal), made = new Map();
+    if (style === next) return structuredClone(own) || el('w:rPr');
+    for (const n of [...layers(own,[val(child(own,'w:rStyle')),style],'w:rPr',baseRun),el('',{},[['w:b','0'],['w:i','0'],['w:color','auto'],['w:sz','20']].map(([name,v]) => el(name,{'w:val':v})))].flatMap(x => x.children)) if (n.attrs && n.name !== 'w:rStyle') {
+      const had = made.get(n.name), bare = key => key.replace(/theme$/i,'');
+      if (!had) made.set(n.name,el(n.name,{...n.attrs}));
+      else if (n.name === 'w:rFonts') for (const [key,v] of Object.entries(n.attrs)) if (!Object.keys(had.attrs).some(k => bare(k) === bare(key))) had.attrs[key] = v;
+    }
+    return el('w:rPr',{},[...made.values()].sort((a,b) => runOrder.indexOf(a.name)-runOrder.indexOf(b.name)));
+  }
   /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
   function spaceWidth(run, p) {
     const own = child(run,'w:rPr'), list = layers(own,[val(child(own,'w:rStyle')),val(child(child(p,'w:pPr'),'w:pStyle')) || normal],'w:rPr',baseRun);
@@ -130,7 +143,7 @@ export function createFormatter(stylesDoc, numberingDoc) {
   const styleSize = p => runFormat(undefined,val(child(child(p,'w:pPr'),'w:pStyle')) || normal).size;
   /** 段落上实际起作用的一项设置，自己没写的看样式。 */
   const setting = (p, name) => { const props = child(p,'w:pPr'); return pick(layers(props,[val(child(props,'w:pStyle')) || normal],'w:pPr',basePara),name); };
-  return { paragraph, pieces, spaceWidth, styleSize, setting };
+  return { paragraph, pieces, carried, spaceWidth, styleSize, setting };
 }
 /** 版心宽度，单位为二十分之一磅。读不到时按 A4 常用边距。 */
 export const textAreaWidth = mainDoc => sectionWidth(all(mainDoc,'w:sectPr').at(-1));

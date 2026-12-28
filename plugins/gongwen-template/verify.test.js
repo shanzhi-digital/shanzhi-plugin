@@ -512,6 +512,11 @@ test('spaces with a coloured underline stay a line of that colour, and joined pl
   const lined=make([...usual.slice(0,1),'<w:p><w:r><w:rPr><w:color w:val="FF0000"/><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">                    </w:t></w:r></w:p>',...usual.slice(1)]);
   assert.match(readZip(paintSample(lined.parsed).docx).get(MAIN).toString(),/<w:color w:val="FF0000"\/><w:u w:val="single"\/>/);
 });
+test('a heading that runs into its text has several pieces in its style, and every piece is painted',()=>{
+  const {compiled}=make(usual), r=(font)=>'<w:r><w:rPr><w:rFonts w:eastAsia="'+font+'"/></w:rPr></w:r>', styles={...JSON.parse(compiled.prototypes),h1:{xml:'<w:p>'+r('黑体')+'</w:p>',numbering:'manual',long:{xml:'<w:p>'+r('黑体')+r('楷体')+'<w:r/></w:p>'}}};
+  const {h1}=JSON.parse(paintTemplate({...compiled,prototypes:JSON.stringify(styles)}).template.prototypes);
+  assert.deepEqual([h1.xml,h1.long.xml].map(x=>x.match(/<w:color /g).length),[1,3]);
+});
 test('names typed by the person are kept as they are but flagged when they carry a number, a date or a person',()=>{
   for(const name of ['示例市教育局通知模板','表彰优秀党员同志的通知','致离退休老同志的慰问信','干部同志任职通知']) assert.deepEqual(nameNotes({name,docType:'通知',summary:''}),[],name);
   for(const [name,mark] of [['王小明同志任职通知','王小明'],['关于张伟同志任职的通知','「张伟」'],['王小明的通知13900002222','13900002222'],['通知13900002222','13900002222'],['2023年11月8日通知','2023年11月8日']]) assert.match(nameNotes({name,docType:'通知'})[0]||'',new RegExp('模板名称里.*'+mark));
