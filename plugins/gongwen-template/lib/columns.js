@@ -62,8 +62,8 @@ export function columnTitle(text) {
 export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限';
 // 识别时多认的：联系方式多几种写法，名称可以停在一类人（「申请者」「监理员」）、一个步骤或者栏目词上。全部由通用词拼成，拼不出人名和单位名。
 // 正文开头结尾那几栏常用的词，会议、课题、作品、案件各一批。每个都是说一种事的普通词，凑不成人名和单位名；单字一律不收。
-const matters = '成员|议题|议程|主审|指导|案由|住所地?|领域|年份|年限|年度|品牌|规格|型号|版本号?|经费号?|产品|作品|参赛|书稿|研究|课题|编写|审稿|责任编辑|听证员?|听证组|陈述人|书记员|住址|主体资格|证照|毕业|团队|汇报人|列席人|承担|联络员|被?行政处罚人|被?处罚|会议';
-const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords,matters].join('|'),sign:word.sign+'|印(?:指印|手印)'};
+const matters = '成员|议题|议程|主审|指导|案由|住所地?|领域|年份|年限|年度|品牌|规格|型号|版本号?|经费号?|产品|作品|参赛|书稿|研究|课题|编写|审稿|责任编辑|听证员?|听证组|陈述人|书记员|住址|主体资格|证照|毕业|团队|汇报人|列席人|承担|联络员|被?行政处罚人|被?处罚|会议|现场|专职|兼职|出访';
+const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords,matters].join('|'),sign:word.sign+'|印(?:指印|手印)|签[字名章]处'};
 const wideWords = new RegExp('^(?!'+word.link+')(?:'+[wide.end,word.kind,wide.sign,word.link,roleWords].join('|')+')+$'), wideEnd = new RegExp('(?:'+wide.end+')$'), wideTail = new RegExp('(?:'+wide.sign+'|'+word.link+')+$');
 /**
  * 识别时认不认作栏目名，比 columnTitle 宽一些。只有 columnTitle 不认得的才算多认，要写进 names，编译时才放行，保存前照样列给用户核对。

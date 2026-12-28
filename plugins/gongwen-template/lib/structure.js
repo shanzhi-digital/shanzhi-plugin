@@ -369,8 +369,11 @@ function stays(b) {
   return !personIn(rest) && (b.disposition === 'KEEP' || onlyLabels(rest,b.names)) && !judge(rest,b.disposition !== 'KEEP').problem;
 }
 /** 说不清归到哪一类的一行，里面有栏目名的照栏目处理。一个栏目名都没有的不动，返回假。 */
+// 「联系人及电话____」没有冒号，名称后面直接画着横线的，也是空着的一栏。
+const drawn = text => /[^_\s]\s*_{3,}\s*$/.test(text) && titlesOnly(text);
 function bindRow(b, role) {
   const list = columnsIn(b.text,b.names);
+  if (!list && drawn(b.text) && stays({...b,slots:[],disposition:'KEEP'})) return !!Object.assign(b,{disposition:'KEEP',role,slots:[]});
   if (!list) return false;
   // 空着的签字盖章栏，和表格里空着的栏目，留给人手写。
   const hand = b.cell && toFill(b.text,list) || toSign(b.text,list);
@@ -951,7 +954,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     } else if (role === 'contents') b.role = 'contents';
     else if (role === 'date') bindDay(b,line,true);
     else if (role === 'signer') bindSigner(b,line,false);
-    else if (role === 'aux') rows.set(b,'aux');
+    else if (role === 'aux' || role === 'note' && drawn(b.text) && !columnsIn(b.text,b.names)) rows.set(b,'aux');
     else if (role === 'pre') bindMark(b,rows);
     else if (role === 'note' && /^[(〔【\[](?:此处)?请?(?:加盖|盖)?(?:红色|本?单位|公司|部门|机关|学校|业务)*(?:公章|印章|盖章|签章|章):?[)〕】\]]$/.test(normal(t))) {
       // 「（公章）」是盖章的位置，每份都一样，写着具体单位的不算。「〔此处加盖红色印章〕」是写给人看的说明，不进成品。

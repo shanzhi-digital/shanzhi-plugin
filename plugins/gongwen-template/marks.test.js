@@ -215,3 +215,12 @@ test('notes written on several lines are one note, and separate ones do not repl
   assert.equal(new Set(apart.blocks.flatMap(b=>b.slots.map(s=>s.key))).size,apart.blocks.flatMap(b=>b.slots).length);
   assert.ok(apart.blocks.filter(b=>b.role==='note').flatMap(b=>b.slots).every(s=>!s.required));
 });
+test('empty places to sign or to write a contact in stay as they are',()=>{
+  for(const t of ['会议现场联系人及电话：','出访人员签字处：','联系人及电话____________','项　目　名　称____________']) {
+    const q=read(title,blank,to,body,body,closing,para(t));
+    assert.match(at(q,t).disposition,/^(?:KEEP|FIELD)$/,t);
+    assert.ok(written(q,{}).replace(/\s/g,'').includes(t.replace(/[\s_]/g,'')),t);
+  }
+  // 写着人名、写着一句话的不算。
+  for(const t of ['专职王小明____________','请在此处填写有关情况____________']) assert.notEqual(at(read(title,blank,to,body,body,closing,para(t)),t).disposition,'KEEP',t);
+});
