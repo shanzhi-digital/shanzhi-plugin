@@ -145,7 +145,8 @@ const drawn = ['w:drawing','w:pict','mc:AlternateContent'];
  * 空段、线条和分节只记在下一段有文字的段落上。
  */
 export function describeLines(blocks,docs,mainPart = 'word/document.xml') {
-  const formatter = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml')), width = textAreaWidth(docs.get(mainPart)), lines = [];
+  // 识别不看编号那一级的缩进：编号顶格的小标题，不该说成没有空两格。
+  const formatter = createFormatter(docs.get('word/styles.xml')), width = textAreaWidth(docs.get(mainPart)), lines = [];
   let gap = 0, rule = false, broken = false;
   for (const b of blocks) {
     if (b.part !== mainPart || b.box) continue;

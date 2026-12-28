@@ -7,7 +7,7 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
-import {createFormatter,textWidth} from './lib/format.js';
+import {createFormatter,describeLines,textWidth} from './lib/format.js';
 import {inPoints} from './lib/adjust.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
@@ -219,6 +219,10 @@ test('缩进写「几个字」的，母版和成品里一律换成磅值：字�
   assert.equal(points(num+'<w:ind w:leftChars="400" w:left="1260" w:firstLineChars="0"/>',32,'w:left'),'1260');
   const bare = parseXml('<w:document '+ns+'><w:p><w:pPr>'+num+'</w:pPr></w:p></w:document>'), {left,first:dent} = createFormatter(parseXml(styles),parseXml(numbering)).paragraph(all(bare,'w:p')[0]);
   assert.deepEqual([left,dent],[900,-420]);
+  // 识别看的那份清单不算编号的悬挂，编号顶格的小标题不会被说成没有空两格。
+  const docs = new Map([[MAIN,bare],['word/styles.xml',parseXml(styles)],['word/numbering.xml',parseXml(numbering.replace('w:left="900"','w:left="420"'))]]), node = all(bare,'w:p')[0];
+  node.children[0].children.unshift(el('w:pStyle',{'w:val':'two'}));
+  assert.equal(describeLines([{id:'p1',node,part:MAIN,text:'一、总体要求',slots:[]}],docs)[0].indent,420);
   assert.equal(charsLeft(num+'<w:ind w:left="0" w:firstLine="640"/>'),'0');
   // 字和样式一样大的，怎么算都是两个字，照旧写字数，改了字号还会跟着变。
   assert.equal(points('',21),undefined);
