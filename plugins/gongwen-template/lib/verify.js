@@ -1,6 +1,6 @@
 import { MAIN, fingerprints, normal } from './blocks.js';
 import { change } from './edit.js';
-import { createFormatter, isRed } from './format.js';
+import { createFormatter } from './format.js';
 import { hasImage, hasRedLine, isPlainLine } from './graphics.js';
 import { judge as nameLike } from './kept.js';
 import { compileTemplate } from './ooxml-compiler.js';
@@ -38,9 +38,9 @@ function expected({ blocks, files, docs }) {
   }
   return { kept, fields, body:blocks.some(b => b.disposition === 'FLOW' && b.text.trim()) };
 }
-// 打出来的一串横线、又细又长的图片，编译照画成线。返回画在哪一段、什么线。
+// 打出来的一串横线原样留下，又细又长的图片照画成线。返回在哪一段、什么线。
 const redrawn = parsed => slimLines(parsed.blocks,new Set(parsed.images.filter(i => i.keep && i.supported).map(i => i.id)),createFormatter(parsed.docs.get('word/styles.xml')));
-/** 夹在红头里、会清掉的几行字。照画成线的那串横线没有丢，不算。 */
+/** 夹在红头里、会清掉的几行字。当线用的那串横线留着，不算。 */
 function goneHead(parsed) {
   const drawn = redrawn(parsed);
   const at = parsed.blocks.findIndex(b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title'));
@@ -167,8 +167,6 @@ export function checkTemplate(parsed, compiled) {
   const { kept, fields, body } = expected(parsed), { template, ids } = paintTemplate(compiled), // 每一条都要写明是哪几个字、去哪里改，而且照着改完一定存得了：不要了就清除，清不掉的从来样里删。
     stops = stale ? [{text:(named ? '字段名「'+clip(named.label)+'」' : '正文的样式')+'里还带着来样的「'+clip(stale)+'」。请在「逐段查看和修改」里'+(named ? '改掉这个字段名' : '把带这几个字的段落清除')}] : [], notes = droppedNotes(compiled.dropped,parsed), papers = {};
   const was = shells(parsed.docs.get(MAIN)), foot = compiled.manifest.fields.filter(s => inImprint(s.key,s.label)), written = drafts(compiled.manifest), leftover = new Set();
-  // 来样标题上面打出来的一串横线，编译画成了红线。量来样时它是一行字，照编译的判断当成红线来比。
-  const ruled = [...redrawn(parsed)].filter(([,rule]) => isRed(rule['w:color'])).map(([node]) => parsed.blocks.find(b => b.node === node).id);
   // 印得出来的页眉页脚里，会清掉的字、能勾又没勾的图。
   const shown = shownParts(parsed.files,parsed.docs.get(MAIN)), ends = Object.fromEntries([['header','页眉'],['footer','页脚']].map(([where,place]) => { const own = x => shown.has(x.part) && x.part.includes(where); return [place,{
     words:parsed.blocks.some(b => own(b) && b.disposition === 'REMOVE' && b.role !== 'page' && b.text.trim()), pictures:parsed.images.some(i => own(i) && i.supported && !i.keep) }]; }));
@@ -179,7 +177,7 @@ export function checkTemplate(parsed, compiled) {
     catch { notes.push({text:'用这份模板试写公文没有写成，保存以后可能也写不了。请核对改动过的段落'}); break; }
     const draft = name === 'full' ? read(docx,ids) : {main:parseXml(readZip(docx).get(MAIN))}, now = shells(draft.main), emptied = name === 'bare' && foot.length && !stamped && foot.every(s => !s.required);
     // 画两份：全填的长稿，和选填全空的短稿。没有选填项的，短稿就是全填的。
-    if (name === 'full' || name === (written.bare ? 'bare' : 'short')) papers[name] = {docx,ids,body,ruled,ends,manifest:compiled.manifest,fields:values.fields};
+    if (name === 'full' || name === (written.bare ? 'bare' : 'short')) papers[name] = {docx,ids,body,ends,manifest:compiled.manifest,fields:values.fields};
     for (const kind of ['table','box','line']) if (now[kind] > (kind === 'line' && emptied ? 0 : was[kind])) leftover.add(kind);
     if (name !== 'full') continue;
     const fixed = draft.lines.map(l => tight(l.pieces.filter(p => PLACES.includes(p.name)).map(p => p.text).join(''))), text = fixed.join('\n'), old = [];
@@ -293,7 +291,7 @@ export function placeSample(look, order, blocks) {
     if (padded.length) after.set(s.key,padded);
   }
   const kept = placed(blocks.filter(rows)), foot = placed(blocks.filter(b => b.disposition === 'FIELD' && rows(b)));
-  return { look, order, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, after, indented };
+  return { look, by, foot, atBottom:kept.length > 0 && footGap(look,kept) < 60, how, after, indented };
 }
 const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.map(t => t.left)), right:Math.max(...list.map(t => t.right)),
   top:Math.min(...list.filter(t => t.page === list[0].page).map(t => t.top)), bottom:Math.max(...list.filter(t => t.page === list[0].page).map(t => t.bottom)) } : null;
@@ -301,7 +299,7 @@ const group = list => list?.length ? { page:list[0].page, left:Math.min(...list.
  * 看画出来的稿子有没有问题，返回 [{item?,text}]。look 是量到的位置，sample 是来样里的位置。
  * 写完的成品没有来样可比，只看稿子自己：填的看不看得见，有没有空白页和没有字的线。
  */
-export function judge({ look, ids, manifest, fields, body, ruled = [], ends:held = {} }, sample) {
+export function judge({ look, ids, manifest, fields, body, ends:held = {} }, sample) {
   const notes = [], add = (text, item, place) => { if (!notes.some(n => n.text === text)) notes.push({...(item ? {item} : {}),...(place ? {place} : {}),text}); };
   const labels = new Map(manifest.fields.map(s => [s.key,s.label])), imprint = manifest.fields.filter(s => inImprint(s.key,s.label)).map(s => s.key), names = new Map([...ids].map(([name,i]) => [i,name])), here = new Map();
   for (const p of look.pages) for (const t of p.texts) { const name = names.get(t.color) ?? ''; here.set(name,[...(here.get(name) || []),{page:p.page,...t}]); }
@@ -347,9 +345,7 @@ export function judge({ look, ids, manifest, fields, body, ruled = [], ends:held
 
   // 以下都和来样比。
   if (kin) {
-    const red = (p, end) => p.lines.filter(l => l.red && l.right-l.left > 60 && l.top < end), has = red(first,title.top);
-    // 编译画成红线的那串横线，来样里是又细又长的一行字，按颜色找。细长的红色图片量出来就是线。
-    const typed = ruled.flatMap(id => home.texts.filter(t => t.color === sample.order.indexOf(id)%CYCLE && t.bottom-t.top < 3 && t.right-t.left > 60 && t.top < kin.top)), had = [...red(home,kin.top),...typed].sort((a,b) => a.top-b.top);
+    const red = (p, end) => p.lines.filter(l => l.red && l.right-l.left > 60 && l.top < end), has = red(first,title.top), had = red(home,kin.top);
     if (has.length !== had.length) add('标题上面的红线'+(has.length < had.length ? '少' : '多')+'了 '+Math.abs(has.length-had.length)+' 条',undefined,'红线');
     else for (const [i,l] of has.entries()) {
       // 上面清掉一行字，红线和标题会一起往上走，两样的距离没变就不算偏。
