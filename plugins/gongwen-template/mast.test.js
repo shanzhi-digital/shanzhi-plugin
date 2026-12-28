@@ -95,3 +95,49 @@ test('a letterhead shared by a dozen bodies is kept whole',()=>{
   assert.notEqual(role('示例市消防救援大队',red('示例市消防救援大队',{a:'left'})),'red_head');
   assert.notEqual(role('关于做好示例工作',red('关于做好示例工作')),'red_head');
 });
+test('the brackets around a document number stay, only the number inside is replaced',()=>{
+  for(const [line,own] of [['（示政规〔2026〕1号）','示政规〔2026〕1号'],['( 示政规〔2026〕1号 )','示政规〔2026〕1号'],['（2026年第3期）','2026年第3期'],['（示政规〔2026〕　号）','示政规〔2026〕　号'],
+    // 「（文号）」和方括号是等人来填的记号，整个换掉；括号只套着前几个字的，不是外面的一对。
+    ['（文号）','（文号）'],['【待补：文号】','【待补：文号】'],['（示）应急罚〔2026〕3号','（示）应急罚〔2026〕3号'],['（示政规〔2026〕1号）（示财规〔2026〕3号）','（示政规〔2026〕1号）（示财规〔2026〕3号）']]){
+    const kept=own===line, next='示政规〔2027〕18号', out=kept?next:line.replace(own,next), under=[title,para(line,{a:'center'}),...rest];
+    const [b]=having(parse(...under),line);
+    assert.deepEqual(b.slots.map(s=>[s.key,b.text.slice(s.start,s.end)]),[['doc_no',own]]);
+    // 填的时候自己带不带括号，成品里都只有一对。
+    for(const value of [next,...(kept?[]:['（'+next+'）'])]){
+      const text=write(parse(...under),{doc_no:value});
+      assert.ok(text.split('\n').some(t=>t.trim()===out),line+value+text.slice(0,80)); if(/\d号/.test(own)) assert.ok(!text.includes(own));
+    }
+  }
+  // 后面还有签发人的，用户自己指的，也一样。
+  const both=having(parse(head,para('（示政规〔2026〕1号）　　签发人：张三'),title,...rest),'（示政规〔2026〕1号）　　签发人：张三')[0];
+  assert.deepEqual(both.slots.map(s=>both.text.slice(s.start,s.end)),['示政规〔2026〕1号','张三']);
+  const line='（示政规〔2026〕1号）';
+  for(const row of [para(line,{a:'center'}),'<w:tbl><w:tr><w:tc>'+para(line,{a:'center'})+'</w:tc></w:tr></w:tbl>']){
+  const q=parse(title,row,...rest), id=having(q,line)[0].id, away=change(q,[{id,disposition:'REMOVE'}]);
+  for(const back of [pick(away,'doc_no',[id]),change(away,[{id,disposition:'FIELD',label:'发文字号'}])]){ const b=having(back,line)[0]; assert.equal(b.text.slice(b.slots[0].start,b.slots[0].end),'示政规〔2026〕1号'); }
+  }
+});
+test('an issue number stays an issue number when the line of the editors below it is red too',()=>{
+  const news=[para('示例大学暑期实践活动',{a:'center',c:'FF0000',s:44}),para('简    报',{a:'center',c:'FF0000',s:110})], top=para('示例市扎实推进示例工作',{a:'center',s:44});
+  for(const no of ['第3期','第（ 3 ）期','第〔12〕期','2026年第（3）期','示教简〔2026〕5号']) for(const day of ['2026年11月8日','2026年11月']) for(const c of ['','FF0000']) for(const a of ['left','center','distribute']) for(const mast of [news,news.slice(1)]){
+    const editors='示例市教育局办公室              '+day, q=parse(...mast,para(no,{a:'center',c,s:36}),para(editors,{a,c:'FF0000',s:30}),top,body(long),body(long)), [b]=having(q,no);
+    assert.deepEqual([b.disposition,...keys(b)],['FIELD','doc_no'],no+day+c);
+    assert.ok(q.blocks.filter(b=>b.role==='red_head').length===mast.length); assert.deepEqual(keys(having(q,'示例市扎实推进示例工作')[0]),['title']);
+    if(day.endsWith('日')) assert.deepEqual(having(q,editors.trim())[0].disposition,'FIELD');
+  }
+  // 正文里说第几期工程、第几期培训班的，不是期号。
+  for(const t of ['第（1）期工程','第（二）期培训班','第（二）期','第（1）期工程已经完工，现安排验收。']){
+    const q=parse(head,number,title,rest[0],body(long),body(t),body(long),body(t),...rest.slice(1));
+    assert.ok(having(q,t).every(b=>!keys(b).includes('doc_no')),t); assert.equal(q.blocks.filter(b=>keys(b).includes('doc_no')).length,1);
+  }
+  // 没有写日期的红字单位仍是红头。
+  const units=parse(para('示例市教育局',{a:'center',c:'FF0000',s:72}),para('示例市财政局',{a:'center',c:'FF0000',s:72}),number,title,...rest);
+  assert.deepEqual(units.blocks.filter(b=>b.role==='red_head').length,2);
+});
+test('a title printed in red right under a red letterhead is still the title',()=>{
+  const units=['示例市教育局','示例市财政局','示例市民政局','示例市公安局','示例市司法局','示例市交通局','示例市水利局'], red=(t,s)=>para(t,{a:'center',c:'FF0000',s});
+  for(const heads of [['示例市教育局文件'],['中共示例市委','示例市人民政府'],units]) for(const size of [44,72]) for(const own of [36,44,72]) for(const no of [[],[number]]) for(const t of ['关于开展示例工作的通知','示例市教育局关于开展示例工作的通知']){
+    const q=parse(...heads.map(x=>red(x,size)),...no,red(t,own),...rest), [b]=having(q,t);
+    assert.deepEqual([b.disposition,...keys(b)],['FIELD','title'],heads.length+t+size+own); assert.equal(q.blocks.filter(b=>b.role==='red_head').length,heads.length);
+  }
+});

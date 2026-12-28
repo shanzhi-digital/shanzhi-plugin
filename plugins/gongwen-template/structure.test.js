@@ -43,7 +43,8 @@ test('rewording numbers and dates never moves the title, addressee or body',()=>
   for(const text of ['示政发〔2026〕  号','示政发〔20  〕  号','示政发[2026]第 号','示政发〔××××〕×号','第18期','（2026年第18期）']){
     const parsed=parseDocx(doc({number:para(text,'center')}));
     assert.deepEqual(shape(parsed),usual,text);
-    assert.equal(value(parsed,'doc_no').trim(),text,text);
+    // 外面的一对括号每份都有，留在字段外面。
+    assert.equal(value(parsed,'doc_no').trim(),text.replace(/^（(.*)）$/,'$1'),text);
   }
   for(const text of ['X年X月X日','××××年×月×日','    年  月  日','2026年11月','****年**月**日','202×年×月×日','二〇二六年十一月八日','2026-11-08']){
     const parsed=parseDocx(doc({date:para(text,'right')}));
