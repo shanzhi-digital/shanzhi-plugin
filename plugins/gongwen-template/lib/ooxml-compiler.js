@@ -394,10 +394,10 @@ function runIn(list, pieces) {
       for (const x of shown) if (x.at+x.text.length > from) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
       return [...sums.values()].sort((a,b) => b.n-a.n)[0]?.x;
     };
-    const turn = countOf(shape) !== '条' && shown.find(x => x.at > begin && key(x) !== key(first)), rest = turn && usual(turn.at), number = from && holds(text.search(/\S/));
+    const item = countOf(shape) === '条', turn = !item && shown.find(x => x.at > begin && key(x) !== key(first)), rest = turn && usual(turn.at), number = from && holds(text.search(/\S/));
     // 分界不在标点上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
     const split = !!rest && key(rest) !== key(first) && (/[。.：:]\s*$/.test(text.slice(0,turn.at)) || /^\s*[。.：:]/.test(text.slice(turn.at))), head = split ? first : usual(begin);
-    const own = { from:b.node, head:head.run, ...(split && { rest:rest.run }), ...(number && key(number) !== key(head) && { number:number.run }) }, id = [key(head),split && key(rest),own.number && key(number)].join('|'), found = kinds.get(id);
+    const own = { from:b.node, head:head.run, ...(split && { rest:rest.run }), ...(number && key(number) !== key(item ? head : first) && { number:number.run }) }, id = [key(head),split && key(rest),own.number && key(number)].join('|'), found = kinds.get(id);
     if (own.rest || own.number) parted++;
     if (found) found.n++;
     else kinds.set(id,{...own,n:1});
@@ -431,7 +431,7 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
     if (!able) continue;
     const short = vote(able.filter(brief)), sample = short || vote(able), { head, long } = runIn(group,pieces);
     // 没有单独成行的，标题照各段里标题那一截的样子。
-    samples['h'+(i+1)] = { ...sample, ...(!short && head && { run:head }), long, shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
+    samples['h'+(i+1)] = { ...sample, ...(!short && head && { run:head }), long:long && {...long,apart:!!long.number && (!short || countOf(shapes[i]) === '条')}, shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
   }
   return samples;
 }
@@ -503,7 +503,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       // 小标题一截的颜色只和各段的小标题比，不和后面的正文比。
       const parts = peers.flatMap(b => look.pieces(b.node)), key = x => JSON.stringify(x?.format), like = r => { const own = key(parts.find(x => x.run === r)); return parts.filter(x => key(x) === own).map(x => x.run); };
       const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers,like(r))]));
-      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.number && { number:true }) };
+      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.apart && { number:true }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
