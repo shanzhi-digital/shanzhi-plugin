@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fi
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
@@ -755,6 +755,14 @@ export function harmonize(blocks, edits = new Map()) {
   for (const b of fields) for (const s of b.slots) if (locked.has(s.key)) s.policy = 'user_only';
   mirror(blocks);
 }
+/** 贴证件的地方每份都一样。上面那一段留在模板里的，它也留下；上面是旧附件、还没定的，跟着一起走。 */
+function keepPaste(blocks, manual) {
+  let above;
+  for (const b of blocks) if (b.part === MAIN && b.text.trim() && !b.twin) {
+    if (!b.cell && !manual.has(b.id) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD') && ['KEEP','FIELD'].includes(above?.disposition) && pastePlace(b.text,b.box)) Object.assign(b,{disposition:'KEEP',role:'aux',slots:[]});
+    if (!b.box) above = b;
+  }
+}
 /** 文本框存了新旧两种画法的，旧的那份从来不单独定，每次都照正本抄一遍，两份填的是同一个字段。 */
 function mirror(blocks) {
   const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
@@ -1121,6 +1129,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
+  keepPaste(blocks,manual);
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));

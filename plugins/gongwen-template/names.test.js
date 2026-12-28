@@ -382,3 +382,20 @@ test('a printed place for a seal is kept, whatever its spacing',()=>{
   }
   assert.deepEqual(master(parse(para('负责人：　　　　　　　　设站单位公章'))).dropped.filter(x=>x.kind==='label').map(x=>x.text),['设站单位公章']);
 });
+test('the place to paste a copy of a card stays, and goes with what it hangs under',()=>{
+  const box=(...rows)=>'<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wps:txbx xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:txbxContent>'+rows.join('')+'</w:txbxContent></wps:txbx></wp:anchor></w:drawing></w:r></w:p>';
+  const places=['身份证复印件粘贴处','被授权人身份证复印件（正反面）','居民身份证复印件（反面）粘贴处','法定代表人身份证背面复印件贴于此处','提示：请将授权代表身份证复印件（正反面）粘贴在此处，并加盖公章。','营业执照复印件粘贴处'];
+  for(const t of places){
+    const q=parse(box(para(t))), b=at(q,t); assert.equal(b.disposition,'KEEP',t);
+    // 用户也可以照旧清掉；留下的字编译时放行。
+    assert.ok(master(q).text.includes(t),t); assert.ok(!master(change(q,[{id:b.id,disposition:'REMOVE'}])).text.includes(t));
+  }
+  // 带着姓名、单位、号码的，说别的事的，不放行，还是由用户定。
+  for(const t of ['王小明身份证复印件粘贴处','示例集团营业执照复印件粘贴处','法定代表人和志强身份证复印件（正反面）','身份证复印件粘贴处110101199001011234','照片与网报照片为同一模板','请携带身份证复印件到示例大厦办理']) assert.notEqual(at(parse(box(para(t))),t)?.disposition,'KEEP',t);
+  // 写成普通一段的，要写明贴在这里；附件材料的名称不算。
+  assert.equal(at(parse(para('委托人身份证复印件粘贴区')),'委托人身份证复印件粘贴区').disposition,'KEEP');
+  assert.notEqual(at(parse(body('营业执照复印件')),'营业执照复印件').disposition,'KEEP');
+  // 在旧附件里的，跟着旧附件清掉。
+  const old=parse('<w:p><w:r><w:br w:type="page"/></w:r></w:p>',para('附件1'),para('示例授权书','center'),body(long),body(long),box(para(places[0])));
+  assert.notEqual(at(old,places[0]).disposition,'KEEP');
+});
