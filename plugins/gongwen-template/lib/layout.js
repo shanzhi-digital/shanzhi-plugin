@@ -1,14 +1,15 @@
 import { inflateSync } from 'node:zlib';
-import { inPoints } from './adjust.js';
+import { areaWidths, inPoints, setIndent } from './adjust.js';
 import { MAIN } from './blocks.js';
+import { rowsOf, skipsTails } from './closing.js';
 import { sha256 } from './common.js';
 import { createFormatter } from './format.js';
 import { packageGraphics } from './ooxml-compiler.js';
 import { missingPosition } from './graphics.js';
-import { story } from './ooxml-parser.js';
+import { logical, story } from './ooxml-parser.js';
 import { TYPES } from './package.js';
 import { lookAt } from './paint.js';
-import { all, child, el, parseXml, serializeXml, txt } from './xml.js';
+import { all, child, el, parseXml, serializeXml, txt, walk } from './xml.js';
 import { readZip, writeZip } from './zip.js';
 
 // 用小智办公自带的 LibreOffice 引擎（ctx.officeKit）在本机渲染，量出每样东西在哪一页的什么位置。
@@ -78,16 +79,46 @@ export function decodePng(input) {
 export const skipsPages = main => all(main,'w:sectPr').slice(1).some(s =>
   child(s,'w:pgNumType')?.attrs['w:start'] != null || /^(?:odd|even)Page$/.test(child(s,'w:type')?.attrs['w:val']));
 /**
- * 拿去画的那一份，来样、试写稿和成品都从这里过，绕开引擎和 Word 不一样的地方，两边才是同一把尺子。原文件不动。
- * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值。
+ * 引擎排靠右的一行时不算行尾的空格，Word 算，字被往左顶。要算的，把空格的宽度加到右缩进上，文字不动。居中的不用管，两边一样。返回有没有改动。
+ * 算不算和落款用同一条规矩，要拿挨着的几行一起看：靠右的，或者往右推过、不像正文的。表格里的格子有多宽这里不知道，不动。
  */
-function forEngine(docx) {
+function keepTails(formatter, doc) {
+  const width = areaWidths(doc), list = [];
+  walk(doc,n => {
+    if (n.name === 'w:tbl') list.push(null);
+    else if (n.name === 'w:p') { const text = logical(n); if (text.trim()) list.push({p:n,tail:/[ \u3000]$/.test(text)}); }
+    return !/^w:(?:tbl|p)$/.test(n.name);
+  });
+  // 正文和占满一行的附注不算挨着的，看不出它摆在哪。
+  const beside = x => { if (!x) return false; const { align, lines, u } = x.row ??= rowsOf(x.p,formatter,width(x.p)); return lines.every(l => l.to-l.from < width(x.p)*0.8) && (align === 'right' || lines.length === 1 && lines[0].from >= u*2.5); };
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    if (!list[i]?.tail || !beside(list[i])) continue;
+    let from = i, to = i+1;
+    while (beside(list[from-1])) from--;
+    while (beside(list[to])) to++;
+    const near = list.slice(from,i = to).map(x => ({p:x.p,...x.row}));
+    if (!skipsTails(near)) for (const { p, f, lines, hung } of near) {
+      // 一段排成几行的，几行都空出来才算，右缩进管的是整段。
+      const more = hung && hung.length === lines.length ? Math.min(...lines.map((l,k) => hung[k].to-l.to)) : 0;
+      if (more >= 1) { setIndent(p,{right:f.right+more}); changed = true; }
+    }
+  }
+  return changed;
+}
+/**
+ * 拿去画的那一份，来样、试写稿和成品都从这里过，绕开引擎和 Word 不一样的地方，两边才是同一把尺子。原文件不动。
+ * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值；靠右的一行，行尾的空格换成右缩进。
+ */
+export function forEngine(docx) {
   const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
   const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'));
   let changed = false;
-  for (const [name,data] of files) if (story.test(name) && (indented || chars(data))) {
+  for (const [name,data] of files) {
+    const points = indented || chars(data), tails = /[ \u3000]<\/w:t>/.test(data);
+    if (!story.test(name) || !points && !tails) continue;
     const doc = name === MAIN ? main : parseXml(data);
-    if (inPoints(formatter,doc)) { files.set(name,serializeXml(doc)); changed = true; }
+    if ([points && inPoints(formatter,doc),tails && keepTails(formatter,doc)].some(Boolean)) { files.set(name,serializeXml(doc)); changed = true; }
   }
   if (!skipsPages(main)) return changed ? writeZip(files) : docx;
   const put = (name, root, node, old) => {

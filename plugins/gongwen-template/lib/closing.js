@@ -73,6 +73,21 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
   return turned(p) ? lines.map(l => { const by = width-l.to-l.from; return {...l,from:l.from+by,to:l.to+by,chars:l.chars.map(c => ({...c,from:c.from+by,to:c.to+by}))}; }) : lines;
 }
 
+/**
+ * 一段排成几行，算行尾空格的和不算的各量一遍，不算的只有靠右、行尾真有空格的才量。
+ * 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算；一段里有一行放得下就行，放不下的那行跟着它。split 数要紧的字占了几行。
+ */
+export function rowsOf(p, formatter, area, split = list => list.length) {
+  const f = formatter.paragraph(p), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(p,formatter,area,wide)), lines = ways.find(list => split(list) === split(ways[2]) && list.some(l => l.slip <= u*2.5)) || ways[2];
+  return { f, u, align:f.align, lines, hung:f.align === 'right' && /[ \u3000]$/.test(f.text) && linesOf(p,formatter,area,0.5,true) };
+}
+const sides = { left:l => l.from, mid:l => (l.from+l.to)/2, right:l => l.to };
+/** 行尾的空格也有软件不算。算上以后挨着的几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。 */
+export function skipsTails(rows) {
+  const u = Math.max(...rows.map(r => r.u)), apart = key => { const list = rows.flatMap(r => r[key] || r.lines); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
+  return rows.some(r => r.hung) && (rows.every(r => r.align === 'right' && r.lines.length) ? apart('lines') >= u*2.5 : apart('hung') < apart('lines')-u/2);
+}
+
 const isDate = s => /^date/.test(s.key) || /^成文日期/.test(s.label), signs = s => /^signer(?:_|$)/.test(s.key) || /^落款/.test(s.label) || isDate(s);
 const wideOf = (p, formatter) => { const [line] = linesOf(p,formatter,1e6); return line ? line.to-line.from : 0; };
 /** 一段里除了要填的落款、日期，没有别的字，也没有画给人填写的横线。 */
@@ -116,9 +131,8 @@ export function readClosing(main, blocks, formatter) {
     if (!b.text.trim()) continue;
     const plain = !b.cell && simple(b), dated = !b.cell && b.disposition === 'FIELD' && b.slots.find(isDate);
     if (!plain && !dated) { open = null; continue; }
-    // 半角空格有的软件按半个字宽排，有的窄一半。落款是往右推的，单位、日期各自不折行就按宽的算；一段里有一行放得下就行，放不下的那行跟着它。
-    const area = width(b.node), f = formatter.paragraph(b.node), u = f.size*20, ways = [0.5,undefined,0.25].map(wide => linesOf(b.node,formatter,area,wide)), split = list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0), lines = ways.find(list => split(list) === split(ways[2]) && list.some(l => l.slip <= u*2.5)) || ways[2];
-    const spots = (s, lines) => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak), hung = f.align === 'right' && /[ \u3000]$/.test(b.text) && linesOf(b.node,formatter,area,0.5,true);
+    const area = width(b.node), { f, u, lines, hung } = rowsOf(b.node,formatter,area,list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0));
+    const spots = (s, lines) => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
     // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。
@@ -128,16 +142,13 @@ export function readClosing(main, blocks, formatter) {
     open.push(...rows);
     if (plain) found.push({ b, rows });
   }
-  const sides = { left:l => l.from, mid:l => (l.from+l.to)/2, right:l => l.to };
   for (const group of groups) {
     // 几家单位并排写成一行、两行的，新写的一家一行，都对着日期；没有日期可对的，还从原来的地方写起。
     if (group.some(r => r.beside) && group.some(r => isDate(r.s))) for (const r of group) if (!isDate(r.s)) r.loose = true;
     // 照算放不下、往左收了一截的，位置不准，跟着量得准的。右对齐的不管空多少都顶到右边，不算。
     if (group.some(r => !r.tight && !r.still)) for (const r of group) if (r.tight) r.loose = true;
     const { area } = group[0], u = Math.max(...group.map(r => r.u)), flush = group.every(r => r.align === 'right' && r.lines.length);
-    // 行尾的空格也有软件不算。算上以后几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。
-    const apart = key => { const list = group.flatMap(r => r[key] || r.lines); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
-    if (group.some(r => r.hung) && (flush ? apart('lines') >= u*2.5 : apart('hung') < apart('lines')-u/2)) for (const r of group) r.lines = r.hung || r.lines;
+    if (skipsTails(group)) for (const r of group) r.lines = r.hung || r.lines;
     const sure = group.filter(r => !r.loose && r.lines.length), firm = sure.some(r => !r.still) ? sure.filter(r => !r.still) : sure, lines = firm.flatMap(r => r.lines), last = (firm.findLast(r => isDate(r.s)) || firm.at(-1) || group[0]).lines.at(-1);
     // 都看不出来的，照常见的写法：日期右边空四个字，单位对着日期。
     if (!firm.length) { for (const row of group) Object.assign(row,{side:'mid',from:u*8}); continue; }
