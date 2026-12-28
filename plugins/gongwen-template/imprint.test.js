@@ -223,6 +223,7 @@ test('版记里的「共印30份」只换份数：写在印发下面、上面、
 });
 test('共印份数只许人填，示例是一个数',()=>{
   assert.equal(sampleValueForSlot({key:'copies',label:'共印份数'}),'30');
+  assert.equal(sampleValueForSlot({key:'field_1',label:'共印份数'}),'30');
   assert.ok(humanOnly('copies','份数') && humanOnly('field_1','共印份数') && humanOnly('field_1','印发份数'));
 });
 test('正文最后一段是「抄送：…」的，不并进下面的版记',()=>{

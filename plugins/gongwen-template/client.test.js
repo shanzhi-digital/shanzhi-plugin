@@ -1199,7 +1199,7 @@ test('renaming an existing field to a normalized English manual key locks its se
   const blocks=[block('b1','FIELD','body','{{事项}}',{slots:[{...title,key:'item',label:'事项'}]})];
   const card=await mountCard(review,{respond:()=>({...draft,blocks,fieldSummary:[],total:1})});
   await card.click('查看详情 事项');
-  for(const value of ['secret_level',' COPY_no ：','urgency','doc_no','issuer_person','date','signer','note','print_info','copies']){
+  for(const value of ['secret_level',' COPY_no ：','urgency','doc_no','issuer_person','date','signer','note','print_info','copies','共印份数','印发份数']){
     card.change(control(card,'字段名称'),{value});
     assert.equal(mode(card,1).props.value,'user_only',value);
     assert.ok(!options(mode(card,1)).includes('AI 撰写'));

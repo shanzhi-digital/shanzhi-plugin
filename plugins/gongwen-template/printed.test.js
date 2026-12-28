@@ -97,7 +97,10 @@ test('rows that only mention 印发 are not the print row',()=>{
   const at=(q,t)=>{const b=q.blocks.find(b=>b.text===t);return b.role;}, list=[['1','示例市人民政府办公室关于印发示例办法的通知','示政办〔2016〕28号'],['2','示例规划','2017年9月7日印发'],['3','示例方案','2018年3月2日印发']];
   // 旧文件清单不是版记，和别的旧表格一样处理。
   for(const [name,q] of [['正文后面',read(head,cells(list),closing)],['落款后面',read(head,closing,cells(list))]]) for(const row of list) for(const t of row) assert.notEqual(at(q,t),'banji',name+t);
-  const state=read(head,closing,cells([['示例措施','示例市商务局','已印发']]));
+  // 一张表排在正文前面的，只有一行也不是。
+  const early=read(cells([['示例市教育局办公室','2016年4月1日印发']]),head,closing);
+  assert.ok(early.blocks.filter(b=>b.cell).every(b=>b.role!=='banji'&&!b.slots.some(s=>s.key==='print_info')));
+  const state=read(head,closing,cells([['示例措施','示例市商务局','示例方案已印发']]));
   assert.ok(state.blocks.every(b=>b.role!=='banji'&&!b.slots.some(s=>s.key==='print_info')));
   // 文件最前面的检索表里写着文件名称，栏目名和内容都不清掉。
   const index=read(cells([['公文名称：','示例部关于印发《示例办法》的通知'],['索 引 号：','000013338']]),head,closing);
