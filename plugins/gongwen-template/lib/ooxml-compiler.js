@@ -487,6 +487,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc,numberingDoc);
   const { setting } = createFormatter(stylesDoc);
   let above = null;
+  const order = blocks.filter(b => b.part === MAIN && !b.box), at = new Map(order.map((b,i) => [b,i])), empty = b => !!b && !b.cell && !b.text.trim() && !['w:drawing','w:pict','w:object','w:br'].some(name => all(b.node,name).length);
   for (const [role,sample] of Object.entries(samples)) if (sample) {
     const { block, run, lead, format, shape, fits, peers, long, only } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
     // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
@@ -502,6 +503,9 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
     if (countOf(shape)) styles[role].count = countOf(shape);
+    // 来样章名一类的标题前后多数都空一行的，记下来，成品也空：[前面, 后面]。
+    const blank = [-1,1].map(d => peers?.length > 1 && peers.filter(b => empty(order[at.get(b)+d])).length*2 > peers.length ? 1 : 0);
+    if (blank.some(Boolean)) styles[role].blank = blank;
     if (role !== 'body') above = { level:follows && level };
   }
   // 样板取好以后，整份母版的缩进统一写成磅值，页码统一写成分段的域。

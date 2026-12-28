@@ -3,13 +3,13 @@ import { all, child } from './xml.js';
 const val = n => n?.attrs['w:val'];
 const cn = '[一二三四五六七八九十百零〇]{1,5}', n = '(?:'+cn+'|\\d{1,3})';
 // 手写的编号。「1.5万元」「2026年」「3.12」这样的数字不是。
-const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*[篇编章节条款]|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[ \\t\\u3000]*');
+const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*[篇编章节条款]|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[^\\S\\n]*');
 const NONE = '无';
 /** 编号的写法：数字换成「一」或「1」，别的照抄，后面隔开的空格留着，如「第一章　」「（一）」「1.1 」。没有编号的是「无」。 */
 function shapeOf(text) {
   const own = hand.exec(text)?.[0];
   if (!own) return NONE;
-  const gap = /\s*$/.exec(own)[0].replace(/\t/g,'\u3000').slice(0,4);
+  const gap = /\s*$/.exec(own)[0].replace(/\t/g,'\u3000').replace(/[^\u3000]/g,' ').slice(0,4);
   return own.replace(/\s/g,'').replace(new RegExp(cn),'一').replace(/\d+/g,'1')+gap;
 }
 /** 自动编号画出来是什么写法。字母、圆圈、项目符号这些写不成文字，返回空。 */

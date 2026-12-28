@@ -81,8 +81,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
   // 分章分条的模板，每一级写什么是说好了的，不挪级别。
   const heads = [1,2,3].filter(level => styles['h'+level]), own = heads[0] ?? 1, shift = heads.some(level => styles['h'+level].count) ? 0 : highest-(highest < own ? 1 : own);
-  const formatter = createFormatter(stylesDoc);
-  let size = 0, look;
+  const formatter = createFormatter(stylesDoc), space = () => { const n = structuredClone(format(styles.body)); n.children = n.children.filter(x => x.name === 'w:pPr'); return n; };
+  let size = 0, look, spaced = true;
   const format = style => {
     if (!formats.has(style)) {
       const p = child(child(parseXml(serializeXml(el('root',ns)).slice(0,-2)+'>'+style.xml+'</root>'),'root'),'w:p');
@@ -117,14 +117,18 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
     else put(child(p,'w:r'),number+value);
     // 小标题和下面一段排在同一页，不留在页底。下面还是同级标题的不用，一长串连在一起会整串挪到下一页；自己就带着正文的也不用。
     if (level) setProp(p,el('w:keepNext',whole || list[i+1]?.level === given ? {'w:val':'0'} : {}));
-    if (!hang) return [p];
+    if (!hang) {
+      // 来样标题前后空一行的照着空，两行标题挨着的只空一行。开头、末尾不空。
+      const [up,down] = level && styles.body && style.blank || [], made = [...(up && !spaced ? [space()] : []),p];
+      spaced = !!down && i < list.length-1;
+      if (spaced) { made.push(space()); setProp(made.at(-1),el('w:keepNext')); }
+      return made;
+    }
     look ??= formatter.paragraph(p);
     const [from,to] = hang, u = look.size*20;
     setIndent(p,{left:look.left+look.first+to*u,first:(from-to)*u});
     if (!gap || style.gap === false) return [p];
-    const space = structuredClone(formats.get(style));
-    space.children = space.children.filter(n => n.name === 'w:pPr');
-    return [space,p];
+    return [space(),p];
   });
 }
 const samples = {

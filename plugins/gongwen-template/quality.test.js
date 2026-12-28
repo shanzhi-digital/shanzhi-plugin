@@ -188,6 +188,14 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.equal(made([['一、旧部署',1],['二、旧保障',1],['（一）旧经费',1]],'# 部署').styles.h2,undefined);
   // 上一级空着的，高的那种放到上一级去。
   assert.deepEqual(made([['第一章 旧总则',1],['1、旧任务',3],['1.1 旧责任',3],['1.2 旧分工',3],['2、旧保障',3],['2.1 旧经费',3]],'# 总则\n## 任务\n### 责任\n### 分工').texts,['第一章 总则','1、任务','1.1 责任','1.2 分工']);
+  // 编号后面隔开用的不换行空格、半角空格也算。
+  for (const gap of ['\u00a0','\u2002']) assert.deepEqual(made([['第一条'+gap+'旧任务',1],['第二条'+gap+'旧责任',1]],'# 任务').texts,['第一条 任务']);
+  // 来样标题前后空一行的照着空，挨着的只空一行，开头末尾不空。空着的一行留着分页的不算。
+  const apart = (blank, markdown) => { const {body,texts} = write(settled(parseDocx(sample(head+['一','二'].map(n => blank+para('第'+n+'章 旧职责',{jc:'center'})+blank+para(long,first)).join('')+closing)),b => /^第.章/.test(b.text) ? {disposition:'FLOW',role:'h1',slots:[]} : b.text === long && {disposition:'FLOW',role:'body',slots:[]}),{},markdown), from = texts.indexOf(fields.addressee)+1, to = texts.indexOf(fields.signer); return {texts:texts.slice(from,to),body:body.slice(from,to)}; };
+  const wide = apart(para(''),'# 总则\n内容一。\n# 职责\n# 附则');
+  assert.deepEqual(wide.texts,['第一章 总则','','内容一。','','第二章 职责','','第三章 附则']);
+  assert.ok(child(child(wide.body[1],'w:pPr'),'w:keepNext'),'空着的一行也和下面同页');
+  assert.deepEqual(apart('<w:p><w:r><w:br w:type="page"/></w:r></w:p>','# 总则\n内容一。\n# 附则').texts,['第一章 总则','内容一。','第二章 附则']);
   // 模板不分条的，「第三条　……」是内容，不当成多写的编号去掉。
   assert.deepEqual(made([['一、旧部署',1],['（一）旧任务',2]],'# 部署\n## 第三条　关于经费\n## 第二章　关于人员\n## 1.2 关于分工').texts,['一、部署','（一）第三条　关于经费','（二）第二章　关于人员','（三）关于分工']);
   // 自动编号的列表接不上上一级、要改成手写时，也照列表的写法。
