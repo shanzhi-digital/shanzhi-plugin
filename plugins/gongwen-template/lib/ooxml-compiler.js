@@ -386,11 +386,14 @@ function runIn(list, pieces) {
     const cells = pieces(b.node).map(x => ({...x,at:(at += x.text.length)-x.text.length})), text = cells.map(x => x.text).join(''), from = b.numbering === 'auto' ? 0 : numberLength(text);
     const shown = cells.filter(x => x.text.trim()), holds = i => shown.find(x => x.at <= i && i < x.at+x.text.length), begin = from+Math.max(0,text.slice(from).search(/\S/)), head = holds(begin);
     if (!head) continue;
-    const turn = shown.find(x => x.at > begin && key(x) !== key(head)), sums = new Map();
-    if (turn) for (const x of shown) if (x.at >= turn.at) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
-    const most = [...sums.values()].sort((a,b) => b.n-a.n)[0]?.x, number = from && holds(text.search(/\S/));
-    // 分界不在句号、冒号上的，是正文里几个字的强调，不是标题。
-    const mark = most && key(most) !== key(head) && (/[。.：:]\s*$/.exec(text.slice(0,turn.at)) || /^\s*[。.：:]/.exec(text.slice(turn.at)))?.[0].trim(), main = !mark && most || head;
+    const turn = shown.find(x => x.at > begin && key(x) !== key(head)), number = from && holds(text.search(/\S/)), usual = list => {
+      const sums = new Map();
+      for (const x of list) sums.set(key(x),{x,n:(sums.get(key(x))?.n || 0)+x.text.trim().length});
+      return [...sums.values()].sort((a,b) => b.n-a.n)[0]?.x;
+    };
+    const most = turn && usual(shown.filter(x => x.at >= turn.at));
+    // 分界不在句号、冒号上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
+    const mark = most && key(most) !== key(head) && (/[。.：:]\s*$/.exec(text.slice(0,turn.at)) || /^\s*[。.：:]/.exec(text.slice(turn.at)))?.[0].trim(), main = turn && !mark ? usual(shown.filter(x => x.at+x.text.length > begin)) : head;
     const own = { head:main.run, ...(mark && { rest:most.run, cut:/[：:]/.test(mark) ? '：' : '。' }), ...(number && key(number) !== key(main) && { number:number.run }) };
     const id = [key(main),mark && key(most)+own.cut,own.number && key(number)].join('|'), found = kinds.get(id);
     if (found) found.n++;
@@ -539,7 +542,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     styles[role] = prototype(block.node,follows ? 'auto' : 'manual',run,{ look, level:!follows && level, lead, format, turned, unlink:role === 'body' && !!setting(block.node,'w:keepNext'), upright:role === 'body' && (format.align === 'center' || format.first <= -20*format.size && block.numbering !== 'auto' && block.text.trim().length <= 40), odd:run ? oddMarks(run,peers || blocks.filter(b => b.disposition === 'FLOW' && !/^h[1-3]$/.test(b.role))) : [] });
     if (long) {
       const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(r,['w:u',...oddMarks(r,peers)]));
-      if (new Set([...cells,plainRun(run,oddMarks(run,peers))]).size > 1) styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
+      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.cut === '：' && { cut:'：' }), ...(only && { only }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
