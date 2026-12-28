@@ -427,7 +427,8 @@ function classify(lines,size,{pins = {},whole,marked}) {
     const own = f.t.replace(/^《|》$/g,'');
     if (f.listed) attached.add(f.t.replace(/^附[^:]{0,4}:/,'').replace(/^\d+[.、]/,'').replace(/^《|》?[。;]?$/g,''));
     else if (body && !appendix && f.center && f.t.length >= 4 && (attached.has(own) || i > last && f.size > size*1.08 && /(?:表|图|清单|名单)(?:\([^()]*\))?$/.test(own))) appendix = f.appended = f.attached = true;
-    const heading = (f.type || emphasized || f.red && !body) && !f.doc && !f.heading &&
+    // 用户指明是标题的，末尾带着标点也是标题，不当成正文的开头。
+    const heading = pins[i] === 'title' || (f.type || emphasized || f.red && !body) && !f.doc && !f.heading &&
       !f.punct && !f.colon && !f.bracket && !f.marker && !f.stamp && f.t.length < 75;
     if (heading && !appendix) {
       // 已经落款或者标题写着印发、转发的，前面用书名号提到过、现在居中另起的，或者印发类通知后面居中另起、紧接着就是第一章第一条的，是随文附上的文件。
@@ -440,14 +441,13 @@ function classify(lines,size,{pins = {},whole,marked}) {
         const full = [];
         for (let k = i; lines[k]?.center && k < i+5 && !lines[k].punct; k++) full.push(lines[k].t);
         const filled = formal.test(title.t) && full.some((_,k) => blankForm.test(full.slice(0,k+1).join('')));
+        // 后面这份的文号和签发人也属于它。标题写成几行的，落款以后同样大的上一行是标题的开头，不是前一份的附注。
+        const opens = x => x.closed && x.center && x.size === f.size && x.size > size*1.08 && !x.alone && !x.joined && !x.sign && !x.party && !x.bracket && !x.punct && !x.marker && !x.cell;
+        let from = i;
+        while (from && (lines[from-1].doc || lines[from-1].issuer === 0 || opens(lines[from-1]))) from--;
         // 印发类通知后面接着的是被印发的文件，用户确认过是一份的也按附件算。
-        if (issues || whole || quoted || filled) appendix = f.appended = f.attached = true;
-        else {
-          split = i;
-          // 第二份的文号和签发人也属于第二份。标题写成几行的，落款以后同样大的上一行是标题的开头，不是第一份的附注。
-          const opens = x => x.closed && x.center && x.size === f.size && x.size > size*1.08 && !x.alone && !x.joined && !x.sign && !x.party && !x.bracket && !x.punct && !x.marker && !x.cell;
-          while (split && (lines[split-1].doc || lines[split-1].issuer === 0 || opens(lines[split-1]))) split--;
-        }
+        if (issues || whole || quoted || filled) appendix = f.appended = f.attached = lines[from].attached = true;
+        else split = from;
       }
       if (!body && /[印转]发|公布|颁布/.test(f.t)) issues = true;
       if (!body) named += f.t;
