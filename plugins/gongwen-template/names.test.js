@@ -422,3 +422,19 @@ test('a list that breaks after a pause mark goes on in the next line',()=>{
   set=change(set,[{id:low,slots:[{key:at(set,next).slots[0].key,label:'续写人员'}]}]);
   set=again(change(set,[{id:up,disposition:'FIELD'}])); assert.equal(at(set,next).disposition,'FIELD'); assert.equal(at(set,next).slots[0].label,'续写人员');
 });
+test('what is reported as lost is what is really lost',()=>{
+  const told=q=>(compileTemplate(settle(q)).dropped||[]).filter(x=>x.kind==='label').map(x=>x.text);
+  // 名称后面画着一长串下划线、整行都留着的，不算丢。
+  for(const t of ['承诺单位（盖章） _____________________ ','法定代表人或授权代表（签字） __________ ','签名_________']){
+    const q=parse(para(t)); assert.deepEqual(told(at(q,t).disposition==='KEEP'?q:change(q,[{id:at(q,t).id,disposition:'KEEP'}])),[],t);
+  }
+  // 一格里自己写着两栏、按左边一格的名称整格来填的，两栏都会换掉，都要报。
+  const cell=(...ts)=>'<w:tbl><w:tr>'+ts.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr></w:tbl>', both='固定：           移动：';
+  const q=parse(cell('联系电话',both)), b=at(q,both); assert.ok(b.given&&b.slots.length===1);
+  assert.deepEqual(told(q),['固定','移动']); assert.deepEqual(told(parse(cell('联系电话','0000-1234567'))),[]);
+  // 来样自己写的标记不算。
+  assert.deepEqual(told(parse(cell('联系电话','{{固定：移动：}}'))),[]);
+  // 逗号隔开的、字中间空开写的，也看得见。
+  assert.deepEqual(told(parse(body('姓名：王小明，性别：男，年龄：35，民族：汉族'))),['年龄','民族']);
+  assert.deepEqual(told(parse(body('年　　龄：35　　　性　　别：男'))),['年龄','性别']);
+});

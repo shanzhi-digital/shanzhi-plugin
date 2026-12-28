@@ -371,9 +371,9 @@ function coverPage(blocks) {
   return new Set(main.slice(0,twice ? at : main.findLastIndex((b,i) => i < at && (turned(b) || leads(main[i+1])))+1));
 }
 /** 哪几段的栏目名不用留：正文里的句子，整块清掉的旧附件、旧目录、旧表格，封面，来样自己写好标记的。 */
-function outsideNames(blocks) {
+function outsideNames(blocks, given = b => b.given) {
   const cover = coverPage(blocks);
-  return b => b.given || b.readOnly || b.role === 'label' || b.disposition === 'FLOW' || !!(b.old || b.toc) || cover.has(b);
+  return b => given(b) || b.readOnly || b.role === 'label' || b.disposition === 'FLOW' || !!(b.old || b.toc) || cover.has(b);
 }
 /** 没有归入正文的大段文字：挨着的几行待定，里面有长句子。会整批问用户要不要，其中的「整改措施：……」是正文里的话，不是栏目。空着的签字栏、几栏并排都空着的除外。 */
 function looseText(blocks, rows) {
@@ -446,6 +446,8 @@ function ownText(p) { let text = ''; walk(p,n => { if (n !== p && n.name === 'w:
 export function lostNames(parsed, master) {
   const {blocks, manual = new Map()} = parsed, files = master instanceof Map ? master : readZip(master), skip = outsideNames(blocks), whole = allText(blocks), shared = layoutNames(blocks,skip,whole), lines = new Map();
   for (const [part,data] of files) if (part === MAIN || /^word\/(?:header|footer)\d*\.xml$/.test(part)) lines.set(part,all(data.name || data.children ? data : parseXml(data),'w:p').map(p => normal(ownText(p).replace(/⟦GWT:\w+⟧/g,'_')).replace(/_/g,'')).filter(Boolean));
+  // 按左边一格的名称整格来填的，格子里自己又写着「手机：　固定电话：」几栏，也会一起换掉，照样要查。
+  const tagged = outsideNames(blocks,b => b.given && !b.cell);
   const title = blocks.findIndex(b => b.slots.some(s => s.key === 'title')), flow = blocks.findIndex(b => b.disposition === 'FLOW'), found = [];
   // 抄送、印发只要还有一项要填，抬头由写作那一步补上，母版里没有。
   const written = role => ['cc','print_info'].includes(role) && blocks.some(b => b.role === role && b.disposition !== 'REMOVE');
@@ -455,12 +457,12 @@ export function lostNames(parsed, master) {
     if (!list || b.slots.some(s => wholeItem(s.key,list))) continue;
     // 一段对一段：先找几个栏目名都在的，没有这样的一段再逐个找。
     // 落款写着「某某局（盖章）」的，单位名称换成新的，只看括号还在不在。
-    const names = namesOf(text,b.role === 'signer' ? list.map(x => x.fill && empty(x) ? {...x,label:'',end:x.fill.end} : x) : list), rest = lines.get(b.part), at = rest.findIndex(t => names.every((x,k) => t.includes(x,k && t.indexOf(names[k-1])+1)));
+    const names = namesOf(text,b.role === 'signer' ? list.map(x => x.fill && empty(x) ? {...x,label:'',end:x.fill.end} : x) : list).map(x => x.replace(/_/g,'')).filter(Boolean), rest = lines.get(b.part), at = rest.findIndex(t => names.every((x,k) => t.includes(x,k && t.indexOf(names[k-1])+1)));
     if (at >= 0) { rest.splice(at,1); continue; }
     for (const x of new Set(names)) if (!rest.some(t => t.includes(x))) found.push({region:place(b,i),kind:'label',text:x});
   }
   // 认不得的名称，上面那一遍看不见。再只按排法找一遍：被要填的位置盖住、母版里哪儿都没有的，也要报。
-  for (const [i,b] of blocks.entries()) if (b.disposition === 'FIELD' && !b.twin && lines.has(b.part) && !skip(b) && !written(b.role) && !b.slots.some(s => /^(?:title|addressee|doc_no|cc|print_info)$/.test(s.key)))
+  for (const [i,b] of blocks.entries()) if (b.disposition === 'FIELD' && !b.twin && lines.has(b.part) && !tagged(b) && !written(b.role) && !b.slots.some(s => /^(?:title|addressee|doc_no|cc|print_info)$/.test(s.key)))
     for (const {name:t,start,end} of namesByLook(b.original ?? b.text))
       if (b.slots.some(s => s.start <= start && s.end >= end) && !kept.some(x => x.includes(t)) && !found.some(x => x.text.includes(t) || t.includes(x.text))) found.push({region:place(b,i),kind:'label',text:t});
   return found;
