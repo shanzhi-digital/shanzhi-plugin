@@ -518,7 +518,7 @@ test('side-by-side form labels cannot consume each other or turn a signature int
   assert.ok(parsed.blocks[3].readOnly && parsed.blocks[4].readOnly);
   const c=compileTemplate(parsed);
   assert.deepEqual(c.manifest.fields.map(s=>[s.label,s.kind]),[
-    ['密级和保密期限','cell'],['紧急程度','cell'],['主送机关','cell'],['报告内容','cell'],['抄送机关','cell']]);
+    ['密级和保密期限','cell'],['紧急程度','cell'],['主送机关','cell'],['报告内容','cell'],['抄送机关','cell'],['共印份数','cell']]);
   const values={secret_level:'机密★2年',urgency:'加急',addressee:'综合办',[c.manifest.fields[3].key]:'新内容'};
   const {docx}=renderDocument({...c,fields:values});
   assert.equal(textOf(parseXml(xml(docx))).replace(/\s/g,''),'密级：机密★2年紧急程度：加急主送：综合办校对签字：报告内容：新内容');
@@ -610,7 +610,7 @@ test('fixed minutes masthead does not consume the title and body lead-ins are no
   assert.equal(parsed.blocks[0].disposition,'KEEP');
   assert.equal(parsed.blocks[4].disposition,'FLOW');
   const c = compileTemplate(parsed);
-  assert.deepEqual(c.manifest.fields.map(s=>s.key),['signer','date','title','cc','print_info']);
+  assert.deepEqual(c.manifest.fields.map(s=>s.key),['signer','date','title','cc','print_info','copies']);
   assert.equal(textOf(parseXml(xml(renderDocument({...c,fields:{title:'新纪要'},bodyMarkdown:'新正文'}).docx))).replace(/\s/g,''),'议事纪要新纪要新正文');
 });
 

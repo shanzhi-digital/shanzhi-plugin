@@ -193,6 +193,33 @@ test('「抄报」在版记最上面一行；「共印几份」清掉以后，�
   const line = {inner:anchor('paragraph',12700)}, decide = b => /^抄报/.test(b.text) ? field('field_1','抄报机关',b) : /^（共印/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined;
   assert.equal(imprintOf(write(blanks(2)+para('抄报：示例市人民政府。',line)+para(cc)+para(print,line)+para('（共印20份）',line),{field_1:'区人民政府'},decide)),'—抄报：区人民政府。'+CC+'—'+PRINT+'—');
 });
+test('版记里的「共印30份」只换份数：写在印发下面、上面、同一行右边都认，不填时整行不出现',()=>{
+  const line = {inner:anchor('paragraph',12700)}, parsed = tail => { const zip = readZip(fixture(head+tail)); return parseDocx(writeZip(zip)); };
+  const own = q => q.blocks.filter(b => b.slots.some(s => s.key === 'copies')).map(b => { const s = b.slots.find(s => s.key === 'copies'); return [b.text.slice(s.start,s.end),s.label,s.required,s.policy]; });
+  const made = {
+    下面:[para(cc)+para(print,line)+para('            共印30份'),(n) => CC+'—'+PRINT+(n && '            共印'+n+'份')],
+    写在括号里:[para(cc)+para(print,line)+para('（共印 30 份）'),(n) => CC+'—'+PRINT+(n && '（共印 '+n+' 份）')],
+    存档共印:[para(cc)+para(print,line)+para('存档共印30份',{props:right}),(n) => CC+'—'+PRINT+(n && '存档共印'+n+'份')],
+    上面:[para(cc)+para('（共印30份）',{props:right})+para(print,line),(n) => CC+(n && '（共印'+n+'份）')+'—'+PRINT],
+    最上面一行:[para('共印30份')+para(print,line),(n) => (n && '共印'+n+'份')+'—'+PRINT],
+    同一行右边:[para(cc)+para(print+'　（共印30份）',line),(n) => CC+'—'+PRINT+(n && '　（共印'+n+'份）')]
+  };
+  for (const [name,[tail,want]] of Object.entries(made)) {
+    assert.deepEqual(own(parsed(blanks(2)+tail)),[['30','共印份数',false,'user_only']],name);
+    const text = copies => imprintOf(write(blanks(2)+tail,{copies})).replace(/\t/g,'');
+    assert.equal(text('20'),want('20'),name);
+    assert.equal(text(''),want(''),name);
+    // 用户把「共印」和括号一起写进来的，不写两遍。
+    for (const value of ['20份','共印20份','（共印20份）','存档共印20份。']) assert.equal(text(value),want('20'),name+value);
+  }
+  // 和「校对：」写在一行的，从那一栏里分出来。
+  const proof = parsed(para(cc)+para(print)+para('校对：示例市教育局办公室    共印26份'));
+  assert.deepEqual(own(proof).map(x => x[0]),['26']);
+  assert.ok(proof.blocks.every(b => b.slots.every(s => s.key === 'copies' || !b.text.slice(s.start,s.end).includes('共印'))));
+  // 不挨着版记的，看不出是不是版记里的份数。一行里写着两个数的，也留给用户决定。
+  assert.deepEqual(own(parsed(para('共印30份')+para('示例市教育局',{props:right})+para('2026年10月7日',{props:right}))),[]);
+  assert.deepEqual(own(parsed(para(cc)+para(print)+para('共印 20 份，存档 2 份'))),[]);
+});
 test('正文最后一段是「抄送：…」的，不并进下面的版记',()=>{
   const list = write(para('抄送：示例市公安局。')+para(cc)+para(print),{},b => /公安局/.test(b.text) ? {disposition:'FLOW',slots:[],role:'body'} : /^示例市教育局$|^2026/.test(b.text) ? {disposition:'REMOVE',slots:[]} : undefined);
   assert.equal(imprintOf(list),CC+PRINT);

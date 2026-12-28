@@ -5,12 +5,12 @@ import { all } from './xml.js';
 export const MAIN = 'word/document.xml';
 const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
   copy_no: '份号', secret_level: '密级和保密期限', urgency: '紧急程度',
-  red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
+  red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期', copies: '共印份数' };
 export const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
 for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
   密级:'secret_level', 密级与保密期限:'secret_level', 保密期限:'secret_level', 缓急:'urgency', 缓急程度:'urgency',
   发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
-  主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
+  主送:'addressee', 印发份数:'copies', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
 export const optionalHead = {
   copy_no:/^(?:\d{6}|[X×_]{6})$/,
   secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)?$/,
@@ -43,6 +43,16 @@ export function fieldBlock(block, label) {
   if (s.key === 'doc_no') [s.start,s.end] = numberSpan(block.text,s.start,s.end);
   return { ...block, disposition: 'FIELD', slots: [s] };
 }
+const copies = /[（(]?\s{0,3}(?:存\s{0,3}档\s{0,3})?共\s{0,3}印\s{0,3}[:：]?([\s\dX×_*＊〇○一二三四五六七八九十百]*)份\s*[）)]?[。.\s]*$/d;
+/** 版记里的「共印30份」「（共印30份）」「存档共印30份」，单独一行或者写在一行的最后。from 是从哪里开始写的，start、end 是份数的位置。 */
+export function copiesOf(text) {
+  const m = copies.exec(text);
+  if (!m) return null;
+  const [start,end] = m.indices[1], own = m[1].trim();
+  return { from:m.index, start:own ? start+m[1].length-m[1].trimStart().length : start, end:own ? start+m[1].trimEnd().length : end };
+}
+/** 去掉行尾的「共印30份」，剩下的才是这一行本来写的。 */
+export const offCopies = text => { const own = copiesOf(text); return own ? text.slice(0,own.from).trimEnd() : text; };
 /** 一段里有几处要填的，一律按先后排好。先认出哪一处、先留空哪一处，都不影响次序；编译按这个次序写标记，起的名称也落在第一处。 */
 export const inPlace = list => [...list].sort((x,y) => x.start-y.start || x.end-y.end);
 export function bind(b, role, required = true, range) {

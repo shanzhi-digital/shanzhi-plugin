@@ -1,4 +1,4 @@
-import { blanks, normal, optionalHeadKey } from './blocks.js';
+import { blanks, normal, offCopies, optionalHeadKey } from './blocks.js';
 import { startsWithSurname } from './person.js';
 
 const roles = ['pre','red_head','doc_no','issuer_person','title','subtitle','contents','addressee','body',
@@ -205,11 +205,11 @@ function result(f,role,only,i) {
 const printed = new RegExp('^[^:。;,、《》]{3,40}?'+day+'日([印编制发刷]{0,4})$');
 /**
  * 版记里印发机关和日期那一行是第几行。按它在页面上的样子认：正文写完以后，一行两头分别是单位和日期，
- * 排在成文日期或抄送后面、字比正文小、被空行或线推开，凑够两样才算。写着「印发」「印制」的本身就够，但写在正文前面的是标题。
+ * 排在成文日期或抄送后面、字比正文小、被空行或线推开，凑够两样才算。行尾的「共印30份」另算，不看。写着「印发」「印制」的本身就够，但写在正文前面的是标题。
  */
 export function printRows(lines) {
   if (!lines.length) return [];
-  const all = lines.map(l => ({...l,t:normal(l.text)})), size = bodySize(all), rows = [];
+  const all = lines.map(l => ({...l,text:offCopies(l.text),t:normal(offCopies(l.text))})), size = bodySize(all), rows = [];
   let begun = false, behind = false;
   for (const [i,f] of all.entries()) {
     if (f.cell) continue;
