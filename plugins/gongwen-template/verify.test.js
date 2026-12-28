@@ -5,6 +5,7 @@ import {fixture,ns,p,run} from './fixtures.js';
 import {paintPage,pagesOf} from './draw.js';
 import {sha256} from './lib/common.js';
 import {MAIN} from './lib/blocks.js';
+import {change} from './lib/edit.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
@@ -162,15 +163,31 @@ test('what the compiler reports as dropped reaches the user in plain words',()=>
   assert.deepEqual([big(head,true),big(head,false),big(flow,true)],[[lead+'请在「固定图片」里勾选'],[mend],[mend]]);
   // 和量出来的「红线少了」是同一处。
   assert.deepEqual(checkTemplate(parsed,{...compiled,dropped:[{region:'head',kind:'line'}]}).notes,[{place:'红线',text:'红头里有一条线没有放进模板，需要时请在成品里补上'}]);
-  assert.deepEqual(told(dropped),['落款的栏目名「传真」「联系人」没有放进模板。请在「逐段查看和修改」里把这一段改成固定保留，或者在成品里补上','红头里的「内部资料」'+how,'版记里有一条线没有放进模板，需要时请在成品里补上','来样里有一个表格没有放进模板，需要时请在成品里补上']);
+  assert.deepEqual(told(dropped),['落款的栏目名「传真」「联系人」没有放进模板。请在成品里补上','红头里的「内部资料」'+how,'版记里有一条线没有放进模板，需要时请在成品里补上','来样里有一个表格没有放进模板，需要时请在成品里补上']);
 });
-test('column names that would go with the old content, and lines cleared above the title, show before anything is compiled',()=>{
-  const {parsed}=make(usual),set=(text,slots)=>({...parsed,blocks:[...parsed.blocks,{id:'x',part:MAIN,text,disposition:'FIELD',role:'aux',slots}]});
-  const text='联系人：张三　电话：0571-12345678',one=set(text,[{key:'field_a',label:'联系人',start:4,end:text.length}]);
-  assert.deepEqual(sourceNotes(one).map(n=>n.text),['「电话」会和后面的旧内容一起换掉，新公文里要自己补上']);
-  // 栏目名在字段外面的，不会丢。
-  assert.deepEqual(sourceNotes(set(text,[{key:'field_a',label:'联系人',start:4,end:6},{key:'field_b',label:'电话',start:10,end:text.length}])),[]);
-  assert.deepEqual(sourceNotes(set('应聘人员签名：',[{key:'signer',label:'落款机关',start:0,end:7}])),[{item:'signer',text:'「应聘人员签名」会和后面的旧内容一起换掉，新公文里要自己补上'}]);
+test('a lost column name is told once, and fixing it is only advised when the fix can be saved',()=>{
+  const well='服务机构法定代表人）：',odd='院系领导/部级单位负责人签字：',tell=q=>checkTemplate(q,compileTemplate(q)).notes.map(n=>n.text),keep=(q,text)=>change(q,q.blocks.filter(b=>b.text===text).map(b=>({id:b.id,disposition:'KEEP'})));
+  const lost=(...rows)=>make([...usual,...rows.map(t=>p(t))]).parsed,go=who=>'请在「逐段查看和修改」里把'+who+'所在的段落改成固定保留，';
+  // 改得成的说去改，照着改完就不再提。
+  const one=lost(well); assert.deepEqual(tell(one),['落款的栏目名「服务机构法定代表人」没有放进模板。'+go('它')+'或者在成品里补上']);
+  assert.deepEqual(tell(keep(one,well)),[]);
+  // 改了也存不了的，只说补上。
+  const other=lost(odd); assert.throws(()=>compileTemplate(keep(other,odd)),{code:'RESIDUE'});
+  assert.deepEqual(tell(other),['落款的栏目名「院系领导/部级单位负责人签字」没有放进模板。请在成品里补上']);
+  // 两种都有，也只有一句，写明哪个改得成。
+  assert.deepEqual(tell(lost(well,odd)),['落款的栏目名「服务机构法定代表人」「院系领导/部级单位负责人签字」没有放进模板。'+go('「服务机构法定代表人」')+'其余的在成品里补上']);
+  // 单独改都存得了，一起改就没有要填的地方了：只叫人改一个。
+  const bare=parseDocx(fixture(p(well)+p('审查人员签名：'))),slot=(b,key)=>({...b,disposition:'FIELD',role:'aux',slots:[{key,label:'内容'+key,required:false,policy:'user_only',kind:'text',start:0,end:b.text.length}]});
+  const pair={...bare,blocks:bare.blocks.map((b,i)=>slot(b,'field_'+i))};
+  for(const b of pair.blocks) assert.ok(compileTemplate(keep(pair,b.text)));
+  assert.throws(()=>compileTemplate(pair.blocks.reduce((q,b)=>keep(q,b.text),pair)));
+  assert.match(tell(pair)[0],/把「服务机构法定代表人」所在的段落改成固定保留，其余的在成品里补上$/);
+  // 不在同一块的也合成一句，同名的只算一个，最多点三个。
+  const {parsed,compiled}=make(usual),many=['甲栏','乙栏','甲栏','丙栏','丁栏'].map((text,i)=>({region:i ? 'closing' : 'title',kind:'label',text}));
+  assert.deepEqual(checkTemplate(parsed,{...compiled,dropped:many}).notes.map(n=>n.text),['来样的栏目名「甲栏」「乙栏」「丙栏」等 4 个没有放进模板。请在成品里补上']);
+});
+test('lines cleared above the title show before anything is compiled',()=>{
+  const {parsed}=make(usual);
   assert.deepEqual(sourceNotes(parsed),[]);
   const unit={id:'y',part:MAIN,text:'示例市民政局',disposition:'REMOVE',role:'body',slots:[]},above=list=>sourceNotes({...parsed,blocks:list}).map(n=>n.text.slice(0,16));
   assert.deepEqual(above([parsed.blocks[0],unit,...parsed.blocks.slice(1)]),['红头里的「示例市民政局」会清掉。']);

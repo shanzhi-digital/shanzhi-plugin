@@ -225,16 +225,8 @@ function mergeFields(job, input, human) {
   }
   return {fields,locked,given:seen};
 }
-/** 核对卡上的六项，加上从来样就看得出来的提醒。对得上某一项的写在那一行，其余单列。 */
-function reviewed(parsed) {
-  const outline = overview(parsed), notes = [];
-  for (const {item,text} of sourceNotes(parsed)) {
-    const row = outline.items.find(x => x.item === item);
-    if (row) row.hint = [row.hint,text].filter(Boolean).join('；');
-    else notes.push(text);
-  }
-  return {...outline,notes};
-}
+/** 核对卡上的六项，加上从来样就看得出来的提醒。 */
+const reviewed = parsed => ({...overview(parsed),notes:sourceNotes(parsed).map(x => x.text)});
 // 超过八页左右的，不必先试着画全部页。
 const lengthy = ({blocks}) => blocks.reduce((sum,b) => sum+b.text.length,0) > 6000;
 function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
