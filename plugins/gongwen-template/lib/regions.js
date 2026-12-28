@@ -314,9 +314,9 @@ const rowsIn = n => n.name === 'w:tbl' ? rowsOf(n).map(row => cellsOf(row).map(c
  */
 export function readParts(main, blocks, { approved, blank, leads, pinned, rebuilt, look }) {
   const list = bodyOf(main).children.filter(n => solid(n) || n.name === 'w:sectPr'), byNode = new Map(blocks.map(b => [b.node,b])), stray = strays(main,blocks,approved,look), rules = slimLines(blocks,approved,look), sections = sectionsOf(main);
-  // 细图嵌在行里的，原处换成一条一样长、一样粗的线，位置才和来样一样。
+  // 细图嵌在行里的，原处换成一条一样长、一样粗的线，位置才和来样一样。浮动的还画在那一段下面。
   for (const [n,rule] of rules) walk(n,c => {
-    const at = c.children?.findIndex(x => x.name === 'w:drawing' && child(x,'wp:inline') && unwanted(x,approved) && slim(x));
+    const at = c.children?.findIndex(x => (x.name === 'w:drawing' ? child(x,'wp:inline') : x.name === 'w:pict' && !x.children.some(s => /position:\s*absolute/.test(s.attrs?.style))) && unwanted(x,approved) && slim(x));
     if (!(at >= 0)) return;
     const [wide,tall] = sizeOf(c.children[at]).map(x => Math.round(x/127)/100), color = rule['w:color'];
     c.children[at] = el('w:pict',{'xmlns:v':'urn:schemas-microsoft-com:vml'},[el('v:rect',{style:'width:'+wide+'pt;height:'+tall+'pt',fillcolor:'#'+(color === 'auto' ? '000000' : color),stroked:'f'})]);
