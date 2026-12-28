@@ -26,6 +26,15 @@ test('the issuing body in the page header and footer stays, this issue\'s own wo
   // 期号、日期和这一份的题目每次都不一样，交给用户决定。
   for(const head of ['2026年第7期刊登','关于开展示例工作的通知','2026全球示例教育创新国际会议','王小明']) assert.equal(at(framed(head,'第1页'),'header1').disposition,'REVIEW',head);
 });
+test('a header naming the kind of document after the place stays as well',()=>{
+  // 「常」「江」也是姓氏，后面跟着省市县区名的说的是地方。
+  for(const head of ['常州市行政规范性文件','示例县规范性文件','江北新区行政规范性文件','示例省人民政府规章','示例自治州规章']){
+    const q=framed(head,'第1页'); assert.equal(at(q,'header1').disposition,'KEEP',head);
+    assert.ok(readZip(compileTemplate(q).cleanDocx).get('word/header1.xml').toString().includes(head));
+  }
+  // 写着这一份的名称、期号、年份的，旁边还写着别的的，照旧交给用户。
+  for(const head of ['关于示例市行政规范性文件','示例市行政规范性文件管理办法','示例市行政规范性文件第5期','2026年示例市规范性文件','示例市行政规范性文件　　王小明','王小明规范性文件']) assert.equal(at(framed(head,'第1页'),'header1').disposition,'REVIEW',head);
+});
 test('a masthead printed in black still is one',()=>{
   const file=parse(title('示例市人力资源和社会保障局文件',36),para('示人社发〔2026〕37号','center'),usual,closing);
   assert.deepEqual([find(file,'保障局文件').disposition,find(file,'保障局文件').role],['KEEP','red_head']);

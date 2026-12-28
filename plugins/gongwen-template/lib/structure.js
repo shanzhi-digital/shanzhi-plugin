@@ -125,6 +125,8 @@ function bindMasthead(b, {align,red,size}, opening, short = opening) {
 // 「某某报告会」「首届运动会」是一次活动的名称，不是机关。
 const eventName = /(?:报告|运动|座谈|研讨|交流|发布|推进|动员|表彰|推介|洽谈|博览|培训)会$|首届/;
 const edgeText = /^(?!关于|各|请)[^\d,。;:]{2,30}(?:[局厅部委办会院校处科室所站]|中心|公司|政府|机关|大学|集团|支部)(?:规章|(?:行政)?规范性文件|文件|公报|发布)?$|^[\u4e00-\u9fa5]{2,10}(?:通知书|决定书|告知书|意见书|委托书|建议书|文书|稿纸)$/;
+// 「某某市行政规范性文件」写的是地名，不是机关，说的也是这一类文件，每一份都一样。
+const edgePlace = /^[\u4e00-\u9fa5]{2,12}(?:省|自治区|市|州|盟|地区|区|县|旗)(?:行政规范性文件|规范性文件|规章)$/;
 // 原文隔着空白写了几样东西的也不能整行留下。
 const sameEachTime = text => { const parts = text.trim().split(/\s+/); return !ownWords.test(normal(text)) && (parts.length === 1 || parts.every(x => x.length === 1)); };
 // 简报、纪要的刊头，下面跟着期号。
@@ -183,6 +185,7 @@ function bindKnown(blocks, styles, formatter) {
       else if (!b.slots.length && pageNumber(b) && (!/\d/.test(pageParts(b).outside) || lonePage(b,places.get(b)))) Object.assign(b,{disposition:'KEEP',role:'page'});
       // 红头也有画在页眉里的大红字，和写在正文上面的按同样的条件认。
       else if (b.disposition === 'REVIEW' && !b.slots.length && b.part.startsWith('word/header') && headerMast.test(normal(t)) && bindMasthead(b,formatter.paragraph(b.node),true,false)) b.headed = true;
+      else if (b.disposition === 'REVIEW' && !b.slots.length && edgePlace.test(normal(b.text)) && sameEachTime(b.text)) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       else if (b.disposition === 'REVIEW' && !b.slots.length && edgeText.test(normal(b.text)) && !eventName.test(normal(b.text)) && normal(b.text).length > 3 && sameEachTime(b.text) && !(/[书件纸]$/.test(normal(b.text)) && startsWithSurname(normal(b.text)) && !/(?:局|厅|委|府|院|会)/.test(b.text))) Object.assign(b,{disposition:'KEEP',role:'red_head'});
       continue;
     }
