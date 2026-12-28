@@ -120,7 +120,7 @@ function dropWestern(doc) {
  */
 export function forEngine(docx) {
   const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
-  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'));
+  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), list = files.get('word/numbering.xml'), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'),list && parseXml(list));
   let changed = false;
   for (const [name,data] of files) if (story.test(name) || /^word\/(?:styles|numbering)\.xml$/.test(name)) {
     const text = story.test(name), points = text && (indented || chars(data)), tails = text && /[ \u3000]<\/w:t>/.test(data), western = [...String(data).matchAll(/<w:rFonts [^>]*w:eastAsia="([^"]+)"/g)].some(([,font]) => !eastern.test(font));

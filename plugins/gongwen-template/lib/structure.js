@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, copiesOf, datePattern, dateShape, fiel
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, cardSide, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, cardSide, columnGroups, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
 
@@ -168,7 +168,7 @@ function bindPrint(blocks, lines, byId, picked) {
     bind(b,'print_info',false);
     all[i].print = true;
     if (all[i].cell) {
-      for (const x of all) if (x !== all[i] && x.cell && x.row === all[i].row && free(byId.get(x.id)) && !copyLine.test(x.text)) Object.assign(byId.get(x.id),{disposition:'REMOVE',role:'banji'});
+      for (const x of all) if (x !== all[i] && x.cell && x.row === all[i].row && free(byId.get(x.id)) && !copyLine.test(x.text)) Object.assign(byId.get(x.id),{disposition:'REMOVE',gone:'joined',role:'banji'});
       continue;
     }
     // 分送的单位多时折成几行，字和印发那一行一样大。
@@ -223,7 +223,7 @@ function bindKnown(blocks, styles, formatter) {
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
     if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
-    else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) b.disposition = 'REMOVE';
+    else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) Object.assign(b,{disposition:'REMOVE',gone:'filler'});
     else if (/^(?:抄\s*送|抄\s*报|送)\s*[:：]/.test(t) || /^[（(](?:抄\s*送|抄\s*报)\s*[:：].*[）)]$/.test(t)) {
       bindCopy(b);
       afterCc = true;
@@ -232,7 +232,7 @@ function bindKnown(blocks, styles, formatter) {
       bindCopy(b);
       continue;
     } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
-      b.disposition = 'REMOVE';
+      Object.assign(b,{disposition:'REMOVE',gone:'joined'});
       continue;
     // 印发机关和日期那一行看整篇版式，由 bindPrint 认。
     } else if (open && !b.cell && !optionalHeadKey(t) && !headPattern.test(t) && !headline.test(t.replace(/\s/g,'')) && bindMasthead(b,formatter.paragraph(b.node),opening,false)) continue;
@@ -563,7 +563,7 @@ function applyPick(b, line, item, {picks,host}, dated) {
   else if (item === 'appendix') b.role = 'appendix';
   else if (b.id === host[item] && item === 'doc_no' && headPattern.exec(b.text)?.[2]) bindPair(b,'doc_no','issuer_person',headPattern.exec(b.text).indices.slice(1),true);
   else if (b.id === host[item]) bind(b,item,true,b.cell || b.box ? undefined : [lead(b),b.text.trimEnd().length]);
-  else Object.assign(b,{disposition:'REMOVE',slots:[],role:item+'_continuation'});
+  else Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:item+'_continuation'});
 }
 /** 用户指定了某一项的位置，别处就不再是这一项。 */
 function release(blocks, picks) {
@@ -587,7 +587,7 @@ function single(blocks, manual) {
     for (const [i,b] of main.entries()) {
       if (b.given || manual.has(b.id) || !holder(b,key)) continue;
       if (last === undefined) last = i;
-      else if (last === i-1 && b.slots.length === 1) { Object.assign(b,{disposition:'REMOVE',slots:[],role:key+'_continuation'}); last = i; }
+      else if (last === i-1 && b.slots.length === 1) { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:key+'_continuation'}); last = i; }
       else Object.assign(b,{disposition:'REVIEW',slots:[],role:'body'});
     }
   }
@@ -782,7 +782,7 @@ function joinList(blocks, manual) {
   for (const b of blocks) if (b.part === MAIN && !b.box && !b.cell && b.text.trim()) {
     const last = above?.slots.at(-1), open = last && ['aux','note'].includes(above.role) && above.disposition === 'FIELD' && !above.text.slice(last.end).trim();
     if (open && /、\s*$/.test(above.more || above.text) && !manual.has(b.id) && !/[:：]/.test(b.text) && (b.disposition === 'REVIEW' || b.role === 'note' && b.disposition === 'FIELD')) {
-      Object.assign(b,{disposition:'REMOVE',role:above.role,slots:[]}); last.kind = 'multi'; above.more = b.text;
+      Object.assign(b,{disposition:'REMOVE',gone:'joined',role:above.role,slots:[]}); last.kind = 'multi'; above.more = b.text;
     } else above = b;
   }
   for (const b of blocks) delete b.more;
@@ -803,7 +803,7 @@ function mirror(blocks) {
   const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
   for (const b of blocks) if (b.twin) {
     const from = byId.get(b.twin);
-    for (const k of ['text','original','disposition','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
+    for (const k of ['text','original','disposition','gone','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
     b.slots = from.slots.map(s => ({...s}));
   }
 }
@@ -833,7 +833,8 @@ export function leaveBlank(blocks, manual) {
   }
   for (const {b,s} of spare.filter(list => chosen.has(list)).flat()) {
     if (named.some(list => list[0].s === s || list.some(x => x.s === s))) { setAside(b,s); if (!b.slots.length) b.disposition = stays({...b,disposition:'KEEP'}) ? 'KEEP' : 'REVIEW'; }
-    else Object.assign(b,{disposition:s.apart && b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',spare:[s],slots:[]});
+    // 清掉旧值、留空给人手写的格子，用户在提醒里看得到，理由不写。
+    else Object.assign(b,{disposition:s.apart && b.text.slice(s.start,s.end).trim() ? 'REMOVE' : 'KEEP',gone:undefined,spare:[s],slots:[]});
   }
 }
 const spareNote = '要填的地方超过 12 处，';
@@ -908,13 +909,13 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
         bindOptional(b,cosigners++ ? '会签人'+cosigners : '会签人','issuer_person');
         Object.assign(b.slots[0],end > from ? {start:from,end} : {start:own.trimEnd().length,end:b.text.length});
       } else {
-        Object.assign(b,{disposition:'REMOVE',role:'issuer_person',slots:[]});
+        Object.assign(b,{disposition:'REMOVE',gone:'joined',role:'issuer_person',slots:[]});
         const above = blocks.slice(0,blocks.indexOf(b)).findLast(x => x.role === 'issuer_person' && x.slots.length);
         if (above && !above.cell) above.slots.at(-1).kind = 'multi';
       }
     }
     else if (role === 'title' && !titled) {
-      if (title) Object.assign(b,{disposition:'REMOVE',role:'title_continuation'});
+      if (title) Object.assign(b,{disposition:'REMOVE',gone:'joined',role:'title_continuation'});
       else bind(b,'title');
       title = true;
     } else if (role === 'subtitle') {
@@ -922,7 +923,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
       // 一句话断成几行的，跟着第一行一起换掉。
       // 「——在某某大会」下一行接着写「第二次会议上」的，也是同一句。
       const told = i && at(i-1).role === 'subtitle' && /^[—–-].*(?:大会|会议|全会)$/.test(at(i-1).text.trim()) && /(?:会议?上?|报告|讲话|发言)[)）]?$/.test(t) && !/^[—–(（-]/.test(t);
-      if (told || result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',slots:[],role:'subtitle'}); continue; }
+      if (told || result.lines[i].tail) { Object.assign(b,{disposition:'REMOVE',gone:'joined',slots:[],role:'subtitle'}); continue; }
       // 标题下的日期和单位每份都会变，文末没有时才当作落款。
       // 「（征求意见稿）（2026年1月）」写着两样，整行按副标题填。「——在某某大会上」「——某某大会」说的是在哪里讲的，不是落款。
       const key = result.lines[i+1]?.tail ? '' : dateShape.test(normal(t)) && !/[)）][(（]/.test(normal(t)) ? 'date' : /(?:局|厅|委|办|会|院|校|部|处|室|公司|政府|中心|支部|大学|机关)$/.test(t) && !/^[—–-].*(?:大会|会议|全会)$/.test(t) ? 'signer' : '';
@@ -935,7 +936,7 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     else if (role === 'pre') bindMark(b,rows);
     else if (role === 'note' && /^[(〔【\[](?:此处)?请?(?:加盖|盖)?(?:红色|本?单位|公司|部门|机关|学校|业务)*(?:公章|印章|盖章|签章|章):?[)〕】\]]$/.test(normal(t))) {
       // 「（公章）」是盖章的位置，每份都一样，写着具体单位的不算。「〔此处加盖红色印章〕」是写给人看的说明，不进成品。
-      Object.assign(b,/此处/.test(t) ? {disposition:'REMOVE',role:'note'} : {disposition:'KEEP',role:'note'});
+      Object.assign(b,/此处/.test(t) ? {disposition:'REMOVE',gone:'filler',role:'note'} : {disposition:'KEEP',role:'note'});
     }
     else if (role === 'note') bind(b,'note',false);
     else if (role === 'appendix') b.role = 'appendix';
@@ -975,7 +976,7 @@ function markOld(blocks, lines, roles, given, itemised, chosen, remarks) {
   const mark = (list,old) => {
     if (old === 'appendix' && list.some(written)) return;
     for (const b of list) if (!b.box && b.disposition !== 'FLOW' && !chosen(b.id) && !written(b) && !marked.has(b.table) && !approvals.has(b.table))
-      Object.assign(b,itemised.has(old+'_text') ? {apart:old} : {old},b.readOnly || itemised.has(old+'_text') ? {} : {disposition:'REMOVE',drop:true});
+      Object.assign(b,itemised.has(old+'_text') ? {apart:old} : {old},itemised.has(old+'_text') ? {} : {gone:old},b.readOnly || itemised.has(old+'_text') ? {} : {disposition:'REMOVE',drop:true});
   };
   const start = main.findIndex(b => b.role === 'appendix');
   const stop = imprintStart(main,start >= 0 ? start : Math.max(flow,0));
@@ -1005,13 +1006,14 @@ function imprintStart(main, start) {
   // 名单总有顿号或逗号，最后以句号收尾，不像名单的交给用户。抄送那一行停在逗号上的，后面一行只剩一家也是。
   const list = more.map(b => b.text).join('').trim();
   if (more.length && more.length <= 3 && /[、，,]/.test(main[cc].text.trim().slice(-1)+list) && /。$/.test(list) && more.every(b => !b.cell && b.disposition === 'REVIEW' && b.text.trim().length <= 80 && !/[；;：:！!？?]|。./.test(b.text.trim()))) {
-    for (const b of more) Object.assign(b,{disposition:'REMOVE',role:'cc'});
+    for (const b of more) Object.assign(b,{disposition:'REMOVE',gone:'joined',role:'cc'});
     stop = cc;
     back();
   }
   // 只有横线和登记号的，不是版记。
   if (!main.slice(stop).some(imprint)) return main.length;
-  for (const b of main.slice(stop)) if (ruled(b) || b.disposition === 'REVIEW' && !b.cell && headPattern.test(b.text)) Object.assign(b,{disposition:'REMOVE',role:'banji',slots:[]});
+  // 登记号说不清是谁的，不写理由。
+  for (const b of main.slice(stop)) if (ruled(b) || b.disposition === 'REVIEW' && !b.cell && headPattern.test(b.text)) Object.assign(b,{disposition:'REMOVE',gone:ruled(b) ? 'line' : undefined,role:'banji',slots:[]});
   return stop;
 }
 function bindBody(blocks, lines, roles, fixed) {
@@ -1052,7 +1054,7 @@ function clearAttachmentSamples(main) {
     }
     examples.push(b);
   }
-  if (lines >= 2) for (const b of examples) b.disposition = 'REMOVE';
+  if (lines >= 2) for (const b of examples) Object.assign(b,{disposition:'REMOVE',gone:'filler'});
 }
 /** 留在母版里的文字不能含有这些历史内容。红头是机关名称，不在此列。 */
 function historicalOf(blocks) {
@@ -1106,7 +1108,7 @@ function headRules(blocks, skip) {
     else if (t.length >= 30 && /[,。;]/.test(t) || /^(?:[一二三四五六七八九十]+、|第[一二三四五六七八九十]+[章条])/.test(t) || /:/.test(t) && !headPattern.test(b.text) && !/^(?:签发人|会签人|签发|会签)/.test(t)) break;
   }
   // 上面有字、够长的，成品里照画；别的留给用户决定。
-  for (const b of found) if (b !== main[0] && typedLine.test(b.text)) Object.assign(b,{disposition:'REMOVE',role:'divider'});
+  for (const b of found) if (b !== main[0] && typedLine.test(b.text)) Object.assign(b,{disposition:'REMOVE',gone:'line',role:'divider'});
   return found;
 }
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
@@ -1156,12 +1158,13 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   }
   const result = outline(lines,{pins:fixed,only,settled:new Set(Object.keys(picks)),whole,marked:base.some(b => b.text.includes('{{')),titled:blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title'))});
   // 只写着 {{正文}} 的段落，正文不在这里时就没有用了。
-  for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) byId.get(line.id).disposition = 'REMOVE';
+  for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) Object.assign(byId.get(line.id),{disposition:'REMOVE',gone:'filler'});
+  for (const [i,f] of result.lines.entries()) if (f.listed) byId.get(lines[i].id).listed = true;
   const rows = apply(blocks,lines,result,itemised,picked,picking,manual);
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
   release(blocks,picks);
-  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:inPlace(slots).map(s => ({...s}))}); }
+  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{gone:rest.disposition === 'REMOVE' ? 'user' : undefined,slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
   bindCopies(blocks,b => picked.has(b.id) || manual.has(b.id));
@@ -1170,6 +1173,10 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));
+  const flow = blocks.filter(b => b.part === MAIN && !b.box).map((b,i,main) => ({b,gap:!main[i-1]?.text.trim()})).filter(({b}) => b.disposition === 'FLOW' && b.text.trim());
+  for (const [i,place] of columnGroups(flow.map(({b,gap}) => ({text:b.text,heading:/^h[1-3]$/.test(b.role),listed:b.listed,gap}))).entries()) if (place) flow[i].b.column = place;
+  // 理由只跟着清掉的段落走，后来又留下、改成字段的不带。
+  for (const b of blocks) if (b.disposition !== 'REMOVE' || !b.gone) delete b.gone;
   const isTitle = b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title');
   const titled = blocks.find(b => b.part === MAIN && isTitle(b)) || blocks.find(isTitle);
   const title = blocks.filter(b => b === titled || continued(b) === 'title').map(b => b.text.trim()).join('');

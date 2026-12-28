@@ -12,7 +12,13 @@ const aligns = { both:'left', start:'left', end:'right', distribute:'distribute'
 // 中文等宽字符按一个字宽，其余按半个字宽。
 export const textWidth = (text,size) => [...text].reduce((sum,ch) => sum + (ch.codePointAt(0) > 255 ? 20 : 10) * size,0);
 
-export function createFormatter(stylesDoc) {
+/** 某个编号的某一级：[这一级的定义, 这个编号自己改过的地方]。 */
+export function levelOf(numberingDoc, numId, level = '0') {
+  const root = child(numberingDoc,'w:numbering'), num = numId && all(root,'w:num').find(n => n.attrs['w:numId'] === numId), override = num && all(num,'w:lvlOverride').find(n => n.attrs['w:ilvl'] === level);
+  const abstract = num && all(root,'w:abstractNum').find(n => n.attrs['w:abstractNumId'] === val(child(num,'w:abstractNumId')));
+  return [child(override,'w:lvl') || all(abstract,'w:lvl').find(n => n.attrs['w:ilvl'] === level),override];
+}
+export function createFormatter(stylesDoc, numberingDoc) {
   const root = child(stylesDoc,'w:styles'), defaults = child(root,'w:docDefaults');
   const baseRun = child(child(defaults,'w:rPrDefault'),'w:rPr'), basePara = child(child(defaults,'w:pPrDefault'),'w:pPr');
   const styles = new Map(all(root,'w:style').map(n => [n.attrs['w:styleId'],n]));
@@ -36,6 +42,11 @@ export function createFormatter(stylesDoc) {
     known.set(id,found);
     return found;
   }
+  const numbers = new Map(), numbered = node => {
+    const key = [val(child(node,'w:numId')),val(child(node,'w:ilvl'))].join(' ');
+    if (node && !numbers.has(key)) numbers.set(key,child(levelOf(numberingDoc,val(child(node,'w:numId')),val(child(node,'w:ilvl')))[0],'w:pPr'));
+    return numbers.get(key);
+  };
   const layers = (own,ids,key,base) => [own,...ids.flatMap(id => chain(id,key)),base].filter(Boolean);
   const pick = (list,name) => list.map(n => child(n,name)).find(Boolean);
   const attr = (list,name,...keys) => {
@@ -55,7 +66,10 @@ export function createFormatter(stylesDoc) {
    * 一起写着的磅值是存盘时算好的副本，四万多段里差 2 毫米以上的只有千分之三，还常是旧数：改了样式的字号没跟着更新，Word 自带的「日期」样式写着
    * 25 个字、100 磅值，首行写着 31680 的是能写的最大值，都不能信。没写字数或字数是 0 的才看磅值。
    */
-  function indents(list, size) {
+  function indents([own,...rest], size) {
+    // 段落自己挂着自动编号的，编号那一级的缩进盖在样式上面，一项一项地盖：来样里样式写着首行空两个字的，Word 挂编号时要另写一个 0 去抵消；
+    // 左缩进写几个字的，存盘的磅值都正好是这几个字加上编号那一级的悬挂。
+    const list = [own,numbered(child(own,'w:numPr')),...rest].filter(Boolean);
     const byChars = [], base = runFormat(undefined,normal).size;
     const find = (name, names, unit, more = () => 0) => {
       const levels = list.map(n => side(n,...names)), chars = levels.find(l => l[0] !== undefined)?.[0];
@@ -131,6 +145,7 @@ const drawn = ['w:drawing','w:pict','mc:AlternateContent'];
  * 空段、线条和分节只记在下一段有文字的段落上。
  */
 export function describeLines(blocks,docs,mainPart = 'word/document.xml') {
+  // 识别不看编号那一级的缩进：编号顶格的小标题，不该说成没有空两格。
   const formatter = createFormatter(docs.get('word/styles.xml')), width = textAreaWidth(docs.get(mainPart)), lines = [];
   let gap = 0, rule = false, broken = false;
   for (const b of blocks) {
