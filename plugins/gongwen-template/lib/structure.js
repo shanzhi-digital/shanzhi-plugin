@@ -1,7 +1,7 @@
 import { child, all, parseXml, walk, textOf } from './xml.js';
 import { readZip } from './zip.js';
 import { humanOnly, sha256 } from './common.js';
-import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fingerprints, flowSpacer, headPattern, normal, optionalHeadKey, placeholder, slot } from './blocks.js';
+import { MAIN, bind, bindPair, continued, datePattern, dateShape, fieldBlock, fingerprints, flowSpacer, headPattern, inPlace, normal, optionalHeadKey, placeholder, slot } from './blocks.js';
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
@@ -290,7 +290,7 @@ function leaveNames(b, open = false) {
   // 抄送、印发整行填写，抬头由写作那一步补上。
   if (['cc','print_info'].includes(b.role) || !b.slots.length) return;
   const taken = new Set();
-  b.slots = b.slots.flatMap(s => {
+  b.slots = inPlace(b.slots.flatMap(s => {
     const list = columnsIn(b.text.slice(s.start,s.end),b.names);
     if (!list || wholeItem(s.key,list)) return [s];
     const sign = s.key === 'signer' || s.label === beforeDay, first = list.find(x => !x.label) || list[0];
@@ -313,7 +313,7 @@ function leaveNames(b, open = false) {
     if (open) return made.slice(0,1);
     // 同名的两栏只填前一栏，后一栏留空。
     return made.filter(x => { const again = x.column && taken.has(x.key); taken.add(x.key); if (again) setAside(b,x); return !again; });
-  });
+  }));
   if (!b.slots.length) b.disposition = 'KEEP';
   b.parted = true;
 }
@@ -1073,7 +1073,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
   release(blocks,picks);
-  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:slots.map(s => ({...s}))}); }
+  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); Object.assign(b,rest,{slots:inPlace(slots).map(s => ({...s}))}); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
   harmonize(blocks,edits);

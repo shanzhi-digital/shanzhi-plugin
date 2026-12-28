@@ -5,7 +5,7 @@ import { convertWordArt } from './wordart.js';
 import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
-import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
+import { MAIN, aliases, fieldBlock, fingerprints, inPlace, normal, optionalHead, slot } from './blocks.js';
 import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
 import { takenFromText } from './kept.js';
@@ -217,7 +217,7 @@ function explicit(p, text, cell, warnings) {
       }
     }
   }
-  return result.sort((a,b) => a.start - b.start);
+  return inPlace(result);
 }
 /** 控件和来样里的标记同名的是同一个字段，用标记的编号。自动起的名称让开已有的标记。 */
 function matchControls(blocks) {

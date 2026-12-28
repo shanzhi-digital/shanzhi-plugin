@@ -320,3 +320,29 @@ test('a name read off the layout has to be made of ordinary words',()=>{
   assert.ok(c.text.includes('光谱范围：'));
   assert.ok(c.notes.some(x=>x.includes('「光谱范围」')));
 });
+
+const tidy=q=>{for(const b of q.blocks) for(const [i,s] of b.slots.entries()) assert.ok(s.start<=s.end&&(!i||b.slots[i-1].end<=s.start),b.text+JSON.stringify(b.slots.map(x=>[x.label,x.start,x.end])))};
+const columns=['单位负责人','联系电话','货物规格','评价年度','供应商名称（盖章）','法定代表人（签字）','项目负责人','地址','邮箱','申请单位','线索来源','验收结论'];
+test('several places on one line stay in order whatever was left blank first',()=>{
+  const line='单位负责人：李四，法定代表人（签字）：0000-1234567，法定代表人（签字）:张小明', many=['货物规格：甲类','申请单位：示例公司','联系电话：0000-1234567　　光谱范围：可见光','评价年度：2026年　　供应商名称（盖章）：示例公司','地址：示例路1号　　邮箱：a@example.com','项目负责人：王五　　验收结论：合格'];
+  let q=parse(...[...many,line].map(t=>body(t))); const b=at(q,line); assert.ok(b.spare?.length>1);
+  q=change(q,[{id:b.id,disposition:'FIELD',label:'附注',policy:'user_only',required:false}]);
+  tidy(q); assert.equal(at(q,line).slots[0].start,line.indexOf('李四'));
+  assert.ok(master(q).text.includes('单位负责人：'));
+  // 以前存下来的草稿里次序已经乱了的，重新识别时排好。
+  q.manual.get(b.id).slots.reverse(); assert.ok(q.manual.get(b.id).slots.length>1);
+  tidy(apply(q,pick(q,'signer',[at(q,'示例市教育局').id])));
+});
+test('any run of changes leaves the places on every line in order and apart',()=>{
+  let seed=20261227; const rnd=n=>{seed=(seed*1103515245+12345)%2147483648;return Math.floor(seed/2147483648*n)}, pickOne=list=>list[rnd(list.length)];
+  for(let round=0;round<60;round++){
+    const rows=Array.from({length:3+rnd(6)},()=>Array.from({length:1+rnd(3)},()=>pickOne(columns)+'：'+pickOne(['','李四','0000-1234567','2026年3月1日','　　'])).join(pickOne(['　　','，','    '])));
+    let q=parse(...rows.map(t=>body(t))); tidy(q);
+    for(let step=0;step<5;step++){
+      const b=pickOne(q.blocks.filter(x=>x.text.trim()&&!x.readOnly&&x.disposition!=='FLOW')), way=rnd(3);
+      if(way<2) q=change(q,[{id:b.id,disposition:way?'REMOVE':'FIELD',...(way?{}:{label:pickOne(['附注','字段3','联系人']),policy:'user_only',required:false})}]);
+      else { const r=pick(q,pickOne(['signer','date','doc_no']),[b.id]); if(r&&!r.failed) q=apply(q,r); }
+      tidy(q);
+    }
+  }
+});

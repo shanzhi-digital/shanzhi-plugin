@@ -34,6 +34,8 @@ export function slot(label, start, end, kind = 'single', hidden = false) {
 export function fieldBlock(block, label) {
   return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
 }
+/** 一段里有几处要填的，一律按先后排好。先认出哪一处、先留空哪一处，都不影响次序；编译按这个次序写标记，起的名称也落在第一处。 */
+export const inPlace = list => [...list].sort((x,y) => x.start-y.start || x.end-y.end);
 export function bind(b, role, required = true, range) {
   Object.assign(b, fieldBlock(b,role), {role});
   b.slots[0].required = required;
@@ -42,9 +44,9 @@ export function bind(b, role, required = true, range) {
 export function bindPair(b, first, second, ranges, required) {
   b.role = first;
   b.disposition = 'FIELD';
-  b.slots = [first,second].map((key,i) => ({
+  b.slots = inPlace([first,second].map((key,i) => ({
     ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
-  }));
+  })));
 }
 // 标题、文号、主送排成几行时，写进第一行，后面几行清除。
 const following = /^(title|doc_no|addressee)_continuation$/;

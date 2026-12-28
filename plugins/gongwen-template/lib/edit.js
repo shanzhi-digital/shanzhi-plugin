@@ -1,5 +1,5 @@
 import { check, humanOnly } from './common.js';
-import { flowEligible } from './blocks.js';
+import { flowEligible, inPlace } from './blocks.js';
 import { dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys } from './structure.js';
 import { reconcile } from './review.js';
 
@@ -20,7 +20,7 @@ export function change(parsed, changes) {
     check(disposition !== 'FLOW' || before.disposition === 'FLOW' || flowEligible(before));
     const {spare,...rest} = before;
     // 超过上限时先留空的格子，改回来还填原来那一处，栏目名不动。
-    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:spare.map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
+    const b = disposition !== 'FIELD' || before.slots.length ? before : spare ? {...rest,slots:inPlace(spare).map(s => ({...s}))} : patch.label === undefined && nameField(before) || nameField(before,patch.label || '字段'+(i+1));
     // drop 表示连同所在的段落和表格一起删掉，不留空表。
     blocks[i] = {...b,disposition,drop:disposition === 'REMOVE' && patch.drop === true};
     for (const [index,s] of b.slots.entries()) {
