@@ -99,12 +99,12 @@ export function numberText(level, mark, counters) {
   let at = 0;
   return shape.replace('一',() => chinese(counters[level])).replace(/1/g,() => at < depth ? lead[at++] : counters[level]);
 }
-// 助手自己写了编号的去掉，免得重复。「第一章」「1.1」后面有空格、或者模板就是这样写的才算。「第三条　……」在不分条的模板里是内容，不动。
+// 助手自己写了编号的去掉，免得重复。「1.1」后面有空格、或者模板就是这样写的才算。「第三章　……」「第三条　……」在不分章条的模板里是内容，不动。
 const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第'+n+'[篇编章节条款]|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
 export function dropNumber(value, mark) {
   const own = wide.exec(value)?.[0];
-  const same = /^第/.test(own) ? /^第/.test(mark || '') : /^1[.．]1/.test(mark || '');
-  return own && (same || /^\s/.test(value.slice(own.length)) && !/[条款]$/.test(own)) ? value.slice(own.length).trimStart() : value.replace(written,'');
+  const same = /^第/.test(own) ? /^第/.test(mark || '') : /^1[.．]1/.test(mark || '') || /^\s/.test(value.slice(own?.length));
+  return own && same ? value.slice(own.length).trimStart() : value.replace(written,'');
 }
 /** 正文里自己写着「第×章」「第×条」的一段，比它低的标题从头数。 */
 const part = new RegExp('^第'+n+'[篇编章节条](?=\\s)');
