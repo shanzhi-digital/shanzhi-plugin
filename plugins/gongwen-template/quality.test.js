@@ -817,6 +817,15 @@ test('来样印着横线、「年　月　日」等人手填的，不填时原�
   assert.deepEqual(row('联系人：',[['      ',false]])[0].map(([t]) => t).join('').trim(),'联系人：');
   assert.doesNotMatch(JSON.stringify(compileTemplate(parseDocx(sample(head+closing))).bindings),/blanks/);
 });
+test('单位和日期写在一行、中间隔着带下划线的空格的，还是一行；分散对齐的填长了也收空格',()=>{
+  const name = '示例活动领导小组办公室', day = '2026年10月7日', text = name+' '.repeat(16)+day, rule = '<w:sz w:val="30"/><w:u w:val="single"/>';
+  const slot = (key,label,value) => ({key,label,start:text.indexOf(value),end:text.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'});
+  const line = signer => write(settled(parseDocx(sample(para(text,{jc:'distribute',fmt:rule})+head)),b => b.text === text ? {disposition:'FIELD',role:'signer',slots:[slot('signer','落款机关',name),slot('date','成文日期',day)]} : undefined),{signer}).body.find(n => textOf(n).startsWith(signer));
+  const same = line(fields.signer), long = line('云溪区冬季安全生产检查工作领导小组办公室');
+  assert.deepEqual([all(same,'w:br').length,textOf(same)],[0,fields.signer+' '.repeat(16)+fields.date]);
+  const gap = /(\s+)\d/.exec(textOf(long))[1].length;
+  assert.ok(gap >= 2 && gap < 16,textOf(long));
+});
 test('字段写在文本框里的，填得比来样多占几行，框就长高几行，新旧两种画法一起改；不多占的不动，旧模板照旧',()=>{
   const words = '示教发〔2026〕12号', long = '云溪区应急管理局办公室综合协调发〔2027〕128号', inside = '<w:txbxContent>'+para(words,{jc:'center',props:'<w:spacing w:line="520" w:lineRule="exact"/>'})+'</w:txbxContent>';
   const V = 'xmlns:v="urn:schemas-microsoft-com:vml"', D = 'http://schemas.openxmlformats.org/drawingml/2006/', W = 'http://schemas.microsoft.com/office/word/2010/wordprocessing';

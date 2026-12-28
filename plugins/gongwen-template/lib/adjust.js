@@ -106,8 +106,10 @@ export function fieldSpans(b) {
     let start = s.start+text.length-text.trimStart().length;
     // 文号两边都是带下划线的空白，是画在版头下面的一条线，前面的空白管着文号的位置，留着。
     const line = s.key === 'doc_no' && !b.text.slice(0,start).trim() && !b.text.slice(s.end).trim() && underlined.has(s.end);
-    if (start === s.start && !b.given && !line) while (start > 0 && underlined.has(start-1) && !b.text[start-1].trim() && !b.slots.some(o => o !== s && o.start < start && start <= o.end)) start--;
-    return {...s,start,end:s.end-tail};
+    let from = start;
+    if (start === s.start && !b.given && !line) while (from > 0 && underlined.has(from-1) && !b.text[from-1].trim()) from--;
+    // 一直空到前一栏的，是隔开两栏用的，不是手填的地方。
+    return {...s,start:b.slots.some(o => o !== s && o.start < start && from <= o.end) ? start : from,end:s.end-tail};
   });
 }
 /** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。
@@ -264,7 +266,7 @@ export function fitLine(p, formatter, area, movable, grown, slack = 0) {
   const { paragraph, spaceWidth } = formatter, f = paragraph(p), nodes = runs(p), text = nodes.map(textOf).join(''), u = f.size*20, width = area-f.right;
   // 居中的标题又写着首行缩进，一行放不下时第一行会短一截、歪在右边。
   if (p.keys?.includes('title') && f.align === 'center' && f.first > 0 && textWidth(text.trim(),f.size) > width-f.left-f.first) return setIndent(p,{first:0});
-  if (!['left','center'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
+  if (!['left','center','distribute'].includes(f.align) || !text.trim() || f.left+f.first < -u/2 || f.tabs || all(p,'w:tab').some(n => !n.attrs['w:val']) || all(p,'w:br').length) return;
   const gap = [...text.matchAll(/[ \u3000]{3,}/g)].filter(m => m.index+m[0].length < text.length).sort((a,b) => b[0].length-a[0].length)[0], wide = new Map();
   // 行首的空格，预览按中文字体排，Word 跟着后面第一个字走，也按宽的算。
   const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
