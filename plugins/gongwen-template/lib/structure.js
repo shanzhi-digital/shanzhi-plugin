@@ -939,7 +939,7 @@ function imprintStart(main, start) {
   // 表格要整张都是版记才算，名单里碰巧有一行带「印发」字样的不算。
   const mixed = new Set(main.filter(b => b.table && b.text.trim() && !imprint(b)).map(b => b.table));
   // 用一整行横线字符隔开的，和排在最后单独一行的「某规字〔2026〕1号」，也是版记的。
-  const ruled = b => !b.cell && /^\s*(?:[—–―─━_＿－=-]\s*){8,}$/.test(b.text), coded = b => !b.cell && stop === main.length && headPattern.test(b.text);
+  const ruled = b => !b.cell && typedLine.test(b.text), coded = b => !b.cell && stop === main.length && headPattern.test(b.text);
   const belongs = b => !b.text.trim() || ruled(b) || coded(b) || (b.table ? !mixed.has(b.table) : imprint(b) || b.disposition === 'REMOVE');
   let stop = main.length;
   // 抄送和印发日期之间常单独写一行印发机关。
@@ -1036,6 +1036,26 @@ const boxedIn = (base, docs) => all(docs.get(MAIN),'w:tbl').some(table => {
   const own = new Set(all(table,'w:p'));
   return base.filter(b => own.has(b.node) && b.text.trim().length >= 60).length >= 3;
 });
+// 一整行横线字符。够长的，成品里照画成一条线，见 regions.js 的 slimLines。
+const typedLine = /^\s*(?:[—–―─━_＿－=-]\s*){8,}$/, strokes = /^\s*(?:[—–―─━═_＿－=~～-]\s*){4,}$/;
+/**
+ * 版头里一整行的横线是当线用的，不是一行字，不参加认标题。返回这几段，后面那一行算作上面有线。
+ * 「甲方：」下面、连着几行的横线是等人填写的，到了正文、栏目就不再往下找。
+ */
+function headRules(blocks, skip) {
+  const found = new Set(), main = blocks.filter(b => b.part === MAIN && !b.box && b.text.trim());
+  for (const [i,b] of main.slice(0,16).entries()) {
+    const t = normal(b.text), last = main[i-1];
+    if (b.cell || b.disposition === 'FLOW') break;
+    // 「______」六个字是还没填的份号。
+    if (optionalHeadKey(b.text.trim())) continue;
+    if (strokes.test(b.text)) { if (strokes.test(last?.text) || strokes.test(main[i+1]?.text)) break; if (!skip(b)) found.add(b); }
+    else if (t.length >= 30 && /[,。;]/.test(t) || /^(?:[一二三四五六七八九十]+、|第[一二三四五六七八九十]+[章条])/.test(t) || /:/.test(t) && !headPattern.test(b.text) && !/^(?:签发人|会签人|签发|会签)/.test(t)) break;
+  }
+  // 上面有字、够长的，成品里照画；别的留给用户决定。
+  for (const b of found) if (b !== main[0] && typedLine.test(b.text)) Object.assign(b,{disposition:'REMOVE',role:'divider'});
+  return found;
+}
 export function recognize(base, docs, { picks = {}, whole = false, itemised = new Set(), manual = new Map(), edits } = {}) {
   // given 是来样里写明的字段标记和表格栏目，字段旁边的文字由来样自己负责。
   const blocks = base.map(b => ({...b,slots:b.slots.map(s => ({...s})),...(b.slots.length ? {given:true} : {})}));
@@ -1060,7 +1080,9 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   const place = !picks.title && !blocks.some(b => b.part === MAIN && b.slots.some(s => s.key === 'title')) &&
     blocks.find(b => b.part === MAIN && !b.box && b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
   if (place) bind(place,'title');
-  const lines = describeLines(blocks.map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
+  const rules = headRules(blocks,b => b.disposition !== 'REVIEW' || b.slots.length || picked.has(b.id) || manual.has(b.id)), under = new Set();
+  for (const b of rules) { const next = blocks.slice(blocks.indexOf(b)+1).find(x => x.part === MAIN && !x.box && x.text.trim()); if (next) under.add(next.id); }
+  const lines = describeLines(blocks.filter(b => !rules.has(b)).map(b => b === place ? {...b,text:'标题'} : b),docs).map(l => under.has(l.id) ? {...l,rule:true} : l).map(l => { const b = byId.get(l.id); return b.numbering === 'auto' || b.table ? {...l,...(b.numbering === 'auto' ? {auto:true} : {}),...(b.table ? {table:b.table} : {})} : l; });
   // 记下紧跟在旧目录后面的那一行。
   for (let i = 0, behind = false; i < blocks.length; i++) {
     if (blocks[i].toc) behind = true;

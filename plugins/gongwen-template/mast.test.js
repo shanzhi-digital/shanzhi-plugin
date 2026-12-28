@@ -55,3 +55,28 @@ test('the two drawings of one box fill one place, not two',()=>{
   const odd=parse(title,...rest,para('',{inner:frame(para(line)).replace(/(<mc:Fallback>[^]*?)联系人/,'$1经办人')}));
   assert.ok(odd.blocks.every(x=>!x.twin));
 });
+const at=(q,t)=>q.blocks.find(b=>b.text===t), isTitle=q=>{const b=at(q,'关于开展示例工作的通知');return b.disposition==='FIELD'&&keys(b)[0]==='title'};
+test('a row of dashes typed under the letterhead is a rule, not the title',()=>{
+  for(const mark of ['————————————————','________________________','－－－－－－－－－－－－']) for(const c of ['','FF0000']) for(const a of ['left','center']) for(const s of [32,44]) for(const above of [[head,number],[head],[number]]){
+    const q=parse(...above,para(mark,{a,c,s}),title,...rest), b=at(q,mark);
+    assert.ok(isTitle(q),mark+c+a+s); assert.deepEqual([b.disposition,b.slots.length],['REMOVE',0]);
+    assert.ok(overview(q).items.find(x=>x.item==='title').text.startsWith('关于开展'));
+  }
+  // 字去掉，照原来的地方画一条线。
+  const c=compileTemplate(clear(parse(head,number,para('————————————————',{a:'center',c:'FF0000'}),title,...rest))), xml=readZip(c.cleanDocx).get('word/document.xml').toString();
+  assert.ok(!xml.includes('————')); assert.match(xml,/<w:pBdr>.*?<w:bottom [^>]*FF0000/s);
+  // 太短的、最上面一行的、画不成线的，不当标题，去留由用户决定。
+  for(const rows of [[head,number,para('————',{a:'center',s:44})],[para('————————————————',{a:'center',s:44}),head,number],[head,number,para('════════════',{a:'center',s:44})]]){
+    const q=parse(...rows,title,...rest); assert.ok(isTitle(q)); assert.deepEqual(q.blocks.filter(b=>/^[—═]+$/.test(b.text)).map(b=>b.disposition),['REVIEW']);
+  }
+});
+test('blank lines to write on are not taken for a rule',()=>{
+  const line='________________________', free=(...rows)=>parse(...rows).blocks.filter(b=>b.text===line).map(b=>b.role);
+  assert.ok(!free(title,para('甲方：'),para(line),para('乙方：'),para(line),body(long),body(long)).includes('divider'));
+  assert.ok(!free(title,para('报价说明'),para(line),para(line),body(long)).includes('divider'));
+  assert.ok(!free(head,title,...rest.slice(0,3),para(line),...rest.slice(3)).includes('divider'));
+  assert.ok(!free(para('示例活动方案',{a:'center',s:44}),body(long),para(line),body(long)).includes('divider'));
+  // 用户指着这一行说它是什么，就是什么。
+  const q=parse(head,number,para(line,{a:'center'}),title,...rest), r=pick(q,'doc_no',[at(q,line).id]);
+  assert.ok(r&&!r.failed); assert.deepEqual(keys((r.changes?change(q,r.changes):r).blocks.find(b=>b.text===line)),['doc_no']);
+});
