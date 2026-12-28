@@ -425,7 +425,7 @@ export function createStore(ctx, options = {}) {
   // 三种结论分清楚：没问题、有问题、没查成。有别的问题要说时，版式没查成也要带上（unfinished）；太长只看了头尾几页的，记在 ends 里。
   const verdict = (issues, {done,ends}, stops = []) => {
     const status = stops.length ? 'stop' : issues.length ? 'review' : done ? 'ok' : 'unchecked';
-    return { status, issues:[...new Map([...stops,...issues].map(x => [x.text,x])).values()], ...(!done && status !== 'unchecked' ? {unfinished:true} : {}), ...(ends ? {ends:true} : {}) };
+    return { status, issues:[...new Map([...stops,...issues].map(x => [x.place ?? x.text,x])).values()], ...(!done && status !== 'unchecked' ? {unfinished:true} : {}), ...(ends ? {ends:true} : {}) };
   };
   const again = (d, live, sure) => layout.measure(paintSample(d.parsed).docx,live,{sure,long:lengthy(d.parsed)});
   /**

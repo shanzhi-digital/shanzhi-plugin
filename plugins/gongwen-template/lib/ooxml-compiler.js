@@ -345,14 +345,14 @@ function titleLines(blocks) {
 }
 /** 附注认成好几段时只留一处填写，否则同一句话会在成品里重复出现。用户自己写的标记不动。 */
 function singleNote(blocks) {
-  // 栏目名留着、内容留空的，识别时已经把旧内容换成了空白，文件里的字照着改。
-  for (const {node,text} of blocks.filter(b => b.wiped)) {
-    let at = 0;
-    for (const t of runs(node)) { const end = at+textOf(t).length; setText(t,text.slice(at,end)); at = end; }
-  }
   const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.given && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === 'note');
   const best = own.find(b => /公开/.test(b.text)) || own[0];
   for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
+}
+/** 栏目名留着、内容留空的：识别时已经把旧内容换成了空白，文件里的字照着改。 */
+function blankOut({ node, text }) {
+  let at = 0;
+  for (const t of runs(node)) { const end = at+textOf(t).length; setText(t,text.slice(at,end)); at = end; }
 }
 /** 样板那一截带着下划线、斜体、字距、颜色，同级的文字多数却没有的，是填空或强调，不能让整篇都带上。返回要去掉的几项。 */
 function oddMarks(run, blocks) {
@@ -466,6 +466,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   plainStyles(docs,quoted);
   plainTheme(docs);
   singleNote(blocks);
+  for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml')), imprint = readImprint(docs.get(MAIN),blocks,look,docs.get('word/styles.xml'),imprintAtBottom);
   // 没有放进母版、用户又未必知道的东西，留给保存前的自检和提示用。只在本机用。
   const dropped = Array.from({length:imprint?.lost || 0},() => ({region:'imprint',kind:'line'}));

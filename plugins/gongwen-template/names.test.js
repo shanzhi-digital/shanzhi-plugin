@@ -309,7 +309,7 @@ test('a name spread out with spaces is not taken for an empty date',()=>{
 });
 test('a name read off the layout has to be made of ordinary words',()=>{
   // 没有姓氏可查的姓名、复姓、公司字号，看着都像短词。说得清是普通词的才留，留下的也列给用户核对。
-  for(const who of ['买买提','热依汗','次仁旺堆','上官涛军','皇甫云','鑫源','众诚伟业'])for(const [value,tail] of [['较好',''],['95分','得分'],['','']]){
+  for(const who of ['买买提','热依汗','次仁旺堆','上官涛军','上官自然','司徒前进','皇甫云','鑫源','众诚伟业'])for(const [value,tail] of [['较好',''],['95分','得分'],['',''],['同意办理','意见']]){
     const t='联系人：　　联系电话：　　'+who+tail+'：'+value;
     assert.deepEqual(namesByLayout([{text:t}]),[],t);
     assert.ok(!master(parse(body(t))).text.includes(who),t);
