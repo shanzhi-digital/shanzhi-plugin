@@ -1,7 +1,7 @@
 // 正文里写的时间、正文后面另列的联系栏、落款前的括号行，各归各的；用户指定的位置要生效。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture} from './fixtures.js';
+import {fixture,cpu} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {answer,hints,openDoubts,pick} from './lib/review.js';
 const para=(t,align='left',size=16,indent=0,extra='')=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+extra+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
@@ -80,9 +80,9 @@ test('a tender file made of many parts is not one document, a tender notice is',
   assert.doesNotMatch(kind(notice),/不是一份公文/);
 });
 test('long numbers do not slow the reading down',()=>{
-  const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', t=performance.now();
+  const row=(...cells)=>'<w:tr>'+cells.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>', t=cpu();
   parse(title('关于开展示例工作的通知'),blank,body(long),body('1'.repeat(60)+'号'),body('一'.repeat(48)),closing,para('附件'),'<w:tbl>'+Array.from({length:400},(_,i)=>row('示例人','6222000000000000'+(1000+i))).join('')+'</w:tbl>');
-  assert.ok(performance.now()-t<1500);
+  assert.ok(cpu()-t<1500);
 });
 test('each party keeps its own signature and date',()=>{
   for(const [who,mark] of [['甲方代表：张三','时间'],['经办人：张三','时间'],['签约代表：','时间'],['地址：示例市示例路1号','时间'],['身份证号：','委托日期'],['联系电话：','委托日期']]) for(const day of mark==='时间'?['2026年5月1日','　年　月　日']:[blankDay]){
@@ -185,7 +185,7 @@ test('a remark under the signatures leaves the only date alone',()=>{
   }
 });
 test('a long line of underscores is read in time',()=>{
-  const t=performance.now(); parse(title('关于开展示例工作的通知'),blank,body(long),para('_'.repeat(20000)+'甲'),closing); assert.ok(performance.now()-t<1000);
+  const t=cpu(); parse(title('关于开展示例工作的通知'),blank,body(long),para('_'.repeat(20000)+'甲'),closing); assert.ok(cpu()-t<1000);
 });
 test('a purchasing notice is recognised by its name wherever it stands',()=>{
   const kind=q=>openDoubts(q).filter(d=>d.items.includes('kind')).map(d=>d.reason).join(), seal=[right('供应商（盖章）：'),right('日期：　年　月　日')];

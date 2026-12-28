@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {access,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fixture} from './fixtures.js';
+import {fixture,cpu} from './fixtures.js';
 import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate,flowSamples} from './lib/ooxml-compiler.js';
@@ -185,7 +185,7 @@ test('a body paragraph that carries a section break leaves neither old text nor 
   assert.deepEqual([stops,notes],[[],[]]);
 });
 test('unusual paragraphs are recognised in time',()=>{
-  const time=fn=>{const start=performance.now();fn();return performance.now()-start;};
+  const time=fn=>{const start=cpu();fn();return cpu()-start;};
   for(const filler of [' ','　','（','、','年','X','_','1','中','：']){
     const text=filler.repeat(20000);
     for(const line of [text+'示例市政府文件',text+'：','抄送：'+text+'印发']) assert.ok(time(()=>parse({title:para(line)+lines.title}))<1500,JSON.stringify(filler)+line.length);
