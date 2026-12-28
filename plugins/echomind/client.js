@@ -234,7 +234,9 @@ window.__ModuleLoader__.load({
       ".emu-progress-fill{height:100%;border-radius:999px;background:var(--emu-clay);transition:width .2s ease}",
       ".emu-tail{display:flex;flex-direction:column;gap:10px;margin-top:10px}",
       ".emu-todo-row{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:var(--emu-r-md);background:var(--emu-surface);box-shadow:inset 0 0 0 var(--emu-hair) var(--emu-line)}",
+      ".emu-todo-row .emu-btn-outline.emu-btn-danger{box-shadow:inset 0 0 0 var(--emu-hair) currentColor}",
       ".emu-todo-grid{display:grid;grid-template-columns:1fr 140px 128px;gap:8px}",
+      ".emu-todo-fields{grid-template-columns:minmax(0,1fr) 140px}",
       "@media (max-width:640px){.emu-todo-grid{grid-template-columns:1fr}}",
       ".emu-cite{display:inline-flex;align-items:center;padding:0 6px;margin-left:4px;border:0;border-radius:4px;background:color-mix(in srgb,var(--emu-clay) 14%,transparent);color:var(--emu-clay);font-size:11px;cursor:pointer}",
       ".emu-seg{display:flex;gap:10px;padding:8px 10px;border-radius:var(--emu-r-md);cursor:pointer}",
@@ -1110,6 +1112,21 @@ window.__ModuleLoader__.load({
       return patch;
     }
 
+    // 已推送行完整回传供宿主核对。草稿只提交可编辑字段，新建行由宿主生成编号。
+    function todoDraftOf(todo) {
+      if (todo.feishuTaskId) return todo;
+      var row = {
+        title: todo.title || "",
+        detail: todo.detail || "",
+        ownerPersonId: todo.ownerPersonId || null,
+        ownerMention: todo.ownerMention || null,
+        external: !!todo.external,
+        due: todo.due || null,
+      };
+      if (todo.id) row.id = todo.id;
+      return row;
+    }
+
     function segDomId(meetingId, segId) {
       return "emu-seg-" + String(meetingId || "") + "-" + String(segId || "");
     }
@@ -1161,6 +1178,11 @@ window.__ModuleLoader__.load({
       var [saving, setSaving] = useState(false);
       var [confirmRegen, setConfirmRegen] = useState(false);
       var [draftBase, setDraftBase] = useState(null); // { revision, snapshot }：打开编辑器那一刻的纪要
+      var [todoDraft, setTodoDraft] = useState(null);
+      var [todoDraftBase, setTodoDraftBase] = useState(null);
+      var [savingTodos, setSavingTodos] = useState(false);
+      var [todoError, setTodoError] = useState("");
+      var editingTodos = todoDraft !== null;
       var [speakerSel, setSpeakerSel] = useState(""); // 下拉框当前选的说话人（筛选结果回来前就生效）
       var audioRef = useRef(null);
       var playbackRef = useRef(null);
@@ -1173,6 +1195,7 @@ window.__ModuleLoader__.load({
       var [audioNote, setAudioNote] = useState("");
       var timersRef = useRef([]);
       var loadSeqRef = useRef(0);
+      var refreshSeqRef = useRef(0);
 
       useEffect(function () {
         setEditingSpeaker(null);
@@ -1219,9 +1242,22 @@ window.__ModuleLoader__.load({
       }
 
       function reloadDetail() {
-        return callRpc(conn, "getMeetingDetail", { meetingId: meetingId })
-          .then(function (res) { setDetail(res); return res; })
-          .catch(function (err) { setError(errorText(err, "刷新会议详情失败。")); });
+        // 保存后可以立即继续编辑，前一次保存触发的慢刷新不能覆盖后一次的结果。
+        var openLoadSeq = loadSeqRef.current;
+        var targetId = meetingId;
+        var seq = ++refreshSeqRef.current;
+        function stale() {
+          return openLoadSeq !== loadSeqRef.current || seq !== refreshSeqRef.current || !mountedRef.current;
+        }
+        return callRpc(conn, "getMeetingDetail", { meetingId: targetId })
+          .then(function (res) {
+            if (stale() || (res.meeting.id && res.meeting.id !== targetId)) return;
+            setDetail(res);
+            return res;
+          })
+          .catch(function (err) {
+            if (!stale()) setError(errorText(err, "刷新会议详情失败。"));
+          });
       }
 
       function initialLoad() {
@@ -1263,6 +1299,15 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         mountedRef.current = true;
+        setEditing(false);
+        setDraft(null);
+        setDraftBase(null);
+        setSaving(false);
+        setEditingSpeaker(null);
+        setConfirmRegen(false);
+        setNotice("");
+        closeTodoEditor();
+        setSavingTodos(false);
         setFallbackAudioUrl("");
         setAudioNote("");
         sliceRef.current = null;
@@ -1271,6 +1316,7 @@ window.__ModuleLoader__.load({
         return function () {
           mountedRef.current = false;
           loadSeqRef.current += 1;
+          refreshSeqRef.current += 1;
           navSeqRef.current += 1;
           timersRef.current.forEach(function (t) { clearTimeout(t); });
           timersRef.current = [];
@@ -1498,6 +1544,7 @@ window.__ModuleLoader__.load({
 
       function saveSpeakerRename() {
         if (!editingSpeaker) return;
+        var seq = loadSeqRef.current;
         // 上一次保存的报错（比如「正在处理」）不再适用，由这次的结果决定提示。
         setError("");
         var chosen = directory.find(function (p) { return p.id === renamePersonId; });
@@ -1510,6 +1557,7 @@ window.__ModuleLoader__.load({
           rememberVoice: !!rememberVoice,
           revision: editingSpeaker.revision || "",
         }).then(function (res) {
+          if (seq !== loadSeqRef.current) return;
           setEditingSpeaker(null);
           setNotice(res && res.voiceprintWarning
             ? "说话人已更新。" + res.voiceprintWarning
@@ -1518,6 +1566,7 @@ window.__ModuleLoader__.load({
             : "已更新说话人名称。");
           reloadDetail();
         }).catch(function (err) {
+          if (seq !== loadSeqRef.current) return;
           if (isErrorCode(err, "TRANSCRIPT_CHANGED", /说话人编号可能变了/)) {
             setEditingSpeaker(null);
             setNotice("逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，已刷新会议详情，请重新选择要命名的说话人。");
@@ -1553,7 +1602,7 @@ window.__ModuleLoader__.load({
 
       function requestRegenerate() {
         var m = detail && detail.meeting;
-        if (m && m.minutes && m.minutes.editedAt) {
+        if (m && ((m.minutes && m.minutes.editedAt) || m.todosEditedAt)) {
           setConfirmRegen({ revision: m.minutesRevision || "" });
           return;
         }
@@ -1562,9 +1611,13 @@ window.__ModuleLoader__.load({
 
       function startEditing() {
         var m = detail && detail.meeting;
-        if (!m || !m.minutes) return;
+        if (!m || !m.minutes || editingTodos) return;
+        setConfirmRegen(false);
         setDraft(minutesDraftOf(m));
-        setDraftBase({ revision: m.minutesRevision || "", snapshot: minutesDraftOf(m) });
+        setDraftBase({
+          meetingId: m.id, transcriptRevision: m.transcriptRevision || "", loadSeq: loadSeqRef.current,
+          revision: m.minutesRevision || "", snapshot: minutesDraftOf(m),
+        });
         setEditing(true);
         setNotice("");
         setError("");
@@ -1607,7 +1660,7 @@ window.__ModuleLoader__.load({
       }
 
       function saveMinutes() {
-        if (!draft || saving) return;
+        if (!draft || saving || !currentDraft(draftBase)) return;
         if (!draft.overview.trim()) {
           setError("会议概要不能为空。");
           return;
@@ -1625,6 +1678,7 @@ window.__ModuleLoader__.load({
         setError("");
         callRpc(conn, "updateMeetingMinutes", { meetingId: meetingId, minutes: patch, baseRevision: baseRevision })
           .then(function (res) {
+            if (!currentDraft(draftBase)) return;
             var m = detail && detail.meeting;
             var kbOff = !!(m && m.knowledge && m.knowledge.off);
             // 直接用保存后的结果刷新界面，不等详情重新加载，免得马上再编辑时拿到旧内容。
@@ -1643,6 +1697,7 @@ window.__ModuleLoader__.load({
             return reloadDetail();
           })
           .catch(function (err) {
+            if (!currentDraft(draftBase)) return;
             if (isErrorCode(err, "MINUTES_CHANGED", /编辑期间更新过/)) {
               setError("这场会议的纪要在你编辑期间更新过（重新生成或在别处修订过）。草稿还留着，请先复制需要的内容，点取消后重新打开编辑。");
               reloadDetail();
@@ -1650,20 +1705,99 @@ window.__ModuleLoader__.load({
             }
             setError(errorText(err, "保存纪要失败。"));
           })
-          .finally(function () { setSaving(false); });
+          .finally(function () { if (currentDraft(draftBase)) setSaving(false); });
+      }
+
+      function currentDraft(base) {
+        return mountedRef.current && base && base.loadSeq === loadSeqRef.current && base.meetingId === meetingId
+          && meeting && meeting.id === meetingId;
+      }
+
+      function startEditingTodos() {
+        if (!meeting || editing) return;
+        var rows = Array.isArray(meeting.todos) ? meeting.todos : [];
+        var snapshot = rows.map(todoDraftOf);
+        setTodoDraftBase({
+          meetingId: meeting.id, transcriptRevision: meeting.transcriptRevision || "", loadSeq: loadSeqRef.current,
+          revision: meeting.todosRevision || "",
+          snapshot: snapshot,
+          byId: new Map(rows.map(function (t) { return [t.id, t]; })),
+        });
+        setTodoDraft(snapshot);
+        setConfirmRegen(false);
+        setNotice("");
+        setError("");
+        setTodoError("");
+      }
+
+      function patchTodo(idx, patch) {
+        setTodoDraft(function (prev) {
+          return prev.map(function (t, i) { return i === idx ? Object.assign({}, t, patch) : t; });
+        });
+      }
+
+      function closeTodoEditor() {
+        setTodoDraft(null);
+        setTodoDraftBase(null);
+        setTodoError("");
+      }
+
+      function saveTodos() {
+        if (!editingTodos || savingTodos || !currentDraft(todoDraftBase)) return;
+        var payload = todoDraft;
+        if (payload.some(function (t) { return !t.feishuTaskId && !t.title.trim(); })) {
+          setTodoError("有待办标题为空，请填写或删除后再保存。");
+          return;
+        }
+        if (JSON.stringify(payload) === JSON.stringify(todoDraftBase.snapshot)) {
+          closeTodoEditor();
+          setNotice("待办没有改动。");
+          return;
+        }
+        setSavingTodos(true);
+        setTodoError("");
+        var seq = loadSeqRef.current;
+        callRpc(conn, "updateMeetingTodos", { meetingId: meetingId, todos: payload, baseRevision: todoDraftBase.revision })
+          .then(function (res) {
+            if (seq !== loadSeqRef.current) return;
+            setDetail(function (prev) {
+              if (!prev || !prev.meeting) return prev;
+              return Object.assign({}, prev, {
+                  meeting: Object.assign({}, prev.meeting, {
+                    todos: res.todos, todosRevision: res.todosRevision, status: res.status,
+                    todosEditedAt: res.todosEditedAt, minutesRevision: res.minutesRevision,
+                  }),
+              });
+            });
+            closeTodoEditor();
+            setNotice("已保存待办修改。");
+            reloadDetail();
+          })
+          .catch(function (err) {
+            if (seq !== loadSeqRef.current) return;
+            if (isErrorCode(err, "TODOS_CHANGED", /待办在你编辑期间更新过/)) {
+              setTodoError("待办在你编辑期间更新过。草稿还留着，请先复制需要的内容，点取消后刷新会议详情再试。");
+              reloadDetail();
+              return;
+            }
+            setTodoError(errorText(err, "保存待办失败。"));
+          })
+          .finally(function () { if (seq === loadSeqRef.current) setSavingTodos(false); });
       }
 
       var meeting = detail && detail.meeting;
+      var activeAccountId = accountState && accountState.activeAccountId;
+      var activeOpenId = accountState && accountState.activeAccount && accountState.activeAccount.openId;
+      var otherAccount = !activeAccountId || !!(meeting && (
+        (meeting.ownerAccountId && meeting.ownerAccountId !== activeAccountId) ||
+        (!meeting.ownerAccountId && meeting.recorderId && activeOpenId && meeting.recorderId !== activeOpenId)
+      ));
       var speakers = (meeting && meeting.speakers) || [];
       var speakerNameMap = {};
       speakers.forEach(function (sp) {
         var p = directory.find(function (d) { return d.id === sp.personId; });
         speakerNameMap[sp.id] = (p && p.name) || sp.label || sp.id;
       });
-      var personNameOf = function (pid) {
-        var p = pid ? directory.find(function (d) { return d.id === pid; }) : null;
-        return p ? p.name : "";
-      };
       var marks = (meeting && Array.isArray(meeting.marks)) ? meeting.marks : [];
       var markedSegIds = {};
       marks.forEach(function (mk) { if (mk.segmentId) markedSegIds[mk.segmentId] = true; });
@@ -1683,15 +1817,154 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      function cites(evidence) {
+      function cites(evidence, base) {
         return (evidence || []).map(function (ev) {
-          return h("button", { key: ev, type: "button", className: "emu-cite", onClick: function () { jumpToSegment(ev); } }, ev);
+          return h("button", { key: ev, type: "button", className: "emu-cite", onClick: function () {
+            if (base && base.transcriptRevision && meeting.transcriptRevision && base.transcriptRevision !== meeting.transcriptRevision) {
+              setTodoError("逐字稿已更新，原话出处可能已变化，请取消编辑并刷新后再查看。");
+              return;
+            }
+            jumpToSegment(ev);
+          } }, ev);
         });
       }
 
+      function renderTodosCard() {
+        var todos = editingTodos ? todoDraft : (Array.isArray(meeting.todos) ? meeting.todos : []);
+        var people = otherAccount ? [] : directory.filter(function (p) { return p.id && !p.external; });
+        var names = new Map(people.map(function (p) { return [p.id, p.name]; }));
+        var options = editingTodos && people.map(function (p) {
+          return h("option", { key: p.id, value: p.id }, p.name + (p.department ? " · " + p.department : ""));
+        });
+
+        function summary(t) {
+          var owner = t.external ? (t.ownerMention || "外部联系人") + "（外部）"
+            : t.ownerPersonId ? (names.get(t.ownerPersonId) || t.ownerMention || "原负责人")
+            : t.ownerMention ? t.ownerMention + "（待确认）" : "待定";
+          return h(editingTodos ? "div" : "li", { key: t.id, className: editingTodos ? "emu-todo-row" : "" },
+            h("div", { className: "emu-row" },
+              h("span", null, t.title),
+              t.feishuTaskId
+                ? h("span", { className: "emu-tag emu-tag-ok" }, "已推送飞书")
+                : h("span", { className: "emu-tag emu-tag-warn" }, "待确认"),
+              t.feishuTaskId && isHttpUrl(t.feishuTaskUrl)
+                ? h("button", { type: "button", className: "emu-cite", onClick: function () { openExternal(t.feishuTaskUrl); } }, "打开飞书任务")
+                : null,
+            ),
+            h("div", { className: "emu-sub" }, "负责人：" + owner + " · 截止：" + (t.due || t.dueText || "未定"), cites(t.evidence, todoDraftBase)),
+            t.detail ? h("div", { className: "emu-sub", style: { whiteSpace: "pre-wrap" } }, t.detail) : null,
+          );
+        }
+
+        function unavailableMember(t) {
+          var original = todoDraftBase.byId.get(t.id);
+          return !t.external && !!t.ownerPersonId && (!original || original.external || t.ownerPersonId !== original.ownerPersonId)
+            && (otherAccount || !names.has(t.ownerPersonId));
+        }
+
+        function editorRow(t, idx) {
+          if (t.feishuTaskId) return summary(t);
+          var original = todoDraftBase.byId.get(t.id) || {};
+          var originalId = original.ownerPersonId || null;
+          var mentioned = !originalId && !original.external && original.ownerMention;
+          var unavailable = unavailableMember(t);
+          function chooseOwner(e) {
+            var value = e.target.value;
+            var external = value === "__external__";
+            var personId = external ? null : value || null;
+            var sameOwner = external ? original.external : !original.external && personId === originalId;
+            patchTodo(idx, {
+              external: external,
+              ownerPersonId: personId,
+              ownerMention: sameOwner ? original.ownerMention || null : (external && mentioned) || null,
+            });
+          }
+          return h("div", { key: t.id || "new-" + idx, className: "emu-todo-row" },
+            h("div", { className: "emu-row" },
+              h("input", {
+                className: "emu-input emu-grow", placeholder: "待办事项标题", "aria-label": "待办事项标题",
+                value: t.title, disabled: savingTodos, onChange: function (e) { patchTodo(idx, { title: e.target.value }); },
+              }),
+              h("button", {
+                type: "button", className: "emu-btn emu-btn-sm emu-btn-outline emu-btn-danger", disabled: savingTodos,
+                onClick: function () { setTodoDraft(function (prev) { return prev.filter(function (_, i) { return i !== idx; }); }); },
+              }, "删除"),
+            ),
+            h("div", { className: "emu-todo-grid emu-todo-fields" },
+              h("div", { className: "emu-row" },
+                h("select", {
+                  className: "emu-input emu-grow", "aria-label": "负责人", disabled: savingTodos,
+                  value: unavailable ? "__unavailable__" : t.external ? "__external__" : (t.ownerPersonId || ""),
+                  onChange: chooseOwner,
+                },
+                  h("option", { value: "" }, mentioned ? "待定（原提及：" + mentioned + "）" : "待定"),
+                  h("option", { value: "__external__" }, "外部跟进"),
+                  !original.external && originalId && !names.has(originalId)
+                    ? h("option", { value: originalId }, original.ownerMention || "原负责人") : null,
+                  unavailable
+                    ? h("option", { value: "__unavailable__", disabled: true, hidden: true }, "已选成员暂不可用") : null,
+                  options,
+                ),
+                t.external ? h("input", {
+                  className: "emu-input emu-grow", placeholder: "外部联系人（可选）", "aria-label": "外部联系人",
+                  value: t.ownerMention || "", disabled: savingTodos,
+                  onChange: function (e) { patchTodo(idx, { ownerMention: e.target.value || null }); },
+                }) : null,
+              ),
+              h("input", {
+                className: "emu-input", type: "text", placeholder: "YYYY-MM-DD", "aria-label": "截止日期",
+                value: t.due || "", disabled: savingTodos, onChange: function (e) { patchTodo(idx, { due: e.target.value || null }); },
+              }),
+            ),
+            h("input", {
+              className: "emu-input", placeholder: "补充说明（可选）", "aria-label": "补充说明",
+              value: t.detail, disabled: savingTodos, onChange: function (e) { patchTodo(idx, { detail: e.target.value }); },
+            }),
+            original.evidence && original.evidence.length ? h("div", null, cites(original.evidence, todoDraftBase)) : null,
+          );
+        }
+
+        var blocked = editingTodos && todos.some(unavailableMember);
+        return h("div", { className: "emu-card" },
+          h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+            h("strong", null, "待办（" + todos.length + "）"),
+            editingTodos ? null : h("button", {
+              type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editing, onClick: startEditingTodos,
+            }, "编辑待办"),
+          ),
+          editingTodos ? h("div", { className: "emu-sub" }, "修改仅保存到本机会议记录；已推送飞书的待办不可在本地修改或删除。") : null,
+          editingTodos && (otherAccount || blocked) ? h("div", { className: "emu-note emu-note-warn" },
+            !otherAccount ? "所选负责人不在当前通讯录中，请重新选择。"
+              : blocked ? "已切换账户。请切回会议所属账户，或将新选的成员改为原负责人、待定或外部跟进后再保存。"
+              : "当前账户与会议所属账户不同。仅可保留原负责人、选择待定或外部跟进。",
+          ) : null,
+          !todos.length ? h("div", { className: "emu-sub" }, "暂无待办事项")
+            : editingTodos ? todos.map(editorRow) : h("ul", { className: "emu-points" }, todos.map(summary)),
+          todoError ? h("div", { className: "emu-note emu-note-err", role: "alert" }, todoError) : null,
+          editingTodos ? h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+            h("button", {
+              type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: savingTodos || todos.length >= 200,
+              onClick: function () { setTodoDraft(function (prev) { return prev.concat([todoDraftOf({})]); }); },
+            }, "+ 添加待办"),
+            h("div", { className: "emu-row" },
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: savingTodos, onClick: closeTodoEditor }, "取消"),
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: savingTodos || blocked, onClick: saveTodos },
+                savingTodos ? "正在保存…" : "保存待办"),
+            ),
+          ) : null,
+        );
+      }
+
       function renderMinutesView(minutes) {
+        return h("div", { className: "emu-stack" },
+          !minutes ? h("p", { className: "emu-sub" }, "该会议尚未生成纪要。")
+            : editing && draft ? renderMinutesEditor() : renderMinutesSummary(minutes),
+          renderTodosCard(),
+        );
+      }
+
+      function renderMinutesSummary(minutes) {
         var chapters = Array.isArray(minutes.chapters) ? minutes.chapters : [];
-        var todos = Array.isArray(meeting.todos) ? meeting.todos : [];
         return h("div", { className: "emu-stack" },
           h("div", { className: "emu-card" },
             h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
@@ -1699,7 +1972,7 @@ window.__ModuleLoader__.load({
                 h("strong", null, "概要"),
                 minutes.editedAt ? h("span", { className: "emu-tag emu-tag-clay" }, "已人工修订 · " + formatDateTime(minutes.editedAt)) : null,
               ),
-              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: startEditing }, "编辑纪要"),
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editingTodos, onClick: startEditing }, "编辑纪要"),
             ),
             h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, minutes.overview),
           ),
@@ -1732,30 +2005,6 @@ window.__ModuleLoader__.load({
               ),
             );
           }),
-          todos.length > 0
-            ? h("div", { className: "emu-card" },
-                h("strong", null, "待办（" + todos.length + "）"),
-                h("ul", { className: "emu-points" },
-                  todos.map(function (t) {
-                    var owner = personNameOf(t.ownerPersonId) ||
-                      (t.external ? (t.ownerMention || "外部联系人") + "（外部）" : (t.ownerMention ? t.ownerMention + "（待确认）" : "待定"));
-                    var due = t.due || t.dueText || "未定";
-                    return h("li", { key: t.id },
-                      h("div", { className: "emu-row" },
-                        h("span", null, t.title),
-                        t.feishuTaskId
-                          ? h("span", { className: "emu-tag emu-tag-ok" }, "已推送飞书")
-                          : h("span", { className: "emu-tag emu-tag-warn" }, "待确认"),
-                        isHttpUrl(t.feishuTaskUrl)
-                          ? h("button", { type: "button", className: "emu-cite", onClick: function () { openExternal(t.feishuTaskUrl); } }, "打开飞书任务")
-                          : null,
-                      ),
-                      h("div", { className: "emu-sub" }, "负责人：" + owner + " · 截止：" + due, cites(t.evidence)),
-                    );
-                  }),
-                ),
-              )
-            : null,
         );
       }
 
@@ -1929,14 +2178,14 @@ window.__ModuleLoader__.load({
                         h("button", {
                           type: "button",
                           className: "emu-btn emu-btn-sm emu-btn-outline",
-                          disabled: editing,
+                          disabled: editing || editingTodos,
                           onClick: requestRegenerate,
                         }, "重新生成纪要"),
                       ),
                     ),
-                    confirmRegen
+                    confirmRegen && !editing && !editingTodos
                       ? h("div", { className: "emu-note emu-note-warn" },
-                          h("div", null, "这场纪要人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。"),
+                          h("div", null, "这场纪要或待办人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。"),
                           h("div", { className: "emu-row emu-row-end", style: { marginTop: "6px" } },
                             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setConfirmRegen(false); } }, "取消"),
                             h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", onClick: function () { runRegenerate(true, confirmRegen && confirmRegen.revision); } }, "仍然重新生成"),
@@ -2010,18 +2259,14 @@ window.__ModuleLoader__.load({
                 h("button", { type: "button", className: "emu-tab" + (tab === "minutes" ? " emu-tab-on" : ""), onClick: function () { setTab("minutes"); } }, "结构化纪要"),
                 h("button", { type: "button", className: "emu-tab" + (tab === "transcript" ? " emu-tab-on" : ""), onClick: function () { setTab("transcript"); } }, "本地逐字稿 (" + (meeting.segmentsCount || 0) + ")"),
               ),
-              tab === "minutes"
-                ? (meeting.minutes
-                    ? (editing && draft ? renderMinutesEditor() : renderMinutesView(meeting.minutes))
-                    : h("p", { className: "emu-sub" }, "该会议尚未生成纪要。"))
-                : renderTranscript(),
+              tab === "minutes" ? renderMinutesView(meeting.minutes) : renderTranscript(),
             );
 
       return h(Modal, {
         title: (meeting && meeting.title) || "会议详情与回放",
         large: true,
         body: body,
-        dismissOnBackdrop: !editing,
+        dismissOnBackdrop: !editing && !editingTodos,
         onClose: props.onClose,
       });
     }
@@ -2872,6 +3117,7 @@ window.__ModuleLoader__.load({
         recovery.dialog,
         detailMeetingId
           ? h(MeetingDetailModal, {
+              key: detailMeetingId,
               store: props.store,
               meetingId: detailMeetingId,
               services: props.services,
@@ -3041,7 +3287,7 @@ window.__ModuleLoader__.load({
           onClose: function () { setSetupOpen(false); },
         }) : null,
         inspectId
-          ? h(MeetingDetailModal, { store: props.store, meetingId: inspectId, services: props.services, onClose: function () { setInspectId(""); } })
+          ? h(MeetingDetailModal, { key: inspectId, store: props.store, meetingId: inspectId, services: props.services, onClose: function () { setInspectId(""); } })
           : null,
       );
     }
@@ -3128,7 +3374,7 @@ window.__ModuleLoader__.load({
             )
           : null,
         openDetail
-          ? h(MeetingDetailModal, { store: props.store, meetingId: item.meetingId, services: props.services, onClose: function () { setOpenDetail(false); } })
+          ? h(MeetingDetailModal, { key: item.meetingId, store: props.store, meetingId: item.meetingId, services: props.services, onClose: function () { setOpenDetail(false); } })
           : null,
       );
     }
@@ -3221,6 +3467,7 @@ window.__ModuleLoader__.load({
         h(KnowledgeToggle, { conn: conn, meetingId: item.meetingId, knowledge: knowledge, onChange: setKnowledge }),
         detailOpen
           ? h(MeetingDetailModal, {
+              key: item.meetingId,
               store: props.store,
               meetingId: item.meetingId,
               initialTab: detailTab,

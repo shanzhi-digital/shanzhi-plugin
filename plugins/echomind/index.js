@@ -10,7 +10,7 @@ import { createBinaryManager } from './binary-manager.js';
 import { createCaptureManager } from './capture-manager.js';
 import { createTranscriberManager } from './transcriber-manager.js';
 import { createAudioImporter } from './audio-importer.js';
-import { directoryCacheKey, buildFeishuTaskPayload, createMeetingStore, describeMarks, minutesRevision, normalizeMarks } from './meeting-store.js';
+import { directoryCacheKey, buildFeishuTaskPayload, createMeetingStore, describeMarks, manualEditsRevision, normalizeMarks, todosRevision } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
 import { createPipelineRunner, isTrackedPush, pushedTitleScore, statusForTodos } from './pipeline-runner.js';
@@ -115,18 +115,18 @@ function formatClock(ms) {
 
 /** 纪要人工修订过、又没得到用户同意覆盖时，重新生成前要先拦下来。 */
 function editedMinutesGuard(meeting, overwriteEdits, revision) {
-  if (!meeting?.minutes?.editedAt) return null;
-  const current = minutesRevision(meeting.minutes);
+  if (!meeting?.minutes?.editedAt && !meeting?.todosEditedAt) return null;
+  const current = manualEditsRevision(meeting);
   // 同意绑定在用户当时看到的那一版修订上：之后纪要又被改过，旧的同意不能拿来覆盖新内容。
   if (overwriteEdits === true && revision === current) return null;
   return {
     needsConfirmation: true,
     meetingId: meeting.id,
-    editedAt: meeting.minutes.editedAt,
+    editedAt: meeting.todosEditedAt || meeting.minutes?.editedAt,
     minutesRevision: current,
     message: overwriteEdits === true
-      ? '这场会议的纪要在征得同意之后又被修订过（或没有带上 minutesRevision），请把最新的修订情况告诉用户、重新取得同意，再带 overwriteEdits: true 和这次返回的 minutesRevision 重新调用。'
-      : '这场会议的纪要被人工修订过，重新生成会覆盖这些修订。请先向用户说明并取得同意；用户同意后再带 overwriteEdits: true 和这次返回的 minutesRevision 重新调用。',
+      ? '这场会议的纪要或待办在征得同意之后又被修订过（或没有带上 minutesRevision），请把最新的修订情况告诉用户、重新取得同意，再带 overwriteEdits: true 和这次返回的 minutesRevision 重新调用。'
+      : '这场会议的纪要或待办被人工修订过，重新生成会覆盖这些修订。请先向用户说明并取得同意，用户同意后再带 overwriteEdits: true 和这次返回的 minutesRevision 重新调用。',
   };
 }
 
@@ -580,13 +580,13 @@ export function setupEchoMind(ctx, deps = {}) {
       const latest = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
       return Array.isArray(latest?.todos) ? [...latest.todos] : [];
     };
-    // 卡片里的条目都来自暂存时的待办批次；纪要重新生成后批次换了，旧卡片里的条目在会议里已经找不到。
-    // 这时不能再按旧卡推送（新卡可能已经推过同一件事），要求重新核对。
-    const currentIds = new Set(readTodos().map((t) => t.id));
-    if (selected.some((item) => !currentIds.has(item.id))) {
-      throw new ApiError('这张确认卡生成之后，会议纪要重新生成过，待办已经更新。请重新核对待办后再推送。', {
-        code: 'DRAFT_STALE',
-      });
+    // 在创建任何飞书任务之前核对整批。已推送行允许断点重试，下面会跳过。
+    const currentById = new Map(readTodos().map((t) => [t.id, t]));
+    for (const item of selected) {
+      const current = currentById.get(item.id);
+      if (!current || (!current.feishuTaskId && todosRevision([current]) !== item.sourceRevision)) {
+        throw new ApiError('这张确认卡生成之后，会议待办已经更新，请重新核对待办后再推送。', { code: 'DRAFT_STALE' });
+      }
     }
 
     const people = await pipelineRunner.loadDirectory(false, signal, owner);
@@ -1451,7 +1451,7 @@ export function setupEchoMind(ctx, deps = {}) {
         turn,
         callId: exec.callId || null,
         status: 'pending',
-        todos: stagedTodos,
+        todos: stagedTodos.map((row, i) => ({ ...row, sourceRevision: todosRevision([pending[i]]) })),
         createdAt: new Date(now()).toISOString(),
       });
 

@@ -4,7 +4,7 @@ import { ModelsMissingError } from './transcriber-manager.js';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { expectedOwner, ownerFor, matchesOwner, ownsMeeting } from './accounts.js';
-import { directoryCacheKey, isDefaultMeetingTitle, minutesRevision } from './meeting-store.js';
+import { directoryCacheKey, isDefaultMeetingTitle, manualEditsRevision } from './meeting-store.js';
 
 // 录后全自动处理流水线（完整移植自 apps/desktop/src/lib/process.ts）：
 // 本机转写（VAD / 说话人分离 / SenseVoice）→ 声纹自动认人 → 通讯录 & 飞书日历参会人 →
@@ -518,9 +518,10 @@ export function createPipelineRunner({
     if (pushing.has(meetingId)) throw busyError();
     const before = meetingStore.getMeeting(meetingId);
     if (!before) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
-    const revision = minutesRevision(before.minutes);
-    if (before.minutes?.editedAt && !(overwriteEdits === true && (consentRevision === undefined || consentRevision === revision))) {
-      throw new ApiError('该会议的纪要人工修订过，请先确认是否覆盖修订。', { code: 'MINUTES_EDITED' });
+    const revision = manualEditsRevision(before);
+    const consentMatches = consentRevision === revision || (!before.todosEditedAt && consentRevision === undefined);
+    if ((before.minutes?.editedAt || before.todosEditedAt) && !(overwriteEdits === true && consentMatches)) {
+      throw new ApiError('该会议的纪要或待办人工修订过，请先确认是否覆盖修订。', { code: 'MINUTES_EDITED' });
     }
     const needTranscribe = !regenerateOnly && (!before.transcript?.segments?.length || Boolean(hints));
     const staging = needTranscribe && Boolean(before.minutes || before.transcript);
@@ -616,8 +617,9 @@ export function createPipelineRunner({
       // 等模型期间别的入口可能改过这场会议（关知识库同步、改说话人……）：以磁盘上的最新版本为底，
       // 只写流水线负责的标题、状态、纪要和待办。
       const latest = meetingStore.getMeeting(meetingId, { includeTranscript: true }) || meeting;
-      if (latest.minutes?.editedAt && latest.minutes.editedAt !== before.minutes?.editedAt) {
-        throw new ApiError('处理期间纪要被人工修订过，这次生成的结果没有覆盖它。', { code: 'MINUTES_EDITED' });
+      if ((latest.minutes?.editedAt && latest.minutes.editedAt !== before.minutes?.editedAt)
+        || latest.todosEditedAt !== before.todosEditedAt) {
+        throw new ApiError('处理期间纪要或待办被人工修订过，这次生成的结果没有覆盖它。', { code: 'MINUTES_EDITED' });
       }
       // 重新生成或重新分离时保住已推送飞书的待办，避免同一件事在飞书里再建一遍；
       // 逐字稿重新转写过的，把保留待办的旧出处按时间换算到新句子。
@@ -641,6 +643,7 @@ export function createPipelineRunner({
         status: statusForTodos(todos),
         minutes: result.minutes,
         todos,
+        todosEditedAt: null,
       });
 
       retryOptions.delete(meetingId);

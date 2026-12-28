@@ -7,10 +7,13 @@ import { MockProvider } from './lib/minutes-engine.mjs';
 import { createWorkspacePaths } from './workspace-paths.js';
 import {
   applyMinutesEdit,
+  applyTodosEdit,
   createMeetingStore,
   describeMarks,
+  manualEditsRevision,
   minutesRevision,
   normalizeMarks,
+  todosRevision,
   transcriptRevision,
 } from './meeting-store.js';
 import { createPipelineRunner, evidenceRemapper, keepPushedTodos, ownerSpeakerRemapper, statusForTodos } from './pipeline-runner.js';
@@ -310,6 +313,151 @@ test('applyMinutesEdit keeps chapter timing, filters fake evidence and stamps ed
   assert.throws(() => applyMinutesEdit(meeting, { overview: '  ' }, 'x'), /概要不能为空/u);
   assert.throws(() => applyMinutesEdit({ title: 'a' }, { overview: 'x' }, 'x'), /还没有生成纪要/u);
   assert.throws(() => applyMinutesEdit(meeting, { chapters: [{ id: 'ch-1', title: '' }] }, 'x'), /议题标题不能为空/u);
+});
+
+test('todosRevision covers every editable and push field, row order and field boundaries', () => {
+  const a = { id: 'a', title: '核对合同', detail: '金额|税率' };
+  const b = { id: 'b', title: '回访' };
+  const revision = todosRevision([a, b]);
+  assert.match(revision, /^2-[0-9a-f]+$/u);
+  assert.equal(todosRevision(null), todosRevision([]));
+  assert.equal(todosRevision([{ ...a }, { ...b }]), revision);
+  assert.notEqual(todosRevision([b, a]), revision);
+  assert.notEqual(todosRevision([{ ...a, title: '核对合同|金额', detail: '税率' }, b]), revision);
+  for (const key of ['id', 'title', 'detail', 'ownerPersonId', 'ownerMention', 'external', 'due', 'dueText',
+    'status', 'feishuTaskId', 'feishuTaskUrl', 'editedAt']) {
+    assert.notEqual(todosRevision([{ ...a, [key]: key === 'external' ? true : 'changed' }, b]), revision, key);
+  }
+});
+
+test('updateTodos creates local drafts with fresh IDs, keeps the transcript file and rejects stale writes', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'edit-todos') });
+  const store = createMeetingStore({ paths, now: () => Date.parse(GENERATION.generatedAt) });
+  const id = 'rec-todos';
+  seedMeeting(store, id, { status: 'ready' });
+  const transcript = join(paths.resolveMeetingDir(id), 'transcript.json');
+  writeFileSync(transcript, '{"segments":[]}\n');
+  const empty = todosRevision([]);
+  const saved = store.updateTodos(id, [
+    { title: '  对账   清单 ', evidence: ['seg-0001'], sourceTitle: '伪造', status: 'pushed', feishuTaskId: 'fake' },
+    { title: '回访', external: true, ownerPersonId: 'ignored', ownerMention: '客户', due: '2028-02-29' },
+  ], empty);
+  assert.equal(saved.status, 'review');
+  const [first, second] = saved.todos;
+  assert.match(first.id, /^todo-[\da-f-]{12}$/u);
+  assert.match(second.id, /^todo-[\da-f-]{12}$/u);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(first, {
+    id: first.id, manual: true, title: '对账 清单', evidence: [], status: 'draft', ownerPersonId: null, ownerMention: null,
+    ownerSpeakerId: null, ownerBasis: 'unresolved', ownerConfidence: 0, external: false, due: null, dueText: null,
+    editedAt: '2026-11-25T09:30:00.000Z',
+  });
+  assert.equal(second.ownerPersonId, null);
+  const renamed = applyTodosEdit(saved, [{ ...first, title: '手工改名', sourceTitle: '伪造' }], 'now');
+  assert.equal(Object.hasOwn(renamed.todos[0], 'sourceTitle'), false);
+  assert.equal(second.ownerBasis, 'assigned');
+  assert.equal(second.ownerConfidence, 1);
+  assert.equal(second.due, '2028-02-29');
+  assert.throws(() => store.updateTodos(id, [], empty), { code: 'TODOS_CHANGED' });
+  assert.deepEqual(store.getMeeting(id).todos, saved.todos);
+  assert.equal(store.updateTodos(id, [], todosRevision(saved.todos)).status, 'ready');
+  assert.deepEqual(store.getMeeting(id).todos, []);
+  assert.equal(readFileSync(transcript, 'utf8'), '{"segments":[]}\n');
+  assert.equal(store.updateTodos('missing', [], empty), null);
+});
+
+test('applyTodosEdit preserves provenance, updates ownership and clears dueText only when the date changes', () => {
+  const draft = {
+    id: 't1', title: '跟进回款', detail: '旧说明', status: 'draft', evidence: ['seg-0002'],
+    ownerPersonId: 'ou_me', ownerMention: '我', external: false, ownerSpeakerId: 'S1',
+    ownerBasis: 'self-claimed', ownerConfidence: 0.9, due: '2026-11-27', dueText: '周五前',
+  };
+  const meeting = { todos: [draft], status: 'review' };
+  const edit = (patch) => applyTodosEdit(meeting, [{ ...draft, ...patch }], 'now').todos[0];
+  assert.deepEqual(edit({}), draft);
+  for (const change of [{ title: '新标题' }, { detail: '新说明' }, { due: null }, { ownerPersonId: 'ou_2' }]) {
+    assert.equal(edit(change).editedAt, 'now');
+  }
+  const edited = edit({
+    title: '核实\n 回款', detail: '  查收\r\n再复核 ', ownerPersonId: 'ou_2', ownerMention: null,
+    evidence: ['seg-fake'], ownerSpeakerId: 'S2', sourceTitle: '伪造', dueText: '明年', feishuTaskId: 'fake',
+  });
+  assert.deepEqual(edited, {
+    ...draft, title: '核实 回款', sourceTitle: draft.title, detail: '查收\n再复核', ownerPersonId: 'ou_2', ownerMention: null,
+    ownerBasis: 'assigned', ownerConfidence: 1, editedAt: 'now',
+  });
+  assert.equal(edited.sourceTitle, draft.title);
+  const external = edit({ external: true, ownerMention: ' 王\t  总 ', due: '2026-12-01', detail: ' ' });
+  const withoutDetail = { ...draft };
+  delete withoutDetail.detail;
+  assert.deepEqual(external, {
+    ...withoutDetail, external: true, ownerPersonId: null, ownerMention: '王 总',
+    ownerBasis: 'assigned', ownerConfidence: 1, due: '2026-12-01', dueText: null, editedAt: 'now',
+  });
+  const pending = edit({ ownerPersonId: null, ownerMention: '', due: '' });
+  assert.deepEqual(pending, {
+    ...draft, ownerPersonId: null, ownerMention: null, ownerSpeakerId: null, ownerBasis: 'unresolved',
+    ownerConfidence: 0, due: null, dueText: null, editedAt: 'now',
+  });
+  const old = { ...draft, sourceTitle: '原始标题', editedAt: 'before' };
+  const [kept] = applyTodosEdit({ todos: [old] }, [{ ...old, sourceTitle: '伪造', editedAt: 'fake' }], 'now').todos;
+  assert.deepEqual(kept, old);
+});
+
+test('editing another row preserves a resolved external contact until the mention changes', () => {
+  const contact = {
+    id: 'ext-todo', title: '跟进', external: true, ownerPersonId: 'ext', ownerMention: '我',
+    ownerBasis: 'self-claimed', ownerConfidence: 0.93, ownerSpeakerId: 'S1', due: null, dueText: null,
+  };
+  const meeting = { todos: [contact, { id: 'second', title: '待修改' }] };
+  const saved = applyTodosEdit(meeting, [
+    { ...contact, ownerPersonId: null, ownerMention: ' 我 ' }, { id: 'second', title: '已修改' },
+  ], 'now');
+  assert.deepEqual(saved.todos[0], contact);
+  const changed = applyTodosEdit(saved, [{ ...contact, ownerMention: '王总' }], 'later').todos[0];
+  assert.equal(changed.ownerPersonId, null);
+  assert.equal(changed.ownerBasis, 'assigned');
+});
+
+test('applyTodosEdit protects pushed tasks and only transitions completed meeting states', () => {
+  const pushed = {
+    id: 'p', title: '已发', detail: '说明', ownerPersonId: 'ou_1', ownerMention: '小王', external: false,
+    due: '2026-11-27', dueText: '周五', status: 'pushed', feishuTaskId: 'task', feishuTaskUrl: 'https://f/1',
+    evidence: ['seg-0001'],
+  };
+  const meeting = { status: 'review', todos: [pushed, { id: 'd', title: '未发' }] };
+  const reject = (todos) => assert.throws(() => applyTodosEdit(meeting, todos, 'now'), {
+    code: 'INVALID_REQUEST', message: /已推送到飞书的待办不可在本地删除或修改/u,
+  });
+  reject([]);
+  for (const key of ['title', 'detail', 'ownerPersonId', 'ownerMention', 'external', 'due', 'dueText',
+    'status', 'feishuTaskId', 'feishuTaskUrl']) {
+    reject([{ ...pushed, [key]: key === 'external' ? true : 'changed' }]);
+  }
+  const saved = applyTodosEdit(meeting, [{ ...pushed, evidence: [] }], 'now');
+  assert.deepEqual(saved, { todos: [pushed], status: 'pushed' });
+  assert.equal(applyTodosEdit(saved, [pushed, { title: '新增' }], 'now').status, 'review');
+  for (const status of ['recording', 'transcribing', 'failed']) {
+    assert.equal(applyTodosEdit({ ...meeting, status }, [pushed], 'now').status, status);
+  }
+});
+
+test('applyTodosEdit checks IDs, plain objects, code point limits, flags and real calendar dates', () => {
+  const draft = { id: 'd', title: '草稿' };
+  const apply = (todos) => applyTodosEdit({ todos: [draft] }, todos, 'now');
+  for (const invalid of [null, {}, Array(1), [null], [[]], [new Date()], [Object.create(draft)],
+    [draft, draft], [{ ...draft, id: 'unknown' }], Array(201).fill({ title: '任务' })]) {
+    assert.throws(() => apply(invalid), { code: 'INVALID_REQUEST' });
+  }
+  for (const patch of [
+    { title: ' \n ' }, { title: 123 }, { title: '𠮷'.repeat(501) }, { detail: '字'.repeat(5001) }, { external: 'false' },
+    { ownerPersonId: ' ' }, { ownerPersonId: 'a'.repeat(129) }, { ownerMention: '人'.repeat(101) },
+    ...['2026-02-31', '2026-02-29', '2026-13-01', '2026-2-01', '0000-01-01', '2026-12-01 ', 0].map((due) => ({ due })),
+  ]) {
+    assert.throws(() => apply([{ ...draft, ...patch }]), { code: 'INVALID_REQUEST' });
+  }
+  assert.equal(apply([{ title: '𠮷'.repeat(500) }]).todos[0].title, '𠮷'.repeat(500));
+  assert.equal(apply(Array(200).fill({ title: '任务' })).todos.length, 200);
 });
 
 // ---------------------------------------------------------------------------
@@ -638,6 +786,136 @@ test('pipeline refuses to overwrite edited minutes without consent, from any ent
   assert.equal(done.minutes.editedAt, undefined);
 });
 
+test('meeting todo RPC requires a current revision, isolates directory assignments and schedules sync on success', async () => {
+  const id = 'rec-todo-rpc';
+  const env = regenEnv('todo-rpc');
+  const owner = { accountId: 'em_1', serverOrigin: 'https://mock.local', openId: 'ou_me' };
+  const draft = { id: 't1', title: '对账', ownerPersonId: 'ou_1', external: false, status: 'draft' };
+  seedMeeting(env.meetingStore, id, { owner, todos: [draft] });
+  let active = owner;
+  const syncs = [];
+  const lookups = [];
+  env.runner.loadDirectory = async (...args) => {
+    lookups.push(args);
+    return [{ id: 'ou_2' }, { id: 'ext', external: true }];
+  };
+  const handlers = createEchoMindRemoteHandlers({
+    accounts: { currentOwner: () => active }, meetingStore: env.meetingStore, pipelineRunner: env.runner,
+    knowledgeSync: { getStatus: () => ({}), scheduleSync: (meetingId) => syncs.push(meetingId) },
+  });
+  const { meeting } = await handlers.getMeetingDetail(id);
+  const revision = meeting.todosRevision;
+  assert.equal(revision, todosRevision([draft]));
+  for (const missing of [undefined, null, '   ', 1]) {
+    await assert.rejects(() => handlers.updateMeetingTodos(id, [], missing), { code: 'INVALID_REQUEST' });
+  }
+  await assert.rejects(() => handlers.updateMeetingTodos('missing', [], revision), { code: 'NOT_FOUND' });
+  for (const other of [{ ...owner, accountId: 'em_2' }, { ...owner, serverOrigin: 'https://other.local' }, null]) {
+    active = other;
+    await assert.rejects(() => handlers.updateMeetingTodos(id, [{ ...draft, ownerPersonId: 'ou_2' }], revision),
+      { code: 'ACCOUNT_MISMATCH' });
+    await assert.rejects(() => handlers.updateMeetingTodos(id, [draft, { title: '跟进', ownerPersonId: 'ou_1' }], revision),
+      { code: 'ACCOUNT_MISMATCH' });
+  }
+  assert.deepEqual(syncs, []);
+  const saved = await handlers.updateMeetingTodos(id, [{ ...draft, title: '对账修订' }, { title: '回访', external: true }], revision);
+  assertLossless(saved);
+  assert.equal(saved.meetingId, id);
+  assert.equal(saved.status, 'review');
+  assert.equal(saved.todos[0].ownerPersonId, 'ou_1');
+  assert.equal(saved.todosRevision, todosRevision(saved.todos));
+  assert.notEqual(saved.todosRevision, revision);
+  await assert.rejects(() => handlers.updateMeetingTodos(id, [], revision), { code: 'TODOS_CHANGED' });
+  assert.deepEqual(syncs, [id]);
+  assert.deepEqual(lookups, []);
+  active = owner;
+  for (const ownerPersonId of ['foreign', 'ext']) {
+    await assert.rejects(handlers.updateMeetingTodos(id, [{ title: '新增', ownerPersonId }], saved.todosRevision),
+      { code: 'INVALID_REQUEST', message: /不在当前账户的通讯录/u });
+  }
+  const signal = new AbortController().signal;
+  const assigned = await handlers.updateMeetingTodos(id, [{ ...draft, ownerPersonId: 'ou_2' }], saved.todosRevision, signal);
+  assert.deepEqual(lookups.at(-1), [false, signal, owner]);
+  assert.equal(assigned.todos[0].ownerPersonId, 'ou_2');
+  assert.equal((await handlers.getMeetingDetail(id)).meeting.todosRevision, assigned.todosRevision);
+  assert.deepEqual(syncs, [id, id]);
+  env.meetingStore.saveMeeting({ ...env.meetingStore.getMeeting(id), id: 'legacy', owner: null, recorderId: 'ou_other' });
+  await assert.rejects(handlers.updateMeetingTodos('legacy', [{ title: '新增', ownerPersonId: 'ou_2' }], assigned.todosRevision),
+    { code: 'ACCOUNT_MISMATCH' });
+  active = null;
+  await handlers.updateMeetingTodos('legacy', [{ ...assigned.todos[0], ownerPersonId: null }], assigned.todosRevision);
+  assert.equal(lookups.length, 3);
+});
+
+test('an account switch or push while checking the directory prevents the pending todo write', async () => {
+  const { meetingStore, runner } = regenEnv('todo-directory-race');
+  const owner = { accountId: 'em_1', serverOrigin: 'https://mock.local', openId: 'ou_me' };
+  let active = owner;
+  const id = 'rec-directory-race';
+  seedMeeting(meetingStore, id, { owner });
+  const rpc = createEchoMindRemoteHandlers({ accounts: { currentOwner: () => active }, meetingStore, pipelineRunner: runner });
+  for (const code of ['ACCOUNT_MISMATCH', 'MEETING_BUSY']) {
+    const gate = deferred();
+    runner.loadDirectory = () => gate.promise;
+    const saving = rpc.updateMeetingTodos(id, [{ title: '关联', ownerPersonId: 'ou_2' }], todosRevision([]));
+    const release = code === 'MEETING_BUSY' ? runner.beginPush(id) : null;
+    if (!release) active = null;
+    gate.resolve([{ id: 'ou_2' }]);
+    await assert.rejects(saving, { code });
+    release?.();
+    active = owner;
+  }
+  assert.deepEqual(meetingStore.getMeeting(id).todos, []);
+});
+
+test('todo writes refuse persisted recording, transcribing and waiting states even without live jobs', async () => {
+  const { accounts, meetingStore, runner } = regenEnv('todo-waits');
+  const rpc = createEchoMindRemoteHandlers({ accounts, meetingStore, pipelineRunner: runner });
+  const id = 'rec-await';
+  seedMeeting(meetingStore, id);
+  for (const status of ['recording', 'transcribing', 'waiting_models', 'waiting_auth', 'waiting_binary', 'ready']) {
+    meetingStore.patchMeeting(id, { status, pendingProcess: status === 'ready' ? { reason: 'models' } : null });
+    await assert.rejects(rpc.updateMeetingTodos(id, [{ title: '手工待办' }], todosRevision([])), { code: 'MEETING_BUSY' });
+  }
+  assert.equal(meetingStore.getMeeting(id).todosEditedAt, undefined);
+});
+
+test('todo additions, edits and deleting the last draft require versioned overwrite consent', async () => {
+  const { accounts, meetingStore, runner } = regenEnv('todo-consent');
+  const id = 'rec-todo-consent';
+  const rpc = createEchoMindRemoteHandlers({ accounts, meetingStore, pipelineRunner: runner });
+  const initial = seedMeeting(meetingStore, id);
+  assert.equal(manualEditsRevision(initial), minutesRevision(initial.minutes));
+  const added = await rpc.updateMeetingTodos(id, [{ title: '补充' }], todosRevision([]));
+  const edited = await rpc.updateMeetingTodos(id, [{ ...added.todos[0], title: '修订' }], added.todosRevision);
+  const removed = await rpc.updateMeetingTodos(id, [], edited.todosRevision);
+  assert.equal(new Set([added, edited, removed].map((r) => r.todosEditedAt)).size, 3);
+  const { meeting } = await rpc.getMeetingDetail(id);
+  assert.ok(meeting.todosEditedAt);
+  assert.equal(meeting.minutesRevision, minutesRevision(initial.minutes) + '|todos:' + removed.todosEditedAt);
+  for (const revision of [undefined, edited.minutesRevision]) {
+    await assert.rejects(rpc.regenerateMinutes(id, true, revision), { code: 'MINUTES_EDITED' });
+    await assert.rejects(rpc.rediarizeMeeting(id, 'online', null, true, revision), { code: 'MINUTES_EDITED' });
+    await assert.rejects(runner.rediarize(id, {}, { overwriteEdits: true, consentRevision: revision }), { code: 'MINUTES_EDITED' });
+  }
+  const minutes = await rpc.updateMeetingMinutes(id, { overview: '新摘要' }, meeting.minutesRevision);
+  assert.equal(minutes.minutesRevision, manualEditsRevision(meetingStore.getMeeting(id)));
+  const result = await runner.regenerateMinutes(id, { overwriteEdits: true, consentRevision: minutes.minutesRevision });
+  assert.equal(result.todosEditedAt, null);
+  assert.equal(manualEditsRevision(result), minutesRevision(result.minutes));
+});
+
+test('regeneration cannot overwrite a new todo edit made during processing', async () => {
+  const id = 'rec-todo-race';
+  const env = regenEnv('todo-race', { onLlmStatus(store) {
+    store.updateTodos(id, [{ title: '处理中另存' }], todosRevision([]));
+    return { configured: true, model: 'deepseek-flash' };
+  } });
+  seedMeeting(env.meetingStore, id);
+  await assert.rejects(env.runner.regenerateMinutes(id), { code: 'MINUTES_EDITED' });
+  assert.equal(env.meetingStore.getMeeting(id).todos[0].title, '处理中另存');
+});
+
 test('a starting pipeline already counts as busy: edits, pushes and a second regenerate are refused', async () => {
   const id = 'rec-busy';
   const gate = deferred();
@@ -653,6 +931,7 @@ test('a starting pipeline already counts as busy: edits, pushes and a second reg
   const running = env.runner.regenerateMinutes(id);
   assert.equal(env.runner.getJob(id), null); // 还没发出第一条进度
   assert.equal(env.runner.isRunning(id), true);
+  await assert.rejects(() => handlers.updateMeetingTodos(id, [], todosRevision([])), { code: 'MEETING_BUSY' });
   await assert.rejects(() => handlers.updateMeetingMinutes(id, { overview: '想改' }), (err) => err.code === 'MEETING_BUSY');
   await assert.rejects(() => handlers.regenerateMinutes(id, true), (err) => err.code === 'MEETING_BUSY');
   assert.throws(() => env.runner.beginPush(id), (err) => err.code === 'MEETING_BUSY');
@@ -664,6 +943,7 @@ test('a starting pipeline already counts as busy: edits, pushes and a second reg
 
   // 推送期间反过来也不许重新生成；另一张确认卡也不能同时推（会在飞书重复建任务）
   const release = env.runner.beginPush(id);
+  await assert.rejects(() => handlers.updateMeetingTodos(id, [], todosRevision([])), { code: 'MEETING_BUSY' });
   assert.throws(() => env.runner.beginPush(id), (err) => err.code === 'MEETING_BUSY');
   await assert.rejects(() => handlers.regenerateMinutes(id, true), (err) => err.code === 'MEETING_BUSY');
   await assert.rejects(() => env.runner.regenerateMinutes(id), (err) => err.code === 'MEETING_BUSY');
@@ -692,6 +972,8 @@ test('a rediarize waiting for speech models resumes with its original scene and 
   await env.runner.rediarize(id, { scene: 'in-person', speakers: 3 }, { overwriteEdits: true });
   assert.equal(env.runner.getJob(id).step, 'models');
   assert.equal(env.runner.isBusy(id), true); // 等模型期间也不许改纪要
+  const handlers = createEchoMindRemoteHandlers({ accounts: env.accounts, meetingStore: env.meetingStore, pipelineRunner: env.runner });
+  await assert.rejects(() => handlers.updateMeetingTodos(id, [], todosRevision([])), { code: 'MEETING_BUSY' });
 
   ready = true;
   env.runner.resumeWaitingModelsJobs();
@@ -1369,6 +1651,57 @@ function companyFixture(t, name, api = {}, options = {}) {
   });
   return { ...inst, host, events, calls, owner, session };
 }
+
+test('a stale card fails before the first task, while another card can retry already pushed rows', async (t) => {
+  const sent = [];
+  const inst = companyFixture(t, 'stale-inline', {
+    async createFeishuTask(_cfg, task) { sent.push(task); return { guid: 'task-' + sent.length }; },
+  });
+  const meetingId = 'rec-owned';
+  const stage = () => inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId }, {});
+  const card = await stage();
+  assert.ok(!Object.hasOwn(card.todos[0], 'sourceRevision'));
+  const { meeting } = await inst.remoteHandlers.getMeetingDetail(meetingId);
+  const saved = await inst.remoteHandlers.updateMeetingTodos(meetingId, [
+    meeting.todos[0], { ...meeting.todos[1], ownerPersonId: 'same', due: '2027-01-03' },
+  ], meeting.todosRevision);
+  const forged = card.todos.map((row, i) => ({ ...row, sourceRevision: todosRevision([saved.todos[i]]) }));
+  await assert.rejects(inst.remoteHandlers.confirmPushTodos(card.draftId, forged), { code: 'DRAFT_STALE' });
+  assert.equal(sent.length, 0);
+  assert.deepEqual(inst.meetingStore.getMeeting(meetingId).todos, saved.todos);
+  const first = await stage();
+  const retry = await stage();
+  await inst.remoteHandlers.confirmPushTodos(first.draftId, [first.todos[0]]);
+  const result = await inst.remoteHandlers.confirmPushTodos(retry.draftId, retry.todos);
+  assert.equal(result.status, 'pushed');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].assigneeId, 'same');
+  assert.equal(sent[1].due, '2027-01-03');
+});
+
+test('an inline rename keeps the extracted title through push and deduplication, and triggers model consent', async (t) => {
+  const inst = companyFixture(t, 'inline-source', {
+    async createFeishuTask() { return { guid: 'task' }; },
+  });
+  const meetingId = 'rec-owned';
+  const original = { id: 't1', title: '发送报价单', ownerPersonId: 'same', status: 'draft', evidence: ['seg-0001'] };
+  inst.meetingStore.patchMeeting(meetingId, { todos: [original] });
+  const saved = await inst.remoteHandlers.updateMeetingTodos(meetingId, [
+    { ...original, title: 'PO-123', sourceTitle: '伪造', manual: true },
+  ], todosRevision([original]));
+  const blocked = await inst.host.tools.get('echomind_process_meeting').execute({ meetingId, action: 'regenerate_minutes' }, {});
+  assert.equal(blocked.needsConfirmation, true);
+  assert.equal(blocked.minutesRevision, saved.minutesRevision);
+  assertLossless(blocked);
+  const card = await inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId }, {});
+  await inst.remoteHandlers.confirmPushTodos(card.draftId, card.todos);
+  const pushed = inst.meetingStore.getMeeting(meetingId).todos[0];
+  assert.equal(pushed.sourceTitle, original.title);
+  assert.equal(pushed.title, 'PO-123');
+  const fresh = { ...original, id: 'new' };
+  assert.deepEqual(keepPushedTodos([pushed], [fresh]).map((t) => t.id), ['t1']);
+  assert.ok(findPushedLookalike(fresh, [pushed]));
+});
 
 test('company switch midway through a confirmed batch persists only the first task and stops remote writes', async (t) => {
   const sent = [];
