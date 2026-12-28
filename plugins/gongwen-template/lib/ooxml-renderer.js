@@ -9,6 +9,7 @@ import { freed, settleImprint } from './imprint.js';
 import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
+import { textBoxes } from './boxes.js';
 import { fitClosing, linesOf } from './closing.js';
 import { dropMarks } from './carry.js';
 import { shownParts } from './settings.js';
@@ -428,6 +429,8 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       }
     }
     if (story.test(part)) fill(doc,values,body,annotated,formatter);
+    // 文本框里填的比来样多占几行的，框长高几行，不然末尾的字被挡住。以前保存的模板没有记，不动。
+    if (!annotated && bindings.boxes?.[part]) textBoxes(doc,formatter,p => p.keys).forEach((b,i) => { const more = b.tall-bindings.boxes[part][i]; if (more > 0) b.grow(more); });
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim());

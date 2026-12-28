@@ -10,6 +10,7 @@ import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainN
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { createFormatter, sectionWidth, textWidth } from './format.js';
+import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
 import { countHead, keptIn, readImprint, readParts, unwanted } from './regions.js';
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
@@ -497,6 +498,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   }
   // 样板取好以后，整份母版的缩进统一写成磅值，页码统一写成分段的域。
   for (const [part,doc] of docs) if (story.test(part)) { inPoints(look,doc); openFields(doc); }
+  // 文本框里要填的，记下来样的字排下来有多高，写作时填长了才知道框要长高多少。
+  const asked = new Set(blocks.filter(b => b.disposition === 'FIELD').map(b => b.node)), told = [...docs].filter(([part]) => story.test(part)), tall = new Map(told.flatMap(([,doc]) => textBoxes(doc,look,p => asked.has(p)).map(b => [b.node,b.tall])));
   // 来样的附件说明前面没有空行时，成品也不空。
   const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
@@ -653,7 +656,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
-  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }) }, prototypes = JSON.stringify(styles);
+  const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
+  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);

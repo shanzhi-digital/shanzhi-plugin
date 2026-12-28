@@ -817,6 +817,27 @@ test('来样印着横线、「年　月　日」等人手填的，不填时原�
   assert.deepEqual(row('联系人：',[['      ',false]])[0].map(([t]) => t).join('').trim(),'联系人：');
   assert.doesNotMatch(JSON.stringify(compileTemplate(parseDocx(sample(head+closing))).bindings),/blanks/);
 });
+test('字段写在文本框里的，填得比来样多占几行，框就长高几行，新旧两种画法一起改；不多占的不动，旧模板照旧',()=>{
+  const words = '示教发〔2026〕12号', long = '云溪区应急管理局办公室综合协调发〔2027〕128号', inside = '<w:txbxContent>'+para(words,{jc:'center',props:'<w:spacing w:line="520" w:lineRule="exact"/>'})+'</w:txbxContent>';
+  const V = 'xmlns:v="urn:schemas-microsoft-com:vml"', D = 'http://schemas.openxmlformats.org/drawingml/2006/', W = 'http://schemas.microsoft.com/office/word/2010/wordprocessing';
+  const old = style => '<v:shape id="b" type="#_x0000_t202" style="'+style+'"><v:textbox>'+inside+'</v:textbox></v:shape>', wsp = (size, off = '') => '<wps:wsp xmlns:wps="'+W+'Shape"><wps:spPr><a:xfrm>'+off+size+'</a:xfrm></wps:spPr><wps:txbx>'+inside+'</wps:txbx><wps:bodyPr/></wps:wsp>';
+  const both = (shape, vml, uri = W+'Shape') => '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="'+D+'wordprocessingDrawing" xmlns:a="'+D+'main"><wp:extent cx="2876550" cy="428625"/><wp:wrapNone/><wp:docPr id="9" name="t"/><a:graphic><a:graphicData uri="'+uri+'">'+shape+'</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict '+V+'>'+vml+'</w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+  const made = (drawing, value, change = c => c) => {
+    const q = settled(parseDocx(sample(para('',{inner:drawing})+head+closing)),b => b.text === words ? {disposition:'FIELD',role:'doc_no',slots:[{key:'doc_no',label:'发文字号',start:0,end:words.length,kind:'single',required:false,policy:'user_only'}]} : undefined), c = change(compileTemplate(q));
+    const doc = parseXml(readZip(renderDocument({...c,fields:{...fields,doc_no:value},bodyMarkdown:'新正文。'}).docx).get(MAIN)), of = (name, key) => all(doc,name).map(n => n.attrs[key]);
+    return {whole:of('wp:extent','cy'),own:of('a:ext','cy'),inner:of('a:chExt','cy'),style:[...of('v:group','style'),...of('v:shape','style')].map(t => /(?:^|;)height:([^;]*)/.exec(t)[1]),space:of('v:group','coordsize')};
+  };
+  // 一行 26 磅，就是 330200。
+  const plain = both(wsp('<a:ext cx="2876550" cy="428625"/>'),old('position:absolute;width:226.5pt;height:33.75pt'));
+  const same = {whole:['428625'],own:['428625'],inner:[],style:['33.75pt'],space:[]};
+  assert.deepEqual(made(plain,long),{...same,whole:['758825'],own:['758825'],style:['59.75pt']});
+  for (const value of ['','云应急发〔2027〕8号',words]) assert.deepEqual(made(plain,value),same,value);
+  assert.deepEqual(made(plain,long,c => ({...c,bindings:{anchors:c.bindings.anchors}})),same);
+  // 套在组合图形里、里外比例是一比二的：外框跟着长，比例不变。
+  const group = '<wpg:wgp xmlns:wpg="'+W+'Group"><wpg:grpSpPr><a:xfrm><a:ext cx="2876550" cy="428625"/><a:chExt cx="5753100" cy="857250"/></a:xfrm></wpg:grpSpPr>'+wsp('<a:ext cx="5753100" cy="857250"/>')+'</wpg:wgp>';
+  const joined = made(both(group,'<v:group style="width:226.5pt;height:33.75pt" coordsize="4530,675">'+old('position:absolute;left:0;top:0;width:4530;height:675')+'</v:group>',W+'Group'),long);
+  assert.deepEqual(joined,{whole:['758825'],own:['758825','1517650'],inner:['1517650'],style:['59.75pt','1195'],space:['4530,1195']});
+});
 test('单位名称后面带「（加盖公章）」的，填两家时第二家不掉到最左边，这几个字只写一次',()=>{
   const pair = '云溪区应急管理局\n云溪区消防救援大队', name = '示例市教育局';
   const place = (lead, signer = pair, mark = '（加盖公章）') => { const text = lead+name+mark, {body} = write(settled(parseDocx(sample(head+para(text)+para(' '.repeat(28)+'2026年10月7日'))),b => b.text === text ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+name.length,kind:'single',required:true,policy:'user_only'}]} : undefined),{signer}); return body.filter(p => /云溪区/.test(textOf(p)) && !/印发/.test(textOf(p))); };
