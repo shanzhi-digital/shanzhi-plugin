@@ -95,3 +95,25 @@ test('a letterhead shared by a dozen bodies is kept whole',()=>{
   assert.notEqual(role('示例市消防救援大队',red('示例市消防救援大队',{a:'left'})),'red_head');
   assert.notEqual(role('关于做好示例工作',red('关于做好示例工作')),'red_head');
 });
+test('the brackets around a document number stay, only the number inside is replaced',()=>{
+  for(const [line,own] of [['（示政规〔2026〕1号）','示政规〔2026〕1号'],['( 示政规〔2026〕1号 )','示政规〔2026〕1号'],['（2026年第3期）','2026年第3期'],['（示政规〔2026〕　号）','示政规〔2026〕　号'],
+    // 「（文号）」和方括号是等人来填的记号，整个换掉；括号只套着前几个字的，不是外面的一对。
+    ['（文号）','（文号）'],['【待补：文号】','【待补：文号】'],['（示）应急罚〔2026〕3号','（示）应急罚〔2026〕3号'],['（示政规〔2026〕1号）（示财规〔2026〕3号）','（示政规〔2026〕1号）（示财规〔2026〕3号）']]){
+    const kept=own===line, next='示政规〔2027〕18号', out=kept?next:line.replace(own,next), under=[title,para(line,{a:'center'}),...rest];
+    const [b]=having(parse(...under),line);
+    assert.deepEqual(b.slots.map(s=>[s.key,b.text.slice(s.start,s.end)]),[['doc_no',own]]);
+    // 填的时候自己带不带括号，成品里都只有一对。
+    for(const value of [next,...(kept?[]:['（'+next+'）'])]){
+      const text=write(parse(...under),{doc_no:value});
+      assert.ok(text.split('\n').some(t=>t.trim()===out),line+value+text.slice(0,80)); if(/\d号/.test(own)) assert.ok(!text.includes(own));
+    }
+  }
+  // 后面还有签发人的，用户自己指的，也一样。
+  const both=having(parse(head,para('（示政规〔2026〕1号）　　签发人：张三'),title,...rest),'（示政规〔2026〕1号）　　签发人：张三')[0];
+  assert.deepEqual(both.slots.map(s=>both.text.slice(s.start,s.end)),['示政规〔2026〕1号','张三']);
+  const line='（示政规〔2026〕1号）';
+  for(const row of [para(line,{a:'center'}),'<w:tbl><w:tr><w:tc>'+para(line,{a:'center'})+'</w:tc></w:tr></w:tbl>']){
+  const q=parse(title,row,...rest), id=having(q,line)[0].id, away=change(q,[{id,disposition:'REMOVE'}]);
+  for(const back of [pick(away,'doc_no',[id]),change(away,[{id,disposition:'FIELD',label:'发文字号'}])]){ const b=having(back,line)[0]; assert.equal(b.text.slice(b.slots[0].start,b.slots[0].end),'示政规〔2026〕1号'); }
+  }
+});
