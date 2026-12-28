@@ -81,12 +81,15 @@ export function dayLabel(text) {
   const m = /^\s*([^:：]{2,10})[:：]/.exec(text);
   return m && new RegExp('^'+dayName+'$').test(normal(m[1])) ? m[0].length : 0;
 }
+// 版记里的「（共印＿份）」。份数还写在里面的不算。
+const copiesLeft = /[（(]?\s{0,3}(?:存\s{0,3}档\s{0,3})?共\s{0,3}印\s{0,3}[:：]?\s*_+\s*份\s*[）)]?/;
 /**
  * 会原样留在母版里的文字，是否只有栏目名和标点。编译时用它再核对一遍。
  * own 只有识别时按栏目拆开的行才有，是这一行里 columnTitle 不认得、识别时另外认出来的名称，见 structure.js 的 markNames。
  * 有 own 的，行首的「1、」和空着的「　年　月　日」也不算内容。「年　　级：」「年　　龄：」是字中间空开的栏目名，不是日期。
  */
 export function onlyLabels(text, own) {
+  text = text.replace(copiesLeft,'');
   if (own) return ownLabels(text,x => columnTitle(x) || own.some(y => bare(y) === x));
   const plain = normal(text).replace(/[_。，、；;,.\-—]/g,'');
   return plain.length <= 60 && signLine.test(plain) || plain.split(':').every(x => {

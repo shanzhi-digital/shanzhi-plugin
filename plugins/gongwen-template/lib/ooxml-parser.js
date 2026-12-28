@@ -373,9 +373,10 @@ function placeCells(doc, byNode) {
   }
 }
 function formRows(doc, byNode) {
-  for (const row of all(doc, 'w:tr')) {
+  for (const [at,row] of all(doc, 'w:tr').entries()) {
     const cells = row.children.filter(n => n.name === 'w:tc').map(c => cellBlocks(c,byNode));
     const groups = cells.map(c => c.own);
+    for (const b of groups.flat()) b.row = at+1;
     // 外层是签批栏的，里面的表格已经跟着清空。
     if (groups.flat().some(b => b.readOnly)) continue;
     const seal = i => cells[i]?.inner.forEach(clearApproval);
@@ -386,10 +387,8 @@ function formRows(doc, byNode) {
       return approvalLines(group);
     });
     const rowText = groups.flat().map(b=>b.text).join('').replace(/\s/g,'');
-    const paired = names.some((name,i)=>i%2 === 0 && groups[i+1] && formFields.has(name));
-    const banji = !approvals.some(Boolean) &&
-      (/^(?:抄送|分送|送)[:：]/.test(rowText) || (!paired && /印发|印制/.test(rowText)));
-    if (banji) {
+    // 写明「抄送：」的是版记。印发机关和日期那一行要看它在全文的什么位置，由 printRows 认。
+    if (!approvals.some(Boolean) && /^(?:抄送|分送|送)[:：]/.test(rowText)) {
       for (const b of groups.flat()) {
         b.role = 'banji';
         if (!b.slots.length) b.disposition = 'REMOVE';

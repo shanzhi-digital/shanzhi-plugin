@@ -256,7 +256,7 @@ function keptText(blocks) {
   const wordmark = [...pieces].some(x => /文件$/.test(x)), units = [...new Set([...pieces].map(x => x.replace(/文件$/,'')).filter(Boolean))];
   if (units.length > 2) made.push({ id:'head', text:'红头：留下「'+clip(units[0],16)+'」等 '+units.length+' '+(units.every(x => names.test(x)) ? '家单位' : '行')+(wordmark ? '和「文件」二字' : '') });
   else if (pieces.size) made.push({ id:'head', text:'红头：留下'+[...pieces].map(x => '「'+clip(x,24)+'」').join('') });
-  const rows = main.filter(b => b.part === MAIN && ['cc','print_info'].includes(b.role) && ['FIELD','KEEP'].includes(b.disposition)), kinds = [['cc','抄送'],['print_info','印发']].filter(([role]) => rows.some(b => b.role === role)).map(x => x[1]);
+  const rows = main.filter(b => b.part === MAIN && ['cc','print_info','copies'].includes(b.role) && ['FIELD','KEEP'].includes(b.disposition)), kinds = [['cc','抄送'],['print_info','印发'],['copies','共印份数']].filter(([role]) => rows.some(b => b.role === role)).map(x => x[1]);
   if (rows.length) made.push({ id:'imprint', text:'版记：'+kinds.join('、')+(rows.length > kinds.length ? '，共' : '')+(counted[rows.length] || ' '+rows.length+' ')+'行' });
   return made;
 }

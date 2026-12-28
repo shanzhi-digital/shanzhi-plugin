@@ -30,8 +30,8 @@ test('exact-name resolution, real candidates and no prose or samples in schema',
   server.detail.manifest.fields[0].sampleValue='旧文件';
   const job=await call('gwt_prepare',{templateName:'通知模板'});
   assert.equal(job.jobRevision,1);
-  assert.equal(job.fields.length,5);
-  assert.deepEqual(job.fields.filter(s=>s.policy==='user_only').map(s=>s.key),['doc_no','signer','date']);
+  assert.equal(job.fields.length,6);
+  assert.deepEqual(job.fields.filter(s=>s.policy==='user_only').map(s=>s.key),['doc_no','signer','date','print_info']);
   assert.doesNotMatch(JSON.stringify(job),/sampleValue|旧|cleanDocx|prototypes/);
   assert.equal((await call('gwt_prepare',{templateName:'找不到'})).candidates[0].id,server.item.id);
   server.items.push({...server.item,id:'other'});
@@ -224,7 +224,7 @@ test('body guide mirrors field permissions and available styles and gives precis
   const {jobId,bodyGuide}=await call('gwt_prepare',{templateName:'通知模板'});
   assert.deepEqual(bodyGuide,{outline:'缘由、事项、要求',tone:'正式、准确、简洁',maxHeadingLevel:1,hasBody:true,
     availableStyles:Object.keys(JSON.parse(server.detail.prototypes)),maxParagraphs:2000,
-    modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date']});
+    modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date','print_info']});
   for(const title of ['标题\n换行','字'.repeat(501),'{{标记}}']){
     const error=await call('gwt_render',{jobId,fields:{title}});
     assert.equal(error.code,'BAD_VALUE');

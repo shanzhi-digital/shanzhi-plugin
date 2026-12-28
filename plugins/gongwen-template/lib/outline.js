@@ -1,4 +1,4 @@
-import { blanks, normal, optionalHeadKey } from './blocks.js';
+import { blanks, normal, offCopies, optionalHeadKey } from './blocks.js';
 import { startsWithSurname } from './person.js';
 
 const roles = ['pre','red_head','doc_no','issuer_person','title','subtitle','contents','addressee','body',
@@ -201,25 +201,50 @@ function result(f,role,only,i) {
     {role:extra,start:cut+text.slice(cut).search(/\S/),end}]};
 }
 
+// 版记里写着抄送给谁的一行。
+const copies = /^\(?(?:抄送|抄报|分送|报送|送):/;
+// 「某某办公室　2026年5月18日印发」。日期还没填的写成「【待补：印发日期】印发」。
+const printedCell = /^(?!\d)[^。;,、《》]{3,50}(?:日|[】\]])印[发制]?$/, dayPrinted = /(?:日|[】\]])印[发制]?$/;
+// 「某某办公室印发」。「关于印发」后面还有话，「已印发」说的是办得怎么样了。
+const namedCell = /^(?!\d)[^。;,、《》]{2,40}(?<!关于|已|未|待)印[发制]$/;
+/** 表格的一行里，印发日期写在第几段；不是版记的返回 -1。上面已经写着抄送的，只写日期也算。 */
+function inRow(own, copied) {
+  const text = own.map(x => x.t), day = text.findLastIndex(t => dayPrinted.test(t) && t.length <= 60);
+  if (day >= 0 && (copied || printedCell.test(text[day]) || day < 3 && printedCell.test(text.slice(0,day+1).join('')))) return day;
+  return text.findLastIndex(t => namedCell.test(t));
+}
 // 印发机关和日期那一行：前面是单位，后面是日期，末尾常写着「印发」「印制」。
 const printed = new RegExp('^[^:。;,、《》]{3,40}?'+day+'日([印编制发刷]{0,4})$');
 /**
  * 版记里印发机关和日期那一行是第几行。按它在页面上的样子认：正文写完以后，一行两头分别是单位和日期，
- * 排在成文日期或抄送后面、字比正文小、被空行或线推开，凑够两样才算。写着「印发」「印制」的本身就够，但写在正文前面的是标题。
+ * 排在成文日期或抄送后面、字比正文小、被空行或线推开，凑够两样才算。行尾的「共印30份」另算，不看。写着「印发」「印制」的本身就够，但写在正文前面的是标题。
+ * 写在表格里的，机关和日期可以分在几格，连起来读；要写着「印发」，排在落款、日期后面或者全文最后。一张表里好几行都写着日期印发的是清单，不是版记。
  */
 export function printRows(lines) {
   if (!lines.length) return [];
-  const all = lines.map(l => ({...l,t:normal(l.text)})), size = bodySize(all), rows = [];
+  const all = lines.map(l => ({...l,text:offCopies(l.text),t:normal(offCopies(l.text))})), size = bodySize(all), rows = [];
+  const tables = new Map(), end = new Map(all.map((f,i) => [f.table,i])), outside = all.map((f,i) => f.box ? -1 : i).filter(i => i >= 0), foot = outside.at(-3) ?? 0;
   let begun = false, behind = false;
   for (const [i,f] of all.entries()) {
-    if (f.cell) continue;
+    if (f.cell) {
+      if (all[i-1]?.cell && all[i-1].row === f.row) continue;
+      let to = i;
+      while (all[to]?.cell && all[to].row === f.row) to++;
+      const own = all.slice(i,to), copied = own.some(x => copies.test(x.t));
+      if (copied) begun = behind = true;
+      const at = behind || end.get(f.table) >= foot ? inRow(own,copied) : -1;
+      if (at >= 0) tables.set(f.table,[...(tables.get(f.table) || []),i+at]);
+      continue;
+    }
     const row = printed.exec(blanks(f.t)), named = /印发$/.test(f.t) && !/关于印发$/.test(f.t) && f.t.length <= 60;
-    if ((begun || i >= all.length-3) && (named || row && (row[1] || /\S(?:\s{3,}|\s*\t\s*)\S+\s*年/.test(f.text)))
+    if ((begun || i >= foot) && (named || row && (row[1] || /\S(?:\s{3,}|\s*\t\s*)\S+\s*年/.test(f.text)))
       && (named || /印/.test(row[1]) || [behind,f.size < size,f.gap > 2 || f.rule || f.newPage].filter(Boolean).length > 1)) { rows.push(i); continue; }
     begun ||= f.t.length >= 25 && /[。;:!?]$/.test(f.t) || /^抄[送报]:/.test(f.t);
     behind ||= begun && (/^抄[送报]:/.test(f.t) || f.t.length <= 40 && dateIndex(f.text) >= 0);
   }
-  return rows;
+  // 有一行写着日期的认这一行，没有写日期的要只有一行才认。
+  const only = list => { const dated = list.filter(i => dayPrinted.test(all[i].t)); return dated.length === 1 ? dated : dated.length || list.length > 1 ? [] : list; };
+  return [...rows,...[...tables.values()].flatMap(only)].sort((a,b) => a-b);
 }
 
 // 用文字量估计正文的常用字号，避免短标题和表格栏名主导比较。

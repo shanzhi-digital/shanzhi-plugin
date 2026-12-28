@@ -534,7 +534,7 @@ body[data-ds-dark-theme] .gwt {
       copy_no:"份号",secret_level:"密级和保密期限",urgency:"紧急程度",
       red_head:"版头红头",form_name:"表名",doc_no:"发文字号",issuer_person:"签发人",title:"公文标题",addressee:"主送机关",
       h1:"一级标题",h2:"二级标题",h3:"三级标题",body:"正文",signer:"落款单位",date:"成文日期",note:"附注",
-      cc:"抄送",print_info:"印发信息",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
+      cc:"抄送",print_info:"印发信息",copies:"共印份数",banji:"版记分隔",page:"页码",label:"固定栏目",approval:"签字审核栏",
       protected:"签字审核栏",cell:"表格单元格",divider:"分隔线",title_continuation:"公文标题（续）",doc_no_continuation:"发文字号（续）",addressee_continuation:"主送机关（续）"
     };
     function isBlankSpacer(b) {
@@ -549,11 +549,11 @@ body[data-ds-dark-theme] .gwt {
       return h("span",{style:{...tones[manual?"amber":"blue"],borderRadius:"50%",width:20,lineHeight:"20px",
         fontSize:12,fontWeight:600,textAlign:"center",flexShrink:0}},String(value));
     }
-    const manualKey = /^(doc_no|issuer_person|date|signer|note|print_info|copy_no|secret_level|urgency)$/i;
+    const manualKey = /^(doc_no|issuer_person|date|signer|note|print_info|copies|copy_no|secret_level|urgency)$/i;
     function humanOnly(s) {
       const name = String(s.label || "").normalize("NFKC").replace(/\s+/g,"").replace(/[:：]+$/,"");
       return s.policyLocked || manualKey.test(s.key) || manualKey.test(name) ||
-        /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期|份号|密级|密级和保密期限|密级与保密期限|保密期限|紧急程度|缓急|缓急程度)$/.test(name);
+        /^(发文字号|文号|成文日期|成文时间|日期|签发人|签发|签署人|落款|落款机关|落款单位|发文机关|发文单位|署名|附注|印发机关及日期|印发机关|印发日期|共印份数|印发份数|份号|密级|密级和保密期限|密级与保密期限|保密期限|紧急程度|缓急|缓急程度)$/.test(name);
     }
     // 客户端独立加载，示例规则与 lib/ooxml-renderer.js 保持一致。
     const samples = {
@@ -561,10 +561,10 @@ body[data-ds-dark-theme] .gwt {
       doc_no:'示例政发〔2026〕12号', issuer_person:'张明', title:'关于开展重点工作专项督查的通知',
       addressee:'各县（区）人民政府，市政府各部门：', signer:'示例市人民政府办公室',
       date:'2026年5月18日', note:'（此件公开发布）', cc:'抄送：市委各部门，市人大常委会办公室。',
-      print_info:'示例市人民政府办公室　2026年5月18日印发', red_head:'示例市人民政府文件'
+      print_info:'示例市人民政府办公室　2026年5月18日印发', copies:'30', red_head:'示例市人民政府文件'
     };
     const labelSamples = [
-      [/份号/,samples.copy_no], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
+      [/份号/,samples.copy_no], [/共印/,samples.copies], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
       [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
       [/抄送/,samples.cc], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
       [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],
@@ -585,7 +585,7 @@ body[data-ds-dark-theme] .gwt {
       title:["公文标题","标题"], date:["成文日期","日期","成文时间"], doc_no:["发文字号","文号"],
       signer:["落款机关","署名","落款","落款单位","发文机关","发文单位"], addressee:["主送机关","主送"],
       body:["正文","正文区","BODY_FLOW"], red_head:["发文机关标志"], issuer_person:["签发人","签发","签署人"],
-      note:["附注"], cc:["抄送机关"], print_info:["印发机关及日期"]
+      note:["附注"], cc:["抄送机关"], print_info:["印发机关及日期"], copies:["共印份数","印发份数"]
     })) for (const name of [key,...names]) fieldAliases.set(name,key);
     const normalizedLabel = s=>s.label.normalize("NFKC").trim().replace(/[:：]+$/,"").trim();
     // 其他页沿用全局摘要，本页按编辑后的段落顺序重排编号。
