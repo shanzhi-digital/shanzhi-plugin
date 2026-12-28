@@ -485,6 +485,10 @@ test('blanks after the text of a right-aligned line become a right indent before
   // 算上空格几行就散了的，写它的软件没算：都靠右的、摆法不一样的。
   assert.deepEqual(rights(body,line('示例市教育局'),line('2026年10月7日'+wide.repeat(7))),[0,0,0]);
   assert.deepEqual(rights(body,line('示例市芗城区人民政府','<w:ind w:right="842" w:firstLine="4640"/>'),line('2024年12月17日        ','<w:jc w:val="right"/><w:ind w:right="1282"/>')),[0,842,1282]);
+  // 前面敲了一长串半角空格的，按宽的算放不下，要按窄的算，两种量法差着一截。只有靠右、行尾是普通空格的才拿来比：靠左的，行尾是不间断空格的，都不能把这一截当成行尾的空格。
+  const pushed=' '.repeat(70);
+  assert.deepEqual(rights(body,line(pushed+'示例市教育局  ','<w:jc w:val="left"/>'),line('2026年10月7日'+s)),[0,0,1280]);
+  assert.deepEqual(rights(body,line('示例市教育局'+s),line(pushed+'2026年10月7日'+'\u00a0'.repeat(4))),[0,1280,0]);
   // 上面的正文、下面占满一行的附注，不拿来比齐不齐。
   const end=line('特此通知。','<w:ind w:firstLine="640"/>');
   assert.deepEqual(rights(body,end,line('示例市教育局'),line('2026年10月7日'+wide.repeat(7))),[0,0,0,0]);
