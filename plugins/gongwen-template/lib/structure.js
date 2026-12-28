@@ -8,6 +8,7 @@ import { dateIndex, outline, printRows } from './outline.js';
 import { blankColumns, besideSign, cardSide, columnGroups, columnName, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge } from './kept.js';
+import { numberLevels } from './levels.js';
 
 export { guessed, onlyLabels };
 /** 识别时看一格、一行是不是只有栏目名，可以原样留下。 */
@@ -1228,6 +1229,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   for (const [i,line] of lines.entries()) if (marked.has(line.id) && !only.body.has(i) && /^\s*\{\{[^{}]*\}\}\s*$/.test(byId.get(line.id).text)) Object.assign(byId.get(line.id),{disposition:'REMOVE',gone:'filler'});
   for (const [i,f] of result.lines.entries()) if (f.listed) byId.get(lines[i].id).listed = true;
   const rows = apply(blocks,lines,result,itemised,picked,picking,manual);
+  numberLevels(blocks.filter(b => b.part === MAIN && !b.box && b.disposition === 'FLOW' && b.text.trim()),docs);
   moveColumns(blocks,rows,picks,above.map(i => byId.get(lines[i].id)),stay);
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
