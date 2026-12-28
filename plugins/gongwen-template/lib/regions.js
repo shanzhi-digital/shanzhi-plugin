@@ -259,12 +259,14 @@ export function countHead(main, blocks, approved, look) {
   const top = list.slice(0,end), stop = list[end].node, said = top.filter(b => b.text.trim()), numbered = blocks.some(b => b.slots.some(s => s.key === 'doc_no'));
   const words = said.filter(b => { const f = look.paragraph(b.node); return f.red && f.size > 20 || !numbered && /〔\s*\d{4}\s*〕.{0,8}号\s*$/.test(b.text); }).map(b => ({b,text:b.text.trim()}));
   const pictured = !said.some(b => look.paragraph(b.node).red) && top.some(b => ['w:drawing','w:pict'].some(name => all(b.node,name).some(n => { let image = false; walk(n,c => { image ||= !!c.imageId; }); const [wide,tall] = sizeOf(n); return image && !holdsImage(n,approved) && wide > 60*mm && tall > 3*mm; })));
-  // 一段、一行表格上画的，一个图形里画的，各算各的。
+  // 一段、一行表格上画的，一个图形里画的，各算各的；留下来的一串红横线也是一条。
+  const dashes = new Set(top.filter(b => b.disposition === 'KEEP' && typed(b.text) && look.paragraph(b.node).red).map(b => b.node));
   const red = n => n.attrs && /^w:(?:top|bottom|between|insideH)$/.test(n.name) && !/^(?:nil|none)$/.test(val(n)) && isRed(n.attrs['w:color']);
   const lines = () => {
     let sum = 0, over = false;
     walk(main,n => {
       if (over || n === stop) { over = true; return false; }
+      if (dashes.has(n)) sum++;
       if (containers.includes(n.name)) { sum += strokes(n).filter(s => isRed(s.attrs['w:color'])).length; return false; }
       if (n.name === 'w:pBdr' && n.children.some(red) || n.name === 'w:tr' && all(n,'w:tcBorders').some(c => c.children.some(red))) sum++;
     });
