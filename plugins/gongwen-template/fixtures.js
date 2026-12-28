@@ -63,3 +63,5 @@ export const hiddenSample = () => fixture(
   '<pic:cNvPr id="2" name="旧图片" descr="旧图注" pic:title="旧图题"/></w:drawing></w:r></w:p>',
   {'word/styles.xml':'<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="Private"><w:rPr><w:vanish/></w:rPr></w:style>'+
     '<w:style w:type="paragraph" w:styleId="Nested"><w:basedOn w:val="Private"/></w:style></w:styles>'});
+/** 这个进程用掉的处理器时间，毫秒。判断一步快不快用它，不用墙上时间，机器忙的时候不误报。 */
+export const cpu = () => { const {user,system} = process.cpuUsage(); return (user+system)/1000; };
