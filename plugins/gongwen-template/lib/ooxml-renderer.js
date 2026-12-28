@@ -79,7 +79,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   // 助手常把正文的一级标题写成 ##，照排就会从「（一）」开始。最高一级对齐到模板自己的第一级，
   // 比它还高时从「一、」开始，其余跟着上移。
   const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
-  const own = [1,2,3].find(level => styles['h'+level]) ?? 1, shift = highest-(highest < own ? 1 : own);
+  // 分章分条的模板，每一级写什么是说好了的，不挪级别。
+  const heads = [1,2,3].filter(level => styles['h'+level]), own = heads[0] ?? 1, shift = heads.some(level => styles['h'+level].count) ? 0 : highest-(highest < own ? 1 : own);
   let size = 0, look;
   const format = style => {
     if (!formats.has(style)) {
@@ -93,9 +94,9 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }, i, list) => {
     const level = given && given-shift;
     const style = styles['h'+level] || styles.body;
-    check(style && typeof style.xml === 'string' && (size += style.xml.length) < 8000000);
+    check(style && typeof style.xml === 'string' && (size += style.xml.length+(style.long?.xml?.length || 0)) < 8000000);
     const p = structuredClone(format(style)), put = (r, text) => r.children.push(el('w:t',{'xml:space':'preserve'},[txt(text)]));
-    let number = '', cells;
+    let number = '', cells, whole;
     if (level) {
       over(k => k > level);
       counters[level]++;
@@ -104,15 +105,17 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
       // 「加强领导。各单位要……」：开头一句是标题的样子，后面是正文的样子。来样这一级自己有这样写的，照它的。
       const { long } = style, at = headEnd(value,long?.cut);
-      if (at || long && (long.only || value.length > 40)) {
-        const [first,main,rest] = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),child(format(styles.body || style),'w:r')];
+      whole = at || value.length > 40;
+      if (at || long && (long.only || whole)) {
+        const runs = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),child(format(styles.body || style),'w:r')], [first,main,rest] = runs;
+        check(runs.length === 3);
         cells = [[first,number],[main,value.slice(0,at || undefined)],[rest,at ? value.slice(at) : '']].filter(([,text]) => text).map(([r,text]) => { const own = structuredClone(r); put(own,text); return own; });
       }
     } else over((k,mark) => opensPart(value,k,mark));
     if (cells) p.children = [...p.children.filter(n => n.name !== 'w:r'),...cells];
     else put(child(p,'w:r'),number+value);
-    // 小标题和下面一段排在同一页，不留在页底。下面还是同级标题的不用，一长串连在一起会整串挪到下一页。
-    if (level) setProp(p,el('w:keepNext',list[i+1]?.level === given ? {'w:val':'0'} : {}));
+    // 小标题和下面一段排在同一页，不留在页底。下面还是同级标题的不用，一长串连在一起会整串挪到下一页；自己就带着正文的也不用。
+    if (level) setProp(p,el('w:keepNext',whole || list[i+1]?.level === given ? {'w:val':'0'} : {}));
     if (!hang) return [p];
     look ??= createFormatter(stylesDoc).paragraph(p);
     const [from,to] = hang, u = look.size*20;

@@ -9,7 +9,7 @@ import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
-import { alike, markOf, numberLength, numberShape, relevel } from './numbers.js';
+import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
 import { createFormatter, levelOf, sectionWidth, textWidth } from './format.js';
 import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
@@ -402,78 +402,32 @@ function runIn(list, pieces) {
   return [...kinds.values()].sort((a,b) => b.n-a.n)[0];
 }
 /**
- * 正文和各级标题各选一段作样板。取多数段落的样子，不取第一段：
- * 正文区开头常夹着居中的单位、日期或开头加粗的一句，照抄会让整篇跟着变样。
+ * 正文和各级标题各选一段作样板。附件条目、开头结尾成组的栏目各有各的排法，不参加。一段一票：先定多数是什么字体、字号、对齐，再从中挑缩进、行距最常见的一段。
+ * 附件条目以外什么都没有的，不返回正文样板，用文档普通段落的样子。
  */
 export function flowSamples(blocks, stylesDoc, numberingDoc) {
-  const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), groups = {}, flow = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim());
-  // 附件说明的各项按「附件：」后面对齐，不是标题的样子。
-  const listing = flow.findIndex(b => /^\s*附\s*件\s*[：:]/.test(b.text)), after = listing < 0 ? -1 : flow.findIndex((b,i) => i > listing && !/^\s*\d{1,2}\s*[.．、]/.test(b.text));
-  const used = flow.filter((_,i) => listing < 1 || i < listing || after > 0 && i >= after), brief = b => b.text.trim().length <= 40;
-  // 各级标题的编号写法先按多数定，样板从写法一样的几段里挑。
-  const levels = [1,2,3].map(n => used.filter(b => b.role === 'h'+n).map(b => ({ b, shape:numberShape(b,b.numbering === 'auto' && numberingOf(b.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))), shapes = relevel(levels), placed = new Map();
-  levels.forEach((list,i) => list.forEach(x => {
-    const fits = x => !shapes[i] || alike(x.shape,shapes[i]);
-    placed.set(x.b,{ role:'h'+(i+1), fits:fits(x), aside:!fits(x) && list.some(y => fits(y) && brief(y.b) === brief(x.b)) });
-  }));
-  for (const b of used) {
-    const own = placed.get(b), role = own?.role || 'body', format = paragraph(b.node), length = b.text.trim().length;
-    if (own?.aside) continue;
-    // 「（一）加强领导。各单位要……」一类的段落，标题只是开头一截，后面是正文的样子。
-    const heading = role !== 'body' && brief(b);
-    const lead = leading(b,format), sample = { block:b, format, run:format.run, lead };
-    const add = (key,weight) => {
-      const group = (groups[key] ??= new Map()), id = looks(format,lead)+'|'+b.numbering, found = group.get(id);
-      if (found) found.weight += weight;
-      else group.set(id,{...sample,weight,plain:[format.align,format.size,format.bold].join('|')});
-    };
-    if (role === 'body') add('body',Math.min(length,200));
-    else if (heading) add(role,1);
-    else { add('long_'+role,1); add('spare',Math.min(length,200)); }
-  }
-  // 先按对齐、字号、加粗定出多数，再从中挑字体、行距、缩进也最常见的一种。
-  const top = key => {
-    if (!groups[key]) return;
-    const list = [...groups[key].values()].sort((a,b) => b.weight-a.weight), sums = new Map(), total = x => sums.get(x.plain);
-    for (const x of list) sums.set(x.plain,(sums.get(x.plain) || 0)+x.weight);
-    let best = list.reduce((a,b) => total(b) > total(a) ? b : a);
-    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。居中的是封面和小标题，首行空出四个多字的是对着别处排的名单、签字，整篇正文不能跟着它们。
-    const aside = x => x.format.align === 'center' || x.format.first > x.format.size*90, plain = key === 'body' && (aside(best) ? list.find(x => !aside(x)) : best.format.bold && list.find(x => !x.format.bold && x.format.align === best.format.align && total(x)*2 > total(best)));
-    if (plain) best = plain;
-    return {...best,total:total(best)};
+  const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), samples = {}, brief = x => x.length <= 40, sentence = /[。；;：:！!？?…][”’"）)》」』]?$/;
+  const all = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && !b.listed).map(b => { const format = paragraph(b.node), text = b.text.trim(); return { block:b, format, run:format.run, lead:leading(b,format), length:text.length, ended:sentence.test(text) }; }), rows = all.filter(({block:b}) => b.column !== 'head' && b.column !== 'tail');
+  const levels = [1,2,3].map(n => rows.filter(x => x.block.role === 'h'+n).map(x => ({ x, b:x.block, shape:numberShape(x.block,x.block.numbering === 'auto' && numberingOf(x.block.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))), shapes = relevel(levels), titled = x => /^h[1-3]$/.test(x.block.role);
+  const most = (list, key) => { const groups = new Map(); for (const x of list) { const k = key(x); if (groups.has(k)) groups.get(k).push(x); else groups.set(k,[x]); } return [...groups.values()].sort((a,b) => b.length-a.length); };
+  const vote = (list, body) => {
+    const kinds = most(list,({format:f}) => [/[黑楷仿宋]/.exec(f.font)?.[0],f.align,f.size,f.bold].join('|')), [top] = kinds;
+    // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。
+    const kind = body && top?.[0].format.bold && kinds.find(k => !k[0].format.bold && k.length*2 > top.length) || top;
+    return kind && most(most(kind,({format:f,lead}) => Math.round(f.left/f.size/20)+'|'+Math.round(f.first/f.size/20+lead))[0],x => looks(x.format,x.lead)+'|'+x.block.numbering)[0][0];
   };
-  // 正文多数带编号时，剩下的普通段落往往是居中的章名或提示语，不能当样板。
-  const body = top('body'), spare = top('spare');
-  const samples = { body:!body || spare?.total > body.total*2 ? spare : body };
-  // 让人填写的来样里，一段话常被拆成几行，后面的续行没有缩进、字数却更多。正文第一段空了两个字的，照第一段。
-  // 带编号的长段落有时整篇顶格，也照第一段。
-  const inset = x => x.format.first > Math.max(0,-x.format.left) || x.lead > 0, picked = samples.body, opening = flow.find(b => !/^h[1-3]$/.test(b.role) && paragraph(b.node).align === 'left');
-  if (picked && opening && !inset(picked) && picked.format.left <= 0 && [picked.block,opening].every(b => b.numbering !== 'auto')) {
-    const format = paragraph(opening.node), own = groups.body?.get(looks(format,leading(opening,format))+'|'+opening.numbering);
-    // 顶格的多出太多时，是第一段例外，不是续行。
-    if (own && inset(own) && own.plain === picked.plain && (samples.body === spare || picked.weight <= own.weight*6)) samples.body = {...own,total:picked.total};
-  }
-  // 样板取自「会议时间：」「备注：」这样顶格的几行，或者整段往里缩的少数几段，长段落多数只空首行两个字的，照长段落。
-  const shifted = samples.body?.format.left > samples.body?.format.size*10;
-  if (samples.body && (!inset(samples.body) || shifted) && samples.body.format.align === 'left' && samples.body.block.numbering !== 'auto') {
-    const two = (f, lead) => (!shifted || f.left <= 0) && f.first+lead*f.size*20 > f.size*24;
-    const long = flow.filter(b => b.text.trim().length >= 30 && b.numbering !== 'auto' && !/\s{5,}|[_＿]{4,}/.test(b.text)).map(b => ({b,f:paragraph(b.node)})).filter(({f}) => f.align === 'left'), indented = long.filter(({b,f}) => two(f,leadIn(b,f))).length;
-    const own = shifted ? [...groups.body?.values() || []].filter(x => x.plain === samples.body.plain && two(x.format,x.lead)).sort((a,b) => b.weight-a.weight)[0] : {...samples.body,lead:2};
-    if (own && indented > (long.length-indented)*1.5) samples.body = {...own,total:samples.body.total};
-  }
-  // 正文只有几个短条目时，借附件说明或条目的样子，总好过没有字号和缩进。
-  if (!samples.body) {
-    const block = flow[listing] || flow.find(b => paragraph(b.node).align !== 'center'), format = block && paragraph(block.node);
-    if (block) samples.body = { block, format, run:format.run, lead:leading(block,format) };
-  }
-  for (const [i,role] of ['h1','h2','h3'].entries()) {
-    // 多数标题后面接着正文、个别居中的一行，常是表名图名。
-    const long = top('long_'+role), short = top(role);
-    samples[role] = short && !(short.format.align === 'center' && long?.format.align !== 'center' && long?.total > short.total*2) ? short : long && {...long,run:null};
-    // 这一级标题和正文写在一段里的。全是这样写的，标题照开头一句的样子。
-    const joined = runIn(levels[i].filter(x => !brief(x.b) && !placed.get(x.b).aside).map(x => x.b),pieces);
-    if (samples[role] && joined) Object.assign(samples[role],{ long:joined, ...(!samples[role].run && { run:joined.head, only:true }) });
-    if (samples[role]) Object.assign(samples[role],{ shape:shapes[i], fits:placed.get(samples[role].block).fits, peers:levels[i].map(x => x.b) });
+  // 像样的正文：写成话的一整段，没有居中，没有推到右边对着别处排，开头没有留着一长截空等人填。一句话拆成几行写的，后面几行顶格，不算。
+  const plain = rows.filter((x,i) => { const above = rows[i-1]; x.goes = !!above && !titled(above) && above.length >= 20 && !above.ended && x.format.first <= 0 && !x.lead; return !titled(x); });
+  const steady = plain.filter(({format:f,lead}) => f.align !== 'center' && f.align !== 'right' && f.first+lead*f.size*20 <= f.size*90 && f.left <= f.size*120), whole = steady.filter(x => !x.goes && leadIn(x.block,x.format) < 6.5 && (x.length >= 25 || x.length >= 12 && x.ended));
+  // 一段也没有的，依次看：标题和正文写在一段里的、别的几行、栏目、标题。
+  samples.body = [whole,rows.filter(x => titled(x) && !brief(x)),steady,plain,all.filter(x => !titled(x)),all].map(list => vote(list,true)).find(Boolean);
+  for (const [i,list] of levels.entries()) {
+    // 样板从编号写法、对齐都和多数一样的几段里挑：个别居中的一行，常是表名图名。
+    const fits = x => !shapes[i] || alike(x.shape,shapes[i]), same = list.filter(fits), [able] = most((same.length ? same : list).map(({x}) => x),x => x.format.align);
+    if (!able) continue;
+    const short = vote(able.filter(brief)), sample = short || vote(able), joined = runIn(able.filter(x => !brief(x)).map(x => x.block),pieces);
+    // 这一级标题和正文写在一段里的，另记一份。全是这样写的，标题照开头一句的样子。
+    samples['h'+(i+1)] = { ...sample, ...(joined && { long:joined, ...(!short && { run:joined.head, only:true }) }), shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
   }
   return samples;
 }
@@ -546,6 +500,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
+    if (countOf(shape)) styles[role].count = countOf(shape);
     if (role !== 'body') above = { level:follows && level };
   }
   // 样板取好以后，整份母版的缩进统一写成磅值，页码统一写成分段的域。
@@ -553,7 +508,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   // 文本框里要填的，记下来样的字排下来有多高，写作时填长了才知道框要长高多少。
   const asked = new Set(blocks.filter(b => b.disposition === 'FIELD').map(b => b.node)), told = [...docs].filter(([part]) => story.test(part)), tall = new Map(told.flatMap(([,doc]) => textBoxes(doc,look,p => asked.has(p)).map(b => [b.node,b.tall])));
   // 来样的附件说明前面没有空行时，成品也不空。
-  const listing = blocks.findIndex(b => b.disposition === 'FLOW' && /^\s*附\s*件\s*[：:]/.test(b.text));
+  const listing = blocks.findIndex(b => b.disposition === 'FLOW' && b.listed);
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
   // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];

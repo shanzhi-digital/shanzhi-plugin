@@ -162,7 +162,10 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
   const lines = [], put = (i, line) => { if (!lines[i] || Number(line.attrs['w:sz']) > Number(lines[i].attrs['w:sz'])) lines[i] = line; };
   // 画到页面外面去的看不见，不算。各行上下正好都有一条的，按先后对上就行，不用估得很准。
   const seen = found.filter(line => line.y < y+1500).sort((a,b) => a.y-b.y).filter((line,i,list) => !i || line.y-list[i-1].y > 60);
-  seen.forEach((line,i) => put(seen.length === rows.length+1 ? i : mids.filter(m => m < line.y).length,line));
+  // 行高是估的，两条线落在同一处时，前一条是上面那一行的：上面空着就往上让一格。
+  const spots = seen.map((line,i) => seen.length === rows.length+1 ? i : mids.filter(m => m < line.y).length);
+  for (let i = spots.length-2; i >= 0; i--) if (spots[i] === spots[i+1] && spots[i] > 0 && spots[i-1] !== spots[i]-1) spots[i]--;
+  seen.forEach((line,i) => put(spots[i],line));
   // 按页面摆的从上到下均匀分给各处；只有一条的，挨着页底的在最下面。
   const low = Number(page?.['w:h'])-(Number(margin?.['w:bottom']) || 0)-300;
   paged.sort((a,b) => a.y-b.y).forEach((line,i) => put(paged.length > 1 ? Math.round(i*rows.length/(paged.length-1)) : line.y > low ? rows.length : 0,line));

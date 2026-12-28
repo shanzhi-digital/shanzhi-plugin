@@ -48,7 +48,7 @@ function common(list) {
  */
 export function relevel(levels) {
   const main = list => rank(common(list)), lead = list => Math.min(...list.map(x => rank(x.shape)).filter(r => r >= 0)), pick = (list, r) => list.filter(x => rank(x.shape) === r);
-  const fits = (r, at, few) => levels[at].length ? main(levels[at]) === r : few > 1 && levels.every((list,i) => !list.length || i === at || (i < at ? !(lead(list) >= r) : !(lead(list) <= r)));
+  const fits = (r, at, few) => levels[at].length ? main(levels[at]) === r : few > 1 && levels.every((list,i) => !list.length || i === at || (i < at ? !(lead(list) >= r) : !(lead(list.filter(x => rank(x.shape) !== r)) <= r)));
   const move = (r, from, to) => { const own = pick(levels[from],r); levels[to].push(...own); levels[from] = levels[from].filter(x => !own.includes(x)); };
   const kinds = at => [...new Set(levels[at].map(x => rank(x.shape)).filter(r => r >= 0))].sort((a,b) => a-b);
   for (const at of [0,1,2]) {
@@ -81,6 +81,14 @@ function chinese(i) {
 }
 const known = /^(?:第[一1][篇编章节条款]|[（(][一1][）)]|1(?:[.．]1)+[.．、]?|一[、.．]|1[、.．)）]?)[ \u3000]*$/;
 const shaped = (level, mark = '') => mark === '()' ? '(一)' : /^[.．、] ?$/.test(mark) ? '1'+mark : mark === NONE || known.test(mark) ? mark : usual[level];
+/** 这一级分的是章、节还是条，别的写法返回空。 */
+export const countOf = shape => /^第.([篇编章节条])/.exec(shape || '')?.[1] || '';
+/** 告诉助手分章、分条的模板每一级写什么。只有通用说法。不分章条的不用说。 */
+export function levelGuide(styles) {
+  const own = [1,2,3].filter(level => styles?.['h'+level]), unit = level => /^[篇编章节条]$/.exec(styles['h'+level].count)?.[0];
+  if (!own.some(unit)) return;
+  return Object.fromEntries(own.map(level => ['#'.repeat(level),!unit(level) ? '写标题，编号自动加' : (unit(level) === '条' && styles['h'+level].long ? '一段写一条的全文' : '写'+unit(level)+'名')+'，编号自动加「第几'+unit(level)+'」']));
+}
 /** 「第×条」全篇连着数，换了章也不从头。 */
 export const runsOn = mark => /^第.条/.test(mark || '');
 /** 第几个标题该写什么编号。counters 是各级数到几了。「1.1」前面几段是上级的数。 */
@@ -91,11 +99,12 @@ export function numberText(level, mark, counters) {
   let at = 0;
   return shape.replace('一',() => chinese(counters[level])).replace(/1/g,() => at < depth ? lead[at++] : counters[level]);
 }
-// 助手自己写了编号的去掉，免得重复。「第一章」「1.1」后面有空格、或者模板就是这样写的才算。
+// 助手自己写了编号的去掉，免得重复。「第一章」「1.1」后面有空格、或者模板就是这样写的才算。「第三条　……」在不分条的模板里是内容，不动。
 const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第'+n+'[篇编章节条款]|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
 export function dropNumber(value, mark) {
   const own = wide.exec(value)?.[0];
-  return own && (/^\s/.test(value.slice(own.length)) || /^第/.test(mark || '') && /^第/.test(own) || /^1[.．]1/.test(mark || '') && /^\d/.test(own)) ? value.slice(own.length).trimStart() : value.replace(written,'');
+  const same = /^第/.test(own) ? /^第/.test(mark || '') : /^1[.．]1/.test(mark || '');
+  return own && (same || /^\s/.test(value.slice(own.length)) && !/[条款]$/.test(own)) ? value.slice(own.length).trimStart() : value.replace(written,'');
 }
 /** 正文里自己写着「第×章」「第×条」的一段，比它低的标题从头数。 */
 const part = new RegExp('^第'+n+'[篇编章节条](?=\\s)');

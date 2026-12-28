@@ -225,6 +225,13 @@ test('body guide mirrors field permissions and available styles and gives precis
   assert.deepEqual(bodyGuide,{outline:'缘由、事项、要求',tone:'正式、准确、简洁',maxHeadingLevel:1,hasBody:true,
     availableStyles:Object.keys(JSON.parse(server.detail.prototypes)),maxParagraphs:2000,
     modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date','print_info']});
+  // 来样分章分条的，说清每一级写什么；标题只写了编号的退回去。
+  const kept=server.detail.prototypes;
+  server.detail.prototypes=JSON.stringify({...JSON.parse(kept),h1:{...JSON.parse(kept).h1,count:'章'}});
+  const parted=await call('gwt_prepare',{templateName:'通知模板'});
+  assert.equal(parted.bodyGuide.levels['#'],'写章名，编号自动加「第几章」');
+  assert.equal((await call('gwt_render',{jobId:parted.jobId,bodyMarkdown:'# 第一章\n正文。'})).code,'BAD_BODY');
+  server.detail.prototypes=kept;
   for(const title of ['标题\n换行','字'.repeat(501),'{{标记}}']){
     const error=await call('gwt_render',{jobId,fields:{title}});
     assert.equal(error.code,'BAD_VALUE');

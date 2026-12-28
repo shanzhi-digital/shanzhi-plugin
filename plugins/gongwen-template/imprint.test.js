@@ -118,6 +118,9 @@ test('贴着版记、离落款隔着几行的一行，跟着版记到页底，�
   for (const [above,gap] of [[1,0],[2,0],[8,2]]) assert.deepEqual(texts(made(above,gap)),[CC,PRINT],above+' '+gap);
   // 落款自己贴着版记的不算。
   assert.deepEqual(texts(write(blanks(8)+para('2026年10月8日')+para(cc,line)+para(print,line),{},b => b.text === '2026年10月8日' ? field('date','日期',b) : undefined)).length,2);
+  // 两条线都按各自的段落往下量，估出来落在同一处的，前一条在上面那一行下面。
+  const drawn = blanks(8)+para(open,{inner:anchor('paragraph',500000)})+para(print,{inner:anchor('paragraph',372745)});
+  assert.equal(imprintOf(write(drawn,{note:NOTE},note)),NOTE+'—'+PRINT+'—');
   // 没填的那一行不留；抄送、印发都没填的，只剩这一行，不留线。
   assert.deepEqual(texts(made(8,0,{note:''})),[CC,PRINT]);
   const only = made(8,0,{cc:'',print_info:''});
