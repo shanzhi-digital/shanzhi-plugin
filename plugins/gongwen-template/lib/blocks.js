@@ -43,7 +43,7 @@ export function fieldBlock(block, label) {
   if (s.key === 'doc_no') [s.start,s.end] = numberSpan(block.text,s.start,s.end);
   return { ...block, disposition: 'FIELD', slots: [s] };
 }
-const copies = /[（(]?\s{0,3}(?:存\s{0,3}档\s{0,3})?共\s{0,3}印\s{0,3}[:：]?([\s\dX×_*＊〇○一二三四五六七八九十百]*)份\s*[）)]?[。.\s]*$/d;
+const copies = /[（(]?\s{0,3}(?:存\s{0,3}档\s{0,3})?共\s{0,3}印\s{0,3}[:：]?([\s\dX×_*＊〇○一二三四五六七八九十百]*)份\s{0,3}[）)]?[。.\s]*$/d;
 /** 版记里的「共印30份」「（共印30份）」「存档共印30份」，单独一行或者写在一行的最后。from 是从哪里开始写的，start、end 是份数的位置。 */
 export function copiesOf(text) {
   const m = copies.exec(text);
