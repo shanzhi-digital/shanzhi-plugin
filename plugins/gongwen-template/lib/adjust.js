@@ -53,13 +53,13 @@ export function setIndent(p, { left, right, first }) {
 /**
  * 按字数写的缩进换成磅值，看到的宽度不变。返回有没有改动。
  * 首行的字和段落样式一样大的，怎么算都一样，照旧写字数，在 Word 里改了字号还会跟着变。
- * 自己挂着自动编号、字数是样式带来的也不换：编号的缩进压过样式，写到段落上反而盖掉它。
+ * 自己挂着自动编号、又没写缩进的也不换：编号的缩进压过样式，写到段落上反而盖掉它。自己写了磅值的照换：来样里这样的 78 段，磅值都正好等于样式的字数。
  */
 export function inPoints({ paragraph, styleSize }, doc) {
   let changed = false;
   for (const p of all(doc,'w:p')) {
     const f = paragraph(p), props = child(p,'w:pPr'), own = child(props,'w:ind')?.attrs || {}, usual = styleSize(p), size = Number(val(child(child(all(p,'w:r')[0],'w:rPr'),'w:sz')))/2 || usual, numbered = Number(val(child(child(props,'w:numPr'),'w:numId'))) > 0;
-    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => (side !== 'first' || size !== usual) && (!numbered || names[side].some(name => own['w:'+name+'Chars'] !== undefined)));
+    const names = {left:['left','start'],right:['right','end'],first:['firstLine','hanging']}, sides = f.byChars.filter(side => (side !== 'first' || size !== usual) && (!numbered || names[side].some(name => ['','Chars'].some(tail => own['w:'+name+tail] !== undefined))));
     if (!sides.length) continue;
     setIndent(p,Object.fromEntries(sides.map(side => [side,f[side]])));
     changed = true;
