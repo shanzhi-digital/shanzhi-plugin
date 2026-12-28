@@ -193,3 +193,18 @@ test('a purchasing notice is recognised by its name wherever it stands',()=>{
   for(const top of [[title('示例市教育局',26),title('示例项目比选公告')],[title('示例项目比选公告（第二次）（服务类）')],[title('示例项目比选邀请书')]]) assert.doesNotMatch(kind(parse(top,blank,rest)),/一整套/);
 });
 
+test('the first line of a second document is its title, not a remark of the first',()=>{
+  // 前一份没有写标题，后面又跟着一份，标题分两行写。
+  const first=[para('各示例单位：'),body(long),body(more),closing], second=[body(long),body(more),body(long)];
+  for(const [up,down] of [['示例乡村级示例服务照料中心（示例食堂）','管理办法'],['示例县人民政府','关于公布示例文件清理结果的决定'],['示例市示例工作领导小组','关于做好示例工作的通知']]) for(const align of ['center','distribute']){
+    const q=parse(first,para(up,align,22),title(down),second);
+    assert.ok(q.blocks.every(b=>b.role!=='note'),up+align); assert.deepEqual([at(q,up).disposition,at(q,down).disposition],['REVIEW','REVIEW']);
+    assert.deepEqual(field(q,'signer'),['示例市教育局']);
+  }
+  // 落款下面真正的附注：括号里的、和正文一样大的、靠左的，照旧是附注。
+  for(const [t,align,size] of [['（此件公开发布）','left',16],['（此件公开发布）','center',22]]) assert.equal(at(parse(first,para(t,align,size),title('关于做好示例工作的通知'),second),t).role,'note',t+align);
+  // 前一份写了标题的也一样：和标题一样大的括号附注、没写日期的靠右落款，都还是前一份的。
+  const named=[title('关于开展示例活动的通知'),blank,para('各示例单位：'),body(long),body(more)];
+  assert.equal(at(parse(named,closing,title('（此件公开发布）'),title('示例工作管理办法'),second),'（此件公开发布）').role,'note');
+  assert.deepEqual(field(parse(named,blank,para('示例市教育局','right',22),title('示例工作管理办法'),second),'signer'),['示例市教育局']);
+});

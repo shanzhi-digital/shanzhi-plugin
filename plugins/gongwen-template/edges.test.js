@@ -81,3 +81,15 @@ test('a flat picture in the masthead is pointed out as a rule',()=>{
   assert.deepEqual(imageNotes(withImage(1400000,1400000,head)),{});
   assert.deepEqual(imageNotes(withImage(5600000,25400,line=>[...usual,line,...closing])),{});
 });
+test('a live page number may have a comma in the middle',()=>{
+  const shown=t=>'<w:r><w:t xml:space="preserve">'+t+'</w:t></w:r>', field=(code,n)=>'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> '+code+' </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'+shown(n)+'<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const foot=inner=>parseDocx(fixture([...usual,...closing].join(''),{'word/footer1.xml':edge('ftr','<w:p>'+inner+'</w:p>')},link('f1','footer')));
+  for(const mark of ['，',',','、','']){
+    const q=foot(shown('第')+field('PAGE','10')+shown('页'+mark+'共')+field('NUMPAGES','10')+shown('页')), b=at(q,'footer1');
+    assert.deepEqual([b.disposition,b.role],['KEEP','page'],mark);
+    const out=readZip(compileTemplate(q).cleanDocx).get('word/footer1.xml').toString(); assert.match(out,/ PAGE /); assert.match(out,/ NUMPAGES /); assert.ok(out.includes('页'+mark+'共'));
+  }
+  // 旁边另写着字的不是页码；写死的数字换不成会变的，不能每一页都印着「第10页」。
+  assert.equal(at(foot(shown('第')+field('PAGE','10')+shown('页，王小明')),'footer1').disposition,'REVIEW');
+  assert.equal(at(foot(shown('第10页，共10页')),'footer1').disposition,'REVIEW');
+});

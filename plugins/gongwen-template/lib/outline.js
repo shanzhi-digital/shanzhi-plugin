@@ -444,8 +444,9 @@ function classify(lines,size,{pins = {},whole,marked}) {
         if (issues || whole || quoted || filled) appendix = f.appended = f.attached = true;
         else {
           split = i;
-          // 第二份的文号和签发人也属于第二份。
-          while (split && (lines[split-1].doc || lines[split-1].issuer === 0)) split--;
+          // 第二份的文号和签发人也属于第二份。标题写成几行的，落款以后同样大的上一行是标题的开头，不是第一份的附注。
+          const opens = x => x.closed && x.center && x.size === f.size && x.size > size*1.08 && !x.alone && !x.joined && !x.sign && !x.party && !x.bracket && !x.punct && !x.marker && !x.cell;
+          while (split && (lines[split-1].doc || lines[split-1].issuer === 0 || opens(lines[split-1]))) split--;
         }
       }
       if (!body && /[印转]发|公布|颁布/.test(f.t)) issues = true;
