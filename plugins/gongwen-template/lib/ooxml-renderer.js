@@ -10,10 +10,11 @@ import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from 
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { textBoxes } from './boxes.js';
-import { fitClosing, linesOf } from './closing.js';
+import { fitClosing, inColumns, linesOf, place } from './closing.js';
 import { dropMarks } from './carry.js';
 import { shownParts } from './settings.js';
 import { linksOf } from './package.js';
+import { dropNumber, numberText, opensPart, runsOn } from './numbers.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -30,11 +31,6 @@ export function missingFields(manifest, fields, body) {
   const missing = schema(manifest).filter(s => s.required && !(copyName(s) ? copied(fields[s.key] || '') : fields[s.key]?.trim()));
   if (manifest.flow && !body.trim()) missing.push({ key:'bodyMarkdown',label:'正文',required:true,policy:'model' });
   return missing;
-}
-function chinese(i) {
-  const n = '零一二三四五六七八九';
-  if (i > 99) return String(i);
-  return i < 10 ? n[i] : (i < 20 ? '' : n[Math.floor(i/10)]) + '十' + (i%10 ? n[i%10] : '');
 }
 // 模型常给重点词加 Markdown 加粗。公文版式由模板决定，只去掉成对的标记，文字不变。
 // 「李**、王**」一类的脱敏姓名和算式不是加粗。本人填写的内容不经过这里。
@@ -70,6 +66,11 @@ function attachmentLines(lines) {
   for (let i = at+1; list[i] && !list[i].level && listed.test(list[i].value) && first.hang[1] > 3; i++) list[i].hang = [3,3+width(list[i].value)];
   return list;
 }
+/** 标题和正文写在一行里的，开头一句到第几个字为止；只有标题的是 0。 */
+function headEnd(value, cut = '。') {
+  const at = /[。：:][”’）)」』]?/.exec(cut === '。' ? value.replace(/[：:]/g,' ') : value), end = at ? at.index+at[0].length : 0;
+  return value.slice(end).trim() ? end : 0;
+}
 function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   const root = child(doc, 'w:document');
   const ns = Object.fromEntries(Object.entries(root.attrs).filter(([key]) => key.startsWith('xmlns')));
@@ -78,39 +79,56 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
   // 助手常把正文的一级标题写成 ##，照排就会从「（一）」开始。最高一级对齐到模板自己的第一级，
   // 比它还高时从「一、」开始，其余跟着上移。
   const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
-  const own = [1,2,3].find(level => styles['h'+level]) ?? 1, shift = highest-(highest < own ? 1 : own);
-  let size = 0, look;
-  return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }) => {
-    const level = given && given-shift;
-    const style = styles['h'+level] || styles.body;
-    check(style && typeof style.xml === 'string' && (size += style.xml.length) < 8000000);
+  // 分章分条的模板，每一级写什么是说好了的，不挪级别。
+  const heads = [1,2,3].filter(level => styles['h'+level]), own = heads[0] ?? 1, shift = heads.some(level => styles['h'+level].count) ? 0 : highest-(highest < own ? 1 : own);
+  const formatter = createFormatter(stylesDoc), space = () => { const n = structuredClone(format(styles.body)); n.children = n.children.filter(x => x.name === 'w:pPr'); return n; };
+  let size = 0, look, spaced = true;
+  const format = style => {
     if (!formats.has(style)) {
-      const wrapper = serializeXml(el('root',ns)).slice(0,-2) + '>' + style.xml + '</root>';
-      const p = child(child(parseXml(wrapper),'root'),'w:p');
+      const p = child(child(parseXml(serializeXml(el('root',ns)).slice(0,-2)+'>'+style.xml+'</root>'),'root'),'w:p');
       check(p && child(p,'w:r') && !all(p,'w:t').length && !all(p,'w:sectPr').length && !all(p,'w:drawing').length);
       formats.set(style,p);
     }
-    const p = structuredClone(formats.get(style));
+    return formats.get(style);
+  };
+  const over = low => [1,2,3].forEach(k => { const mark = styles['h'+k]?.mark; if (low(k,mark) && !runsOn(mark)) counters[k] = 0; });
+  return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }, i, list) => {
+    const level = given && given-shift;
+    const style = styles['h'+level] || styles.body;
+    check(style && typeof style.xml === 'string' && (size += style.xml.length+(style.long?.xml?.length || 0)) < 8000000);
+    const p = structuredClone(format(style)), put = (r, text) => r.children.push(el('w:t',{'xml:space':'preserve'},[txt(text)]));
+    let number = '', cells, whole;
     if (level) {
-      counters.fill(0, level+1);
-      const index = ++counters[level];
-      // 编号的标点跟着来样走，如「1．」「(一)」。
-      const prefix = ['', chinese(index)+'、', style.mark === '()' ? '('+chinese(index)+')' : '（'+chinese(index)+'）', index+(/^[.．、] ?$/.test(style.mark) ? style.mark : '.')][level];
-      value = value.replace(/^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, '');
+      over(k => k > level);
+      counters[level]++;
+      value = dropNumber(value,style.mark);
       check(value);
-      if (style.numbering !== 'auto') value = prefix + value;
+      if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
+      // 「加强领导。各单位要……」：开头一句是标题的样子，后面是正文的样子。来样这一级自己有这样写的，照它的。
+      const { long } = style, at = headEnd(value,long?.cut);
+      whole = at || value.length > 40 || long && style.count === '条';
+      if (at || long && (long.only || whole)) {
+        const body = format(styles.body || style), runs = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),el('w:r',{},[formatter.carried(child(body,'w:r'),body,p)])], [first,main,rest] = runs;
+        check(runs.length === 3);
+        cells = [[first,number],[main,value.slice(0,at || undefined)],[rest,at ? value.slice(at) : '']].filter(([,text]) => text).map(([r,text]) => { const own = structuredClone(r); put(own,text); return own; });
+      }
+    } else over((k,mark) => opensPart(value,k,mark));
+    if (cells) p.children = [...p.children.filter(n => n.name !== 'w:r'),...cells];
+    else put(child(p,'w:r'),number+value);
+    // 小标题和下面一段排在同一页，不留在页底。下面还是同级标题的不用，一长串连在一起会整串挪到下一页；自己就带着正文的也不用。
+    if (level) setProp(p,el('w:keepNext',whole || list[i+1]?.level === given ? {'w:val':'0'} : {}));
+    if (!hang) {
+      // 来样标题前后空一行的照着空，两行标题挨着的只空一行。开头、末尾不空。
+      const [up,down] = level && styles.body && style.blank || [], made = [...(up && !spaced ? [space()] : []),p];
+      spaced = !!down && i < list.length-1;
+      if (spaced) { made.push(space()); setProp(made.at(-1),el('w:keepNext')); }
+      return made;
     }
-    child(p,'w:r').children.push(el('w:t',{'xml:space':'preserve'},[txt(value)]));
-    // 小标题和下面一段排在同一页，不留在页底。
-    if (level) setProp(p,el('w:keepNext'));
-    if (!hang) return [p];
-    look ??= createFormatter(stylesDoc).paragraph(p);
+    look ??= formatter.paragraph(p);
     const [from,to] = hang, u = look.size*20;
     setIndent(p,{left:look.left+look.first+to*u,first:(from-to)*u});
     if (!gap || style.gap === false) return [p];
-    const space = structuredClone(formats.get(style));
-    space.children = space.children.filter(n => n.name === 'w:pPr');
-    return [space,p];
+    return [space(),p];
   });
 }
 const samples = {
@@ -446,7 +464,13 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (!annotated && bindings.boxes?.[part]) textBoxes(doc,formatter,p => p.keys).forEach((b,i) => { const more = b.tall-bindings.boxes[part][i]; if (more > 0) b.grow(more); });
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
-      const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim());
+      const closing = [];
+      for (const p of all(doc,'w:p')) if (p.filled === 'closing' && p.alone && textOf(p).trim()) {
+        // 填的和来样一样并排写在一行里的，还从来样的地方写起。
+        const from = bindings.beside?.[p.keys[0]];
+        if (from !== undefined && inColumns(textOf(p))) place(p,'left',from,0);
+        else closing.push(p);
+      }
       walk(doc,(n,parents) => { if (free(n,parents)) { if (placed && closing.includes(n) && n.keys.length === 1) return; if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown+(n.gone || 0),n.line === undefined ? 0 : n.slack); } });
       if (placed) fitClosing(closing.filter(p => p.keys.length === 1),formatter,width);
       const blank = blankTest(stylesDoc), flow = new Set(body);

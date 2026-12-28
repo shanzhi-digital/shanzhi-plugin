@@ -19,6 +19,7 @@ import { unsaid } from './ledger.js';
 import { paintSample } from './paint.js';
 import { checkTemplate, judge, nameNotes, paintProduct, placeSample } from './verify.js';
 import { blankClosing, bodyNotes, contentNotes } from './content.js';
+import { levelGuide } from './numbers.js';
 import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
 
 // 相同预览重复确认使用相同 UUID，变更账号、会话、草稿或内容均生成新键。
@@ -65,7 +66,7 @@ function readable(sample) {
   }
 }
 // 生成时会去掉标题里手写的编号，只有编号的标题去掉后什么都不剩。
-const bareNumber = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．]))\s*$/;
+const bareNumber = /^(?:第[一二三四五六七八九十百\d]+[篇编章节条]|[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．]))\s*$/;
 // 模板本身坏了时报错都是内部说法，用户能做的只有重新导入。
 const broken = error => ['INVALID_XML','INVALID_ZIP','INVALID_ARGUMENT','BAD_BINDINGS','BAD_SCHEMA'].includes(error.code) ?
   new TemplateError('BAD_TEMPLATE','这份模板的内容有问题，没法生成公文。请重新导入单位的文件，并选择升级这份模板。') : error;
@@ -388,12 +389,12 @@ export function createStore(ctx, options = {}) {
     const fields = fieldsOf(manifest), jobId = randomUUID(), jobRevision = 1;
     const prototypes = typeof detail.prototypes === 'string' ? attempt(() => JSON.parse(detail.prototypes),{}) : detail.prototypes;
     const maxHeadingLevel = manifest.flow ? ([0,1,2,3].includes(manifest.maxHeadingLevel) ? manifest.maxHeadingLevel : 2) : 0;
-    const pin = {jobId,jobRevision,templateId:item.id,version};
+    const levels = manifest.flow && levelGuide(prototypes), pin = {jobId,jobRevision,templateId:item.id,version};
     check(jobs.size < 100,'LIMIT','同时进行的写作太多了。请先用完已经开始的，或者过半小时再试。');
     jobs.set(jobId,{...bind(env,exec),...pin,templateName:item.name,cleanHash,workspace:exec.agent?.cwd,
       manifest:{fields,flow:!!manifest.flow,maxHeadingLevel},fields:{},bodyMarkdown:'',locked:new Set(),outputs:new Map()});
     return {...pin,fields,bodyGuide:{outline:manifest.flow ? '缘由、事项、要求' : '仅填字段',tone:'正式、准确、简洁',
-      maxHeadingLevel,hasBody:!!manifest.flow,availableStyles:Object.keys(prototypes || {}),maxParagraphs:2000,
+      maxHeadingLevel,hasBody:!!manifest.flow,availableStyles:Object.keys(prototypes || {}),maxParagraphs:2000,...(levels && {levels}),
       modelFields:fields.filter(f=>f.policy === 'model').map(f=>f.key),
       userOnlyFields:fields.filter(f=>f.policy === 'user_only').map(f=>f.key)}};
   }

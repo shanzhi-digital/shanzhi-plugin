@@ -109,6 +109,23 @@ test('版记靠空行推下去、浮动、按页面摆线的，成品贴着页�
   const long = write(blanks(12)+para(print,line)+blanks(3)), at = long.findIndex(n => n.name === 'w:tbl');
   assert.deepEqual([textOf(long[at-1]),long.length-at],['2027年1月15日',3]);
 });
+test('贴着版记、离落款隔着几行的一行，跟着版记到页底，线还在它下面',()=>{
+  const line = {inner:anchor('paragraph',12700)}, open = '信息公开选项：主动公开', NOTE = '信息公开选项：依申请公开', note = b => b.text === open ? field('note','附注',b) : undefined, two = (above,gap = 0) => blanks(above)+para(open)+blanks(gap)+para(cc,line)+para(print,line);
+  const made = (above,gap,values = {}) => write(two(above,gap),{note:NOTE,...values},note), texts = list => all(list.findLast(n => n.name === 'w:tbl') || {children:[]},'w:tr').map(textOf);
+  for (const [above,gap] of [[8,0],[3,1]]) assert.deepEqual(texts(made(above,gap)),[NOTE,CC,PRINT],above+' '+gap);
+  assert.equal(imprintOf(made(8,0)),NOTE+'—'+CC+'—'+PRINT);
+  // 紧跟着落款的、和版记隔开几行的，还在原来的地方。
+  for (const [above,gap] of [[1,0],[2,0],[8,2]]) assert.deepEqual(texts(made(above,gap)),[CC,PRINT],above+' '+gap);
+  // 落款自己贴着版记的不算。
+  assert.deepEqual(texts(write(blanks(8)+para('2026年10月8日')+para(cc,line)+para(print,line),{},b => b.text === '2026年10月8日' ? field('date','日期',b) : undefined)).length,2);
+  // 两条线都按各自的段落往下量，估出来落在同一处的，前一条在上面那一行下面。
+  const drawn = blanks(8)+para(open,{inner:anchor('paragraph',500000)})+para(print,{inner:anchor('paragraph',372745)});
+  assert.equal(imprintOf(write(drawn,{note:NOTE},note)),NOTE+'—'+PRINT+'—');
+  // 没填的那一行不留；抄送、印发都没填的，只剩这一行，不留线。
+  assert.deepEqual(texts(made(8,0,{note:''})),[CC,PRINT]);
+  const only = made(8,0,{cc:'',print_info:''});
+  assert.deepEqual([texts(only),borders(only)],[[NOTE],[]]);
+});
 test('没填抄送的，那一行和它的线去掉；都没填的整块去掉，不留线、不留空行',()=>{
   const three = blanks(8)+para(cc,{inner:anchor('paragraph',12700)})+para(print,{inner:anchor('paragraph',12700)+anchor('paragraph',400000)});
   assert.equal(imprintOf(write(three,{cc:''})),'—'+PRINT+'—');

@@ -85,12 +85,11 @@ test('columns that sit together in the body are told apart from the writing arou
   assert.equal(of('项目名称：',long),'- -');
   assert.equal(of('第一部分：示例概况','第二部分：示例说明',h('一、主要职能'),long),'- - - -');
 });
-test('the marks stay on this machine and change nothing in the template',()=>{
+test('the marks stay on this machine; the template only takes its styles from other lines',()=>{
   const q=read(title,blank,to,para('时间：上午9点'),para('地点：示例会议室'),body,body,para('附件：1.示例工作方案'),para('2.示例任务分工表'),closing);
   assert.equal(at(q,'时间：上午9点').column,'head');
   const plain={...q,blocks:q.blocks.map(({gone,listed,column,...b})=>b)}, [a,b]=[q,plain].map(x=>compileTemplate(x));
-  assert.equal(a.cleanHash,b.cleanHash);
-  assert.deepEqual([a.manifest,a.bindings,a.prototypes],[b.manifest,b.bindings,b.prototypes]);
+  assert.deepEqual([a.manifest.fields,a.bindings],[b.manifest.fields,b.bindings]);
   assert.doesNotMatch(JSON.stringify([a.manifest,a.bindings,a.prototypes]),/"(?:gone|listed|column)":(?:"(?:joined|head|tail|mid|body|appendix|contents|filler|line|user)"|true)/);
 });
 const right=t=>para(t,'right'), flowOf=q=>q.blocks.filter(b=>b.disposition==='FLOW'&&b.text.trim()).map(b=>b.text), labelsOf=(q,t)=>at(q,t).slots.map(s=>s.label+(s.required?'*':'')).join('/');

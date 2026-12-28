@@ -143,6 +143,14 @@ test('红头搬完和来样对一遍：少了的单位、文号、红线记下�
   assert.deepEqual(recount(),[]);
   for (const n of all(main,'w:pPr')) n.children = n.children.filter(c => c.name !== 'w:pBdr');
   assert.deepEqual(recount(),[{region:'head',kind:'line'}]);
+  // 打出来的横线整行没了，也算少一条红线。黑的不算红线。
+  for (const [fmt,want] of [[red(32),[{region:'head',kind:'line'}]],[size(32),[]]]) {
+    const q = parseDocx(fixture(unit('示例市公安局')+para('————————————————————',{fmt})+title+text+closing)), main = q.docs.get(MAIN), typed = q.blocks.find(b => /^—/.test(b.text)), recount = countHead(main,q.blocks.map(b => b === typed ? {...b,disposition:'KEEP'} : {...b,...named(b)}),new Set(),createFormatter(q.docs.get('word/styles.xml')));
+    assert.deepEqual(recount(),[]);
+    const body = all(main,'w:body')[0];
+    body.children = body.children.filter(n => n !== typed.node);
+    assert.deepEqual(recount(),want);
+  }
   assert.deepEqual(lost(picture(1500000),slim),['head image']);
   assert.deepEqual(lost(unit('示例市公安局文件')+picture(1500000),slim),[]);
   const made = write(unit('示例市公安局文件')+dashes+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : /^—/.test(b.text) ? gone : named(b)}), at = made.texts.indexOf(fields.title);

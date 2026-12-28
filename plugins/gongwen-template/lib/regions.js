@@ -57,6 +57,9 @@ export function readImprint(main, blocks, formatter, stylesDoc, atBottom) {
   if (!at.length || from < 0) return null;
   // 上面紧挨着的「抄报」「主题词」、清掉的带下划线的一行，下面紧跟着的「共印几份」、清掉的印发机关，也是版记的一行，线常画在那一段上。
   for (let i = from-1; i > last && list[from].name === 'w:p' && from-i < 8 && list[i]?.name === 'w:p' && written(list[i]).length && !turns(list[i]); i--) if (/^\s*(?:[主抄分报印]?\s*[送报发]|主\s*题\s*词)\s*[:：]/.test(written(list[i])[0].text) || !stays(list[i]) && underlined(list[i]).length) from = i;
+  // 「信息公开选项：」这样贴着版记、离上面的落款隔着几行空的，跟着版记走，不留在落款下面。
+  const bare = n => n?.name === 'w:p' && !written(n).length && !turns(n) && !all(n,'w:drawing').length && !all(n,'w:pict').length, hug = bare(list[from-1]) ? from-2 : from-1;
+  if (hug > last && list[hug].name === 'w:p' && written(list[hug]).length && stays(list[hug]) && !turns(list[hug]) && !written(list[hug]).some(closes) && [1,2,3].every(k => bare(list[hug-k]))) from = hug;
   for (let i = to+1, n; list[to].name === 'w:p' && to-from < 6 && (n = list[i]) && !turns(list[to]); i++) if (written(n).length && n.name === 'w:p' && (!stays(n) || /^\s*[（(]?\s*共\s*印/.test(written(n)[0].text)) && !written(n)[0].drop) to = i; else if (solid(n)) break;
   const nodes = list.slice(from,to+1).filter(solid), section = list.slice(to).map(n => n.name === 'w:sectPr' ? n : n.name === 'w:p' && sectionOf(n)).find(Boolean), width = sectionWidth(section);
   if (nodes.slice(0,-1).some(turns)) return null;
@@ -159,7 +162,10 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
   const lines = [], put = (i, line) => { if (!lines[i] || Number(line.attrs['w:sz']) > Number(lines[i].attrs['w:sz'])) lines[i] = line; };
   // 画到页面外面去的看不见，不算。各行上下正好都有一条的，按先后对上就行，不用估得很准。
   const seen = found.filter(line => line.y < y+1500).sort((a,b) => a.y-b.y).filter((line,i,list) => !i || line.y-list[i-1].y > 60);
-  seen.forEach((line,i) => put(seen.length === rows.length+1 ? i : mids.filter(m => m < line.y).length,line));
+  // 行高是估的，两条线落在同一处时，前一条是上面那一行的：上面空着就往上让一格。
+  const spots = seen.map((line,i) => seen.length === rows.length+1 ? i : mids.filter(m => m < line.y).length);
+  for (let i = spots.length-2; i >= 0; i--) if (spots[i] === spots[i+1] && spots[i] > 0 && spots[i-1] !== spots[i]-1) spots[i]--;
+  seen.forEach((line,i) => put(spots[i],line));
   // 按页面摆的从上到下均匀分给各处；只有一条的，挨着页底的在最下面。
   const low = Number(page?.['w:h'])-(Number(margin?.['w:bottom']) || 0)-300;
   paged.sort((a,b) => a.y-b.y).forEach((line,i) => put(paged.length > 1 ? Math.round(i*rows.length/(paged.length-1)) : line.y > low ? rows.length : 0,line));
@@ -259,12 +265,14 @@ export function countHead(main, blocks, approved, look) {
   const top = list.slice(0,end), stop = list[end].node, said = top.filter(b => b.text.trim()), numbered = blocks.some(b => b.slots.some(s => s.key === 'doc_no'));
   const words = said.filter(b => { const f = look.paragraph(b.node); return f.red && f.size > 20 || !numbered && /〔\s*\d{4}\s*〕.{0,8}号\s*$/.test(b.text); }).map(b => ({b,text:b.text.trim()}));
   const pictured = !said.some(b => look.paragraph(b.node).red) && top.some(b => ['w:drawing','w:pict'].some(name => all(b.node,name).some(n => { let image = false; walk(n,c => { image ||= !!c.imageId; }); const [wide,tall] = sizeOf(n); return image && !holdsImage(n,approved) && wide > 60*mm && tall > 3*mm; })));
-  // 一段、一行表格上画的，一个图形里画的，各算各的。
+  // 一段、一行表格上画的，一个图形里画的，各算各的；留下来的一串红横线也是一条。
+  const dashes = new Set(top.filter(b => b.disposition === 'KEEP' && typed(b.text) && look.paragraph(b.node).red).map(b => b.node));
   const red = n => n.attrs && /^w:(?:top|bottom|between|insideH)$/.test(n.name) && !/^(?:nil|none)$/.test(val(n)) && isRed(n.attrs['w:color']);
   const lines = () => {
     let sum = 0, over = false;
     walk(main,n => {
       if (over || n === stop) { over = true; return false; }
+      if (dashes.has(n)) sum++;
       if (containers.includes(n.name)) { sum += strokes(n).filter(s => isRed(s.attrs['w:color'])).length; return false; }
       if (n.name === 'w:pBdr' && n.children.some(red) || n.name === 'w:tr' && all(n,'w:tcBorders').some(c => c.children.some(red))) sum++;
     });
