@@ -339,6 +339,19 @@ test('a signature centred over the date is in place, and the date answers for th
   // 两样一起挪走的，说日期。
   assert.deepEqual(run([[134,162],[130,166]],[[64,92],[60,96]]),['「date」不在来样的位置，来样是靠右的']);
 });
+test('a column behind an empty one is only compared in the draft where the one before it is filled in',()=>{
+  // 前面一栏没填，成品拿全角空格垫出原来那么宽。引擎换了窄的字体，空格还是整字宽，后面的量出来偏右两厘米，在 Word 里没有偏。
+  const keys=['title','unit','person'],page=(edge,rows)=>({count:1,pages:[{page:1,width:210,height:297,lines:[],texts:[[0,60,150],...rows,[edge,28,182]].map(([color,left,right],i)=>({color,top:60+10*i,bottom:65+10*i,left,right}))}]});
+  const run=(gap,fields)=>{
+    const line='示例市教育局'+gap+'签发人：王小明',blocks=[{id:'t',text:'示例标题',disposition:'FIELD',slots:[{key:'title',label:'title',start:0,end:4}]},{id:'b',text:line,disposition:'FIELD',slots:[{key:'unit',label:'unit',start:0,end:6},{key:'person',label:'person',start:line.length-3,end:line.length}]},{id:'k',text:'示例文字',disposition:'KEEP',slots:[]}].map(b=>({part:MAIN,...b}));
+    const sample=placeSample(page(2,[[1,36,145]]),['t','b','k'],blocks);
+    return judge({look:page(3,[[2,135,159]]),ids:new Map([...keys,'edge'].map((k,i)=>[k,i])),manifest:{fields:keys.map(key=>({key,label:key}))},fields,body:false},sample).map(n=>n.text);
+  };
+  const told=['「person」不在来样的位置，来样是靠左的'];
+  for(const gap of ['      ','\u3000\u3000']) assert.deepEqual([run(gap,{unit:'',person:'张明'}),run(gap,{unit:' ',person:'张明'}),run(gap,{unit:'示例市财政局',person:'张明'}).filter(t=>t===told[0])],[[],[],told]);
+  // 紧挨着写的，前面没填也不垫空格。
+  assert.deepEqual(run(' ',{unit:'',person:'张明'}),told);
+});
 test('an imprint line written at both ends must keep both ends',()=>{
   assert.deepEqual(compare([letter],[swap('p',255,28,120)]),['「印发机关及日期」不在来样的位置，来样是写在两头的']);
   assert.deepEqual(compare([letter],[swap('p',255,28,120)],{print:'示例市教育局办公室印发'}),[]);
