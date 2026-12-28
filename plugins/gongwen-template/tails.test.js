@@ -208,3 +208,23 @@ test('the first line of a second document is its title, not a remark of the firs
   assert.equal(at(parse(named,closing,title('（此件公开发布）'),title('示例工作管理办法'),second),'（此件公开发布）').role,'note');
   assert.deepEqual(field(parse(named,blank,para('示例市教育局','right',22),title('示例工作管理办法'),second),'signer'),['示例市教育局']);
 });
+test('the columns on a cover are filled in one by one, and the text begins on the next page',()=>{
+  const turn='<w:p><w:r><w:br w:type="page"/></w:r></w:p>', columns=['项目名称：示例保障项目','承办单位：示例县民政局','评价年度：2025年'], rows=columns.map(t=>para(t));
+  const text=[title('报告摘要'),body(long),body('一、基本情况'),body(more),body(long)];
+  const q=parse(title('示例项目绩效评价报告',26),blank,rows,turn,text);
+  for(const t of columns){ const b=at(q,t); assert.equal(b.disposition,'FIELD',t); assert.equal(b.text.slice(b.slots[0].start,b.slots[0].end),t.split('：')[1]); }
+  assert.deepEqual(flow(q),['报告摘要',long,'一、基本情况',more,long]);
+  // 换页以后先把标题又写一遍的，后面仍是正文，不是附件。
+  const twice=parse(title('示例项目绩效评价报告',26),blank,rows,para('编制日期：2026年5月19日'),turn,title('示例项目绩效评价报告',22),blank,para('示例县财政局：'),body(long),body('一、基本情况'),body(more),closing);
+  assert.deepEqual(field(twice,'addressee'),['示例县财政局：']); assert.deepEqual(flow(twice),[long,'一、基本情况',more]);
+  // 没有换页的、前面没有居中大字标题的、栏目写在正文里的，照旧。
+  const same=parse(title('关于示例事项的公告'),blank,rows,body(long),body(more),closing);
+  for(const t of columns) assert.notEqual(at(same,t).role,'subtitle',t);
+  // 正文都是短句子的也一样。
+  const brief=parse(title('示例项目自评报告',26),blank,rows,turn,body('一、按时完成示例任务。'),body('二、资金使用合规。'),body('三、没有发现问题。'),closing);
+  for(const t of columns) assert.equal(at(brief,t).role,'subtitle',t); assert.equal(flow(brief)[0],'一、按时完成示例任务。');
+  const bare=parse(para('示例保障项目情况'),rows,turn,body(long),body('一、基本情况'),body(more),closing);
+  for(const t of columns) assert.notEqual(at(bare,t).role,'subtitle',t);
+  const late=parse(title('关于示例事项的公告'),blank,body(long),rows,turn,body(more),body(long),closing);
+  for(const t of columns) assert.equal(at(late,t).disposition,'FLOW',t);
+});

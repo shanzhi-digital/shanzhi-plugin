@@ -462,6 +462,7 @@ function classify(lines,size,{pins = {},whole,marked}) {
     if (mentioned.size < 200) for (const m of f.t.matchAll(/《([^《》]{4,80})》?/g)) mentioned.add(m[1]);
     // 短正文可能未加标点，后接落款或独立附件也提供分界。靠右的是签发人、会签人的姓名，不是正文。
     const next = lines[i+1];
+    if (f.cover) continue;
     if ((title || f.size >= size) && !heading && !f.doc && f.issuer < 0 && !f.colon && !f.bracket && !f.alone &&
         (f.punct || f.t.length >= 32 || f.heading || title && !f.center && !f.right && !f.red && (next?.right || next?.alone || next?.marker))) body = true;
     // 「委托单位（公章）：　　签署时间：　年　月　日」也写着日期。
@@ -567,7 +568,7 @@ function score(lines,size,i) {
   const saluted = /^此致[,:]?$/.test(before?.t || '') && !after?.alone;
   // 普通左排段、整句及条款共同提供正文连续性的依据。
   const body = (center ? -4 : right ? -9 : 7)+(heading ? 12 : 0)
-    +(punct ? 10 : 0)+(f.sides || saluted ? 80 : 0)+(f.listed || ending || caption && f.afterBody ? 30 : 0)-(f.appended ? 40 : 0)+(f.reach === 'body' && !f.more ? 20 : 0)-(f.joint ? 20 : 0)-(alone || doc || red && !prompt ? 20 : 0);
+    +(punct ? 10 : 0)+(f.sides || saluted ? 80 : f.opens ? 60 : 0)+(f.listed || ending || caption && f.afterBody ? 30 : 0)-(f.appended ? 40 : 0)+(f.reach === 'body' && !f.more ? 20 : 0)-(f.joint ? 20 : 0)-(alone || doc || red && !prompt ? 20 : 0);
   // 靠右短行和紧挨日期、印章的名称像落款；同一行的日期也提供这个依据。
   // 单位名称太长折成两行时，上一行也算。
   const folded = (center || right) && f.gap && after && !after.gap && (after.center || after.right) && !after.punct && after.t.length <= 32 && lines[i+2]?.alone;
@@ -752,11 +753,22 @@ function timetable(lines) {
     f.alone = false; f.event = true;
   }
 }
+// 标题单独占一页的封面：标题下面是「项目名称：」「填报日期：」几栏，换了页才写正文。这几栏不是正文，也不说明正文已经开始。
+function coverRows(lines) {
+  const turn = lines.findIndex((f,i) => i && f.newPage), page = turn > 0 && turn <= 25 ? lines.slice(0,turn) : [], row = f => /^[^:。;,]{2,12}:/.test(f.t), from = page.findIndex(f => row(f) && !f.center);
+  if (from > 0 && page.slice(0,from).some(f => f.center && f.size > page[from].size) && page.slice(from).filter(row).length > 1 &&
+    !page.some(f => f.cell || f.toc || f.marker || f.heading || f.t.length > 100 || /[。;]$/.test(f.t))) {
+    for (const f of page.slice(from)) f.front = f.cover = true;
+    // 换页后的「报告摘要」「前言」字再大，也是正文的开头；又写一遍标题的不算。
+    lines[turn].opens = !lines[turn].type && !lines[turn].toc && !page.slice(0,from).some(f => f.t === lines[turn].t);
+  }
+}
 function read(lines, options) {
   const pins = options.pins || {}, only = options.only || {}, all = lines.map(describe), size = bodySize(all);
   framed(all);
   timetable(all);
   contents(all);
+  coverRows(all);
   const guess = classify(all,size,options), {split} = guess;
   foresee(all.slice(0,split));
   const kind = options.whole ? 'single' : guess.kind;
