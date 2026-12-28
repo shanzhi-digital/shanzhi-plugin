@@ -134,3 +134,10 @@ test('an issue number stays an issue number when the line of the editors below i
   const units=parse(para('示例市教育局',{a:'center',c:'FF0000',s:72}),para('示例市财政局',{a:'center',c:'FF0000',s:72}),number,title,...rest);
   assert.deepEqual(units.blocks.filter(b=>b.role==='red_head').length,2);
 });
+test('a title printed in red right under a red letterhead is still the title',()=>{
+  const units=['示例市教育局','示例市财政局','示例市民政局','示例市公安局','示例市司法局','示例市交通局','示例市水利局'], red=(t,s)=>para(t,{a:'center',c:'FF0000',s});
+  for(const heads of [['示例市教育局文件'],['中共示例市委','示例市人民政府'],units]) for(const size of [44,72]) for(const own of [36,44,72]) for(const no of [[],[number]]) for(const t of ['关于开展示例工作的通知','示例市教育局关于开展示例工作的通知']){
+    const q=parse(...heads.map(x=>red(x,size)),...no,red(t,own),...rest), [b]=having(q,t);
+    assert.deepEqual([b.disposition,...keys(b)],['FIELD','title'],heads.length+t+size+own); assert.equal(q.blocks.filter(b=>b.role==='red_head').length,heads.length);
+  }
+});
