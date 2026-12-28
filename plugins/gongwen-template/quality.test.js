@@ -296,10 +296,10 @@ test('抄送和印发都没填时，不留下空的版记框；只填一样的�
 });
 test('页脚里写死的页码换成会自己变的页码',()=>{
   const footer = text => '<w:ftr '+ns+'><w:p><w:r><w:t>— </w:t></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>'+text+'</w:t></w:r></w:p></w:ftr>', link = '<Relationship Id="foot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';
-  const made = text => {
+  const made = (text, pick = q => q) => {
     const zip = readZip(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':footer(text)},link));
     zip.set('[Content_Types].xml',zip.get('[Content_Types].xml').toString().replace('</Types>','<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
-    return parseXml(readZip(write(parseDocx(writeZip(zip))).docx).get('word/footer1.xml'));
+    return parseXml(readZip(write(pick(parseDocx(writeZip(zip)))).docx).get('word/footer1.xml'));
   };
   // 分成几段写，每一段都带着来样的字号：写成 fldSimple 的，软件不理会里面的字号。
   const foot = made('11 —'), codes = all(foot,'w:instrText');
@@ -307,6 +307,9 @@ test('页脚里写死的页码换成会自己变的页码',()=>{
   const field = all(foot,'w:r').filter(r => all(r,'w:fldChar').length || all(r,'w:instrText').length || textOf(r) === '1');
   assert.deepEqual(field.map(r => all(r,'w:sz')[0]?.attrs['w:val']),Array(5).fill('28'));
   assert.equal(all(foot,'w:t').map(textOf).join(''),'— 1 —');
+  // 总页数前面隔着逗号的也认。
+  const both = made('第10页，共12页',q => ({...q,blocks:q.blocks.map(b => /共12页/.test(b.text) ? {...b,disposition:'KEEP',role:'page',slots:[]} : b)}));
+  assert.deepEqual(all(both,'w:instrText').map(n => textOf(n).trim()),['PAGE','NUMPAGES']);
   // 来样自己写成 fldSimple 的，也换成分段的写法，字号照旧。
   const own = parseXml(readZip(write(parseDocx(sample(head+closing,'<w:footerReference w:type="default" r:id="foot"/>'+portrait,{'word/footer1.xml':'<w:ftr '+ns+'><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>3</w:t></w:r></w:fldSimple></w:p></w:ftr>'},link))).docx).get('word/footer1.xml'));
   assert.equal(all(own,'w:fldSimple').length,0);
@@ -802,6 +805,11 @@ test('来样印着横线、「年　月　日」等人手填的，不填时原�
   // 归成附注的也一样；来样写着具体内容的附注，不填时照旧整行去掉。
   assert.deepEqual(row('电子邮箱：',[['________',false]],'','note','note')[0],[['电子邮箱：',false],['________',false]]);
   assert.equal(row('电子邮箱：',[['办公室邮箱',false]],'','note','note')[0],undefined);
+  // 只印了年份、月日空着的，年份换成一样宽的空白；连月份都写着的是旧日期，照旧去掉。
+  assert.deepEqual(row('日期：',[['2026年____月____日',false]])[0],[['日期：',false],['____年____月____日',false]]);
+  assert.deepEqual(row('日期：',[['2026',false],['    ',true],['年　月　日',false]])[0],[['日期：',false],['    ',false],['    ',true],['年　月　日',false]]);
+  assert.deepEqual(row('日期：',[['二〇二六年　月　日',false]])[0],[['日期：',false],['　　　　年　月　日',false]]);
+  for (const old of ['2026年11月　日','2026年1月5日']) assert.deepEqual(row('日期：',[[old,false]])[0],[['日期：',false]]);
   // 没有横线、没有年月日的空格不算。
   assert.deepEqual(row('联系人：',[['      ',false]])[0].map(([t]) => t).join('').trim(),'联系人：');
   assert.doesNotMatch(JSON.stringify(compileTemplate(parseDocx(sample(head+closing))).bindings),/blanks/);

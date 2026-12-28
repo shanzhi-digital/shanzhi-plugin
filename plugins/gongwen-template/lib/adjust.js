@@ -111,9 +111,11 @@ export function fieldSpans(b) {
     return {...s,start,end:s.end-tail};
   });
 }
-/** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。 */
+/** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。
+ * 只印了年份、月日空着的也算，年份换成一样宽的空白，来样的数字不留。 */
 export function printedBlank(b, { start, end }) {
-  const text = b.text.slice(start,end), lined = underlines(b.node), marks = Array.from(text,(ch,i) => lined.has(start+i)), found = [];
+  const ruled = /[_＿]/.test(b.text.slice(start,end)), hollow = ch => ch.codePointAt(0) > 255 ? ruled ? '＿' : '\u3000' : ruled ? '_' : ' ';
+  const text = b.text.slice(start,end).replace(/^([\s_＿]*)([\d０-９〇○零一二三四五六七八九]{2,4})(?=[\s_＿]*年[\s_＿]*月[\s_＿日]*$)/,(_,lead,year) => lead+Array.from(year,hollow).join('')), lined = underlines(b.node), marks = Array.from(text,(ch,i) => lined.has(start+i)), found = [];
   if (/[^\s_＿年月日时分至到:：—\-~～]/.test(text) || !/[年月日时分至_＿]/.test(text) && !marks.includes(true)) return;
   marks.forEach((on,i) => { if (found.at(-1)?.[1] === on) found.at(-1)[0] += text[i]; else found.push([text[i],on]); });
   return found;
@@ -329,7 +331,7 @@ export const openFields = doc => walk(doc,n => {
 /** 从 PDF 转来的来样，页码常是一页一个写死的数字，换了内容就对不上，改成会自己变的页码。 */
 export function livePageNumber(p) {
   const text = runs(p).map(textOf).join(''), numbers = [...text.matchAll(/\d+/g)];
-  if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.—–―－-]+$/.test(text)) return;
+  if (!numbers.length || numbers.length > 2 || !/^[\s\d第页共/·.，,—–―－-]+$/.test(text)) return;
   let at = 0;
   const renew = r => {
     const props = child(r,'w:rPr'), made = [], put = nodes => el('w:r',{...r.attrs},[...(props ? [structuredClone(props)] : []),...nodes]);
