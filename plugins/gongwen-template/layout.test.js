@@ -4,17 +4,20 @@ import {readFileSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {fixture,ns,p,run} from './fixtures.js';
 import {harness} from './test-support.js';
-import {parseDocx,MAIN} from './lib/ooxml-parser.js';
+import {logical,parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {auditPackage,compileTemplate,packageGraphics} from './lib/ooxml-compiler.js';
 import {renderDocument,previewDocument} from './lib/ooxml-renderer.js';
 import {lostGraphics,missingPosition,positionValue} from './lib/graphics.js';
-import {createLayoutChecker,decodePng,DAMAGED,isDamaged} from './lib/layout.js';
+import {createLayoutChecker,decodePng,DAMAGED,forEngine,isDamaged} from './lib/layout.js';
 import {colors,lookAt,paintSample} from './lib/paint.js';
 import {checkTemplate as real} from './lib/verify.js';
 import {drawing,fill,H,pack,paintPage,png,px,W} from './draw.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {sha256} from './lib/common.js';
-import {el,txt} from './lib/xml.js';
+import {all as every,el,parseXml,txt} from './lib/xml.js';
+import {areaWidths} from './lib/adjust.js';
+import {linesOf} from './lib/closing.js';
+import {createFormatter} from './lib/format.js';
 
 const xml=(bytes,part=MAIN)=>readZip(bytes).get(part).toString();
 const wp='xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing"';
@@ -470,6 +473,43 @@ test('indents written in characters reach the engine as the points Word would us
   assert.equal((await sent('<w:pStyle w:val="Date"/>')).left,5250);
   assert.deepEqual(await sent('<w:pStyle w:val="hung"/><w:ind w:firstLineChars="0" w:firstLine="0"/>'),{firstLineChars:0,firstLine:0});
   assert.deepEqual(await sent('w:firstLine="600" w:firstLineChars="0"'),{firstLine:600,firstLineChars:0});
+});
+test('blanks after the text of a right-aligned line become a right indent before drawing, by the same rule the closing is read with',()=>{
+  // 引擎排靠右的一行时不算行尾的空格，Word 算。换成右缩进，来样和成品才是同一把尺子。
+  const line=(text,props='<w:jc w:val="right"/>')=>'<w:p><w:pPr>'+props+'</w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+text+'</w:t></w:r></w:p>', body='<w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>'+'正文第一段说明有关情况，请结合实际认真抓好落实。'.repeat(3)+'</w:t></w:r></w:p>';
+  const rights=(...rows)=>[...xml(forEngine(fixture(rows.join('')))).matchAll(/<w:p>.*?<\/w:p>/gs)].map(([t])=>Number(/<w:ind [^>]*w:right="(\d+)"/.exec(t)?.[1]||0)), blank='<w:p/>', s=' '.repeat(8), wide='\u3000';
+  // 三号字，八个半角空格、四个全角空格都是四个字宽。自己写着右缩进的，在它上面加。
+  assert.deepEqual(rights(body,blank,line('示例市教育局'+s),line('2026年10月7日'+wide.repeat(4)),blank,line('2026年10月8日'+s,'<w:jc w:val="right"/><w:ind w:right="300"/>')),[0,1280,1280,1580]);
+  // 没有空格、不靠右的不动；不间断空格和半字宽的空格引擎自己会算；居中的两边一样。
+  for(const [text,jc] of [['2026年10月7日','right'],['2026年10月7日'+s,'left'],['2026年10月7日'+s,'center'],['2026年10月7日'+'\u00a0'.repeat(8),'right'],['2026年10月7日'+'\u2002'.repeat(8),'right']]) { const bytes=fixture(body+line(text,'<w:jc w:val="'+jc+'"/>')); assert.equal(forEngine(bytes),bytes,jc+JSON.stringify(text)); }
+  // 算上空格几行就散了的，写它的软件没算：都靠右的、摆法不一样的。
+  assert.deepEqual(rights(body,line('示例市教育局'),line('2026年10月7日'+wide.repeat(7))),[0,0,0]);
+  assert.deepEqual(rights(body,line('示例市芗城区人民政府','<w:ind w:right="842" w:firstLine="4640"/>'),line('2024年12月17日        ','<w:jc w:val="right"/><w:ind w:right="1282"/>')),[0,842,1282]);
+  // 前面敲了一长串半角空格的，按宽的算放不下，要按窄的算，两种量法差着一截。只有靠右、行尾是普通空格的才拿来比：靠左的，行尾是不间断空格的，都不能把这一截当成行尾的空格。
+  const pushed=' '.repeat(70);
+  assert.deepEqual(rights(body,line(pushed+'示例市教育局  ','<w:jc w:val="left"/>'),line('2026年10月7日'+s)),[0,0,1280]);
+  assert.deepEqual(rights(body,line('示例市教育局'+s),line(pushed+'2026年10月7日'+'\u00a0'.repeat(4))),[0,1280,0]);
+  // 上面的正文、下面占满一行的附注，不拿来比齐不齐。
+  const end=line('特此通知。','<w:ind w:firstLine="640"/>');
+  assert.deepEqual(rights(body,end,line('示例市教育局'),line('2026年10月7日'+wide.repeat(7))),[0,0,0,0]);
+  assert.deepEqual(rights(body,line('示例市教育局'+s),line('2026年10月7日'+s),line('（联系人：王小明，联系电话：示例市教育局办公室总值班室）')),[0,1280,1280,0]);
+  // 一段里换行写成两行、只有一行带空格的，右缩进会带着另一行一起走，不动。两行都带的照换。
+  const two=(a,b)=>line(a+'</w:t><w:br/><w:t xml:space="preserve">'+b);
+  assert.deepEqual([rights(body,two('示例市教育局','2026年10月7日'+' '.repeat(4))),rights(body,two('示例市教育局'+s,'2026年10月7日'+s))],[[0,0],[0,1280]]);
+  // 母版里那两行写在哪，换算以后来样就画在哪，差不出十分之一个字。
+  const spots=(bytes,seen)=>{const z=readZip(bytes),main=parseXml(z.get(MAIN)),fm=createFormatter(parseXml(z.get('word/styles.xml')));return every(main,'w:p').filter(p=>seen.test(logical(p))).map(p=>{const [l]=linesOf(p,fm,areaWidths(main)(p),undefined,true);return (l.from+l.to)/2;});};
+  for(const [unit,day] of [[s,s],['',wide.repeat(7)],['',wide.repeat(2)]]){
+    const source=fixture(line('关于示例事项的通知','<w:jc w:val="center"/>')+body+blank+line('示例市教育局'+unit)+line('2026年10月7日'+day)), {docx}=renderDocument({...compile(source),fields:{title:'关于示例事项的通知',signer:'示例市教育局',date:'2026年10月7日'},bodyMarkdown:'新正文。'}), seen=/^(?:示例市教育局|2026年10月7日)/;
+    const [before,after]=[spots(forEngine(source),seen),spots(forEngine(docx),seen)];
+    assert.ok(before.length===2 && after.length===2 && before.every((x,i)=>Math.abs(x-after[i])<=32),JSON.stringify([unit,day,before,after]));
+  }
+  // 表格里的格子有多宽这里不知道，不动。
+  const table=fixture(body+'<w:tbl><w:tr><w:tc>'+line('2026年10月7日'+s)+'</w:tc></w:tr></w:tbl>');
+  assert.equal(forEngine(table),table);
+  // 页眉也一样，原来的文字、空格都留着。
+  const top=readZip(forEngine(fixture(body,{'word/header1.xml':'<w:hdr '+ns+'>'+line('内部资料'+s)+'</w:hdr>'}))).get('word/header1.xml').toString();
+  assert.match(top,/w:right="1280"/);
+  assert.match(top,/内部资料 {8}</);
 });
 test('a sample on paper larger than A3 is measured like any other',async()=>{
   // 真引擎的规矩：一页的像素超过请求里的上限就报错，上限本身最多 16777216。

@@ -193,3 +193,35 @@ test('a purchasing notice is recognised by its name wherever it stands',()=>{
   for(const top of [[title('示例市教育局',26),title('示例项目比选公告')],[title('示例项目比选公告（第二次）（服务类）')],[title('示例项目比选邀请书')]]) assert.doesNotMatch(kind(parse(top,blank,rest)),/一整套/);
 });
 
+test('the first line of a second document is its title, not a remark of the first',()=>{
+  // 前一份没有写标题，后面又跟着一份，标题分两行写。
+  const first=[para('各示例单位：'),body(long),body(more),closing], second=[body(long),body(more),body(long)];
+  for(const [up,down] of [['示例乡村级示例服务照料中心（示例食堂）','管理办法'],['示例县人民政府','关于公布示例文件清理结果的决定'],['示例市示例工作领导小组','关于做好示例工作的通知']]) for(const align of ['center','distribute']){
+    const q=parse(first,para(up,align,22),title(down),second);
+    assert.ok(q.blocks.every(b=>b.role!=='note'),up+align); assert.deepEqual([at(q,up).disposition,at(q,down).disposition],['REVIEW','REVIEW']);
+    assert.deepEqual(field(q,'signer'),['示例市教育局']);
+  }
+  // 落款下面真正的附注：括号里的、和正文一样大的、靠左的，照旧是附注。
+  for(const [t,align,size] of [['（此件公开发布）','left',16],['（此件公开发布）','center',22]]) assert.equal(at(parse(first,para(t,align,size),title('关于做好示例工作的通知'),second),t).role,'note',t+align);
+  // 前一份写了标题的也一样：和标题一样大的括号附注、没写日期的靠右落款，都还是前一份的。
+  const named=[title('关于开展示例活动的通知'),blank,para('各示例单位：'),body(long),body(more)];
+  assert.equal(at(parse(named,closing,title('（此件公开发布）'),title('示例工作管理办法'),second),'（此件公开发布）').role,'note');
+  assert.deepEqual(field(parse(named,blank,para('示例市教育局','right',22),title('示例工作管理办法'),second),'signer'),['示例市教育局']);
+});
+test('what the person says about the title or the whole holds when the document is read again',()=>{
+  const first=[para('各示例单位：'),body(long),body(more),closing], second=[body(long),body(more),body(long)], apply=(q,r)=>({...q,...r}), id=(q,...t)=>t.map(x=>at(q,x).id);
+  // 答了「就是一份公文」，后面那份算附件，要从它标题的第一行算起。
+  for(const [up,down] of [['示例乡村级示例服务照料中心（示例食堂）','管理办法'],['示例县人民政府','关于公布示例文件清理结果的决定']]) for(const align of ['center','distribute']){
+    const q=parse(first,para(up,align,22),title(down),second), d=openDoubts(q).find(d=>d.items.includes('kind')), one=apply(q,answer(q,d.id,d.options.findIndex(o=>o.whole)));
+    assert.deepEqual([at(one,up),at(one,down)].map(b=>[b.disposition,b.role]),[['REMOVE','appendix'],['REMOVE','appendix']],up+align); assert.deepEqual(field(one,'signer'),['示例市教育局']);
+  }
+  // 落款下面真正的附注，答了以后还是附注。
+  const noted=parse(first,para('（此件公开发布）'),title('示例市示例工作领导小组'),title('关于做好示例工作的通知'),second), kind=openDoubts(noted).find(d=>d.items.includes('kind'));
+  assert.equal(at(apply(noted,answer(noted,kind.id,kind.options.findIndex(o=>o.whole))),'（此件公开发布）').role,'note');
+  // 标题第一行末尾带着顿号，用户把两行都指成标题：第一行不算正文，第二行不是另一份的开头，后面的附件照旧。
+  const top=['关于印发《示例镇深入开展“提效能、抓落实、','促发展”专项行动实施方案》的通知'], name=['示例镇深入开展“提效能、抓落实、促发展”','专项行动实施方案'], text='现将《示例镇深入开展“提效能、抓落实、促发展”专项行动实施方案》印发给你们，请认真贯彻执行。';
+  const q=parse(title(top[0]),title(top[1]),para('各示例单位：'),body(text),closing,title(name[0]),title(name[1]),second), set=apply(q,pick(q,'title',id(q,...top)));
+  assert.equal(key(set,top[0]),'title'); assert.equal(at(set,top[1]).role,'title_continuation'); assert.deepEqual(field(set,'addressee'),['各示例单位：']); assert.deepEqual(flow(set),[text]);
+  for(const t of name) assert.deepEqual([at(set,t).disposition,at(set,t).role],['REMOVE','appendix'],t);
+  assert.ok(!openDoubts(set).some(d=>d.items.includes('kind')));
+});
