@@ -109,6 +109,8 @@ export function settleImprint(doc, flow, join, count) {
   const table = list[at], every = rowsOf(table), edge = (row, side) => child(all(row,'w:tcBorders')[0],side)?.attrs;
   const { rows, lines } = fold(every,[...every.map(row => edge(row,'w:top')),edge(every.at(-1),'w:bottom')],row => all(row,'w:p').some(p => textOf(p).trim()));
   if (!rows.length) { body.children = list.filter(n => n !== table); return true; }
+  // 只剩下贴着版记、写在线上面的那一行，下面什么都没有，线也不要。
+  if (every.length > 1 && rows.length === 1 && rows[0] === every[0] && !lines[0]) lines.fill(undefined);
   drawLines(rows,lines);
   // 折成几行的，行与行照来样的行距，上面多出来的空白在下面补上一些。
   for (const p of rows.flatMap(row => all(row,'w:p'))) {

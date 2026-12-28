@@ -248,11 +248,6 @@ export function foldIndent(p, { lvl }) {
   const n = key => Number(ind['w:'+key]) || 0;
   setIndent(p,{first:Math.max(0,(n('left') || n('start'))-n('hanging')+n('firstLine'))});
 }
-// 手写编号沿用来样的标点，如「1．」「(一)」。和默认写法相同时不记。
-export function markOf(role, text) {
-  if (role === 'h2') return /^\s*\(/.test(text) ? '()' : '';
-  return role === 'h3' && /^\s*\d+([.．、] ?)/.exec(text)?.[1].replace(/^\.$/,'') || '';
-}
 /** 一段填好以后比来样多占几行。以前保存的模板没有记来样有多长，算 0。 */
 export function extraLines(p, { paragraph }, width) {
   const f = paragraph(p), lines = chars => Math.max(1,Math.ceil(chars*f.size*20/width)), own = textWidth(f.text.trim(),1)/20;
