@@ -110,7 +110,8 @@ function ownLabels(text, titled) {
   return onlyLabels(rest) || rest.length <= 2000 && rest.split(/[:：_]/).every(x => is(x) || x.split(/\s{2,}|\t|(?=[（(][^（()）]*[）)]\s*$)/).every(is));
 }
 // 「时　间：」「参会人员：」一类短名称带着冒号的一行，和用制表位、一大段空格隔开的「时间　　　上午9点」。名称是什么都行，只看排法；能不能留在母版里另由 onlyLabels 定。
-const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：]\s*(.*?)\s*$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(\S.*?)?\s*$/s;
+// 冒号后面整段取下来再去掉两头的空白，不在正则里去：中间隔着一长串空格的会越算越慢。
+const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：](.*)$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(.*)$/s;
 const toWhom = /(?:局|厅|委|办|部|处|室|院|校|会|中心|公司|政府|单位|机关|组织|同志|先生|女士|们)(?:\([^()]*\))?$/, vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]〔〕【】]*$/, leads = /(?:如下|下列|以下|包括|分别(?:为|是)|其中|名单)[^。]{0,12}[:：。]?$|[:：]$/, sentence = /[。；;!！?？]$/;
 /**
  * 正文区里成组的栏目：连着两行以上都是「短名称：内容」，名称不相同，后面和叙述分得开；或者有空着等人填的。
@@ -119,10 +120,10 @@ const toWhom = /(?:局|厅|委|办|部|处|室|院|校|会|中心|公司|政府|
  */
 export function columnGroups(rows) {
   const place = rows.map(() => ''), texts = rows.map(r => r.text.trim()), numbered = rows.findIndex(r => r.heading), read = i => {
-    const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]);
+    const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]), value = m && m[2].trim();
     // 「示例市教育局：」「各示例单位：」冒号后面空着的，是写给谁的，不是栏目。
-    const to = name && !m[2] && toWhom.test(name) && !readsAsTitle(name);
-    return name && !to && name.length <= 14 && !/如下|下列|以下/.test(name) && (shaped.test(r.text) || readsAsTitle(name)) ? {name,value:m[2] || ''} : null;
+    const to = name && !value && toWhom.test(name) && !readsAsTitle(name);
+    return name && !to && name.length <= 14 && !/如下|下列|以下/.test(name) && (shaped.test(r.text) || readsAsTitle(name)) ? {name,value} : null;
   };
   // 名单、说明写不下，折到下面的几行，跟着上一栏。再往下还要有别的栏目。
   const folded = i => { let j = i; while (j < i+4 && rows[j] && !rows[j].heading && !rows[j].listed && texts[j].length <= 60 && !/[:：。]/.test(texts[j])) j++; return j > i && !!read(j); };
