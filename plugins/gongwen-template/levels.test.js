@@ -62,3 +62,46 @@ test('1.1 goes one level below 1.',()=>{
 test('numbers written in Chinese are read right',()=>{
   assert.deepEqual(['一','十','十二','二十','三十五','一百零三','一百一十二','12'].map(ordinal),[1,10,12,20,35,103,112,12]);
 });
+test('numbers that do not run on leave the whole piece undivided',()=>{
+  const act=ns=>ns.map(n=>n+'　'+rest), flat=q=>levels(q).every(r=>r==='body');
+  // 「第三条的……」这一行说不清是不是编号：后面的都会差一号，所以一条也不分。
+  assert.ok(flat(read(act(['第一条','第二条','第三条的范围','第四条','第五条']))));
+  // 章是连着的，条连不上，也不只分章。
+  assert.ok(flat(read(['第一章 总则',...act(['第一条','第二条的范围','第三条']),'第二章 附则',...act(['第四条'])])));
+  // 摘录别的文件里的几条，不从头数起；又从第一条数起，前面没有新的一章。
+  assert.ok(flat(read(act(['第七十七条','第七十八条','第七十九条']))));
+  for(const again of [['第一条','第二条'],['第一条']]) assert.ok(flat(read(act(['第一条','第二条','第三条',...again]))));
+  assert.ok(flat(read(act(['第三条','第四条','第五条']))));
+  // 来样给这几行设了大纲级别的，也一样。
+  const outlined=t=>para(t,'center',0,'<w:outlineLvl w:val="0"/>');
+  assert.ok(flat(read([outlined('第四章 示例职责'),rest,outlined('第五章 示例管理'),rest])));
+  assert.ok(flat(read(act(['第一条','第二条','第八条','第九条']))));
+});
+test('a slip in the numbers of the sample itself does not undo the levels',()=>{
+  const all=ns=>levels(read(ns.map(n=>n+'　'+rest)));
+  for(const ns of [['第一条','第二条','第二条','第三条'],['第一条','第二条','第四条','第五条'],['第一条','第二条','第五条','第六条'],['第一条','第二条','第十三条','第四条'],['第一条','第二条','第三条','第四条','第二条'],['第二条','第三条','第四条']]) assert.ok(all(ns).every(r=>r==='h1'),ns.join());
+  // 缺的那一条挤在上一段里，没有另起一段。
+  const squeezed='<w:p><w:r><w:t>第二条　'+rest+'</w:t><w:br/><w:t>第三条　'+rest+'</w:t><w:br/><w:t>第四条　'+rest+'</w:t><w:br/><w:t>第五条　'+rest+'</w:t><w:br/><w:t>第六条　'+rest+'</w:t></w:r></w:p>';
+  assert.deepEqual(levels(read(['第一条　'+rest,squeezed,'第七条　'+rest])),['h1','h1','h1']);
+  // 每一章的条、每一章的节都可以从头数，也可以接着数。
+  assert.deepEqual(levels(read(['第一章 总则','第一条 '+rest,'第二条 '+rest,'第二章 职责','第一条 '+rest,'第二条 '+rest])),['h1','h2','h2','h1','h2','h2']);
+});
+test('a list of chapters before the first chapter is a table of contents',()=>{
+  const list=['第一章 总则','第二章 职责分工','第三章 附则'], text=list.flatMap(t=>[t.replace(' ','　')+'的规定',rest]);
+  for(const head of [[],['目　录']]) {
+    const q=read([...head,...list,...text]);
+    assert.deepEqual(levels(q),['h1','body','h1','body','h1','body'],head.join());
+    assert.deepEqual(q.blocks.filter(b=>b.gone==='contents').map(b=>b.text),[...head,...list]);
+  }
+  // 后面没有再从头写起的，就是正文。
+  assert.deepEqual(levels(read([...list,rest])),['h1','h1','h1','body']);
+});
+test('chapters after a table count as well',()=>{
+  const table='<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>'+[['指标','目标'],['产值','一百'],['增速','十']].map(r=>'<w:tr>'+r.map(t=>'<w:tc><w:tcPr/>'+para(t,'center',0)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
+  const q=read(['第一章 发展目标','第一节 指导思想',rest,'第二节 基本原则',rest,table,'第二章 主要任务','第一节 重点工作',rest,'第二节 其他工作',rest]);
+  assert.deepEqual(levels(q),['h1','h2','body','h2','body']);
+});
+test('a sentence about 第一部分 numbered by Word is not a heading',()=>{
+  const files={'word/numbering.xml':'<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%1部分，"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'}, link='<Relationship Id="nu" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>', num='<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+  assert.deepEqual(levels(read(['一、起草背景',rest,'二、主要内容',para('是总体要求。'+rest,'left',0,num),para('是主要任务。'+rest,'left',0,num),'第三部分，是保障措施。'+rest],files,link)),['h1','body','h1','body','body','body']);
+});
