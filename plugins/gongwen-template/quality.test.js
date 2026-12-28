@@ -7,7 +7,7 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
-import {createFormatter} from './lib/format.js';
+import {createFormatter,textWidth} from './lib/format.js';
 import {inPoints} from './lib/adjust.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
@@ -755,6 +755,21 @@ test('附注和落款排在一页上，不自己占一页',()=>{
 test('几家单位并排写在一行里、后面没有日期的，还从来样的地方写起',()=>{
   const row = '示例市教育局        示例市财政局', {body} = write(settled(parseDocx(sample(head+para(row,{ind:'w:firstLine="640"'}))),b => b.text === row ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:row.length,kind:'single',required:false,policy:'user_only'}]} : undefined));
   assert.equal(spotOf(paragraphOf(body,fields.signer)).left,2);
+});
+test('一行里写几栏的，前面一栏没填时后面的栏目还在来样的地方；填了的、后面没有栏目的不垫空格',()=>{
+  const text = '联系人：王某某　　　　联系电话：12345678', at = '联系电话：', slot = (key,label,value) => ({key,label,start:text.indexOf(value),end:text.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'});
+  const line = values => write(settled(parseDocx(sample(head+para(text,first)+closing)),b => b.text === text ? {disposition:'FIELD',role:'custom',slots:[slot('contact','联系人','王某某'),slot('phone','联系电话','12345678')]} : undefined),values).texts.find(t => t.startsWith('联系人：'));
+  const empty = line({contact:'',phone:''});
+  assert.equal(empty.indexOf(at),text.indexOf(at));
+  assert.ok(empty.endsWith(at));
+  assert.equal(line({contact:'陈某',phone:''}),'联系人：陈某　　　　联系电话：');
+  // 后面几栏也都没填、没有字可对的，不垫。
+  const bare = '王某某　　　　12345678', {texts} = write(settled(parseDocx(sample(head+para('联系人：'+bare,first)+closing)),b => b.text === '联系人：'+bare ? {disposition:'FIELD',role:'custom',slots:[['contact','王某某'],['phone','12345678']].map(([key,value]) => ({key,label:key,start:b.text.indexOf(value),end:b.text.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'}))} : undefined),{contact:'',phone:''});
+  assert.ok(texts.includes('联系人：　　　　'),JSON.stringify(texts));
+  // 一段排成两行，前一行的编号填长了，照收前面的空格，不因为后一行空着就少收。
+  const long = '证券代码：601860       证券简称：示例银行          公告编号：2023-037  转债代码：113037       转债简称：示例转债', keys = ['601860','示例银行','2023-037','113037','示例转债'];
+  const row = write(settled(parseDocx(sample(head+para(long,{fmt:'<w:sz w:val="24"/>'})+closing)),b => b.text === long ? {disposition:'FIELD',role:'custom',slots:keys.map((value,i) => ({key:'k'+i,label:'第'+i+'栏',start:long.indexOf(value),end:long.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'}))} : undefined),{k0:'',k1:'',k2:'云应急发〔2027〕8号',k3:'',k4:''}).texts.find(t => t.startsWith('证券代码'));
+  assert.ok(textWidth(row.slice(0,row.indexOf('8号')+2),1)/20 <= 9026/240,row);
 });
 test('来样把日期一段写成从右往左排的，按它看上去的位置写，这个开关去掉',()=>{
   const {body} = write(settled(parseDocx(sample(head+para('示例市教育局',{jc:'right',ind:'w:right="1452"'})+para('2026年10月7日',{props:'<w:bidi/>',ind:'w:firstLine="1360"'})))));

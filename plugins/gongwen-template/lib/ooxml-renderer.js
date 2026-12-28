@@ -271,15 +271,19 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
         known = {whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)};
         if (p.shared) p.shared.known = known;
       }
-      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], value = slot.key === 'print_info' ? splitEnds(p,line) : line;
-      if (!annotated && copyName(slot) && !value && dedicatedCc(before,after)) {
+      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      if (!annotated && copyName(slot) && !filled && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
       }
+      // 一行里写几栏的，前面一栏没填、后面隔着空格还有字时，空出来样那么宽，后面的不往左跑。
+      const value = !annotated && !filled && /^[ \u3000]{2,}\S/.test(after.replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value || '')) ? '\u3000'.repeat(Math.round(slot.was || 0)) : filled;
       parts.push({value:slot.badge+value,fill:slot.fill});
       // 分成几行的按最长的一行算，各行挪动一样多，才对得齐。
       const widest = p.line === undefined ? textWidth(value,1)/20 : most;
       p.grown = (p.grown || 0)+widest-(slot.was ?? Infinity);
+      // 空着没垫的栏目只让这一行短一截，中间该收多少空格不因此少算。
+      p.gone = (p.gone || 0)+(value ? 0 : slot.was || 0);
       p.slack = widest-textWidth(line.trim(),1)/20;
     }
     if (parts.length) {
@@ -408,7 +412,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
       const closing = all(doc,'w:p').filter(p => p.filled === 'closing' && p.alone && textOf(p).trim());
-      walk(doc,(n,parents) => { if (free(n,parents)) { if (placed && closing.includes(n) && n.keys.length === 1) return; if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown,n.line === undefined ? 0 : n.slack); } });
+      walk(doc,(n,parents) => { if (free(n,parents)) { if (placed && closing.includes(n) && n.keys.length === 1) return; if (n.filled === 'closing' && n.alone) keepCenter(n,formatter,width(n),n.grown); fitLine(n,formatter,width(n),n.filled === 'closing',n.grown+(n.gone || 0),n.line === undefined ? 0 : n.slack); } });
       if (placed) fitClosing(closing.filter(p => p.keys.length === 1),formatter,width);
       const blank = blankTest(stylesDoc), flow = new Set(body);
       const join = (p,name = 'w:keepNext') => setProp(p,el(name));
