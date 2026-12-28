@@ -319,7 +319,8 @@ export function readParts(main, blocks, { approved, blank, leads, pinned, rebuil
     const at = c.children?.findIndex(x => (x.name === 'w:drawing' ? child(x,'wp:inline') : x.name === 'w:pict' && !x.children.some(s => /position:\s*absolute/.test(s.attrs?.style))) && unwanted(x,approved) && slim(x));
     if (!(at >= 0)) return;
     const [wide,tall] = sizeOf(c.children[at]).map(x => Math.round(x/127)/100), color = rule['w:color'];
-    c.children[at] = el('w:pict',{'xmlns:v':'urn:schemas-microsoft-com:vml'},[el('v:rect',{style:'width:'+wide+'pt;height:'+tall+'pt',fillcolor:'#'+(color === 'auto' ? '000000' : color),stroked:'f'})]);
+    // 左右不写 0 的话，预览会照默认的往右让出 3 毫米。
+    c.children[at] = el('w:pict',{'xmlns:v':'urn:schemas-microsoft-com:vml'},[el('v:rect',{style:'width:'+wide+'pt;height:'+tall+'pt;mso-wrap-distance-left:0;mso-wrap-distance-right:0',fillcolor:'#'+(color === 'auto' ? '000000' : color),stroked:'f'})]);
     rules.delete(n);
     return false;
   });

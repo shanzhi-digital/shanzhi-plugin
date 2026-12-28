@@ -31,6 +31,8 @@ function write(body,{last = page,decide = () => undefined,values = {},extra = {}
 }
 const pagesOf = made => made.sections.map(s => [child(s,'w:pgSz').attrs['w:w'],child(s,'w:pgMar').attrs['w:left']].join()), turns = made => made.list.filter(n => all(n,'w:pageBreakBefore').some(b => b.attrs['w:val'] !== '0') || all(n,'w:br').some(b => b.attrs['w:type'] === 'page'));
 
+// 嵌在行里的线，左右不留空。
+const flush = ';mso-wrap-distance-left:0;mso-wrap-distance-right:0';
 test('浮动的表格留在自己那一页：后面一段另起一页时，中间隔一个段落',()=>{
   const float = grid([[para('单位名称')]]).replace('<w:tblPr>','<w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpY="1"/>'), {list} = write(title+float+turn+text+closing,{decide:b => b.text === '单位名称' ? keep : undefined}), at = list.findIndex(n => n.name === 'w:tbl');
   assert.deepEqual([list[at+1],list[at+2]].map(n => [textOf(n),all(n,'w:pageBreakBefore').length]),[['',0],[fields.addressee,1]]);
@@ -102,7 +104,7 @@ const slim = {rels:'<Relationship Id="im" Type="http://schemas.openxmlformats.or
 test('红头下面用扁图片画的红线：图片不带走，原处换成一条一样长、一样粗的红线',()=>{
   const made = (cy,color = 'FF0000',place = d => d) => write(para('示例市教育局文件',{props:center,fmt:'<w:rPr><w:color w:val="'+color+'"/><w:sz w:val="72"/></w:rPr>'})+para('示教发〔2026〕6号',{props:center})+place(picture(cy))+title+text+closing,{decide:b => /局文件$/.test(b.text) ? {disposition:'KEEP',role:'red_head',slots:[]} : undefined,values:{doc_no:'云应急发〔2027〕8号'},...slim});
   const thin = made(38100), at = thin.texts.indexOf(fields.title);
-  assert.deepEqual(all(thin.list[at-1],'v:rect').map(n => [n.attrs.style,n.attrs.fillcolor]),[['width:439.5pt;height:3pt','#FF0000']]);
+  assert.deepEqual(all(thin.list[at-1],'v:rect').map(n => [n.attrs.style,n.attrs.fillcolor]),[['width:439.5pt;height:3pt'+flush,'#FF0000']]);
   assert.equal(all(thin.list[at-1],'w:pBdr').length,0);
   assert.ok(![...thin.files.keys()].some(name => name.startsWith('word/media/')));
   // 不是线的图片只空出原来的位置；上面没有红字的，照字的颜色画。
@@ -128,7 +130,7 @@ test('附注上面、红头表格里、页脚里用细长图片画的线，照�
   // 老画法的细图一样换；浮动的画在那一段下面。
   const footer = drawing => parseXml(write(title+text+closing,{last:'<w:footerReference w:type="default" r:id="ft9"/>'+page,rels:slim.rels+type,extra:{...slim.extra,'word/footer9.xml':foot.replace(picture(24130),drawing),'word/_rels/footer9.xml.rels':'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+slim.rels+'</Relationships>'},decide:b => b.text === '示例市人民政府发布' ? keep : undefined}).files.get('word/footer9.xml'));
   const old = place => '<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="'+place+'width:439.5pt;height:1.9pt"><v:imagedata r:id="im"/></v:shape></w:pict></w:r></w:p>', lines = doc => [all(doc,'v:rect').map(n => n.attrs.style),all(doc,'w:bottom').map(n => n.attrs['w:color'])];
-  assert.deepEqual([old(''),old('position:absolute;margin-top:9pt;'),picture(24130).replaceAll('wp:inline','wp:anchor')].map(d => lines(footer(d))),[[['width:439.5pt;height:1.9pt'],[]],[[],['005192']],[[],['005192']]]);
+  assert.deepEqual([old(''),old('position:absolute;margin-top:9pt;'),picture(24130).replaceAll('wp:inline','wp:anchor')].map(d => lines(footer(d))),[[['width:439.5pt;height:1.9pt'+flush],[]],[[],['005192']],[[],['005192']]]);
 });
 test('红头搬完和来样对一遍：少了的单位、文号、红线记下来；打出来的一串横线原样留着',()=>{
   const red = n => '<w:rPr><w:color w:val="FF0000"/><w:sz w:val="'+n+'"/></w:rPr>', unit = words => para(words,{props:center,fmt:red(72)}), dashes = para('————————————————————',{fmt:red(32)}), ruled = '<w:pBdr><w:bottom w:val="single" w:sz="12" w:color="FF0000"/></w:pBdr>';
