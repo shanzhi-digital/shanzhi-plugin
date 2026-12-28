@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
-import {fixture,p} from './fixtures.js';
+import {fixture,p,cpu} from './fixtures.js';
 import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
@@ -173,9 +173,9 @@ test('an old confirmation does not silence a question that came back',async t=>{
   assert.equal(await asked(),true);
 });
 test('a very long paragraph of ordinary words is handled quickly',()=>{
-  const parsed=doc(title,'技术'.repeat(20000)+'说明',day), start=performance.now();
+  const parsed=doc(title,'技术'.repeat(20000)+'说明',day), start=cpu();
   point(parsed,'date','b3');
-  assert.ok(performance.now()-start<1000);
+  assert.ok(cpu()-start<1000);
 });
 test('saying there is no body clears the body marker and shows as such',()=>{
   const parsed=point(doc('{{标题}}','{{正文}}'),'body_start');

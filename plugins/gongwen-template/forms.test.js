@@ -1,7 +1,7 @@
 // 表格里同名的几栏各填各的，字段名要让人分得清是谁的。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,ns} from './fixtures.js';
+import {fixture,ns,cpu} from './fixtures.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
@@ -43,8 +43,8 @@ test('rows with nothing to tell them apart are numbered, only the first must be 
 });
 test('a column named after a person is not described by itself',()=>{
   assert.deepEqual(fields(doc(table(['申请人','','日期',''],['申请人','','部门','']))).filter(f=>/^申请人/.test(f)),['申请人（第 1 行）','申请人（第 2 行）']);
-  // 几百行的名单也很快。算处理器时间，机器忙的时候不误报。
-  const t=process.cpuUsage(), big=doc(table(...Array.from({length:800},()=>['姓名','','电话','']))); assert.equal(fields(big).length+big.blocks.filter(b=>b.spare).length,1600); const {user,system}=process.cpuUsage(t); assert.ok((user+system)/1000<4000);
+  // 几百行的名单也很快。
+  const t=cpu(), big=doc(table(...Array.from({length:800},()=>['姓名','','电话','']))); assert.equal(fields(big).length+big.blocks.filter(b=>b.spare).length,1600); assert.ok(cpu()-t<4000);
 });
 test('names and units in the sample never end up in a field name',()=>{
   const q=doc(table([['王小明同志基本情况',{span:4}]],['姓名','','职务',''],[['示例县教育局联系人',{span:4}]],['姓名','','职务',''],['李示例联系人','','姓名','']));

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {crc32,deflateRawSync} from 'node:zlib';
-import {fixture,ns,p,run} from './fixtures.js';
+import {fixture,ns,p,run,cpu} from './fixtures.js';
 import {MAIN,parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
@@ -347,14 +347,14 @@ test('残缺的域和目录有几千处时也很快读完，不占满内存',()=
   const broken=para(mark('begin')+instr(' REF 王五 ')+run('字')).repeat(4000), contents=para(mark('begin')+instr(' TOC ')+mark('separate')+run('字')+'<w:r><w:tab/></w:r>'+run('3')).repeat(4000);
   const many=para((mark('begin')+instr(' TOC ')+mark('separate')+run('过去 3')+mark('end')).repeat(4000)), pairs=(toc(['过去'])+section()).repeat(1500);
   for(const body of [many,pairs]){
-    const from=performance.now();
+    const from=cpu();
     assert.doesNotMatch(texts(parseDocx(fixture(body,styles))).join(''),/过去/);
-    assert.ok(performance.now()-from<5000,'用时'+Math.round(performance.now()-from));
+    assert.ok(cpu()-from<5000,'用时'+Math.round(cpu()-from));
   }
   for(const body of [broken,contents]){
-    const from=performance.now(), used=process.memoryUsage().heapUsed;
+    const from=cpu(), used=process.memoryUsage().heapUsed;
     assert.equal(parseDocx(fixture(body)).blocks.length,4000);
-    assert.ok(performance.now()-from<8000);
+    assert.ok(cpu()-from<8000);
     assert.ok(process.memoryUsage().heapUsed-used<600e6);
   }
 });

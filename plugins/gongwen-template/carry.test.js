@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {crc32,deflateSync,inflateSync} from 'node:zlib';
-import {fixture,ns,p,run} from './fixtures.js';
+import {fixture,ns,p,run,cpu} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
@@ -170,7 +170,7 @@ test('样式名、编号里的字再长、重复再多也不卡；自己换出�
   const words = Array.from({length:20000},(_,i) => 'w'+i.toString(26).replace(/\d/g,d => 'qrstuvwxyz'[d])+'word').join(' '), long = Array.from({length:300},(_,i) => styled('Q'+i,'Quote Style Name Body Text '+i)).join('');
   const parsed = parseDocx(fixture(p('{{标题}}','<w:pPr><w:pStyle w:val="Slow"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>')+p(words)+p('{{正文}}'),{'word/styles.xml':'<w:styles '+ns+'>'+styled('Slow',slow)+styled('Own','模板样式 7')+long+'</w:styles>',
     'word/numbering.xml':'<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:lvlText w:val="'+count+'%1"/></w:lvl><w:lvl w:ilvl="1"><w:lvlText w:val="'+dots+'"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'},link('n','numbering','numbering.xml')));
-  const start = performance.now(), {master} = carried({...parsed,blocks:parsed.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b)}), took = performance.now()-start;
+  const start = cpu(), {master} = carried({...parsed,blocks:parsed.blocks.map(b => b.disposition === 'REVIEW' ? {...b,disposition:'REMOVE',slots:[]} : b)}), took = cpu()-start;
   assert.ok(took < 3000,'用了 '+Math.round(took)+' 毫秒');
   const xml = master.get('word/styles.xml').toString();
   assert.ok(!xml.includes('赵') && xml.includes('模板样式 7'));

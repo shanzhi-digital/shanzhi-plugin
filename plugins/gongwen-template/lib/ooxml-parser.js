@@ -5,7 +5,7 @@ import { convertWordArt } from './wordart.js';
 import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
-import { MAIN, aliases, fieldBlock, fingerprints, normal, optionalHead, slot } from './blocks.js';
+import { MAIN, aliases, fieldBlock, fingerprints, inPlace, normal, optionalHead, slot } from './blocks.js';
 import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
 import { takenFromText } from './kept.js';
@@ -217,7 +217,7 @@ function explicit(p, text, cell, warnings) {
       }
     }
   }
-  return result.sort((a,b) => a.start - b.start);
+  return inPlace(result);
 }
 /** 控件和来样里的标记同名的是同一个字段，用标记的编号。自动起的名称让开已有的标记。 */
 function matchControls(blocks) {
@@ -451,7 +451,7 @@ export function parseDocx(bytes) {
   const files = openPackage(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
   check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '这不是 Word 文档，或者内容不完整。请确认选对了文件，或用 Word、WPS 打开后另存为 .docx 再导入。');
   parseXml(files.get(TYPES));
-  const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), originalTexts = [];
+  const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), drawnTwice = new Map(), originalTexts = [];
   const unnamed = {count:0};
   let misplaced = false, chunked = false, size = 0;
   const hiddenStyles = new Set(), thumbnails = new Map();
@@ -528,6 +528,13 @@ export function parseDocx(bytes) {
           ...(n.toc && part === MAIN ? { toc:true, disposition:'REMOVE', drop:!containers.some(name => all(n,name).length) } : {}) };
         if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
+        }
+        // 同一个文本框常存着新旧两种画法，字是一样的。旧画法里的一段记下它是哪一段的副本，归属照着正本走。
+        const branch = box && text.trim() ? parents.findLast(a => /^mc:(?:Choice|Fallback)$/.test(a.name)) : null, pair = branch && parents[parents.indexOf(branch)-1];
+        if (branch?.name === 'mc:Choice') (drawnTwice.get(pair) || drawnTwice.set(pair,[]).get(pair)).push(block);
+        else if (branch) {
+          const list = drawnTwice.get(pair) || [], at = list.findIndex(b => b.text === text);
+          if (at >= 0) block.twin = list.splice(at,1)[0].id;
         }
         blocks.push(block);
         originalTexts.push(text);

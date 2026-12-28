@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {access,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {fixture,p} from './fixtures.js';
+import {fixture,p,cpu} from './fixtures.js';
 import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
@@ -151,9 +151,9 @@ test('blank fields are not preselected where nobody can see them',()=>{
   assert.deepEqual(next.blocks.filter(b=>keys(b).includes('title')).map(b=>b.id),['b3']);
 });
 test('pointing at a very long paragraph stays quick',()=>{
-  const source=doc(title,'X'.repeat(60000)+'试'), start=performance.now();
+  const source=doc(title,'X'.repeat(60000)+'试'), start=cpu();
   pick(source,'date',['b2']);
-  assert.ok(performance.now()-start<3000);
+  assert.ok(cpu()-start<3000);
 });
 
 const typert={TypertRemoteService:class{},Remote(fn,context){context.addInitializer(()=>{});},RemoteError:Error};

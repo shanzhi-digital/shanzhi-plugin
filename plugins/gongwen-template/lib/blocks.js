@@ -31,20 +31,31 @@ export function slot(label, start, end, kind = 'single', hidden = false) {
   return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
     policy: humanOnly(key, label) ? 'user_only' : 'model' };
 }
-export function fieldBlock(block, label) {
-  return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
+// 整段写成「（某发〔2026〕1号）」「（2026年第3期）」的，外面的一对括号。
+const wrapped = /^(\s*[（(]\s*)((?:[^（()）]|[（(][^（()）]*[）)])*[号期次])\s*[）)]\s*$/;
+/** 文号要换的是哪几个字。外面的括号每份都有，留着，只换里面的。「（文号）」「【待补：文号】」的括号是占位的记号，整个换掉。 */
+function numberSpan(text, start, end) {
+  const [,open,own] = wrapped.exec(text.slice(start,end)) || [];
+  return own && !/[文字期编]号$/.test(own) ? [start+open.length,start+open.length+own.length] : [start,end];
 }
+export function fieldBlock(block, label) {
+  const s = slot(label, 0, block.text.length, block.cell ? 'cell' : 'single');
+  if (s.key === 'doc_no') [s.start,s.end] = numberSpan(block.text,s.start,s.end);
+  return { ...block, disposition: 'FIELD', slots: [s] };
+}
+/** 一段里有几处要填的，一律按先后排好。先认出哪一处、先留空哪一处，都不影响次序；编译按这个次序写标记，起的名称也落在第一处。 */
+export const inPlace = list => [...list].sort((x,y) => x.start-y.start || x.end-y.end);
 export function bind(b, role, required = true, range) {
   Object.assign(b, fieldBlock(b,role), {role});
   b.slots[0].required = required;
-  if (range) [b.slots[0].start,b.slots[0].end] = range;
+  if (range) [b.slots[0].start,b.slots[0].end] = role === 'doc_no' ? numberSpan(b.text,...range) : range;
 }
 export function bindPair(b, first, second, ranges, required) {
   b.role = first;
   b.disposition = 'FIELD';
-  b.slots = [first,second].map((key,i) => ({
-    ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
-  }));
+  b.slots = inPlace([first,second].map((key,i) => ({
+    ...slot(key,...(key === 'doc_no' ? numberSpan(b.text,...ranges[i]) : ranges[i]),b.cell ? 'cell' : 'single'), required
+  })));
 }
 // 标题、文号、主送排成几行时，写进第一行，后面几行清除。
 const following = /^(title|doc_no|addressee)_continuation$/;

@@ -1,7 +1,7 @@
 // 成品质量：识别正确以后，写出来的公文版式要和来样一致，没有空白页和残留。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,ns,run} from './fixtures.js';
+import {fixture,ns,run,cpu} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {missingFields,renderDocument} from './lib/ooxml-renderer.js';
@@ -1291,7 +1291,7 @@ test('抄报、抄送、分送、报送各用自己的抬头，只写了抬头�
 });
 // 自造的极端文件：几千处分节、几千层继承的样式、一字一块的标题、几千行的字段。真实文件离得很远，但不能让整个软件停住。
 test('分节、样式继承、碎文字块和多行字段特别多时也不卡',()=>{
-  const quick = (name,run) => { const start = performance.now(), value = run(), took = performance.now()-start; assert.ok(took < 3000,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
+  const quick = (name,run) => { const start = cpu(), value = run(), took = cpu()-start; assert.ok(took < 3000,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
   const pieces = n => Array.from({length:n},(_,i) => run('关于开展检查的通知'[i%9])).join(''), control = (name,inner) => '<w:sdt><w:sdtPr><w:tag w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+inner+'</w:sdtContent></w:sdt>';
   const parts = n => parseDocx(sample(para('{{标题}}')+Array.from({length:n},() => '<w:p><w:pPr><w:sectPr>'+portrait+'</w:sectPr></w:pPr>'+run('{{正文}}')+'</w:p>').join('')+para('{{落款}}')+para('{{日期}}')));
   const many = parts(900), huge = parts(1100);
@@ -1346,9 +1346,9 @@ test('双方各写各的日期，第二处也按落款日期排，不会被挪�
 test('字段旁边有几千个空格时，留空生成不会卡住',()=>{
   const wide = ' '.repeat(2500), parsed = settled(parseDocx(sample(head+closing+para('旧的抄送'+wide+'（')))), b = parsed.blocks.find(x => x.text.startsWith('旧的抄送'));
   Object.assign(b,{disposition:'FIELD',role:'cc',slots:[{key:'cc',label:'抄送机关',start:0,end:4,kind:'single',required:false,policy:'user_only'}]});
-  const began = performance.now();
+  const began = cpu();
   write(parsed);
-  assert.ok(performance.now()-began < 1500);
+  assert.ok(cpu()-began < 1500);
 });
 test('抬头中间带空格、写着「机关」的，不重复抬头，留空时整行去掉，只写抬头的不算填过',()=>{
   const compiled = text => compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+para('示例局',right)+para('2026年5月1日',right)+para(text)))));
@@ -1360,7 +1360,7 @@ test('抬头中间带空格、写着「机关」的，不重复抬头，留空�
   assert.equal(missingFields(slot('报送机关'),{f1:'报送机关：市政府'},'').length,0);
 });
 test('同一段里重复很多标记、后面跟一长串空格，生成时不卡；很深的样式继承、碎页眉配很多分节也不卡',()=>{
-  const quick = (name,limit,run) => { const start = performance.now(), value = run(), took = performance.now()-start; assert.ok(took < limit,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
+  const quick = (name,limit,run) => { const start = cpu(), value = run(), took = cpu()-start; assert.ok(took < limit,name+' 用了 '+Math.round(took)+' 毫秒'); return value; };
   const marks = compileTemplate(settled(parseDocx(sample(para('{{标题}}')+para('{{正文}}')+'<w:p>'+run('{{说明}}').repeat(120)+'<w:r><w:t xml:space="preserve">'+' '.repeat(120000)+'</w:t></w:r></w:p>')))), slot = marks.manifest.fields.at(-1);
   quick('重复标记',1500,() => renderDocument({...marks,fields:{...fields,[slot.key]:'甲'},bodyMarkdown:'新正文。'}));
   const deep = Array.from({length:3000},(_,i) => '<w:style w:type="paragraph" w:styleId="S'+i+'"><w:name w:val="S'+i+'"/>'+(i ? '<w:basedOn w:val="S'+(i-1)+'"/>' : '')+'<w:rPr><w:sz w:val="32"/></w:rPr></w:style>').join('');

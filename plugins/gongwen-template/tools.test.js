@@ -115,6 +115,24 @@ test('restricted SDT keeps an overlapping explicit tag human-only through review
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/新发〔2026〕1号/);
 });
 
+test('a lost column name shows on the local card and never in what the model reads or what is uploaded',async t=>{
+  // 名称里可能带着具体的单位或项目。
+  const secret='示例开发区二期项目部负责人签字',{call,filePath,rpc,server,records}=await harness(t),seen=[],ask=async(...a)=>{const value=await call(...a);seen.push(value);return value;};
+  await writeFile(filePath,fixture([p('关于开展示例工作的通知','<w:pPr><w:jc w:val="center"/></w:pPr>'),p('各示例单位：'),p('为做好示例工作，现将有关事项通知如下，请各示例单位结合实际认真执行，并按时报送落实情况。'),p('示例市教育局'),p('2023年11月8日'),p(secret+'：')].join('')));
+  const {draftId}=await ask('gwt_import',{filePath}),{draftRevision}=await rpc.getImportDraft(draftId,1,10);
+  const {cleanHash,layout}=await rpc.previewImportDraft(draftId,draftRevision);
+  assert.ok(layout.issues.some(x=>x.text.includes('没有放进模板') && x.text.includes(secret)));
+  await rpc.confirmImportDraft(draftId,draftRevision,cleanHash,'s');
+  const [{metadata,bytes}]=server.uploads;
+  Object.assign(server.detail,metadata); server.cleanDocx=bytes;
+  await ask('gwt_list');
+  const {jobId}=await ask('gwt_prepare',{templateId:server.item.id});
+  const made=await ask('gwt_render',{jobId,fields:{title:'关于工作的通知'},bodyMarkdown:'正文。'});
+  assert.ok(!['ERROR'].includes(made.status),JSON.stringify(made));
+  const uploaded=[...readZip(bytes)].map(([,data])=>data.toString()).join('');
+  for(const text of [JSON.stringify(seen),JSON.stringify(metadata),JSON.stringify(records),uploaded]) assert.doesNotMatch(text,/示例开发区|二期项目部/);
+});
+
 test('a label equal to another field key never blocks filling either field by key',async t=>{
   const {call,rpc,filePath,server}=await harness(t);
   await writeFile(filePath,fixture(p('{{标题}}')+p('{{正文}}')+p('{{日期}}')));
