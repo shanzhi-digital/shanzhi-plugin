@@ -8,7 +8,7 @@ import { across, sectionsOf, turnsPage } from './settings.js';
 import { bodyOf, breakAt, counted, edged, hollow, idle, own, ruled, sectionOf, solid, turns } from './tidy.js';
 
 // 来样分成几个区域，每个区域先说清拥有哪些东西：几行字、几条线、在页面什么位置。来样怎么画的，都在这里认；写成品时只看读出来的结果，不再问来样是怎么画的。
-const val = n => n?.attrs['w:val'], keys = /^(?:cc|print_info)$/;
+const val = n => n?.attrs['w:val'], keys = /^(?:cc|print_info|copies)$/;
 export const imprinted = b => keys.test(b.role) || b.disposition === 'FIELD' && b.slots.some(s => keys.test(s.key));
 const visible = n => n && !['none','nil',undefined].includes(val(n)) && n;
 export const rowsOf = table => table.children.filter(n => n.name === 'w:tr'), cellsOf = row => row.children.filter(n => n.name === 'w:tc');
@@ -101,7 +101,7 @@ function readCells(row, table, byNode, formatter, width) {
   const line = kept(cells[at]).find(p => byNode.get(p).slots.some(s => s.key === 'print_info')), text = byNode.get(line).text, names = dated.test(text) && cells[at-1] ? paras(cells[at-1]).filter(p => byNode.get(p)?.text.trim()) : [];
   const joined = names.length > 0 && names.every(p => byNode.get(p).disposition === 'REMOVE');
   if (!joined && cells.filter(c => kept(c).length).length > 1) return cells.map(c => ({paras:kept(c),share:share(c,row,table)}));
-  return [{paras:kept(cells[at]),share:1,ends:{p:line,...(byNode.get(line).slots.length === 1 ? endsOf(joined ? names[0] : line,joined ? byNode.get(names[0]).text+'　　　'+text : text,joined,formatter,width) : {})}}];
+  return [{paras:kept(cells[at]),share:1,ends:{p:line,...(byNode.get(line).slots.every(s => keys.test(s.key)) ? endsOf(joined ? names[0] : line,joined ? byNode.get(names[0]).text+'　　　'+text : text,joined,formatter,width) : {})}}];
 }
 const share = (cell, row, table) => {
   const size = c => { const w = child(child(c,'w:tcPr'),'w:tcW')?.attrs; return w?.['w:type'] !== 'auto' && Number(w?.['w:w']) || Number(val(child(child(c,'w:tcPr'),'w:gridSpan'))) || 1; };
@@ -176,7 +176,7 @@ function readLines(nodes, rows, old, formatter, section, stylesDoc) {
 const mm = 36000, closes = b => /^(?:signer|date)$/.test(b.role) || b.slots.some(s => /^(?:signer|date)$/.test(s.key));
 const stays = b => b.disposition === 'FIELD' || b.disposition === 'KEEP' && !!b.text.trim();
 // 跟着落款走、不另起一页的：落款、日期、附注、版记。
-const tailing = b => closes(b) || /^(?:note|cc|print_info|page)$/.test(b.role) || b.slots.length > 0 && b.slots.every(s => /^(?:signer|date|note|cc|print_info)(?:_|$)/.test(s.key));
+const tailing = b => closes(b) || /^(?:note|cc|print_info|copies|page)$/.test(b.role) || b.slots.length > 0 && b.slots.every(s => /^(?:signer|date|note|cc|print_info|copies)(?:_|$)/.test(s.key));
 /** 只有图片、又都不保留的图形。图片里和线条、文本框组合在一起的不算。 */
 export function unwanted(n, approved) {
   const refs = [];

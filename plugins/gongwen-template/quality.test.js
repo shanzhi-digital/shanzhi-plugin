@@ -131,6 +131,15 @@ test('空白模板里日期前面的下划线空格，填上日期后不留下�
   assert.equal(textOf(out),' '.repeat(20)+fields.date);
   assert.equal(all(out,'w:r').filter(r => all(r,'w:u').length && textOf(r)).length,0);
 });
+test('主送前面那段让人填的下划线空格，填了主送就不留；名称自己带的下划线和前面的缩进照来样',()=>{
+  const u = '<w:rPr><w:sz w:val="32"/><w:u w:val="single"/></w:rPr>', plain = '<w:rPr><w:sz w:val="32"/></w:rPr>', space = (n,fmt) => '<w:r>'+fmt+'<w:t xml:space="preserve">'+' '.repeat(n)+'</w:t></w:r>';
+  const body = para('为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实。',first)+closing, to = '区安委会各成员单位：';
+  const made = line => { const q = parseDocx(sample(para('关于历史事项的通知',{jc:'center'})+'<w:p>'+line+'</w:p>'+body)); assert.ok(q.blocks[1].slots.some(s => s.key === 'addressee')); const p = paragraphOf(write(q,{addressee:to}).body,to.slice(0,-1)); return [textOf(p),all(p,'w:r').filter(r => all(r,'w:u').some(n => n.attrs['w:val'] !== 'none')).map(textOf).join('')]; };
+  assert.deepEqual(made(space(15,u)+run('（科室）：',plain)),[to,'']);
+  assert.deepEqual(made('<w:r>'+u+'<w:t xml:space="preserve">          （实习单位）</w:t></w:r>'+run('：',plain)),[to,to]);
+  assert.deepEqual(made(run('示例市中心医院：',u)),[to,to]);
+  assert.deepEqual(made(space(4,plain)+run('各有关单位：',plain)),['    '+to,'']);
+});
 test('提醒填写用的底色不带进成品，固定文字的底色照旧',()=>{
   const mark = '<w:sz w:val="32"/><w:highlight w:val="yellow"/><w:shd w:val="clear" w:fill="FFFF00"/>';
   const {body} = write(parseDocx(sample(para('关于【事项】的通知',{jc:'center',fmt:mark})+para('各有关单位：')+para('【此处填写正文，说明缘由和依据，语言简洁。】请结合实际认真抓好落实。',{...first,fmt:mark})+closing)),{},'新正文。\n# 新标题\n收尾。');

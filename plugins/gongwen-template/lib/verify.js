@@ -18,7 +18,7 @@ const tight = t => normal(t).replace(/[_\s]/g,''), clip = (t, n = 16) => { const
 const words = n => tight(all(n,'w:t').map(textOf).join(''));
 /** 对应核对卡上六项里的哪一项，其余返回 undefined。 */
 const itemOf = key => ({title:'title',title_continuation:'title',doc_no:'doc_no',addressee:'addressee',BODY_FLOW:'body',signer:'signer',date:'date'})[key];
-const inImprint = (key, label) => /^(?:cc|print_info)/.test(key) || /抄送|抄报|印发|编印/.test(label);
+const inImprint = (key, label) => /^(?:cc|print_info|copies)/.test(key) || /抄送|抄报|印发|编印/.test(label);
 
 /** 成品里该有的：要留下的字、每个栏目名、每个字段。 */
 function expected({ blocks, files, docs }) {

@@ -118,10 +118,10 @@ const samples = {
   doc_no:'示例政发〔2026〕12号', issuer_person:'张明', title:'关于开展重点工作专项督查的通知',
   addressee:'各县（区）人民政府，市政府各部门：', signer:'示例市人民政府办公室',
   date:'2026年5月18日', note:'（此件公开发布）', cc:'抄送：市委各部门，市人大常委会办公室。',
-  print_info:'示例市人民政府办公室　2026年5月18日印发', red_head:'示例市人民政府文件'
+  print_info:'示例市人民政府办公室　2026年5月18日印发', copies:'30', red_head:'示例市人民政府文件'
 };
 const labelSamples = [
-  [/份号/,samples.copy_no], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
+  [/份号/,samples.copy_no], [/共印/,samples.copies], [/密级|保密期限/,samples.secret_level], [/紧急程度|缓急/,samples.urgency],
   [/发文字号|文号/,samples.doc_no], [/标题/,samples.title], [/主送/,samples.addressee],
   [/抄送/,samples.cc], [/抄报/,'市委办公室，市人大常委会办公室'], [/印发/,samples.print_info], [/红头|发文机关标志/,samples.red_head],
   [/电话|手机|联系方式/,'010-12345678'], [/日期|时间/,samples.date], [/姓名|签发人|签署人|联系人|申请人|填表人/,'张明'],
@@ -169,8 +169,11 @@ const copied = value => value.replace(ccPrefix,'').replace(/(?<![。.\s])[。.\s
 function dedicatedCc(before, after) {
   return ccHead(before.replace(/\s+/g,'')) && /^[。.]?[）)]?$/.test(after.replace(/\s+/g,''));
 }
+const offNumber = value => value.trim().replace(/^[（(]?\s*(?:存\s*档\s*)?(?:共\s*印\s*[:：]?)?\s*/,'').replace(/\s*份?\s*[）)]?[。.]?$/,'');
 function inContext(value, before, after, slot, inCell) {
   const ccBefore = ccEnd(before.replace(/\s+/g,''));
+  // 「共印」和「份」已经写在两边，只填份数。
+  if (slot?.key === 'copies' && /共\s*印\s*[:：]?\s*$/.test(before)) value = offNumber(value);
   const colonAfter = /^[:：]/.test(after), periodAfter = /^[。.]/.test(after);
   if (ccBefore) value = value.replace(ccPrefix,'');
   if (ccBefore && /^\s*[）)]/.test(after)) value = value.replace(/(?<![。.])[。.]+$/,'');
@@ -261,9 +264,19 @@ function splitLines(p, values, { paragraph }) {
     return copy;
   });
 }
+/** 没填份数时，「（共印　份）」连同前面隔开的空格一起去掉。 */
+function dropCopies(nodes, values) {
+  const text = nodes.map(textOf).join(''), own = /[（(]?\s{0,3}(?:存\s{0,3}档\s{0,3})?共\s{0,3}印\s{0,3}[:：]?\s*⟦GWT:(copies)⟧\s*份\s*[）)]?[。.]?/.exec(text), slot = own && values.get(own[1]);
+  if (!slot || offNumber(slot.value)) return;
+  let at = 0;
+  const from = text.slice(0,own.index).trimEnd().length;
+  for (const t of nodes) { const raw = textOf(t), cut = x => Math.max(0,Math.min(raw.length,x-at)); setText(t,raw.slice(0,cut(from))+raw.slice(cut(own.index+own[0].length))); at += raw.length; }
+}
 // 以原段落的逻辑文字判断相邻标点，避免跨 run、重复字段或预览编号影响判定。
 function resolveSlots(p, values, replacements, inCell, annotated) {
-  const nodes = runs(p), text = nodes.map(textOf).join('');
+  const nodes = runs(p);
+  if (!annotated) dropCopies(nodes,values);
+  const text = nodes.map(textOf).join('');
   if (!text.includes('⟦GWT:')) return;
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
@@ -438,7 +451,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
       if (placed) fitClosing(closing.filter(p => p.keys.length === 1),formatter,width);
       const blank = blankTest(stylesDoc), flow = new Set(body);
       const join = (p,name = 'w:keepNext') => setProp(p,el(name));
-      const inImprint = key => { const slot = values.get(key); return copyName(slot) || slot?.key === 'print_info'; };
+      const inImprint = key => { const slot = values.get(key); return copyName(slot) || /^(?:print_info|copies)$/.test(slot?.key); };
       const count = p => linesOf(p,formatter,width(p)).length, settled = settleImprint(doc,flow,join,count);
       if (!settled && !annotated) dropImprint(doc,inImprint,flow);
       if (!annotated && body) dropUnfilled(doc,blank,flow);

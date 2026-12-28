@@ -278,7 +278,7 @@ export function checkStructure(blocks, lines) {
     const signer = free.filter(x => x.role === 'signer' && ['FIELD','KEEP'].includes(x.disposition) || x.keys.some(k => k.startsWith('signer')));
     const closing = [...signer,...free.filter(x => x.keys.some(k => k.startsWith('date')))].map(x => free.indexOf(x)), until = closing.length ? Math.min(...closing) : to+4;
     // 落款前的联系人、负责人是常见写法，不算。
-    const issued = x => ['cc','print_info'].includes(x.role) || /^[（(]?(?:抄送|抄报|报送|分送|印发)[:：]|印发$/.test(x.t);
+    const issued = x => ['cc','print_info','copies'].includes(x.role) || /^[（(]?(?:抄送|抄报|报送|分送|印发)[:：]|印发$/.test(x.t);
     const between = free.slice(to+1,until).find(x => x.disposition !== 'REMOVE' && x.role !== 'aux' && !issued(x)), left = signer.find(x => x.align === 'left' && !(x.t.length <= 60 && !/[。;]/.test(x.t) && signMark.test(x.t)) && !unitLine(x.text));
     if (between) remind('body_end',[between],name(between)+'夹在正文和落款之间，看看是不是正文',4);
     if (left) remind('signer',[left],'落款'+name(left)+'靠左排，看看对不对',has('date').some(x => x.align === 'left') ? 2 : 4);

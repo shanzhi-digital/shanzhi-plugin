@@ -103,13 +103,14 @@ export function fieldSpans(b) {
   return b.slots.map(s => {
     const text = b.text.slice(s.start,s.end), tail = text.length-text.trimEnd().length;
     if (!text.trim()) return s;
-    let start = s.start+text.length-text.trimStart().length;
+    const end = s.end-tail;
+    const start = s.start+text.length-text.trimStart().length;
     // 文号两边都是带下划线的空白，是画在版头下面的一条线，前面的空白管着文号的位置，留着。
-    const line = s.key === 'doc_no' && !b.text.slice(0,start).trim() && !b.text.slice(s.end).trim() && underlined.has(s.end);
+    const line = s.key === 'doc_no' && !b.text.slice(0,start).trim() && !b.text.slice(end).trim() && underlined.has(end);
+    // 前面带下划线的空格是等人填的线，和旧内容一起换掉。不带的是缩进，留着。一直空到前一栏的，是隔开两栏用的，也留着。
     let from = start;
-    if (start === s.start && !b.given && !line) while (from > 0 && underlined.has(from-1) && !b.text[from-1].trim()) from--;
-    // 一直空到前一栏的，是隔开两栏用的，不是手填的地方。
-    return {...s,start:b.slots.some(o => o !== s && o.start < start && from <= o.end) ? start : from,end:s.end-tail};
+    if (!b.given && !line) while (from > 0 && underlined.has(from-1) && !b.text[from-1].trim()) from--;
+    return {...s,start:b.slots.some(o => o !== s && o.start < start && from <= o.end) ? start : from,end};
   });
 }
 /** 来样这里印的只是留给人手填的空白：横线、「年　月　日」，不填时照原样写回去。返回 [文字, 有没有下划线] 几截；写着内容的、只有空格的不算。
