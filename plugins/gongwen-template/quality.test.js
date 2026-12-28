@@ -667,6 +667,9 @@ test('靠缩进或空格摆在右边的落款，单位名称长短变了仍和�
   assert.ok(Math.abs(name.mid-date.mid) <= 0.1 && Math.abs(date.left-18) <= 1,JSON.stringify([name,date]));
   // 右边齐的，换长换短都是右边齐。
   for (const signer of ['云溪区应急管理局','云溪区住房和城乡建设局综合行政执法大队']) assert.deepEqual(both(write(parseDocx(sample(head+para('示例市教育局',{jc:'right',ind:'w:right="640"'})+para('2026年10月7日',{jc:'right',ind:'w:right="640"'}))),{signer}).body,signer).map(x => x.right.toFixed(1)),['26.2','26.2']);
+  // 靠右的后面跟着几个空格的，字被往左顶；没有空格的、空格多得一行放不下的贴着右边。
+  const pushed = tail => both(write(parseDocx(sample(head+para('示例市教育局'+tail,{jc:'right'})+para('2026年10月7日'+tail,{jc:'right'})))).body).map(x => x.mid.toFixed(1));
+  assert.deepEqual(['\u2002'.repeat(8),' '.repeat(8),'\u3000'.repeat(4),'',' '.repeat(50)].map(pushed).map(([,date]) => Number(date)),[21,21,21,25,25]);
   // 单位在左、日期在右，本来就各摆各的，照各自的位置。
   const [far,day] = both(write(parseDocx(sample(head+para('示例市教育局',{jc:'left'})+para('2026年10月7日',{jc:'right'})))).body);
   assert.deepEqual([far.left,day.right.toFixed(1)],[0,'28.2']);

@@ -31,7 +31,7 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
     else if (isBreak(n)) marks.push({cut:true});
     else if (n.name === 'w:t') {
       const props = child(run,'w:rPr'), size = (Number(val(child(props,'w:sz')))/2 || usual)*20, gap = Number(val(child(props,'w:spacing'))) || 0, scale = (Number(val(child(props,'w:w'))) || 100)/100, narrow = spaceWidth(run,p);
-      for (const ch of textOf(n)) marks.push({ch,wide:(ch === ' ' ? wide || narrow : ch === '\u00a0' ? narrow : han(ch) ? 1 : 0.5)*size*scale+gap,size});
+      for (const ch of textOf(n)) marks.push({ch,wide:(ch === ' ' ? wide || narrow : ch === '\u00a0' ? narrow : han(ch) && ch !== '\u2002' ? 1 : 0.5)*size*scale+gap,size});
     }
   });
   // 汉字和数字、字母挨着的地方，软件自动空出四分之一个字。
@@ -57,11 +57,13 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
   const limit = width-f.right, first = Math.max(0,f.left+f.first);
   rows.forEach((row,i) => {
     let origin = i ? Math.max(0,f.left) : first, rest = row.filter(c => c.ch.trim());
+    // 靠右的一行，Word 把行尾的空格也算进宽度，字被往左顶；空格多得一行放不下的说不准，不算。居中的只有不间断空格这一类确定要算。
+    const ends = [rest.at(-1),row.findLast(c => f.align === 'right' || !/[ \u3000]/.test(c.ch))].map(c => c ? c.x+c.wide : 0), after = ends[1]-ends[0];
     while (rest.length) {
       const last = rest.at(-1), over = last.x+last.wide-limit, lead = rest[0].x-origin;
       // 空格实际多宽要看用户的字体，估不准。前面空着、字也不多的一行，来样原来放得下，正好顶到右边。
       const slip = over > 0 && lead > 0 && last.x+last.wide-rest[0].x < limit*0.8 ? over : 0, part = rest.slice(0,over > slip+last.size*0.3 ? cutAt(rest,limit) : rest.length), end = part.at(-1), stop = part.length;
-      const from = part[0].x-slip, to = end.x+end.wide-slip, room = limit-to, shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
+      const from = part[0].x-slip, to = end.x+end.wide-slip, spare = limit-to, room = spare-(stop < rest.length || after > spare ? 0 : after), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
       lines.push({slip,from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-slip+shift,to:c.x+c.wide-slip+shift}))});
       rest = rest.slice(stop);
       if (rest.length) { const back = rest[0].x-(origin = Math.max(0,f.left)); rest = rest.map(c => ({...c,x:c.x-back})); }
