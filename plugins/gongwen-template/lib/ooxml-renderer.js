@@ -139,6 +139,14 @@ const sampleBodyMarkdown = `为掌握全市重点工作进展，及时协调解�
 督查组将采取实地走访、查阅资料等方式，重点了解群众反映集中的问题。各单位应如实提供情况，已有工作台账可直接使用，无需另行编制材料。
 特此通知。`;
 const badges = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫';
+/** 下划线按来样那一截的写。属性有规定的先后，删掉旧的，放回字号后面。 */
+function underline(run, on) {
+  if (!child(run,'w:rPr')) run.children.unshift(el('w:rPr'));
+  const props = child(run,'w:rPr'), after = /^w:(?:effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang|eastAsianLayout|specVanish|oMath|rPrChange)$/;
+  props.children = props.children.filter(c => c.name !== 'w:u');
+  const at = props.children.findIndex(c => after.test(c.name));
+  props.children.splice(at < 0 ? props.children.length : at,0,el('w:u',{'w:val':on ? 'single' : 'none'}));
+}
 function shade(run, fill) {
   if (!child(run,'w:rPr')) run.children.unshift(el('w:rPr'));
   const props = child(run,'w:rPr');
@@ -259,8 +267,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
   p.keys = [...text.matchAll(/⟦GWT:(\w+)⟧/g)].map(m => m[1]);
   // 前后没有「日期：」一类的栏目名。
   p.alone = !p.under && !text.replace(/⟦GWT:\w+⟧/g,'').trim();
-  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。
-  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim())) {
+  // 附注里分几栏填的，一栏都没填时连栏目名一起去掉。来样本来就空着等人手填的留下。
+  if (!annotated && p.keys.every(key => /^note(?:_|$)/.test(key) && values.get(key) && !values.get(key).value.trim() && !values.get(key).blank)) {
     for (const t of nodes) setText(t,'');
     return;
   }
@@ -286,9 +294,9 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
         for (const t of nodes) setText(t,'');
         return;
       }
-      // 一行里写几栏的，前面一栏没填、后面隔着空格还有字时，空出来样那么宽，后面的不往左跑。
-      const value = !annotated && !filled && /^[ \u3000]{2,}\S/.test(after.replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value || '')) ? '\u3000'.repeat(Math.round(slot.was || 0)) : filled;
-      parts.push({value:slot.badge+value,fill:slot.fill});
+      // 没填的：来样印着横线、「年　月　日」的，原样写回去给人手填。一行里写几栏的，后面隔着空格还有字时，空出来样那么宽，后面的不往左跑。
+      const printed = !annotated && !filled && slot.blank, value = printed ? printed.map(([t]) => t).join('') : !annotated && !filled && /^[ \u3000]{2,}\S/.test(after.replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value || '')) ? '\u3000'.repeat(Math.round(slot.was || 0)) : filled;
+      parts.push(...printed ? printed.map(([value,under]) => ({value,under})) : [{value:slot.badge+value,fill:slot.fill}]);
       // 分成几行的按最长的一行算，各行挪动一样多，才对得齐。
       const widest = p.line === undefined ? textWidth(value,1)/20 : most;
       p.grown = (p.grown || 0)+widest-(slot.was ?? Infinity);
@@ -304,20 +312,21 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
     offset += raw.length;
   }
 }
-// 同一 run 可能混排多个槽位和固定文字，只在标注预览中按槽位拆分。
-function annotatedRuns(run, replacements) {
+// 同一 run 可能混排多个槽位和固定文字。标注预览按槽位拆分，写回手填的空白时按有没有下划线拆分。
+function splitRuns(run, replacements, annotated) {
   const props = child(run,'w:rPr');
   const result = [];
-  function append(node, fill) {
+  function append(node, fill, under) {
     const r = el('w:r',{...run.attrs},props ? [structuredClone(props),node] : [node]);
     if (fill) shade(r,fill);
+    if (under !== undefined) underline(r,under);
     result.push(r);
   }
   for (const t of run.children) {
     if (t === props) continue;
     if (!replacements.has(t)) { append(t); continue; }
-    for (const {value,fill} of replacements.get(t)) {
-      for (const node of pieces(value,t.attrs)) append(node,fill);
+    for (const {value,fill,under} of replacements.get(t)) {
+      for (const node of pieces(value,t.attrs)) append(node,annotated && fill,under);
     }
   }
   return result;
@@ -345,8 +354,8 @@ function fill(doc, values, body, annotated, formatter) {
         if (fixed.length) body[0].children.splice(body[0].children.findIndex(x => x.name === 'w:pPr')+1,0,...fixed);
         return body;
       }
-      if (annotated && c.name === 'w:r' && c.children.some(t=>replacements.has(t))) {
-        return annotatedRuns(c,replacements);
+      if (c.name === 'w:r' && c.children.some(t => replacements.has(t) && (annotated || replacements.get(t).some(part => part.under !== undefined)))) {
+        return splitRuns(c,replacements,annotated);
       }
       return [c];
     });
@@ -385,8 +394,8 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   const annotated = preview && mode !== 'clean';
   // 来样里各字段原来有几个字宽。以前保存的模板没有记，就不调整空格。
   const { was = {}, closing:placed = false } = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body || {};
-  const values = new Map(slots.map((s,i) => [s.key,{
-    key:s.key, label:s.label, kind:s.kind, was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
+  const { blanks = {} } = bindings, values = new Map(slots.map((s,i) => [s.key,{
+    key:s.key, label:s.label, kind:s.kind, blank:Object.hasOwn(blanks,s.key) && blanks[s.key], was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));

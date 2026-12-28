@@ -775,6 +775,25 @@ test('一行里写几栏的，前面一栏没填时后面的栏目还在来样�
   const row = write(settled(parseDocx(sample(head+para(long,{fmt:'<w:sz w:val="24"/>'})+closing)),b => b.text === long ? {disposition:'FIELD',role:'custom',slots:keys.map((value,i) => ({key:'k'+i,label:'第'+i+'栏',start:long.indexOf(value),end:long.indexOf(value)+value.length,kind:'single',required:false,policy:'user_only'}))} : undefined),{k0:'',k1:'',k2:'云应急发〔2027〕8号',k3:'',k4:''}).texts.find(t => t.startsWith('证券代码'));
   assert.ok(textWidth(row.slice(0,row.indexOf('8号')+2),1)/20 <= 9026/240,row);
 });
+test('来样印着横线、「年　月　日」等人手填的，不填时原样留着，横线也在；填了就换掉，来样写着内容的不留',()=>{
+  const line = '<w:sz w:val="32"/><w:u w:val="single"/>', part = (t,u) => run(t,'<w:rPr>'+(u ? line : '<w:sz w:val="32"/>')+'</w:rPr>').replace('<w:t>','<w:t xml:space="preserve">');
+  // 每一行：标签、要填的那几截（文字、有没有下划线）、后面的字。
+  const row = (label, cells, tail = '', role = 'custom', key = 'k') => {
+    const value = cells.map(([t]) => t).join(''), text = label+value+tail, slot = {key,label:'栏目',start:label.length,end:label.length+value.length,kind:'single',required:false,policy:'user_only'};
+    const parsed = settled(parseDocx(sample(head+'<w:p>'+part(label)+cells.map(([t,u]) => part(t,u)).join('')+(tail ? part(tail) : '')+'</w:p>'+closing)),b => b.text === text ? {disposition:'FIELD',role,slots:[slot]} : undefined);
+    const show = values => { const p = write(parsed,values).body.find(n => textOf(n).startsWith(label)); return p && all(p,'w:r').filter(r => textOf(r)).map(r => [textOf(r),all(r,'w:u').some(u => u.attrs['w:val'] === 'single')]); };
+    return [show({[key]:''}),show({[key]:'填好的内容'})?.map(([t]) => t).join('')];
+  };
+  assert.deepEqual(row('填表日期：',[['　　年　月　日',false]]),[[['填表日期：',false],['　　',false],['年　月　日',false]],'填表日期：　　填好的内容']);
+  assert.deepEqual(row('单位名称：',[['        ',true]],'（盖章）'),[[['单位名称：',false],['        ',true],['（盖章）',false]],'单位名称：填好的内容（盖章）']);
+  assert.deepEqual(row('签字日期：',[['    ',true],['年',false],['  ',true],['月',false],['  ',true],['日',false]])[0],[['签字日期：',false],['    ',true],['年',false],['  ',true],['月',false],['  ',true],['日',false]]);
+  // 归成附注的也一样；来样写着具体内容的附注，不填时照旧整行去掉。
+  assert.deepEqual(row('电子邮箱：',[['________',false]],'','note','note')[0],[['电子邮箱：',false],['________',false]]);
+  assert.equal(row('电子邮箱：',[['办公室邮箱',false]],'','note','note')[0],undefined);
+  // 没有横线、没有年月日的空格不算。
+  assert.deepEqual(row('联系人：',[['      ',false]])[0].map(([t]) => t).join('').trim(),'联系人：');
+  assert.doesNotMatch(JSON.stringify(compileTemplate(parseDocx(sample(head+closing))).bindings),/blanks/);
+});
 test('单位名称后面带「（加盖公章）」的，填两家时第二家不掉到最左边，这几个字只写一次',()=>{
   const pair = '云溪区应急管理局\n云溪区消防救援大队', name = '示例市教育局';
   const place = (lead, signer = pair, mark = '（加盖公章）') => { const text = lead+name+mark, {body} = write(settled(parseDocx(sample(head+para(text)+para(' '.repeat(28)+'2026年10月7日'))),b => b.text === text ? {disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:lead.length,end:lead.length+name.length,kind:'single',required:true,policy:'user_only'}]} : undefined),{signer}); return body.filter(p => /云溪区/.test(textOf(p)) && !/印发/.test(textOf(p))); };

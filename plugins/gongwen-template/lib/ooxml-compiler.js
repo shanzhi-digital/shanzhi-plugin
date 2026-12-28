@@ -16,7 +16,7 @@ import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { readClosing, unwrapClosing, writeClosing } from './closing.js';
 import { blankTest, dropHollow, leadTest } from './tidy.js';
-import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, openFields, partsOf, pitchOf, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
+import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, markOf, numberingOf, openFields, partsOf, pitchOf, printedBlank, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const content = 'application/vnd.openxmlformats-officedocument.';
@@ -478,7 +478,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   unwrapClosing(docs.get(MAIN),blocks,look);
   const closing = readClosing(docs.get(MAIN),blocks,look);
   checkFlow(child(child(docs.get(MAIN),'w:document'),'w:body'),blocks);
-  const fields = new Map(), given = [], anchors = [], styles = {}, was = {};
+  const fields = new Map(), given = [], anchors = [], styles = {}, was = {}, blanks = {};
   // 要在清空段落之前取样。正文没有普通段落时借用长标题段，编号按手写处理。
   const stylesDoc = docs.get('word/styles.xml'), numberingDoc = docs.get('word/numbering.xml'), samples = flowSamples(blocks,stylesDoc);
   const { setting } = createFormatter(stylesDoc);
@@ -563,6 +563,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
         given.push({ s, part:b.part, cell:b.cell });
       }
       if (b.part === MAIN && !b.box) for (const s of spans) was[s.key] = Math.max(was[s.key] || 0,textWidth(b.text.slice(s.start,s.end),1)/20);
+      for (const s of spans) { const printed = printedBlank(b,s); if (printed) blanks[s.key] ??= printed; }
       replaceSpans(p,spans);
       const lines = spans[0].key === 'title' && b.part === MAIN && !b.box && !b.cell ? titles : [];
       if (lines[0] === b) {
@@ -652,7 +653,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
-  const bindings = { anchors }, prototypes = JSON.stringify(styles);
+  const bindings = { anchors, ...(Object.keys(blanks).length && { blanks }) }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
