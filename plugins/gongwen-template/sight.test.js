@@ -30,6 +30,14 @@ test('空着的一栏后面是制表符的，填的字放在制表符前面，�
   const q=parse(head+body+closing+line('经办人：',tab,'电话：13856789123')); assert.deepEqual(parts(last(q)),[['经办人',''],['电话','13856789123']]); assert.equal(foot(q),'经办人：_→电话：_');
   const apart=parse(head+body+closing+'<w:p><w:r>'+t('经办人：')+'</w:r><w:r>'+tab+'</w:r><w:r>'+t('电话：')+'</w:r></w:p>'); assert.equal(foot(apart),'经办人：_→电话：_');
 });
+test('同一份草稿连着编译两次，母版一模一样，草稿自己不变',()=>{
+  // 预览和保存各编译一次。第一次换算过的位置、为空栏补的放字的地方，都不能留在草稿里。
+  for(const [mark,gap] of [['制表符',tab],['软换行',turn]]){
+    const q=parse(head+body+closing+line('经办人：',gap,'联系电话：13856789123')+line(gap,'联系人：陈晴',gap,'传真：')), before=JSON.stringify([q.blocks,[...q.docs]]);
+    const [one,two]=[compileTemplate(q),compileTemplate(q)]; assert.ok(one.cleanDocx.equals(two.cleanDocx),mark); assert.deepEqual(one.manifest,two.manifest,mark);
+    assert.equal(JSON.stringify([q.blocks,[...q.docs]]),before,mark); assert.equal(foot(q),(gap===tab?'→':'↵')+'联系人：_'+(gap===tab?'→':'↵')+'传真：_');
+  }
+});
 test('手改过的一栏，位置照样对得上；改回原来的几栏也不串',()=>{
   const q=parse(head+body+closing+line(tab,'联系人：陈晴',tab,'联系电话：13856789123')), b=last(q);
   const next=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'值班电话',required:true}]}]);
