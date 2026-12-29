@@ -396,3 +396,22 @@ test('a line of marks alone that waits for the person is listed, cleared ones ar
     const done=change(q,[{id:b.id,disposition:'REMOVE'}]); assert.equal(unsaid(done).total,0); compileTemplate(done);
   }
 });
+test('what is said of a whole line holds for every blank on it, a name only for the first',()=>{
+  const words='外地协助 {{单位}} {{电话}} {{事由}}', q=parse(left('{{标题}}'),left('{{正文}}'),left(words)), b=at(q,words), told=x=>at(x,words).slots.map(s=>[s.label,s.policy,s.required]);
+  assert.equal(b.disposition,'REVIEW');
+  const next=change(q,[{id:b.id,disposition:'FIELD',policy:'user_only',required:false}]); assert.deepEqual(told(next),[['单位','user_only',false],['电话','user_only',false],['事由','user_only',false]]);
+  assert.deepEqual(told(change(q,[{id:b.id,disposition:'FIELD',label:'协办单位',required:false}])).map(x=>[x[0],x[2]]),[['协办单位',false],['电话',false],['事由',false]]);
+  // 一格一格改的，只改说到的那一格。
+  assert.deepEqual(told(change(next,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,required:true}]}])).map(x=>x[2]),[false,true,false]);
+});
+test('a sentence the person agreed to keep beside a mark can be saved, dates and numbers in it still cannot',()=>{
+  const made=(line,settle=true)=>{let q=parse(left('{{标题}}'),left('{{正文}}'),left(line),left('{{落款}}')); const b=at(q,line); if(settle)q=change(q,[{id:b.id,disposition:'FIELD',policy:'user_only',required:false}]); return {q,was:b.disposition,save:()=>{const c=compileTemplate(q); return {c,stops:checkTemplate(q,c).stops};}};};
+  const long='请于{{截止日期}}前将有关材料报送至我单位办公室。', one=made(long), {c,stops}=one.save(); assert.equal(one.was,'REVIEW'); assert.deepEqual(stops,[]); assert.match(c.notes.join(),/请核对[^]*「前将有关材料报送至我单位办公室」/); assert.match(master(one.q).text,/前将有关材料报送至我单位办公室/);
+  // 整句都说得清的，不用问也存得了。
+  const plain=made('现将{{文件名称}}印发给你们，请结合实际认真贯彻执行。',false); assert.equal(plain.was,'FIELD'); assert.deepEqual(plain.save().stops,[]);
+  // 没有人看过的，照旧不能存，说清是哪一句。
+  const unseen=parse(left('{{标题}}'),left('{{正文}}'),left(long)); unseen.blocks=unseen.blocks.map(b=>b.disposition==='REVIEW'?{...b,disposition:'FIELD'}:b); assert.throws(()=>compileTemplate(unseen),{code:'RESIDUE',message:/「前将有关材料报送至我单位办公室」[^]*每次填写/});
+  for(const [x,told] of [['请于{{截止日期}}前将有关材料报送至我单位办公室，联系电话13800001111。','13800001111'],['根据2024年3月5日会议要求，请于{{截止日期}}前将有关材料报送至我单位。','2024年3月5日'],['根据二〇二四年三月五日会议的有关要求，请于{{截止日期}}前报送。','根据二〇二四年三月五日']]) assert.throws(()=>made(x).save(),{code:'RESIDUE',message:new RegExp('「'+told+'[^]*日期、文号、号码或者金额')},x);
+  // 同意的只是这一段，别处不同的旧句子留在母版里还是不行。
+  const other='经研究决定由办公室牵头负责此项工作', two=change(parse(left('{{标题}}'),left('{{正文}}'),left(long),left(other+'{{备注}}')),[]); const mixed=change(two,[{id:at(two,long).id,disposition:'FIELD'}]); mixed.blocks=mixed.blocks.map(b=>b.disposition==='REVIEW'?{...b,disposition:'FIELD'}:b); assert.throws(()=>compileTemplate(mixed),{code:'RESIDUE',message:new RegExp(other)});
+});
