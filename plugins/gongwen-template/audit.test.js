@@ -425,3 +425,19 @@ test('a line the person chose to keep, a table title or a column name, is not ta
   const head='示例市青禾区人民政府办公室文件', twice=parse(para(head,'center',36,0,'<w:color w:val="FF0000"/>'),left('{{标题}}'),left('{{正文}}'),left(head+'。请查收。')); assert.equal(at(twice,head).disposition,'KEEP'); assert.ok(twice.historical.has(head));
   assert.deepEqual(save(change(twice,twice.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'})))).stops,[]);
 });
+test('a form title is kept without asking only when it can be saved, one with a date or a name in it is asked about',()=>{
+  const sheet=t=>parse(title(t),table(['标题','{{标题}}'],['部门',''],['事由','']),left('{{正文}}'));
+  for(const t of ['2026年应届高校毕业生求职补贴（个人）申请审批表','物资按需调拨审批表']){ const q=sheet(t), {c,text}=master(q); assert.deepEqual([at(q,t).disposition,at(q,t).role],['KEEP','form_name'],t); assert.match(text,new RegExp(t)); assert.match(c.notes.join(),new RegExp('请核对[^]*「'+t+'」')); assert.deepEqual(checkTemplate(change(q,[]),c).stops,[],t); }
+  for(const t of ['2026年3月5日应急物资审批表','二〇二六年三月五日应急物资审批表','应急物资审批表13800001111登记表','应急物资（张小波）审批表']){ const q=sheet(t); assert.equal(at(q,t).disposition,'REVIEW',t); assert.ok(unsaid(q).lines.some(x=>x.id===at(q,t).id&&!x.keep),t); assert.ok(master(q).c,t); }
+});
+test('a line set to be filled later takes the next number, the columns already recognized keep their names',()=>{
+  const names=q=>q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.filter(s=>/联系人/.test(s.label)).map(s=>[b.id,s.label,s.policy,s.required]):[]), told='联系人：陈晴　　联系电话：0000-1234567', fill=(q,id,more={})=>change(q,[{id,disposition:'FIELD',policy:'user_only',required:false,...more}]);
+  for(const rows of [[left('联系人：'),closing,left(told)],[closing,left(told),left('联系人：')]]){
+    const q=parse(notice(...rows)), known=at(q,told).id, bare=at(q,'联系人：').id, had=names(q); assert.deepEqual(had.map(x=>x.slice(0,2)),[[known,'联系人']]);
+    const next=fill(q,bare), key=x=>x.blocks.find(b=>b.id===bare).slots[0].key; assert.deepEqual(names(next).sort(),[...had,[bare,'联系人2','user_only',false]].sort());
+    // 再改别处、改必填，名称都不变。
+    const later=change(change(next,[{id:next.blocks[1].id,disposition:'REMOVE'}]),[{id:bare,slots:[{key:key(next),required:true}]}]); assert.deepEqual(names(later).sort(),[...had,[bare,'联系人2','user_only',true]].sort());
+    // 自己起了名称的，照用户说的。
+    assert.equal(names(fill(q,bare,{label:'经办联系人'})).find(x=>x[0]===bare)[1],'经办联系人');
+  }
+});

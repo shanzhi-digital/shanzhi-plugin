@@ -47,7 +47,9 @@ export function change(parsed, changes) {
   let turn = Math.max(0,...[...edits.values()].map(v => v.turn || 0));
   const record = list => { for (const {i,index,next,asked,turned} of list) if (blocks[i].disposition === 'FIELD') {
     const keys = settingKeys(blocks,blocks[i],blocks[i].slots[index]), key = keys[0], old = edits.get(key);
-    const taken = turned || settable.filter(k => asked[k] != null || !first.has(key) && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
+    // 后设的没有起名，名称由编号来定，不记。
+    const later = blocks[i].slots[index].later;
+    const taken = turned || settable.filter(k => asked[k] != null || !first.has(key) && !(later && k === 'label') && (k !== 'kind' || next.kind !== 'single' && next.kind !== 'cell'));
     first.add(key);
     turn++;
     for (const k of keys) {
