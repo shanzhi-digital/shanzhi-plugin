@@ -161,8 +161,8 @@ test('the names a line may keep are worked out from the sample each time, nothin
   assert.deepEqual(at(alone,lines[1]).slots.map(s=>[s.start,s.end]),[[0,lines[1].length]]);
 });
 test('a name let through by its layout is still listed for the user to look at',()=>{
-  const t='可转债代码：113037　　可转债简称：示例转债', q=parseDocx(fixture([para('证券代码：000000　　公告编号：2026-001'),para(t),blank,...top,...sign].join(''))), asked=JSON.stringify(master(q).notes);
-  assert.ok(asked.includes('可转债代码'),asked);
+  const t='适用范围：全市　　获奖情况：一等奖', q=parseDocx(fixture([para('证券代码：000000　　公告编号：2026-001'),para(t),blank,...top,...sign].join(''))), asked=JSON.stringify(master(q).notes);
+  assert.ok(asked.includes('适用范围')&&asked.includes('获奖情况'),asked);
 });
 test('what the last check would turn down is not kept as it stands',()=>{
   // 名称太长、固定保留过不了核对的，改成可以不填的字段，名称还在。

@@ -57,8 +57,8 @@ test('a kept line, a column name or a field that went missing stops the save and
 test('old wording left in the template, or in what is uploaded beside it, stops the save',()=>{
   const {parsed,compiled}=make(usual);
   assert.match(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:BODY_FLOW⟧'),m=>m+'<w:p><w:r><w:t>坚持问题导向，明确责任分工</w:t></w:r></w:p>'))).stops[0],/^来样的旧文字「坚持问题导向，明确责任分工」还留在模板里/);
-  // 编译自己加的、来样里没有的字，不是旧内容。
-  assert.deepEqual(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:BODY_FLOW⟧'),m=>m+'<w:p><w:r><w:t>另行说明</w:t></w:r></w:p>'))).stops,[]);
+  // 来样里没有、用户也没同意过的字，说不清是从哪来的，一样不能存。
+  assert.deepEqual(examine(parsed,tamper(compiled,x=>x.replace(paragraph('⟦GWT:BODY_FLOW⟧'),m=>m+'<w:p><w:r><w:t>另行说明</w:t></w:r></w:p>'))).stops.map(t=>/说不清来历的内容（没有经过确认的文字）/.test(t)),[true]);
   assert.match(checkTemplate(parsed,{...compiled,prototypes:compiled.prototypes.replace('<w:p>','<w:p w:note=\\"2023年11月8日\\">')}).stops[0].text,/还带着来样的「2023年11月8日」/);
 });
 test('wording that both stays and was cleared elsewhere never blocks the save',()=>{

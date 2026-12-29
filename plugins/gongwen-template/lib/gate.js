@@ -1,0 +1,110 @@
+import { aliases, MAIN } from './blocks.js';
+import { onlyLabels, roleWords } from './columns.js';
+import { plainName } from './kept.js';
+import { cleanImage, imageKind } from './media.js';
+import { relPath, TYPES } from './package.js';
+import { isMark, knownElement, knownText, knownValue, ours, spaces } from './vouch.js';
+import { all, parseXml, textOf, walk } from './xml.js';
+import { readZip } from './zip.js';
+
+// 保存前的最后一道：要上传的每一个字、每一个取值都过一遍，每一个都要说得清是什么。源头上已经清过，这里是兜底，平时一样都不该拦下。
+// 只认：格式规定的取值、数字、颜色、我们自己起的编号、认识的样式名和字体名、编号的骨架、用户同意留下的字、栏目名。
+
+const ROOT = '_rels/.rels', office = spaces.r+'/', kinds = 'header|footer|styles|numbering|fontTable|theme|settings|image';
+const story = /^word\/(?:document|header\d{0,4}|footer\d{0,4})\.xml$/, own = /^word\/(?:document|header\d{0,4}|footer\d{0,4}|styles|numbering|fontTable|settings|theme\/theme\d{0,3})\.xml$/, picture = /^word\/media\/image\d{1,4}\.(png|jpe?g|gif|bmp)$/;
+const types = new RegExp('^application/(?:xml|vnd\\.openxmlformats-package\\.relationships\\+xml|vnd\\.openxmlformats-officedocument\\.(?:theme|wordprocessingml\\.(?:document\\.main|header|footer|styles|numbering|fontTable|settings))\\+xml)$|^image/(?:png|jpeg|gif|bmp)$');
+const letters = text => text.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'');
+const placeholder = /⟦GWT:(\w+)⟧/g;
+const keyed = new RegExp('^(?:(?:'+[...new Set(aliases.values())].join('|')+')(?:_\\d{1,3})?|(?:field|note)_[\\da-f]{12}(?:_\\d{1,3})?)$');
+const roles = new RegExp('^(?:'+roleWords+')+$');
+// 识别时起的几个名称，不写在来样里。
+const usual = new Set(['附件序号','副标题','题注','说明','联系信息','文件登记号']);
+const printed = /^[\s_＿年月日时分至到:：—\-~～]*$/;
+// 同名的几栏，名称后面写着在第几张表、第几行，或者第几处，也可能是上面一格的栏目名。
+const counted = /表 \d{1,3}|第 \d{1,3} [行处]|等 \d{1,3} 处|人员\d{1,3}|——/g;
+/** 字段名是不是栏目词。told 是来样里用户自己写的标记、在核对卡上改过的名称；kept 是用户同意留下的字，栏目名多半就写在旁边。 */
+function named(label, told, kept) {
+  const fine = text => { const t = letters(text); return !t || told.has(text) || /^待命名栏目\d{1,3}$/.test(text) || aliases.has(text) || usual.has(text) || onlyLabels(text) || plainName(text) || roles.test(text) || kept.some(x => x.includes(t)); };
+  const [,base,where = ''] = /^(.*?)(?:（([^（）]*)）)?$/.exec(label);
+  return fine(label) || [base,base.replace(/\d{1,2}$/,''),base.replace(/[前后]的内容\d{0,2}$/,'')].some(fine) && fine(where.replace(counted,' ').trim());
+}
+/** 用户同意留下的字：固定保留的几段，字段旁边的字。只比字母、汉字和数字。 */
+function agreed(blocks) {
+  return blocks.flatMap(b => {
+    if (b.disposition === 'KEEP') return [b.text];
+    if (b.disposition !== 'FIELD') return [];
+    let at = 0;
+    const beside = [];
+    for (const s of [...b.slots].sort((x,y) => x.start-y.start)) { beside.push(b.text.slice(at,s.start)); at = Math.max(at,s.end); }
+    return [...beside,b.text.slice(at)];
+  }).map(letters).filter(Boolean);
+}
+/** 查一棵标记。odd 收下说不清的是哪一类。 */
+function inspect(doc, context, odd, kept) {
+  walk(doc,(n,parents) => {
+    if (n.name === '#document') return;
+    if (n.name === '#pi') { if (n.value !== 'xml version="1.0" encoding="UTF-8" standalone="yes"') odd('文件声明'); return; }
+    if (n.name === '#text') { const at = parents.at(-1).name; if (at !== 'w:t' && !knownText(at,n.value)) odd('排版说明里的文字'); return; }
+    if (!n.attrs || !knownElement(n.name)) { odd('认不出的标记',n.name); return; }
+    for (const [key,value] of Object.entries(n.attrs)) if (!knownValue(n.name,key,value,context)) odd(kindOf(n.name,key),n.name+'@'+key+'='+value);
+    if (n.name !== 'w:p') return;
+    // 一段一段地看：两个填写位置之间的字，都要在用户同意留下的字里找得到。文本框里的段落另算。
+    let text = '', paged = false;
+    walk(n,c => { if (c !== n && c.name === 'w:p') return false; if (c.name === 'w:t') text += textOf(c); paged ||= /^w:(?:instrText|fldSimple)$/.test(c.name); });
+    // 会变的页码，里面写着的数是我们填的样子。
+    for (const piece of text.replace(placeholder,'\n').split('\n')) { const t = letters(piece); if (t && !(paged && /^第?\d{1,3}页?(?:共\d{1,3}页)?$/.test(t)) && !kept?.some(x => x.includes(t))) odd('没有经过确认的文字',piece); }
+  });
+}
+const kindOf = (name, key) => /^w:(?:pStyle|rStyle|tblStyle|basedOn|next|link|style|numStyleLink|styleLink)$/.test(name) && /^w:(?:val|styleId)$/.test(key) ? '样式编号' : name === 'w:name' || name === 'w:lsdException' ? '样式名' :
+  key === 'typeface' || /^w:(?:rFonts|font|altName|sym)$/.test(name) ? '字体名' : name === 'w:lvlText' ? '自动编号里的文字' : /^r:|relid$/.test(key) ? '关系编号' : key.startsWith('xmlns') ? '标记的来源' : '取值';
+const same = (value, list) => list.every(key => Object.hasOwn(value,key)) && Object.keys(value).length === list.length;
+
+/** 说不清的有哪几类，写成不能保存的理由。一样都没有时返回空。tell 只给开发时查原因用：是哪一类、什么内容。 */
+export function strays(parsed, compiled, tell) {
+  const found = new Set(), odd = (kind, what) => { found.add(kind); tell?.(kind,what); };
+  try { review(parsed,compiled,odd); }
+  catch { found.add('读不出来的部分'); }
+  return found.size ? [{text:'模板里有说不清来历的内容（'+[...found].join('、')+'），怕是来样里的旧内容，没有保存。请用 Word 打开来样另存一份再导入；还是这样的，请换一份来样'}] : [];
+}
+function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
+  const files = readZip(cleanDocx), docs = new Map(), kept = agreed(parsed.blocks);
+  for (const [part,data] of files) {
+    if (picture.test(part)) { const kind = imageKind(data); if (!cleanImage(data,kind)?.equals(data)) odd('图片里的附带信息'); continue; }
+    if (part !== TYPES && part !== ROOT && !own.test(part) && !own.test(part.replace(/_rels\/([^/]+)\.rels$/,'$1'))) { odd('文件名'); continue; }
+    docs.set(part,parseXml(data));
+  }
+  const styles = new Set(all(docs.get('word/styles.xml'),'w:style').map(n => n.attrs['w:styleId'])), none = new Set();
+  for (const [part,doc] of docs) {
+    if (part === TYPES || part.endsWith('.rels')) {
+      walk(doc,n => {
+        if (n.name === '#document') return;
+        const a = n.attrs || {}, there = path => files.has(path);
+        const fine = n.name === 'Types' || n.name === 'Relationships' ? same(a,['xmlns']) && knownValue('w:document','xmlns',a.xmlns,{}) : n.name === 'Default' ? same(a,['Extension','ContentType']) && /^(?:rels|xml|png|jpe?g|gif|bmp)$/.test(a.Extension) && types.test(a.ContentType) :
+          n.name === 'Override' ? same(a,['PartName','ContentType']) && there(a.PartName.slice(1)) && types.test(a.ContentType) : n.name === 'Relationship' && same(a,['Id','Type','Target']) && (part === ROOT ? a.Id === 'rId1' && a.Type === office+'officeDocument' && a.Target === MAIN :
+          ours.link.test(a.Id) && a.Type.startsWith(office) && new RegExp('^(?:'+kinds+')$').test(a.Type.slice(office.length)) && there('word/'+a.Target));
+        if (!fine) odd('部件清单');
+      });
+      continue;
+    }
+    const rels = docs.get(relPath(part)), links = new Set(all(rels,'Relationship').map(n => n.attrs.Id));
+    inspect(doc,{styles,links},odd,story.test(part) ? kept : []);
+  }
+  // 填写位置和字段。名称是栏目词，或者是用户自己起的。
+  const told = new Set([...parsed.edits?.values() || []].map(x => x.label).concat(parsed.blocks.flatMap(b => [...(b.original ?? b.text).matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1].normalize('NFKC').trim().replace(/[:：]+$/,'').trim()))).filter(Boolean)), keys = new Set(['BODY_FLOW']);
+  for (const f of manifest.fields) {
+    keys.add(f.key);
+    if (!named(f.label,told,kept)) odd('栏目名',f.label);
+    if (!keyed.test(f.key) && !(f.key === f.label && told.has(f.label)) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
+  }
+  if (!same(manifest,['fields','flow','maxHeadingLevel']) || typeof manifest.flow !== 'boolean' || ![0,2,3].includes(manifest.maxHeadingLevel)) odd('字段的设置');
+  const { anchors, blanks = {}, beside = {}, boxes = {}, ...rest } = bindings, numbers = list => list.every(x => typeof x === 'number');
+  if (Object.keys(rest).length || !anchors.every(a => same(a,['key','part']) && keys.has(a.key) && files.has(a.part)) || !Object.entries(blanks).every(([key,list]) => keys.has(key) && list.every(([text,line]) => printed.test(text) && typeof line === 'boolean')) ||
+    !Object.keys(beside).every(key => keys.has(key)) || !numbers(Object.values(beside)) || !Object.entries(boxes).every(([part,list]) => files.has(part) && numbers(list))) odd('填写位置的登记');
+  const shell = xml => parseXml('<w:body '+Object.entries(spaces).map(([prefix,uri]) => 'xmlns:'+prefix+'="'+uri+'"').join(' ')+'>'+xml+'</w:body>');
+  for (const [role,s] of Object.entries(JSON.parse(prototypes))) {
+    const { xml, numbering, mark = '', count = '', blank = [0,0], gap = false, long, was = {}, closing = true, ...more } = s;
+    if (!/^(?:body|h[1-3])$/.test(role) || Object.keys(more).length || !['auto','manual'].includes(numbering) || !/^(?:部分|[篇编章节条])?$/.test(count) || blank.some(x => x !== 0 && x !== 1) || blank.length !== 2 || gap !== false || closing !== true || !numbers(Object.values(was)) || !Object.keys(was).every(key => keys.has(key) || keyed.test(key)) || long && !(Object.keys(long).every(key => ['xml','cut','only'].includes(key)) && (long.cut ?? '：') === '：' && (long.only ?? true) === true)) odd('正文样子的登记');
+    if (mark && !/^(?:\(\)|[.．、] ?)$/.test(mark) && !isMark(mark)) odd('自动编号里的文字');
+    for (const part of [xml,long?.xml]) if (part) inspect(shell(part),{styles,links:none},odd,[]);
+  }
+}

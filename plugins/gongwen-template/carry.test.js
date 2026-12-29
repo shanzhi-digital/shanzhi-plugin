@@ -47,7 +47,7 @@ test('保留的图片只带画面，不带作者、时间、说明，也不用�
 test('各种图片去掉附带信息以后，画面数据一个字节不变',()=>{
   const seg = (mark,data) => { const b = Buffer.from([0xff,mark,0,0]); b.writeUInt16BE(data.length+2,2); return Buffer.concat([b,data]); };
   const exif = turn => { const b = Buffer.from('4578696600004d4d002a000000080001011200030000000100000000000000004f4c44','hex'); b.writeUInt16BE(turn,24); return b; };
-  const frame = Buffer.concat([seg(0xdb,Buffer.alloc(65,1)),seg(0xc0,Buffer.from([8,0,1,0,1,1,1,17,0])),seg(0xc4,Buffer.alloc(20,1)),seg(0xda,Buffer.from([1,1,0,0,63,0])),Buffer.from([1,2,0xff,0,3,0xff,0xd0,4])]);
+  const frame = Buffer.concat([seg(0xdb,Buffer.alloc(65,1)),seg(0xc0,Buffer.from([8,0,1,0,1,1,1,17,0])),seg(0xc4,Buffer.from([0,1,...Array(15).fill(0),5])),seg(0xda,Buffer.from([1,1,0,0,63,0])),Buffer.from([1,2,0xff,0,3,0xff,0xd0,4])]);
   const jfif = Buffer.concat([Buffer.from('JFIF\0'),Buffer.from([1,1,0,0,1,0,1,1,1,9,9,9])]);
   const jpeg = Buffer.concat([Buffer.from([0xff,0xd8]),seg(0xe0,jfif),seg(0xe1,exif(6)),seg(0xe1,Buffer.from('http://ns.adobe.com/xap/1.0/\0OLDxmp')),seg(0xed,Buffer.from('Photoshop 3.0\0OLDiptc')),seg(0xfe,Buffer.from('OLDcomment')),frame,Buffer.from([0xff,0xd9]),Buffer.from('OLDtail')]);
   const clean = cleanImage(jpeg,'jpg');
@@ -198,7 +198,7 @@ test('扩展名和实际格式对不上的图片照样保留；只在不显示�
 // 下面几条来自最后一轮复审。
 const colours = (more = []) => {
   // 一份最小的颜色配置：128 字节的头、标签表，后面是各标签的内容。
-  const tags = [['cprt','text\0\0\0\0OLDcopyright 13800001111\0'],['desc','desc\0\0\0\0\0\0\0\x05OLDd\0'],['rXYZ','XYZ \0\0\0\0'+'\x01\x02\x03\x04'.repeat(3)],['dmnd','mluc\0\0\0\0\0\0\0\x01\0\0\0\x0cenUSOLDmaker'],['priv','zzzz\0\0\0\0OLDprivate'],...more];
+  const tags = [['cprt','text\0\0\0\0OLDcopyright 13800001111\0'],['desc','desc\0\0\0\0\0\0\0\x05OLDd\0'],['rXYZ','XYZ \0\0\0\0'+'\0\0\x83\x04'.repeat(3)],['dmnd','mluc\0\0\0\0\0\0\0\x01\0\0\0\x0cenUSOLDmaker'],['priv','zzzz\0\0\0\0OLDprivate'],...more];
   let at = 132+tags.length*12;
   const table = Buffer.alloc(4+tags.length*12), bodies = [];
   table.writeUInt32BE(tags.length);
@@ -208,13 +208,13 @@ const colours = (more = []) => {
     bodies.push(padded); at += padded.length;
   });
   const out = Buffer.concat([Buffer.alloc(128),table,...bodies]);
-  out.writeUInt32BE(out.length,0); out.write('acsp',36);
+  out.writeUInt32BE(out.length,0); out.write('mntrRGB XYZ ',12); out.write('acsp',36);
   return out;
 };
 const app2 = (icc,seq = 1,total = 1) => { const body = Buffer.concat([Buffer.from('ICC_PROFILE\0'),Buffer.from([seq,total]),icc]), h = Buffer.from([0xff,0xe2,0,0]); h.writeUInt16BE(body.length+2,2); return Buffer.concat([h,body]); };
 const smallJpeg = (...more) => Buffer.concat([Buffer.from([0xff,0xd8]),...more,Buffer.from([0xff,0xc0,0,11,8,0,1,0,1,1,1,17,0,0xff,0xda,0,8,1,1,0,0,63,0,1,2,0xff,0xd9])]);
 test('图片颜色配置里的版权、描述、设备文字清掉，颜色数据不动；读不通的颜色配置不带',()=>{
-  const icc = colours(), kept = Buffer.from('XYZ \0\0\0\0'+'\x01\x02\x03\x04'.repeat(3),'latin1'), ok = data => { assert.ok(!text(data).includes('OLD') && !text(data).includes('13800001111')); return data; };
+  const icc = colours(), kept = Buffer.from('XYZ \0\0\0\0'+'\0\0\x83\x04'.repeat(3),'latin1'), ok = data => { assert.ok(!text(data).includes('OLD') && !text(data).includes('13800001111')); return data; };
   const jpeg = ok(cleanImage(smallJpeg(app2(icc)),'jpeg'));
   assert.ok(jpeg.includes(kept) && jpeg.includes('ICC_PROFILE'));
   // 颜色配置太大时分成几段存。
@@ -222,7 +222,7 @@ test('图片颜色配置里的版权、描述、设备文字清掉，颜色数�
   const withIcc = data => png([255,0,0],chunk('iCCP',Buffer.concat([Buffer.from('OLDname\0\0'),deflateSync(data)])));
   const clean = cleanImage(withIcc(icc),'png'), at = clean.indexOf('iCCP');
   const inner = ok(inflateSync(clean.subarray(at+4+5,at+4+clean.readUInt32BE(at-4))));
-  assert.ok(inner.includes(kept) && inner.length === icc.length);
+  assert.ok(inner.includes(kept) && inner.readUInt32BE(0) === inner.length);
   assert.equal(pixels(clean),pixels(withIcc(icc)));
   for (const broken of [Buffer.from('OLDbroken'),Buffer.concat([Buffer.alloc(128),Buffer.from('cprtOLDtel 13800001111')])]) for (const data of [cleanImage(withIcc(broken),'png'),cleanImage(smallJpeg(app2(broken)),'jpeg')]) assert.ok(!ok(data).includes('ICC_PROFILE') && !data.includes('iCCP'));
 });
@@ -246,7 +246,7 @@ test('图片的关系编号、样式开关的各种写法、潜在样式名、�
     for (const word of ['OldName','Old Name','13800003123','13800007777','13800008888','王小星']) assert.ok(!says(word),on+word);
     assert.equal(mediaOf(product).length,1);
     assert.ok(master.get('word/styles.xml').toString().includes('Medium Shading 1 Accent 6') && master.get('word/fontTable.xml').toString().includes('华文楷体') && master.get('word/fontTable.xml').toString().includes('Times New Roman'));
-    assert.match(master.get('word/numbering.xml').toString(),/<w:num w:numId="4">/);
+    assert.match(master.get('word/numbering.xml').toString(),/<w:num w:numId="1">/);
     assert.match(master.get('word/numbering.xml').toString(),/w:lvlText w:val="%1\.".*w:lvlText w:val="Table %2"/);
     assert.ok(c.notes.some(n => /自动编号里.*OldName/.test(n)));
   }

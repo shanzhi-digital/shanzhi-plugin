@@ -65,3 +65,5 @@ export const hiddenSample = () => fixture(
     '<w:style w:type="paragraph" w:styleId="Nested"><w:basedOn w:val="Private"/></w:style></w:styles>'});
 /** 这个进程用掉的处理器时间，毫秒。判断一步快不快用它，不用墙上时间，机器忙的时候不误报。 */
 export const cpu = () => { const {user,system} = process.cpuUsage(); return (user+system)/1000; };
+/** 标记旁边说不清的字，识别时先放着等用户看。这里替用户点「字段」，照原样留下。 */
+export const agree = q => ({...q,blocks:q.blocks.map(b => b.disposition === 'REVIEW' && b.slots.length ? {...b,disposition:'FIELD'} : b)});
