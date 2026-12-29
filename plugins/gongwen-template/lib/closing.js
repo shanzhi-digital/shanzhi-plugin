@@ -68,7 +68,7 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
       // 空格实际多宽要看用户的字体，估不准。前面空着、字也不多的一行，来样原来放得下，正好顶到右边。
       const slip = over > 0 && lead > 0 && last.x+last.wide-rest[head].x < limit*0.8 ? over : 0, stop = over > slip+last.size*0.3 ? cutAt(rest,head,limit+back) : rest.length, part = rest.slice(head,stop), end = part.at(-1), by = back+slip;
       const from = part[0].x-by, to = end.x+end.wide-by, spare = limit-to, room = spare-(stop < rest.length || after > spare+last.size*2 ? 0 : Math.min(after,Math.max(0,spare))), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
-      lines.push({slip,from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-by+shift,to:c.x+c.wide-by+shift}))});
+      lines.push({slip,lead:Math.max(0,lead),from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-by+shift,to:c.x+c.wide-by+shift}))});
       head = stop;
       if (head < rest.length) back = rest[head].x-(origin = Math.max(0,f.left));
     }
@@ -86,9 +86,9 @@ export function rowsOf(p, formatter, area, split = list => list.length) {
   return { f, u, align:f.align, lines, hung:f.align === 'right' && /[ \u3000]$/.test(f.text) && linesOf(p,formatter,area,0.5,true) };
 }
 const sides = { left:l => l.from, mid:l => (l.from+l.to)/2, right:l => l.to };
-/** 行尾的空格也有软件不算。算上以后挨着的几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。 */
+/** 行尾的空格也有软件不算。算上以后挨着的几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。「　　年　月　日」前面留给年份的空也占着地方，从那里算起。 */
 export function skipsTails(rows) {
-  const u = Math.max(...rows.map(r => r.u)), apart = key => { const list = rows.flatMap(r => r[key] || r.lines); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
+  const u = Math.max(...rows.map(r => r.u)), apart = key => { const list = rows.flatMap(r => r[key] || r.lines).map(l => /^年/.test(l.text) ? {...l,from:l.from-l.lead} : l); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
   return rows.some(r => r.hung) && (rows.every(r => r.align === 'right' && r.lines.length) ? apart('lines') >= u*2.5 : apart('hung') < apart('lines')-u/2);
 }
 
@@ -136,7 +136,7 @@ export function readClosing(main, blocks, formatter) {
     const plain = !b.cell && simple(b), dated = !b.cell && b.disposition === 'FIELD' && b.slots.find(isDate);
     if (!plain && !dated) { open = null; continue; }
     const area = width(b.node), { f, u, lines, hung } = rowsOf(b.node,formatter,area,list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0));
-    const spots = (s, lines) => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
+    const spots = (s, lines) => lines.map(l => ({ l, list:l.chars.filter(c => c.at >= s.start && c.at < s.end) })).filter(({list}) => list.length).map(({l,list}) => ({from:list[0].from,to:list.at(-1).to,text:l.text,lead:l.lead})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
     // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。

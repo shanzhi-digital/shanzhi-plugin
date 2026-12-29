@@ -217,6 +217,11 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.deepEqual(wide.texts,['第一章 总则','','内容一。','','第二章 职责','','第三章 附则']);
   assert.ok(child(child(wide.body[1],'w:pPr'),'w:keepNext'),'空着的一行也和下面同页');
   assert.deepEqual(apart('<w:p><w:r><w:br w:type="page"/></w:r></w:p>','# 总则\n内容一。\n# 附则').texts,['第一章 总则','内容一。','第二章 附则']);
+  // 光有标题、下面空着、紧接着又是标题的，空行是留着填内容的，不照着空；上一级标题写着全文的不算。
+  const loose = rows => made(rows.flatMap(row => [['',0],row]).concat([['',0]]),'# 任务').styles.h1.blank;
+  assert.equal(loose([['一、旧任务',1],['二、旧责任',1],['三、旧保障',1]]),undefined);
+  assert.deepEqual(loose([['一、旧任务',1],['旧做法已经写明，请各单位结合实际抓好落实。',0],['二、旧责任',1],['旧分工已经写明，请各单位结合实际抓好落实。',0],['三、旧保障',1],['旧经费已经写明，请各单位结合实际抓好落实。',0]]),[1,1]);
+  assert.deepEqual(loose([['一、旧任务已经写明，请各单位抓好落实。',1],['二、旧责任已经写明，请各单位抓好落实。',1]]),[1,1]);
   // 模板不分条的，「第三条　……」是内容，不当成多写的编号去掉。
   assert.deepEqual(made([['一、旧部署',1],['（一）旧任务',2]],'# 部署\n## 第三条　关于经费\n## 第二章　关于人员\n## 1.2 关于分工').texts,['一、部署','（一）第三条　关于经费','（二）第二章　关于人员','（三）1.2 关于分工']);
   // 助手写的编号只有两种去掉：和模板同一种写法、数字正好轮到，或者整级都连着数。金额、年份、案号、条款引用是内容。
@@ -808,6 +813,11 @@ test('正文样子从真正的正文取：主送和正文写在一段里的，�
   // 只有一段整段往里缩两个字、其余都是首行空两个字的，起点一样远也不是同一种写法，照多数。
   const mostly = write(settled(parseDocx(sample(title+para(long,{ind:'w:left="640"'})+para(long,first).repeat(3)+closing)),b => /^为做好/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined)).body;
   assert.deepEqual(['left','firstLine'].map(k => indent(paragraphOf(mostly,'新正文第一段'))['w:'+k]),[undefined,'640']);
+  // 栏目下面又缩进去一层的几行是那一栏的内容，不当正文的样板；整段的只有加粗的一段，别的行都不加粗的，也不照它。
+  const items = ['工作安排如下：','第一项内容如下：'].map(t => para(t,first)).join(''), under = ['看望同志，听取工作情况汇报；','召开座谈，研究下步重点工作。'].map(t => para(t,{ind:'w:firstLine="1280"'})).join(''), tail = ['会务联系方式如下：','车辆安排情况如下：'].map(t => para(t,first)).join('')+para(long+long,{...first,fmt:'<w:b/><w:sz w:val="32"/>'});
+  const inset = write(settled(parseDocx(sample(title+items+under+tail+closing)),b => b.disposition === 'FLOW' || /如下|座谈|看望|为做好/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[],column:/如下/.test(b.text) ? 'mid' : undefined} : undefined)).body, got = paragraphOf(inset,'新正文第一段');
+  assert.equal(spotOf(got).left,2);
+  assert.equal(all(got,'w:b').some(n => n.attrs['w:val'] !== '0'),false);
   // 左边往外伸、首行又缩回来同样多的，看上去是顶格。
   const level = ['会议时间：2026年10月16日上午','会议地点：总部三层第二会议室','出席人员：张三、李四、王五'].map(t => para(t,{ind:'w:left="-160" w:firstLine="160"'})).join('');
   assert.equal(lead(level+para(long,first),/^(?:会议|出席|为做好)/),2);
