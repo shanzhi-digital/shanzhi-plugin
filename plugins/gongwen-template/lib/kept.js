@@ -63,6 +63,10 @@ export function unsure(text, names) {
   if (onlyLabels(text,names)) return [];
   return text.replace(ordinal,'').split(/_+|[。；;！!？?]/).map(x => x.trim()).filter(x => !onlyLabels(x) && !stock.test(normal(x)) && !x.split(gap).every(sure));
 }
+// 红头里看得出是单位名、文种名的字。
+const office = /单位|机[关构]|政府|委员会|办公|大学|学院|[中小]学|学校|公司|集团|协会|学会|中心|党[委组]|支部|工会|法院|检察|银行|医院|文件|发布|公报|规章|公告|通知|通报|纪要|简报|专报|快报|材料|[局厅部处院校所站署委办馆社表单书函令]$/;
+/** 红头照原样留。看不出是单位、文种的，或者夹着英文的，可能是谁的名字，要列给用户看一眼。 */
+export const plainHead = text => { const t = normal(text).replace(/_/g,''); return office.test(t) && !/[A-Za-z]{3}/.test(t); };
 /**
  * text 是会原样留下的文字，字段的位置用下划线代替。返回 problem（不能留的原因）或 ask（要列给用户核对的文字）。
  * loose 用于来样自己写了标记的段落和表格栏目：旁边的句子是来样有意写的，只查姓名、日期一类。

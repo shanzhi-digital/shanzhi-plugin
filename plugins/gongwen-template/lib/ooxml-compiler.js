@@ -5,7 +5,7 @@ import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, suppor
 import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
-import { judge } from './kept.js';
+import { judge, plainHead } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
@@ -104,7 +104,7 @@ function firstTextFormat(p) {
  */
 /** 样板里的一截：只要格式，提示用的底色、偶尔出现的下划线这些去掉。 */
 function plainRun(props, odd) {
-  props.children = props.children.filter(n => !odd.includes(n.name));
+  props.children = props.children.filter(n => !odd.includes(n.name) && !Object.keys(n.attrs || {}).some(key => key.startsWith('r:')));
   const own = el('w:r',{},[props]);
   removeTint(own);
   return serializeXml(own);
@@ -132,6 +132,8 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
   removeTint(child(clean,'w:r'));
   walk(clean,n => {
     if (n.children) n.children = n.children.filter(c => !/^(?:w:(?:sectPr|drawing|pict|bookmark.*|t|object)|mc:AlternateContent)$/.test(c.name));
+    // 样板里没有图、没有页眉页脚，用不到关系编号。
+    for (const key of Object.keys(n.attrs || {})) if (key.startsWith('r:')) delete n.attrs[key];
   });
   return { xml:serializeXml(clean), numbering };
 }
@@ -555,12 +557,12 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       if (b.role === 'page' && !live.has(b.part)) livePageNumber(p);
       const column = personIn(b.text);
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
-      // 签批栏已经清空，页码和红头在识别时逐一核对过。
+      // 签批栏已经清空，页码和红头在识别时逐一核对过。红头看不出是单位名的，仍然列给用户。
       if (!b.readOnly && b.role !== 'page' && !(b.role === 'red_head' && b.text.trim().length <= 40 && !/[。；;！!？?]/.test(b.text))) {
         const {problem,ask} = judge(b.text,b.role === 'label');
         check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
         beside.push(...ask);
-      }
+      } else if (b.role === 'red_head' && !plainHead(b.text)) beside.push(b.text.trim().replace(/\s+/g,' '));
       continue;
     }
     if (b.disposition === 'FIELD') {

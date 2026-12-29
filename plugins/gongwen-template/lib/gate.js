@@ -44,7 +44,12 @@ function inspect(doc, context, odd, kept) {
   walk(doc,(n,parents) => {
     if (n.name === '#document') return;
     if (n.name === '#pi') { if (n.value !== 'xml version="1.0" encoding="UTF-8" standalone="yes"') odd('文件声明'); return; }
-    if (n.name === '#text') { const at = parents.at(-1).name; if (at !== 'w:t' && !knownText(at,n.value)) odd('排版说明里的文字'); return; }
+    if (n.name === '#text') {
+      const at = parents.at(-1).name;
+      // 不在段落里的字，下面一段一段看的时候看不到。
+      if (at === 'w:t' ? n.value.trim() && !parents.some(x => x.name === 'w:p') : !knownText(at,n.value)) odd(at === 'w:t' ? '没有经过确认的文字' : '排版说明里的文字',n.value);
+      return;
+    }
     if (!n.attrs || !knownElement(n.name)) { odd('认不出的标记',n.name); return; }
     for (const [key,value] of Object.entries(n.attrs)) if (!knownValue(n.name,key,value,context)) odd(kindOf(n.name,key),n.name+'@'+key+'='+value);
     if (n.name !== 'w:p') return;

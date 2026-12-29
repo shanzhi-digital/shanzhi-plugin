@@ -66,7 +66,7 @@ function cleanProfile(b) {
   return Buffer.concat([head,...body]);
 }
 // 画面、透明和颜色，长度都有规定，不对的不要。文字、时间、EXIF、各家软件自己加的数据块不在其中；动画只留第一张，Word 本来就不会动。
-const pngKept = { PLTE:n => n > 0 && n <= 768 && n%3 === 0, tRNS:n => n > 0 && n <= 256, gAMA:n => n === 4, cHRM:n => n === 32, sRGB:n => n === 1, sBIT:n => n > 0 && n <= 4, bKGD:n => n === 1 || n === 2 || n === 6, pHYs:n => n === 9, cICP:n => n === 4, mDCV:n => n === 24, cLLI:n => n === 8 };
+const pngKept = { PLTE:n => n > 0 && n <= 768 && n%3 === 0, tRNS:(n, kind) => kind === 3 ? n > 0 && n <= 256 : n === ({0:2,2:6})[kind], gAMA:n => n === 4, cHRM:n => n === 32, sRGB:n => n === 1, sBIT:n => n > 0 && n <= 4, bKGD:(n, kind) => n === ({3:1,0:2,4:2,2:6,6:6})[kind], pHYs:n => n === 9, cICP:n => n === 4, mDCV:n => n === 24, cLLI:n => n === 8 };
 function pngChunk(type, data) {
   const body = Buffer.concat([Buffer.from(type,'latin1'),data]), head = Buffer.alloc(4), tail = Buffer.alloc(4);
   head.writeUInt32BE(data.length);
@@ -108,7 +108,7 @@ function png(b) {
       let profile = null;
       try { profile = zero >= 0 && cleanProfile(inflateSync(data.subarray(zero+2),{maxOutputLength:2**24})); } catch { /* 读不通的不带 */ }
       if (profile) out.push(pngChunk(type,Buffer.concat([Buffer.from('icc\0\0'),deflateSync(profile)])));
-    } else if (!again && Object.hasOwn(pngKept,type) && pngKept[type](size) && !(type === 'PLTE' && head[9] !== 3)) out.push(pngChunk(type,data));
+    } else if (!again && Object.hasOwn(pngKept,type) && pngKept[type](size,head[9]) && !(type === 'PLTE' && head[9] !== 3)) out.push(pngChunk(type,data));
     at = end;
   }
   return null;
@@ -129,12 +129,12 @@ function upright(value) {
   b.writeUInt16LE(value,28);
   return b;
 }
-/** 这一段规定有多长，多出来的不要。读不通的返回 -1，不认识的返回 0。 */
+/** 这一段规定有多长，多出来的不要。读不通的返回 -1，不认识的返回 0。另一种压缩办法（算术编码）Word 本来就不显示，当作读不通。 */
 function jpegSize(mark, d) {
   let at = 0;
   if (mark === 0xdb) { while (at < d.length && d[at] < 32 && (d[at] & 15) < 4) at += d[at] >> 4 ? 129 : 65; return at && at <= d.length ? at : -1; }
   if (mark === 0xc4) { while (at+17 <= d.length && (d[at] & 0xee) === 0) { const next = at+17+d.subarray(at+1,at+17).reduce((a,x) => a+x,0); if (next > d.length || next > at+273) break; at = next; } return at || -1; }
-  const size = mark === 0xdd || mark === 0xdc ? 2 : mark === 0xda ? 4+2*d[0] : mark === 0xcc ? d.length & ~1 : mark >= 0xc0 && mark <= 0xcf && mark !== 0xc8 ? 6+3*d[5] : 0;
+  const size = mark === 0xdd || mark === 0xdc ? 2 : mark === 0xda ? 4+2*d[0] : mark >= 0xc0 && mark <= 0xc7 ? 6+3*d[5] : mark > 0xc8 && mark <= 0xcf ? -1 : 0;
   return size <= d.length ? size : -1;
 }
 const segment = (mark, data) => { const head = Buffer.from([0xff,mark,0,0]); head.writeUInt16BE(data.length+2,2); return Buffer.concat([head,data]); };
@@ -171,7 +171,7 @@ function jpeg(b) {
       if (size < 0) return null;
       if (size) out.push(segment(mark,data.subarray(0,size)));
     }
-    if (mark >= 0xc0 && mark <= 0xcf && ![0xc4,0xc8,0xcc].includes(mark)) framed = true;
+    if (mark >= 0xc0 && mark <= 0xc7 && mark !== 0xc4) framed = true;
     at = end;
     if (mark !== 0xda) continue;
     // 画面数据里的 FF 后面跟着 00 或重新同步的标记，遇到别的才是下一段。

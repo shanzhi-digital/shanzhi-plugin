@@ -7,7 +7,7 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
 import {answer,hints,openDoubts,overview,pick} from './lib/review.js';
 import {readZip} from './lib/zip.js';
-import {judge} from './lib/kept.js';
+import {judge,plainHead,plainName,unsure} from './lib/kept.js';
 import {unsaid} from './lib/ledger.js';
 import {checkTemplate} from './lib/verify.js';
 import {blankClosing,contentNotes} from './lib/content.js';
@@ -154,6 +154,11 @@ test('one odd line never holds the import up',()=>{
   for(const [name,t] of Object.entries(rows)) assert.ok(spent(()=>{ const q=parse(left(t),title('示例会议纪要'),para(t,'center'),body('地点：示例会议室'),body(t),body(long),body(long),closing,body(t)); openDoubts(q); hints(q); })<1000,name);
   // 列给用户看的几行、栏目名有没有混进内容，也不怕一长串空格。
   for(const t of ['示例附注'+' '.repeat(100000)+'x','示例'+' '.repeat(100000)+'：','  '.repeat(50000)+'示例：x']){ const q=on(parse(notice(),closing,para('示例附注一行')),'示例附注一行',{disposition:'FIELD',label:'附注'}),b=q.blocks.find(b=>b.text==='示例附注一行'),c=compileTemplate(q); Object.assign(b,{text:t}); b.slots[0].end=t.length; assert.ok(spent(()=>checkTemplate(q,c))<1500,t.slice(0,4)); assert.ok(spent(()=>unsaid({...q,blocks:q.blocks.map(x=>x===b?{...x,disposition:'REVIEW',slots:[]}:x)}))<300,t.slice(0,4)); }
+  // 标记、控件旁边的字，控件的名称，红头，编译时也都要看。
+  const beside={标记前面:'甲'+gap+'乙{{事项}}',标记后面:'{{事项}}（'+gap+'）'+gap+'x',编号和标记:'附件'+gap+'1'+gap+'：{{附件}}',一串顿号:'、'.repeat(40000)+'{{事项}}',一串括号:'（【'.repeat(20000)+'{{事项}}'};
+  for(const [name,t] of Object.entries(beside)) assert.ok(spent(()=>{ const q=agree(parse(para(t),marks)); try{compileTemplate(q)}catch{} })<1000,name);
+  for(const t of ['经办'+gap+'人','电话：'+gap+'x','xs'+gap+':a']) assert.ok(spent(()=>parse(control(t,'（略）'),marks))<1000,t.slice(0,3));
+  assert.ok(spent(()=>{ plainHead('示例'+gap+'局'+gap+'x'); plainName('联系'+gap+'电话'+gap+'x'); unsure('一'+gap+'、'+gap+'_'+gap+'x'); })<300);
   // 写法没变的照样认。
   assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
   for(const t of ['示政发〔2026〕5号','示政发〔2026〕第5号','示政发 〔 2026 〕 第 5 号']) assert.equal(slot(parse(para(t,'center'),notice(),closing),t).key,'doc_no',t);

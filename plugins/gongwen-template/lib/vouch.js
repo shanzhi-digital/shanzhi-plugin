@@ -44,9 +44,10 @@ const layout = new Set(wordsOf(`模板 正文 标题 文本 文字 文档 文件
 const decoration = /^(?:[\s_\-—–+()（）【】\[\].,:：，、/*#×&!！]+|\d{1,2}(?!\d)|[一二三四五六七八九十]{1,3}|[级条章节段图表项页号磅倍字的]|TOC|HTML|WPSOffice|New|Char|pt|GB2312|GBK|GB)/;
 /** 样式名认不认识：软件自带的，或者整个由排版用词、数字、标点拼成的。 */
 export function knownStyle(name) {
+  if (name.length > 80) return false;
   const base = name.replace(/(?:\s+(?:Char|字符))+\d{0,2}$/,'').trim();
   if (isBuiltIn(base) || isBuiltIn(base.replace(/\s?\d{1,2}$/,''))) return true;
-  if (name.length > 80 || (name.match(/\d/g) || []).length > 6) return false;
+  if ((name.match(/\d/g) || []).length > 6) return false;
   let rest = name, words = 0, loose = 0;
   // 单字和标点夹在排版用词中间才算，连着写两个单字就说不清了。
   while (rest) {
@@ -72,7 +73,7 @@ const latin = new Set(`Times New Roman|Times New Roman PS|Times New Roman (正�
   |Source Han Sans CN|Source Han Sans SC|SourceHanSansCN|Source Han Serif CN|Source Han Serif SC|Noto Sans|Noto Serif|Noto Sans CJK SC|Noto Serif CJK SC|Noto Sans SC|Noto Serif SC|Noto Sans Mono|Noto Naskh Arabic|Noto Sans Lao|noto sans thai|Noto Music|Droid Sans|Droid Sans Fallback|HarmonyOS Sans|HarmonyOS Sans SC|WenQuanYi Micro Hei|WenQuanYi Zen Hei
   |맑은 고딕|新細明體|標楷體|Estrangelo Edessa|Nyala|Vrinda|Shruti|Tunga|Raavi|Euphemia|Plantagenet Cherokee|MV Boli|Gautami|Kalinga|Kartika|DaunPenh|DokChampa|MoolBoran|Iskoola Pota|Sylfaen|Cordia New|Angsana New|Browallia New|Javanese Text|Myanmar Text|Nirmala UI|Phagspa|Microsoft New Tai Lue|Microsoft Tai Le|Microsoft PhagsPa
   |Liberation Sans|Liberation Serif|Liberation Mono|DejaVu Sans|DejaVu Serif|DejaVu Sans Mono|DejaVu Math TeX Gyre|FreeSans|FreeSerif|FreeMono|Nimbus Roman No9 L|Nimbus Sans L|Ubuntu|Bitstream Vera Sans|Lohit Devanagari|OpenSymbol
-  |MS Gothic|MS PGothic|MS Mincho|MS PMincho|MS UI Gothic|ＭＳ 明朝|ＭＳ Ｐ明朝|ＭＳ ゴシック|ＭＳ Ｐゴシック|Yu Gothic|Yu Mincho|Meiryo|Malgun Gothic|Malgun Gothic Semilight|Batang|Gulim|Dotum|Gungsuh|sans-serif|serif|monospace|+西文正文|+中文正文|+西文标题|+中文标题|+mn-ea|+mn-lt|+mn-cs|+mj-ea|+mj-lt|+mj-cs`.split('|').map(name => name.trim().toLowerCase()));
+  |MS Gothic|MS PGothic|MS Mincho|MS PMincho|MS UI Gothic|ＭＳ 明朝|ＭＳ Ｐ明朝|ＭＳ ゴシック|ＭＳ Ｐゴシック|Yu Gothic|Yu Mincho|游明朝|游明朝 Light|游ゴシック|游ゴシック Light|メイリオ|ヒラギノ角ゴ Pro W3|ヒラギノ明朝 Pro W3|Meiryo|Malgun Gothic|Malgun Gothic Semilight|Batang|Gulim|Dotum|Gungsuh|sans-serif|serif|monospace|+西文正文|+中文正文|+西文标题|+中文标题|+mn-ea|+mn-lt|+mn-cs|+mj-ea|+mj-lt|+mj-cs`.split('|').map(name => name.trim().toLowerCase()));
 const founder = /^FZ[A-Z]{2,5}K?(?:JW)?--GBK?1-0$/, weight = /(?:[- ]?(?:Regular|Bold|Italic|Light|Medium|Semibold|Black|MT|PSMT|W\d))+\d?$|-Identity-H$/;
 const oneFont = name => { const own = name.trim(), low = own.toLowerCase(); return own.length <= 40 && (latin.has(low) || latin.has(low.replace(/^@/,'')) || latin.has(own.replace(weight,'').toLowerCase()) || own === 'TimesNewRomanPSMT' || founder.test(own) || chinese.test(own.replace(/^@/,''))); };
 /** 字体名里认识的部分。几种字体用分号隔开的逐个看；子集字体前面有六个随便起的字母，去掉。一个都不认识的返回空。 */
