@@ -608,6 +608,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
         check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
         beside.push(...ask);
       } else if (b.role === 'red_head' && !plainHead(b.text)) beside.push(b.text.trim().replace(/\s+/g,' '));
+      // 固定保留的段查到这里都放行了，下面也不再当成来样的旧原句。
+      agreed.push(normal(b.text));
       continue;
     }
     if (b.disposition === 'FIELD') {

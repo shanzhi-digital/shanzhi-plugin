@@ -1203,7 +1203,7 @@ function clearAttachmentSamples(main) {
 }
 /** 留在母版里的文字不能含有这些历史内容。红头是机关名称，不在此列。 */
 function historicalOf(blocks) {
-  const historical = new Set(), names = [];
+  const historical = new Set();
   for (const b of blocks) {
     const text = b.original ?? b.text, normalized = normal(text);
     for (const item of fingerprints(text)) historical.add(item);
@@ -1213,14 +1213,10 @@ function historicalOf(blocks) {
     let offset = 0;
     for (const span of [...b.slots,{start:text.length,end:text.length}]) {
       const beside = text.slice(offset,span.start), fixed = onlyLabels(beside,b.names) ? '' : normal(beside);
-      if (!fixed && b.slots.length) names.push(normal(beside));
       for (const sentence of fixed.split(/[。!?;]/)) if (sentence.length >= 12) historical.add(sentence);
       offset = span.end;
     }
   }
-  // 红头、栏目名本来就要留在母版里，别处再写一遍同样的不算残留。日期、文号等仍然不放过。
-  const kept = names.concat(blocks.filter(b => ['red_head','form_name'].includes(b.role) && b.disposition === 'KEEP').map(b => normal(b.text)));
-  for (const item of historical) if (!fingerprints(item).length && !datePattern.test(item) && kept.some(t => t.includes(item))) historical.delete(item);
   return historical;
 }
 /**
