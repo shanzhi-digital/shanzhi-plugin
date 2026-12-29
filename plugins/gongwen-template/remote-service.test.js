@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {readFile,stat,access,writeFile,realpath,rename,symlink} from 'node:fs/promises';
 import {harness,assertLossless} from './test-support.js';
-import {hiddenSample,fixture,p} from './fixtures.js';
+import {hiddenSample,fixture,p,run} from './fixtures.js';
 import {createStore} from './lib/state-store.js';
 import {readZip} from './lib/zip.js';
 
@@ -367,6 +367,18 @@ test('template names come from the unit and the type, never from the file name',
   // 单位那一行带着手机号的，不用。
   assert.equal(await name('〔2026〕1号.docx',p('13900002222文件')+notice),'通知模板');
   assert.equal(await name('工作安排.docx',p('{{标题}}')),'新公文模板');
+});
+test('a red heading that does not read as a unit is left out of the template name',async t=>{
+  const {call,rpc,dir}=await rpcHarness(t);
+  async function name(filename,content){
+    const filePath=dir+'/'+filename;
+    await writeFile(filePath,fixture(content));
+    return (await rpc.getImportDraft((await call('gwt_import',{filePath})).draftId,1,10)).name;
+  }
+  // 版头的大红字可能是谁的名字。
+  const red=text=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run(text,'<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>')+'</w:p>',rest=p('关于开展示例检查的通知','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各有关单位：')+p('为做好示例工作，请各单位认真对照要求开展检查，并于月底前报送情况。')+p('示例市教育局')+p('2023年11月8日');
+  assert.equal(await name('红头一.docx',red('郄雯曦')+rest),'通知模板');
+  assert.equal(await name('红头二.docx',red('示例市教育局')+rest),'示例市教育局通知模板');
 });
 
 test('a typed name is kept as it is, and flagged when it carries a person or a number',async t=>{

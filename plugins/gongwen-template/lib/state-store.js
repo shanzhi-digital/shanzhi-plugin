@@ -18,6 +18,7 @@ import { createLayoutChecker, DAMAGED, isDamaged } from './layout.js';
 import { unsaid } from './ledger.js';
 import { paintSample } from './paint.js';
 import { checkTemplate, judge, nameNotes, paintProduct, placeSample } from './verify.js';
+import { plainHead } from './kept.js';
 import { blankClosing, bodyNotes, contentNotes } from './content.js';
 import { levelGuide } from './numbers.js';
 import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
@@ -80,12 +81,12 @@ function openExternally(filePath) {
   if (process.platform === 'win32') return launch('rundll32.exe',['url.dll,FileProtocolHandler',filePath],options);
   return launch(process.platform === 'darwin' ? 'open' : 'xdg-open',[filePath],options);
 }
-/** 单位＋文种＋「模板」。不用原文件名，里面常有具体的人和事，会跟着模板一起上传。 */
+/** 单位＋文种＋「模板」。不用原文件名，里面常有具体的人和事，会跟着模板一起上传。红头看不出是单位名的，可能是谁的名字，也不用。 */
 function templateName({blocks,docType}) {
   const clean = s => s.length >= 2 && s.length <= 40 && !fingerprints(s).length && !/[{}⟦⟧]/.test(s);
   const type = docType && docType !== '公文' ? docType : '';
   const head = blocks.find(b => b.role === 'red_head' && b.disposition === 'KEEP')?.text.replace(/\s+/g,'') || '';
-  if (head) {
+  if (head && plainHead(head)) {
     const name = (type ? head.replace(/文件$/,'') : head) + (head.endsWith(type) ? '' : type) + '模板';
     if (clean(name)) return name;
   }
@@ -231,6 +232,7 @@ function mergeFields(job, input, human) {
 const reviewed = parsed => ({...overview(parsed),unsaid:unsaid(parsed)});
 // 超过八页左右的，不必先试着画全部页。
 const lengthy = ({blocks}) => blocks.reduce((sum,b) => sum+b.text.length,0) > 6000;
+const UNSURE = '这份模板没能查完，说不准来样里的旧内容是不是都清掉了。请用 Word 打开来样另存一份再导入；还是这样的，请换一份来样';
 function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
 export function createStore(ctx, options = {}) {
   const drafts = new Map(), jobs = new Map(), previews = new Set();
@@ -435,8 +437,8 @@ export function createStore(ctx, options = {}) {
   }
   /** 保存前按正式写作的路径试写几份，再渲染其中两份（选填全空的、全部填满的），和来样比。只在本机进行。 */
   async function checkMaster(d,compiled,signal) {
-    // 检查本身出错也算没查成，不挡着预览。
-    const { stops, notes, papers } = attempt(() => (options.checkTemplate ?? checkTemplate)(d.parsed,compiled),{stops:[],notes:[],papers:{}}), known = [...(isDamaged(compiled.cleanDocx) ? [DAMAGED] : []),...compiled.notes].map(text => ({text}));
+    // 检查本身出了错，旧内容清没清干净就说不准：照样能预览，不让存。
+    const { stops, notes, papers } = attempt(() => (options.checkTemplate ?? checkTemplate)(d.parsed,compiled),{stops:[{text:UNSURE}],notes:[],papers:{}}), known = [...(isDamaged(compiled.cleanDocx) ? [DAMAGED] : []),...compiled.notes].map(text => ({text}));
     const seen = await examine(signal,async (live,sure) => {
       const list = Object.values(papers);
       // 导入时没量成的，这时再试一次。
