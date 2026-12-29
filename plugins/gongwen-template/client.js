@@ -1133,7 +1133,7 @@ body[data-ds-dark-theme] .gwt {
       const [done,setDone] = useState(null), [clash,setClash] = useState([]);
       const [showOptional,setOptional] = useState(false);
       const [showFilled,setFilled] = useState(false), [showDir,setShowDir] = useState(!!folder);
-      const {run,busy,notice} = useAction();
+      const {run,busy,notice} = useAction(), mine = useRef(null);
       const stored = (data,key)=>key==="bodyMarkdown" ? data.bodyMarkdown : data.fields[key];
       const pending = ()=>unsent.get(jobId)?.fields || {};
       function show() {
@@ -1142,6 +1142,9 @@ body[data-ds-dark-theme] .gwt {
       }
       useEffect(()=>{
         const cards = twins.get(jobId) || new Set();
+        // 别的卡交上去以后，这张卡显示的任务内容和修订号也要跟着换。
+        show.reload = ()=>run(load);
+        mine.current = show;
         twins.set(jobId,cards.add(show));
         return ()=>{cards.delete(show);};
       },[jobId]);
@@ -1183,13 +1186,16 @@ body[data-ds-dark-theme] .gwt {
       async function submit() {
         const result = await rpcCall(connection,"submitSupplementAndRender",{jobId,expectedRevision:job.jobRevision,userFields,outputDir,sessionId});
         // 交上去的已经收下。等结果的工夫又在别的卡上填的留着。
-        const later = Object.fromEntries(Object.entries(pending()).filter(([key,text])=>text!==userFields[key]));
+        const later = Object.fromEntries(Object.entries(pending()).filter(([key,text])=>text!==userFields[key])), dir = unsent.get(jobId)?.outputDir || "";
+        const others = [...twins.get(jobId) || []].filter(card=>card!==mine.current);
         if (result.status!=="GENERATED") {
           // 只有保存目录还要留着。
-          keep(later,outputDir,job);
+          keep(later,dir,job);
+          for (const card of others) card.reload();
           return load();
         }
-        keep(later,"",job);
+        keep(later,dir===outputDir ? "" : dir,job);
+        for (const card of others) card.reload();
         (onGenerated || setDone)(result);
       }
       return h("section",{style},

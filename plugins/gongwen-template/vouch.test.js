@@ -65,7 +65,7 @@ test('样式名、字体名只留认识的：别的样式叫「模板样式」�
   const names = all(parseXml(r.part('word/styles.xml')),'w:name').map(n => n.attrs['w:val']);
   assert.deepEqual(names.filter(x => /^模板样式 \d+$/.test(x)).length >= 1 && names.filter(x => /王磊|Kotonabe/.test(x)),[]);
   assert.match(r.part('word/document.xml'),/<w:rFonts w:hAnsi="Times New Roman"\/>/); assert.doesNotMatch(r.all,/王磊|Kotonabe/);
-  for (const x of ['仿宋_GB2312','方正小标宋简体','Times New Roman','游明朝','ABCDEF+SimSun']) assert.ok(knownFont(x),x);
+  for (const x of ['仿宋_GB2312','方正小标宋简体','汉仪细圆B5','Times New Roman','游明朝','ABCDEF+SimSun']) assert.ok(knownFont(x),x);
   for (const x of ['王磊体','Kotonabe Sans','13912345678','方正王磊宋','var(--font)']) assert.equal(knownFont(x),'',x);
   for (const x of ['heading 1','Normal','Table Grid']) assert.ok(knownStyle(x),x);
   for (const x of ['wang正文','正文-xu','王磊','Kotonabe','13912345678']) assert.ok(!knownStyle(x),x);
@@ -162,6 +162,15 @@ test('闸：用户同意留下的字、自己起的栏目名照样能存，成�
 test('标记旁边说不清的字列进「不会出现在新公文里」，不先去掉数字再判断',()=>{
   for (const t of ['{{发文代字}}第23号','第79期　{{发布日期}}','陈晴电话：{{电话}}','Amy Chen {{经办人}}']) { const q = parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))); assert.equal(q.blocks[1].disposition,'REVIEW',t); assert.ok(unsaid(q).lines.some(x => x.text === t.replace(/\s+/g,' ')),t); }
   for (const t of ['第{{期号}}期','联系电话：{{电话}}','附件1：{{附件}}']) assert.equal(parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))).blocks[1].disposition,'FIELD',t);
+});
+
+test('一行用制表符、换行隔开几栏的，闸照样认得留下的字；断开后面多出来的字照样拦',()=>{
+  const cut = {制表符:'</w:t><w:tab/><w:t>',换行:'</w:t><w:br/><w:t>'};
+  for (const [name,x] of Object.entries(cut)) {
+    const r = build(p('联系人：{{联系人}}'+x+'联系电话：{{电话}}')); assert.equal(r.q.blocks[1].disposition,'FIELD',name); assert.deepEqual(strays(r.q,r.c),[],name);
+    const at = r.part('word/document.xml').indexOf(/<w:(?:tab|br)\/>/.exec(r.part('word/document.xml'))[0]), more = touched(r,'word/document.xml',t => t.slice(0,at)+t.slice(at).replace('联系电话：','陈晴联系电话：')); assert.equal(strays(r.q,more).length,1,name);
+    for (const old of ['陈晴','第23号','Amy Chen']) { const q = parseDocx(fixture(p('{{标题}}')+p('联系电话：{{电话}}'+x+old)+p('{{正文}}'))); assert.equal(q.blocks[1].disposition,'REVIEW',name+old); assert.ok(unsaid(q).lines.some(l => l.text.includes(old)),name+old); }
+  }
 });
 
 test('清名字、过闸都不会被长空格、长编号拖住',()=>{

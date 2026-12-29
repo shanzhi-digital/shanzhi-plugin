@@ -796,6 +796,23 @@ test('样子只从够资格的行里取：附件条目、开头的栏目不参�
   // 居中的几行比正文多，也不当正文的样子。
   assert.equal(spot(made(para('（二〇二六年十月七日第三次全体会议审议通过，自公布之日起施行）',{jc:'center',fmt:font('楷体',32)}).repeat(3)+para(long,body),'新正文第一段。',b => /^(?:（二|为做好)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : {}),'新正文第一段')[3],'left');
 });
+test('正文只有两三段、写法票数一样的：顶格的换成首行空两个字的，字体字号照字数多的',()=>{
+  const words = '为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实，确保按期完成。', fmt = (name,size,extra='') => '<w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="'+size+'"/>', flush = {fmt:fmt('仿宋',32)}, two = {...first,...flush};
+  const spot = (...rows) => { const {body} = write(settled(parseDocx(sample(title+rows.map(([t,x]) => para(t,x)).join('')+closing)),b => b.text.startsWith('为做好') ? {disposition:'FLOW',role:'body',slots:[]} : undefined)), q = paragraphOf(body,'新正文第一段'), r = all(q,'w:r').at(-1); return [all(r,'w:rFonts')[0]?.attrs['w:eastAsia'],all(r,'w:sz')[0]?.attrs['w:val'],indent(q)['w:firstLine'],all(r,'w:b').some(n => n.attrs['w:val'] !== '0')]; };
+  // 一段顶格、一段空两个字：谁在前、谁字多都照空两个字的。
+  for (const rows of [[[words,flush],[words,two]],[[words,two],[words,flush]],[[words.repeat(4),flush],[words,two]]]) assert.deepEqual(spot(...rows),['仿宋','32','640',false]);
+  // 取在前的首行已经空着的不动：挤在半边页面里的，写着空四个字看上去才是空两个字。
+  assert.equal(spot([words,{...flush,ind:'w:firstLine="1280"'}],[words,two])[2],'1280');
+  // 都不是空两个字的，照旧取在前面的。
+  assert.equal(spot([words,{...flush,ind:'w:firstLine="960"'}],[words.repeat(2),flush])[2],'960');
+  // 字号、字体一样一段：照字数多的。
+  for (const other of [fmt('仿宋',30),fmt('楷体',32)]) for (const rows of [[[words,{...first,fmt:other}],[words.repeat(3),two]],[[words.repeat(3),two],[words,{...first,fmt:other}]]]) assert.deepEqual(spot(...rows),['仿宋','32','640',false]);
+  // 加粗的字再多也是强调。
+  assert.equal(spot([words,two],[words.repeat(3),{...first,fmt:fmt('仿宋',32,'<w:b/>')}])[3],false);
+  // 票数不一样的不看这些：两段顶格、一段空两个字的照顶格，两段小字、一长段大字的照小字。
+  assert.equal(spot([words,flush],[words,flush],[words,two])[2],undefined);
+  assert.equal(spot([words,{...first,fmt:fmt('仿宋',30)}],[words,{...first,fmt:fmt('仿宋',30)}],[words.repeat(6),two])[1],'30');
+});
 test('来样正文多数段落没有首行缩进、只是让人填写的续行时，用有缩进的样子',()=>{
   const filled = title+para('兹证明本单位以下同志的身份和工作情况属实。',first)+para('　　　　　　　　，于某年某月至今在我单位从事相关岗位工作，现系我单位在编在岗正式人员。')+para('岗位工作期间遵守各项规章制度，同意其报考，并承诺配合办理后续人事档案等手续。')+closing;
   const {body} = write(settled(parseDocx(sample(filled)),b => /^(?:兹证明|　|岗位)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : undefined));

@@ -540,6 +540,18 @@ test('保存的回应没说存成哪一份、第几版，不当作已经存好',
     assert.equal((await w.rpc.confirmImportDraft(draftId,1,cleanHash,'s')).status,'SAVED');
   }
 });
+test('升级模板时回应的不是加一版的那一份，不当作已经存好，改过的内容还在',async t=>{
+  for (const version of [1,3]) {
+    const w=await world(t), {draftId}=await w.call('gwt_import',{filePath:w.filePath}), {id}=w.server.item;
+    const {draftRevision}=await w.rpc.updateImportDraft(draftId,1,{overwriteTemplateId:id,expectedVersion:1,name:'改过的名称'}), {cleanHash}=await w.rpc.previewImportDraft(draftId,draftRevision);
+    w.inject(SAVE,()=>reply({accountId:w.server.accountId,id,cleanHash,name:'通知模板',version}));
+    await assert.rejects(w.rpc.confirmImportDraft(draftId,draftRevision,cleanHash,'s'),{code:'BAD_RESPONSE',message:/再点一次保存/},String(version));
+    assert.equal((await w.rpc.getImportDraft(draftId,1,1)).name,'改过的名称');
+    w.heal();
+    const saved=await w.rpc.confirmImportDraft(draftId,draftRevision,cleanHash,'s');
+    assert.deepEqual([saved.status,saved.version],['SAVED',2]);
+  }
+});
 test('助手生成时断网，内容已暂存，带上新修订号就不用重发正文',async t=>{
   const w=await world(t), id=await job(w);
   await w.rpc.submitSupplementAndRender(id,1,{date:'日期',signer:'落款',doc_no:'文号'},'','s');

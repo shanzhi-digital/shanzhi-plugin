@@ -185,10 +185,11 @@ test('a template that lost something cannot be saved, and the reason says where 
   assert.deepEqual([layout.status,layout.issues[0].item],['stop','signer']);
   await assert.rejects(h.rpc.confirmImportDraft(h.draftId,h.revision,cleanHash,'s'),e=>e.code==='VERIFY' && /还不能保存。「落款机关」/.test(e.message));
   assert.equal(h.server.uploads.length,0);
-  // 检查程序自己出错，算没查成，不挡着预览和保存。
+  // 检查程序自己出错，旧内容清没清干净说不准：能预览，不能存。
   const g=await imported(t,drawing(),undefined,{checkTemplate:()=>{throw Error('x');}}),seen=await g.preview();
-  assert.deepEqual(seen.layout,unchecked);
-  assert.equal((await g.rpc.confirmImportDraft(g.draftId,g.revision,seen.cleanHash,'s')).status,'SAVED');
+  assert.equal(seen.layout.status,'stop'); assert.match(seen.layout.issues[0].text,/没能查完.*旧内容/); assert.ok(seen.previewPath);
+  await assert.rejects(g.rpc.confirmImportDraft(g.draftId,g.revision,seen.cleanHash,'s'),e=>e.code==='VERIFY' && /没能查完/.test(e.message));
+  assert.equal(g.server.uploads.length,0);
 });
 test('whatever stops the save names the words, and doing what it says always lets the person save',async t=>{
   // 假设编译每一次都弄丢同一样东西、都留下同一句旧话：照提示改完，也必须存得了，不能改不了也存不了。
