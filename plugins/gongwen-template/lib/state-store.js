@@ -15,8 +15,9 @@ import { compileTemplate } from './ooxml-compiler.js';
 import { answer, awaiting, clearable, imageNotes, openDoubts, overview, pick, pickList } from './review.js';
 import { change } from './edit.js';
 import { createLayoutChecker, DAMAGED, isDamaged } from './layout.js';
+import { unsaid } from './ledger.js';
 import { paintSample } from './paint.js';
-import { checkTemplate, judge, nameNotes, paintProduct, placeSample, sourceNotes } from './verify.js';
+import { checkTemplate, judge, nameNotes, paintProduct, placeSample } from './verify.js';
 import { blankClosing, bodyNotes, contentNotes } from './content.js';
 import { levelGuide } from './numbers.js';
 import { schema, missingFields, checkLines, bodyLines, previewCopy, previewDocument, renderDocument, sampleValueForSlot, plain } from './ooxml-renderer.js';
@@ -226,8 +227,8 @@ function mergeFields(job, input, human) {
   }
   return {fields,locked,given:seen};
 }
-/** 核对卡上的六项，加上从来样就看得出来的提醒。 */
-const reviewed = parsed => ({...overview(parsed),notes:sourceNotes(parsed).map(x => x.text)});
+/** 核对卡上的六项，加上不会出现在新公文里的那几行。 */
+const reviewed = parsed => ({...overview(parsed),unsaid:unsaid(parsed)});
 // 超过八页左右的，不必先试着画全部页。
 const lengthy = ({blocks}) => blocks.reduce((sum,b) => sum+b.text.length,0) > 6000;
 function attempt(run, fallback) { try { return run(); } catch { return fallback; } }
@@ -369,13 +370,13 @@ export function createStore(ctx, options = {}) {
     drafts.set(draftId,{ ...bind(env,exec),draftId,draftRevision,meta,parsed,measuring,sent:new Map(),order:painted?.order,
       sampleLook:painted && layout.measure(painted.docx,measuring.signal,{long:lengthy(parsed)}) });
     // 助手会照着数字转告用户，只给用户真正要处理的数量，不给段落总数。
-    const outline = reviewed(parsed), {items,doubts,cleared} = outline, asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length+(outline.notes?.length || 0), imageCount = parsed.images.filter(img => img.supported).length;
+    const outline = reviewed(parsed), {items,doubts,cleared,unsaid:absent} = outline, asked = awaiting(parsed), doubtCount = doubts.length, hintCount = items.filter(x => x.hint && x.status !== 'ask').length, imageCount = parsed.images.filter(img => img.supported).length;
     const pendingCount = parsed.blocks.filter(b => b.disposition === 'REVIEW' && !asked.has(b.id)).length;
     const todo = [doubtCount && '有 '+doubtCount+' 处需要点选',pendingCount && '有 '+pendingCount+' 段待确认',imageCount && '有 '+imageCount+' 张图片要决定是否保留'].filter(Boolean);
     // 默认清除的旧内容不用用户处理，只说一声有这回事。
     const swept = cleared.map(x => ({contents_text:'旧目录',body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
     return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,hintCount,pendingCount,imageCount,
-      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+(parsed.blocks.some(b => b.toc) ? '旧目录已去掉，需要时请在成品里重新插入。' : '')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
+      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+(absent.total ? '卡上列出了不会出现在新公文里的 '+absent.total+' 行，请用户看一眼有没有要留的。' : '')+(parsed.blocks.some(b => b.toc) ? '旧目录已去掉，需要时请在成品里重新插入。' : '')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
   async function prepare({templateId,templateName},exec) {
     const env = await online(exec.signal);

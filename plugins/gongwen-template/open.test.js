@@ -179,6 +179,15 @@ test('自动目录整段去掉，标上记号，说明一句，成品里不留�
   }
   assert.deepEqual(parseDocx(fixture(letter())).warnings,[]);
 });
+test('不会出现在新公文里的几行，核对卡写全，回给助手的只有行数',async t=>{
+  const {call,rpc,filePath}=await harness(t);
+  for(const [head,rows] of [['',[]],[p('示例编号甲乙丙'),['示例编号甲乙丙']]]){
+    await writeFile(filePath,fixture(head+letter()));
+    const item=await call('gwt_import',{filePath}),{outline}=await rpc.getImportDraft(item.draftId,1,10);
+    assert.deepEqual(outline.unsaid.lines.map(x=>x.text),rows);
+    assert.equal(/卡上列出了不会出现在新公文里的 1 行/.test(item.hint),rows.length>0); assert.doesNotMatch(JSON.stringify(item),/甲乙丙/);
+  }
+});
 test('导入时请助手转告旧目录已去掉，不带条目原文',async t=>{
   const {call,filePath}=await harness(t);
   for(const [bytes,expected] of [[fixture(toc()+letter(),styles),true],[fixture(letter()),false]]){

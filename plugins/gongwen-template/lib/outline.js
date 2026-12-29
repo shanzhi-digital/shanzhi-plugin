@@ -1,3 +1,4 @@
+import { typed } from './levels.js';
 import { blanks, normal, offCopies, optionalHeadKey } from './blocks.js';
 import { startsWithSurname } from './person.js';
 
@@ -263,6 +264,14 @@ function contents(lines) {
   let to = from;
   while (to >= 0 && item(lines[to])) to++;
   if (to > from+1 || to > from && !lines[from].newPage && lines.some((f,i) => i > from && entry(f) === entry(lines[from]))) for (const f of lines.slice(from,to)) f.toc = true;
+  // 「第一章」「第二章」「第三章」一行接一行，接着又从「第一章」写起的，前面那几行是目录，写没写「目录」两个字都是。
+  const mark = lines.map(f => !f.cell && f.t.length < 60 ? typed(f.t) : null), next = (i,at) => /^(?:部分|章)$/.test(mark[i]?.kind) && mark[i].at === at;
+  for (let i = 0; i < Math.min(lines.length,30); i++) if (next(i,1)) {
+    let k = i+1;
+    while (next(k,k-i+1) && mark[k].kind === mark[i].kind) k++;
+    if (k-i >= 3 && next(k,1) && mark[k].kind === mark[i].kind) { for (const f of lines.slice(i,k)) f.toc = true; if (/^目录:?$/.test(lines[i-1]?.t || '')) lines[i-1].toc = true; }
+    i = k-1;
+  }
   if (start > 0 && start-at < 90 && lines.slice(at,start).every(f => !f.cell && f.t.length < 60)) {
     // 目录也有排在标题前面的，遇到比条目大的居中文字就到头了。
     const title = lines.findIndex((f,i) => i > at+1 && i < start && f.center && f.size > lines[at+1].size*1.08);

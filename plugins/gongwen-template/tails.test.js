@@ -131,7 +131,8 @@ test('a time after the applicant or buyer in the text is not the date of signing
     ['关于示例合同的公告',long,'甲方：示例局','乙方：示例公司','公告时间：'+day,more],
     ['示例项目采购公告','采购单位：示例市教育局','项目名称：示例项目','报名时间：'+day,'公告时间：'+day,long,more],['示例会议纪要',long,'委托方：示例公司','时间：'+day,more]]){
     const q=parse(title(name),blank,lines.map(body),closing);
-    assert.deepEqual(field(q,'date'),['2026年11月8日'],lines.join('/')); assert.equal(flow(q).at(-1),lines.at(-1),lines.join('/'));
+    // 排在最后的几栏移出正文，每次单独填。
+    assert.deepEqual(field(q,'date'),['2026年11月8日'],lines.join('/')); assert.equal([...flow(q),...q.blocks.filter(b=>b.column==='tail').map(b=>b.text)].at(-1),lines.at(-1),lines.join('/'));
   }
   const top=parse(title('关于申报示例项目的请示'),blank,['申请单位（盖章）：','申请人：','联系电话：','申请日期：'+blankDay].map(t=>para(t)),body(long),body(more),closing);
   assert.deepEqual(field(top,'date'),['2026年11月8日']);

@@ -474,6 +474,18 @@ test('indents written in characters reach the engine as the points Word would us
   assert.deepEqual(await sent('<w:pStyle w:val="hung"/><w:ind w:firstLineChars="0" w:firstLine="0"/>'),{firstLineChars:0,firstLine:0});
   assert.deepEqual(await sent('w:firstLine="600" w:firstLineChars="0"'),{firstLine:600,firstLineChars:0});
 });
+test('a Western font named for the Chinese text is left out before drawing, so the engine does not draw boxes',()=>{
+  // 从网页复制来的常把汉字的字体也写成 Arial，引擎照着找，里面没有汉字就画成方框。
+  const font=(name,rest='w:ascii="Arial" w:hAnsi="Arial"')=>'<w:rFonts '+rest+' w:eastAsia="'+name+'"/>', line=name=>'<w:p><w:r><w:rPr>'+font(name)+'</w:rPr><w:t>正文第一段。</w:t></w:r></w:p>';
+  const styles=name=>'<w:styles '+ns+'><w:docDefaults><w:rPrDefault><w:rPr>'+font(name)+'</w:rPr></w:rPrDefault></w:docDefaults></w:styles>', header=name=>'<w:hdr '+ns+'>'+line(name)+'</w:hdr>', numbering=name=>'<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:rPr>'+font(name)+'</w:rPr></w:lvl></w:abstractNum></w:numbering>';
+  const parts=name=>({'word/styles.xml':styles(name),'word/header1.xml':header(name),'word/numbering.xml':numbering(name)}), names=['word/document.xml','word/styles.xml','word/header1.xml','word/numbering.xml'];
+  for(const name of ['Arial','Times New Roman','sans-serif','Courier New','Helvetica Neue','没见过的西文名'.replace(/./g,'x')]) {
+    const files=readZip(forEngine(fixture(line(name),parts(name))));
+    for(const part of names) { const text=files.get(part).toString(); assert.doesNotMatch(text,/w:eastAsia=/,name+part); assert.match(text,/w:ascii="Arial" w:hAnsi="Arial"/); }
+  }
+  // 中文字体的汉字名、拼音、英文名都照旧，原样送去画。
+  for(const name of ['仿宋_GB2312','FangSong_GB2312','SimSun','Microsoft YaHei','KaiTi','FZXBSK--GBK1-0','STXihei','PMingLiU','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Arial Unicode MS','MS Mincho','DengXian','LiSu','HYb2gj']) { const bytes=fixture(line(name),parts(name)); assert.equal(forEngine(bytes),bytes,name); }
+});
 test('blanks after the text of a right-aligned line become a right indent before drawing, by the same rule the closing is read with',()=>{
   // 引擎排靠右的一行时不算行尾的空格，Word 算。换成右缩进，来样和成品才是同一把尺子。
   const line=(text,props='<w:jc w:val="right"/>')=>'<w:p><w:pPr>'+props+'</w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">'+text+'</w:t></w:r></w:p>', body='<w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>'+'正文第一段说明有关情况，请结合实际认真抓好落实。'.repeat(3)+'</w:t></w:r></w:p>';

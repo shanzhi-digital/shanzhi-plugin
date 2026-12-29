@@ -326,10 +326,12 @@ test('blank lines for a seal or signature stay as they are',()=>{
     const {cleanDocx}=compileTemplate(settle(parseDocx(doc({signer:para(line,'right')})),()=>null));
     assert.doesNotMatch(readZip(cleanDocx).get('word/document.xml').toString(),/东山|王五|北京/,line);
   }
-  for(const line of ['王五联系电话：0000-1234567','王五电话：']){
-    const parsed=parseDocx(doc({b4:lines().b4+para(line)}));
-    assert.equal(parsed.blocks.find(b=>b.text===line).disposition,'REVIEW',line);
-  }
+  // 整行换成「联系信息」来填，姓名不留在模板里，也不进字段名。
+  const line='王五联系电话：0000-1234567', own=parseDocx(doc({b4:lines().b4+para(line)})), [s]=own.blocks.find(b=>b.text===line).slots, made=compileTemplate(own);
+  assert.deepEqual([s.label,s.start,s.end],['联系信息',0,line.length]);
+  assert.doesNotMatch(readZip(made.cleanDocx).get('word/document.xml').toString()+JSON.stringify(made.manifest),/王五/);
+  // 后面空着的只有名称，换掉就没有了，留给用户决定。
+  assert.equal(parseDocx(doc({b4:lines().b4+para('王五电话：')})).blocks.find(b=>b.text==='王五电话：').disposition,'REVIEW');
   // 经办栏不是签名栏，也不会顶替真正的落款。
   const contact=parseDocx(doc({b4:lines().b4+para('单位负责人：')}));
   assert.equal(value(contact,'signer'),'示例市人民政府办公室');
