@@ -163,6 +163,12 @@ test('闸：用户同意留下的字、自己起的栏目名照样能存，成�
   assert.match(renderDocument({...c,fields:{title:'关于示例的通知',[c.manifest.fields[1].key]:'新要求'},bodyMarkdown:'新正文。'}).docx.length+'',/^\d+$/);
 });
 
+test('闸：来样里的标记写成英文的，用户改了栏目名照样能存；编号不是标记名的仍然拦',()=>{
+  const q = parseDocx(fixture(p('{{标题}}')+p('{{PROJECT_NAME}}')+p('{{正文}}'))), named = change(q,[{id:q.blocks[1].id,disposition:'FIELD',label:'项目名称'}]), c = compileTemplate(named);
+  assert.deepEqual([c.manifest.fields[1].key,c.manifest.fields[1].label],['PROJECT_NAME','项目名称']); assert.deepEqual(strays(named,c),[]); assert.deepEqual(strays(q,compileTemplate(q)),[]);
+  assert.equal(strays(named,{...c,manifest:{...c.manifest,fields:c.manifest.fields.map((f,i) => i ? {...f,key:'Kotonabe'} : f)}}).length,1);
+});
+
 test('标记旁边说不清的字列进「不会出现在新公文里」，不先去掉数字再判断',()=>{
   for (const t of ['{{发文代字}}第23号','第79期　{{发布日期}}','陈晴电话：{{电话}}','Amy Chen {{经办人}}']) { const q = parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))); assert.equal(q.blocks[1].disposition,'REVIEW',t); assert.ok(unsaid(q).lines.some(x => x.text === t.replace(/\s+/g,' ')),t); }
   for (const t of ['第{{期号}}期','联系电话：{{电话}}','附件1：{{附件}}']) assert.equal(parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))).blocks[1].disposition,'FIELD',t);

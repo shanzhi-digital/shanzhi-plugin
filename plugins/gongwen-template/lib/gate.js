@@ -104,7 +104,8 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
   for (const f of manifest.fields) {
     keys.add(f.key);
     if (!named(f.label,told,kept.words)) odd('栏目名',f.label);
-    if (!keyed.test(f.key) && !(f.key === f.label && told.has(f.label)) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
+    // 来样里的标记写成英文的，编号就是标记自己的名字，后来改了栏目名编号也不变。
+    if (!keyed.test(f.key) && !told.has(f.key.replace(/_\d{1,3}$/,'')) && !told.has(f.key) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
   }
   if (!same(manifest,['fields','flow','maxHeadingLevel']) || typeof manifest.flow !== 'boolean' || ![0,2,3].includes(manifest.maxHeadingLevel)) odd('字段的设置');
   const { anchors, blanks = {}, beside = {}, boxes = {}, imprint, ...rest } = bindings, numbers = list => list.every(x => typeof x === 'number');
