@@ -7,6 +7,8 @@ const val = n => n?.attrs?.['w:val'];
 const order = ('pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap ' +
   'overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc ' +
   'textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange').split(' ').map(name => 'w:'+name);
+/** 段落的排版属性，不含分节和修订记录。 */
+export const layoutProps = order.filter(name => !['w:sectPr','w:pPrChange'].includes(name));
 /** 段落属性按规范要求的先后排好。有的来样自己就是乱的，严格的软件会说文件损坏。 */
 export function sortProps(props) {
   const place = n => { const i = order.indexOf(n.name); return i < 0 ? order.length : i; };

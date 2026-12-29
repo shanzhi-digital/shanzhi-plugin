@@ -2,6 +2,7 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
+import {readBindings,readStyles} from './lib/handed.js';
 import {cpu,trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
@@ -1077,4 +1078,26 @@ test('长得像版记的普通表格不按版记收拾：放标题的能生成�
   full.manifest = {...full.manifest,fields:full.manifest.fields.map(f => f.label === '抄送' ? {...f,required:false} : f)};
   assert.equal(full.bindings.imprint,1);
   assert.deepEqual(['抄送：示例市教育局',''].map(cc => rows(written(full,{...values,[keyOf(full,'抄送')]:cc}))),[4,3]);
+});
+test('模板的样板和绑定被改过的，多出来的文字、域代码、算不出来的尺寸都不进成品，也不报错',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), values = {title:'新通知',signer:'新办公室',date:'2026年1月2日'}, body = '# 加强领导。各单位落实。\n内容。';
+  const loose = {...c,manifest:{...c.manifest,fields:c.manifest.fields.map(f => f.key === 'date' ? {...f,required:false} : f)}}, styles = JSON.parse(c.prototypes), sheet = own => JSON.stringify({...styles,h1:{...structuredClone(styles.body),...own}});
+  const plain = xml(written({...c,prototypes:sheet({})},values,body)), out = change => xml(written({...c,...change},values,body)), bound = own => ({prototypes:sheet({}),bindings:{...c.bindings,...own}});
+  // 换成别的内容的，和没有这一项写出来一样。
+  for (const own of [{beside:{signer:'abc'}},{beside:{signer:-5}},{beside:{signer:1e9}},{beside:[1]},{beside:null},{boxes:{[MAIN]:['-Infinity']}},{boxes:{[MAIN]:'x'}},{blanks:'x'},{imprint:'1'},{imprint:99}]) assert.equal(out(bound(own)),plain,JSON.stringify(own));
+  for (const own of [{blank:{}},{blank:[1]},{blank:['1','1']},{blank:[2,0]},{mark:{}},{mark:5},{count:[]},{long:{xml:5}},{long:{xml:'<w:p><w:r/>'}},{long:{xml:'<w:p><w:r/></w:p>'}}]) assert.equal(out({prototypes:sheet(own)}),plain,JSON.stringify(own));
+  const bindings = readBindings({beside:{a:12,b:'12',c:-1,d:1e9,e:null},boxes:{x:[1,2],y:[1,'2'],z:[NaN]},blanks:{a:[['年 月',true]],b:[['年',1]],c:'年'}});
+  assert.deepEqual({...bindings,imprint:0},{blanks:{a:[['年 月',true]]},beside:{a:12},boxes:{x:[1,2]},imprint:0});
+  for (const bad of ['{',null,'null',5,'{"body":{"xml":"<w:p>"}}']) assert.deepEqual(readStyles(bad,{'xmlns:w':'w'}),{});
+  const read = readStyles(sheet({mark:{},auto:5,count:'章',was:{}}),{'xmlns:w':'w'}).h1;
+  assert.deepEqual([read.mark,read.auto,read.count,read.was],[undefined,undefined,'章',undefined]);
+  const dated = blanks => texts(written({...loose,bindings:{...c.bindings,blanks}},{title:'新通知',signer:'新办公室'})).at(-1);
+  assert.equal(dated({date:[['旧签署人胡某某',false]]}),'新办公室');
+  assert.equal(dated({date:[['　　年　月　日',false]]}),'　　年　月　日');
+  // 样板里只有排版属性留下。
+  const dirty = '<w:r><w:rPr><w:rStyle w:val="a1"/><w:b/><w:rPrChange w:author="旧作者"/></w:rPr><w:t>旧说明</w:t><w:instrText>AUTHOR</w:instrText></w:r>', long = out({prototypes:sheet({long:{xml:'<w:p><w:hyperlink><w:r><w:t>旧链接</w:t></w:r></w:hyperlink>'+dirty.repeat(3)+'</w:p>'}})});
+  assert.match(long,/<w:rStyle w:val="a1"\/><w:b\/>/);
+  const whole = out({prototypes:sheet({xml:'<w:p><w:pPr><w:jc w:val="center"/><w:sectPr/><w:pPrChange w:author="旧作者"/></w:pPr>'+dirty+'<w:sdt/></w:p>'})});
+  assert.match(whole,/<w:jc w:val="center"\/>/);
+  for (const x of [long,whole]) assert.doesNotMatch(x,/旧|instrText|AUTHOR|sdt|Change/);
 });
