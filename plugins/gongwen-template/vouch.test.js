@@ -161,6 +161,15 @@ test('标记旁边说不清的字列进「不会出现在新公文里」，不�
   for (const t of ['第{{期号}}期','联系电话：{{电话}}','附件1：{{附件}}']) assert.equal(parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))).blocks[1].disposition,'FIELD',t);
 });
 
+test('一行用制表符、换行隔开几栏的，闸照样认得留下的字；断开后面多出来的字照样拦',()=>{
+  const cut = {制表符:'</w:t><w:tab/><w:t>',换行:'</w:t><w:br/><w:t>'};
+  for (const [name,x] of Object.entries(cut)) {
+    const r = build(p('联系人：{{联系人}}'+x+'联系电话：{{电话}}')); assert.equal(r.q.blocks[1].disposition,'FIELD',name); assert.deepEqual(strays(r.q,r.c),[],name);
+    const at = r.part('word/document.xml').indexOf(/<w:(?:tab|br)\/>/.exec(r.part('word/document.xml'))[0]), more = touched(r,'word/document.xml',t => t.slice(0,at)+t.slice(at).replace('联系电话：','陈晴联系电话：')); assert.equal(strays(r.q,more).length,1,name);
+    for (const old of ['陈晴','第23号','Amy Chen']) { const q = parseDocx(fixture(p('{{标题}}')+p('联系电话：{{电话}}'+x+old)+p('{{正文}}'))); assert.equal(q.blocks[1].disposition,'REVIEW',name+old); assert.ok(unsaid(q).lines.some(l => l.text.includes(old)),name+old); }
+  }
+});
+
 test('清名字、过闸都不会被长空格、长编号拖住',()=>{
   const blank = ' '.repeat(60000), many = 'a1-'.repeat(20000);
   const start = cpu();
