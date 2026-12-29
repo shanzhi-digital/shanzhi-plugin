@@ -40,11 +40,15 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
   const between = (a, b) => a && han(a.ch) !== han(b.ch) && /[\p{L}\p{N}]/u.test(a.ch) && /[\p{L}\p{N}]/u.test(b.ch) ? b.size/4 : 0;
   // 先不管折行，把每一截排在一条直线上。
   const rows = [[]];
-  let at = 0, x = Math.max(0,f.left+f.first), before;
+  // 从后往前记下每一处后面最近的制表符或换行，几万个制表符也只走一遍。
+  const upto = [];
+  for (let i = marks.length, near = i; i-- > 0;) { upto[i] = near; if (marks[i].tab || marks[i].cut) near = i; }
+  let at = 0, x = Math.max(0,f.left+f.first), before, nth = 0;
   for (const [i,m] of marks.entries()) {
-    if (m.cut) { rows.push([]); x = Math.max(0,f.left); before = undefined; continue; }
+    if (m.cut) { rows.push([]); x = Math.max(0,f.left); before = undefined; nth = 0; continue; }
     if (m.tab) {
-      const next = stops.find(s => s.x > x+1), end = marks.findIndex((n,k) => k > i && (n.tab || n.cut)), rest = marks.slice(i+1,end < 0 ? undefined : end), wide = rest.reduce((sum,n,k) => sum+n.wide+between(rest[k-1],n),0);
+      while (stops[nth]?.x <= x+1) nth++;
+      const next = stops[nth], rest = marks.slice(i+1,upto[i]), wide = rest.reduce((sum,n,k) => sum+n.wide+between(rest[k-1],n),0);
       // 右对齐、居中的制表位，后面那几个字往左让。
       x = !next ? (Math.floor(x/420)+1)*420 : Math.max(x,next.x-({right:wide,center:wide/2}[next.kind] || 0));
       before = undefined;

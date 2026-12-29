@@ -1048,6 +1048,10 @@ test('没写分节属性的文件也能编译，成品补上一节；前面有�
   const size = body => { const z = bare(fixture(body)); assert.doesNotMatch(xml(z).slice(-60),/sectPr/); return {...child(all(parseXml(xml(written(settledMaster(z),{title:'新通知'}))),'w:sectPr').at(-1),'w:pgSz').attrs}; };
   assert.deepEqual(size(p('{{标题}}')+p('{{正文}}')),{'w:w':'11906','w:h':'16838'});
   assert.deepEqual(size(p('{{标题}}')+'<w:p><w:pPr><w:sectPr><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr></w:p>'+p('{{正文}}')),{'w:w':'10000','w:h':'14000'});
+  // 分节属性夹在段落中间的，挪回最后。
+  const files = Object.fromEntries([...readZip(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')))].map(([n,d]) => [n,d.toString()])), [sect] = /<w:sectPr>.*<\/w:sectPr>/s.exec(files[MAIN]);
+  files[MAIN] = files[MAIN].replace(sect,'').replace(p('{{正文}}'),sect+p('{{正文}}'));
+  assert.match(xml(written(settledMaster(writeZip(files)),{title:'新通知',signer:'新办公室'})),/新通知.*内容。.*新办公室(?:(?!<w:p>).)*<w:sectPr>(?:(?!<w:sectPr>).)*<\/w:body>/s);
 });
 test('几行的字段又写了一遍栏目名，先去掉再数行数',()=>{
   const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('签发人：{{签发人}}'))), key = keyOf(c,'签发人');
@@ -1063,6 +1067,8 @@ test('一行连一个字都放不下时照样排，不出错；几万字的一�
   const spent = run => { const from = cpu(); run(); return cpu()-from; };
   const plain = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), long = spent(() => written(plain,values,'示'.repeat(60000)));
   assert.ok(long < 1000,'60000 字用了 '+long+' 毫秒');
+  const tabbed = settledMaster.bind(null,fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:r><w:t>{{落款}}</w:t>'+'<w:tab/>'.repeat(40000)+'</w:r></w:p>')), tabs = spent(tabbed);
+  assert.ok(tabs < 1500,'四万个制表符用了 '+tabs+' 毫秒');
   const parsed = parseDocx(fixture(p('关于开展示例工作的通知','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各示例单位：')+p('各单位要按照有关规定认真办理，并及时上报。')+p('示例市办公室','<w:pPr><w:jc w:val="right"/></w:pPr>')+p('2025年6月1日','<w:pPr><w:jc w:val="right"/></w:pPr>')+'<w:p>'+run('星城')+'<w:r><w:t></w:t></w:r>'.repeat(4500)+run('办公室　2025年6月1日印发')+'</w:p>'));
   for (const b of parsed.blocks) if (b.disposition === 'REVIEW') b.disposition = 'REMOVE';
   assert.equal(parsed.blocks.at(-1).role,'print_info');
@@ -1075,6 +1081,8 @@ test('长得像版记的普通表格不按版记收拾：放标题的能生成�
   const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+table([p('{{收件单位}}'),p('')]))), rows = docx => all(parseXml(xml(docx)),'w:tr').length;
   assert.equal(c.bindings.imprint,undefined);
   assert.equal(rows(written(c,{title:'新通知',[keyOf(c,'收件单位')]:'示例单位'})),2);
+  // 登记的第几张被改成指着普通表格的，当没有。
+  for (const imprint of [0,1,99,-1]) assert.equal(xml(written({...c,bindings:{...c.bindings,imprint}},{title:'新通知',[keyOf(c,'收件单位')]:'示例单位'})),xml(written(c,{title:'新通知',[keyOf(c,'收件单位')]:'示例单位'})));
   // 前面另有一张表格的，记的是第二张；没填抄送时那一行收起来，前面的表格不动。
   const full = settledMaster(fixture(p('{{标题}}')+table([p('{{收件单位}}'),p('')])+p('{{正文}}')+p('抄送：{{抄送}}')+p('示例市办公室　2025年6月1日印发'))), values = {title:'新通知',[keyOf(full,'收件单位')]:'示例单位',print_info:'示例市办公室　2026年1月2日印发'};
   full.manifest = {...full.manifest,fields:full.manifest.fields.map(f => f.label === '抄送' ? {...f,required:false} : f)};
@@ -1105,6 +1113,11 @@ test('模板的样板和绑定被改过的，多出来的文字、域代码、�
   const dated = blanks => texts(written({...loose,bindings:{...c.bindings,blanks}},{title:'新通知',signer:'新办公室'})).at(-1);
   assert.equal(dated({date:[['旧签署人胡某某',false]]}),'新办公室');
   assert.equal(dated({date:[['　　年　月　日',false]]}),'　　年　月　日');
+  // 哪一级的样板不是样板，只当那一级没有；数字算出来是无穷大的、位数离谱的不带，颜色这样像数字的不动。
+  for (const bad of [false,0,'',5,'x',[],{},{xml:5}]) assert.equal(xml(written({...c,prototypes:JSON.stringify({...styles,h3:bad})},values,'内容。')),xml(written(c,values,'内容。')),JSON.stringify(bad));
+  const sheets = props => out({prototypes:JSON.stringify({...styles,body:{...styles.body,xml:'<w:p><w:pPr><w:ind w:left="1e400" w:firstLine="640"/></w:pPr><w:r><w:rPr>'+props+'</w:rPr></w:r></w:p>'}})}).match(/<w:p>(?:(?!<w:p>).)*内容。/)[0];
+  for (const v of ['1e500','Infinity','NaN','-Infinity','99999999999','0x20','']) assert.doesNotMatch(sheets('<w:sz w:val="'+v+'"/><w:spacing w:val="'+v+'"/>'),/Infinity|NaN|1e|99999|0x|w:sz w|w:left=/,v);
+  assert.match(sheets('<w:color w:val="1E5000"/><w:sz w:val="32"/><w:spacing w:val="-4"/>'),/w:firstLine="640".*<w:color w:val="1E5000"\/>.*<w:sz w:val="32"\/>/);
   // 样板里只有排版属性留下。
   const dirty = '<w:r><w:rPr><w:rStyle w:val="a1"/><w:b/><w:rPrChange w:author="旧作者"/></w:rPr><w:t>旧说明</w:t><w:instrText>AUTHOR</w:instrText></w:r>', long = out({prototypes:sheet({long:{xml:'<w:p><w:hyperlink><w:r><w:t>旧链接</w:t></w:r></w:hyperlink>'+dirty.repeat(3)+'</w:p>'}})});
   assert.match(long,/<w:rStyle w:val="a1"\/><w:b\/>/);
