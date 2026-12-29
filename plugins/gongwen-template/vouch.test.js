@@ -97,6 +97,21 @@ test('红头看不出是单位、文种的，照样留但列给用户看',()=>{
   for (const t of ['示例市教育局文件','示例市人民政府','示例大学']) assert.doesNotMatch(notes(t),/核对/,t);
 });
 
+test('书签、图形、合起来撑宽的几截字重新编号，成对的仍然成对；认不出的标记去掉，里面的段落留下',()=>{
+  const shape = (id,type) => '<w:p><w:r><w:pict><v:shapetype id="'+id+'" coordsize="21600,21600" path="m,l,21600r21600,21600l21600,xe"/><v:shape type="#'+id+'" style="width:90pt;height:20pt" stroked="t"/></w:pict></w:r></w:p>';
+  const fit = t => run(t,'<w:rPr><w:fitText w:val="1200" w:id="1391234567"/></w:rPr>');
+  const r = build('<w:p><w:bookmarkStart w:id="77" w:name="_陈青舟"/>'+fit('联系')+fit('电话')+run('：{{电话}}')+'<w:bookmarkEnd w:id="77"/></w:p>'+shape('Kotonabe')+'<w:陈晴 w:val="x">'+p('联系人：{{联系人}}')+'</w:陈晴>'), doc = r.part('word/document.xml');
+  assert.doesNotMatch(r.all,/陈晴|陈青舟|Kotonabe|1391234567/);
+  assert.match(doc,/<w:bookmarkStart w:id="1" w:name="GwtMark1"\/>/); assert.match(doc,/<w:bookmarkEnd w:id="1"\/>/);
+  assert.equal((doc.match(/<w:fitText [^>]*w:id="1"/g) || []).length,2);
+  const type = /<v:shapetype [^>]*\bid="([^"]*)"/.exec(doc)[1]; assert.match(type,/^GwtShape\d+$/); assert.ok(doc.includes('type="#'+type+'"'));
+  assert.match(doc,/联系人：/); assert.deepEqual(strays(r.q,r.c),[]);
+});
+test('排版设置里的取值也查：语言代号的位置写不了名字',()=>{
+  const made = lang => { const r = build(p('{{正文}}'),{'word/settings.xml':'<w:settings '+ns+'><w:defaultTabStop w:val="420"/><w:themeFontLang w:val="'+lang+'" w:eastAsia="zh-CN"/></w:settings>'},link('se','settings','settings.xml')); assert.deepEqual(strays(r.q,r.c),[]); return r.part('word/settings.xml'); };
+  assert.match(made('en-US'),/w:val="420".*w:val="en-US" w:eastAsia="zh-CN"/); assert.match(made('en-Wanglei'),/w:val="420"/); assert.doesNotMatch(made('en-Wanglei'),/Wanglei/);
+});
+
 // ---- 保存前的最后一道闸 ----
 const sound = () => build(p('联系电话：{{电话}}')+p(long)+'<w:p><w:r><w:pict><v:shape id="p1" style="width:9pt;height:9pt"><v:imagedata r:id="img"/></v:shape></w:pict></w:r></w:p>'+p('落实经费',num(70)),{'word/numbering.xml':list('（%1）'),'word/media/a.png':png},numbered+link('img','image','media/a.png'));
 const touched = (r,part,f) => ({...r.c,cleanDocx:writeZip(new Map([...r.files].map(([name,data]) => [name,name === part ? Buffer.from(f(String(data))) : data])))});

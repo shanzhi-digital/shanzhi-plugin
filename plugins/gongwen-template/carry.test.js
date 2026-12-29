@@ -226,6 +226,20 @@ test('图片颜色配置里的版权、描述、设备文字清掉，颜色数�
   assert.equal(pixels(clean),pixels(withIcc(icc)));
   for (const broken of [Buffer.from('OLDbroken'),Buffer.concat([Buffer.alloc(128),Buffer.from('cprtOLDtel 13800001111')])]) for (const data of [cleanImage(withIcc(broken),'png'),cleanImage(smallJpeg(app2(broken)),'jpeg')]) assert.ok(!ok(data).includes('ICC_PROFILE') && !data.includes('iCCP'));
 });
+test('图片里规定了长度的地方，多出来的不带走；和图片类型对不上的、和文字指到同一段的颜色标签也不带',()=>{
+  const seg = (mark,...x) => { const data = Buffer.concat(x.map(y => Buffer.from(y))), h = Buffer.from([0xff,mark,0,0]); h.writeUInt16BE(data.length+2,2); return Buffer.concat([h,data]); };
+  // 调色方式那一段只有十二个字节有规定，里面的版本、标志也不照抄。
+  const adobe = cleanImage(smallJpeg(seg(0xee,'Adobe',[0,100,79,76,68,49,1],'OLDname 13800001111')),'jpeg');
+  assert.ok(!text(adobe).includes('OLD') && !text(adobe).includes('13800001111')); assert.deepEqual([...adobe.subarray(adobe.indexOf('Adobe'),adobe.indexOf('Adobe')+12)],[...Buffer.from('Adobe'),0,100,0,0,0,0,1]);
+  // 算术编码的照片 Word 本来就不显示，读不通，整张不带。
+  assert.equal(cleanImage(smallJpeg(seg(0xcc,'OLDname')),'jpeg'),null);
+  // 文字标签和颜色标签指到同一段的，整个配置不要。
+  const shared = colours([['gXYZ','XYZ \0\0\0\0'+'\0\0\x83\x04'.repeat(3)]]), entry = [...Array(shared.readUInt32BE(128)).keys()].map(i => 132+i*12), at = name => entry.find(i => shared.toString('latin1',i,i+4) === name);
+  shared.copy(shared,at('cprt')+4,at('gXYZ')+4,at('gXYZ')+12); shared.write('OLDn',shared.readUInt32BE(at('gXYZ')+4)+4,'latin1');
+  assert.ok(!cleanImage(smallJpeg(app2(shared)),'jpeg').includes('ICC_PROFILE')); assert.ok(cleanImage(smallJpeg(app2(colours())),'jpeg').includes('ICC_PROFILE'));
+  // 彩色图的透明色规定是六个字节，写成一长串的不是透明色。
+  assert.ok(!cleanImage(png([255,0,0],chunk('tRNS',Buffer.from('OLDname'))),'png').includes('OLDname')); assert.ok(cleanImage(png([255,0,0],chunk('tRNS',Buffer.from([0,255,0,0,0,0]))),'png').includes('tRNS'));
+});
 test('老式 BMP 的高度没有负数，又高又窄的图不会被截短',()=>{
   const b = Buffer.alloc(26+768+50000*4,7);
   b.write('BM'); b.writeUInt32LE(b.length,2); b.writeUInt32LE(794,10); b.writeUInt32LE(12,14); b.writeUInt16LE(1,18); b.writeUInt16LE(50000,20); b.writeUInt16LE(1,22); b.writeUInt16LE(8,24);
