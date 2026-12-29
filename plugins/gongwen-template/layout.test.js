@@ -220,7 +220,8 @@ test('whatever stops the save names the words, and doing what it says always let
   // 旧文字本来就清掉了还留着，逐段改没有用，最后一条路是在来样里删掉再导入。
   const left=broken(leave('旧附注内容')),stuck=await imported(t,drawing(),form(p('旧附注内容')),{checkTemplate:left}),{layout}=await stuck.preview();
   assert.match(layout.issues[0].text,/「旧附注内容」.*在来样里删掉这几个字.*重新导入/);
-  const again=await imported(t,drawing(),form(),{checkTemplate:left}),seen=await again.preview();
+  // 来样里删掉以后，编译也就没有这几个字可留了。
+  const again=await imported(t,drawing(),form()),seen=await again.preview();
   assert.notEqual(seen.layout.status,'stop');
   assert.equal((await again.rpc.confirmImportDraft(again.draftId,again.revision,seen.cleanHash,'s')).status,'SAVED');
 });

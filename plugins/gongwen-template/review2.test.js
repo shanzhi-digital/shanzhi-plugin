@@ -39,9 +39,11 @@ async function draft(t,...rows){
 }
 
 test('text beside a marker follows the same rule as any other kept text',()=>{
-  for(const rows of [['翟明签字日期：{{日期}}'],['{{翟明签字}}{{日期}}'],[table('翟明签字日期：','{{日期}}')]]){
+  for(const rows of [['翟明签字日期：{{日期}}'],['{{翟明签字}}{{日期}}']]){
     assert.throws(()=>compileTemplate(finished(point(doc(...rows),'date',rows[0].startsWith('<')?'b2':'b1'))),{code:'RESIDUE'},rows[0]);
   }
+  // 写在标记左边一格的，识别时就不替用户留下。
+  const cell=point(doc(table('翟明签字日期：','{{日期}}')),'date','b2'); assert.equal(cell.blocks[0].disposition,'REVIEW'); assert.doesNotMatch(lines(compileTemplate(finished(cell)).cleanDocx).join(''),/翟明/);
   assert.ok(compileTemplate(doc('{{标题}}','承诺日期：{{日期}}','{{正文}}')));
 });
 test('a unit name built from ordinary words is not a column name',()=>{

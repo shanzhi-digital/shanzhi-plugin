@@ -2,7 +2,7 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
-import {trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
+import {trackA,trackB,trackC,fixture,ns,run,hiddenSample,agree} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
 import {overview} from './lib/review.js';
@@ -51,7 +51,7 @@ test('B strips revisions, metadata, seal, print table and both text box branches
     for (const [name,buf] of readZip(bytes)) if (!name.endsWith('.png')) parseXml(buf);
   }
   assert.equal(xml(docx,'word/header1.xml').match(/新通知/g).length,2);
-  assert.match(xml(docx),/Local.*一、部署.*（一）责任.*按时办结/);
+  assert.match(xml(docx),/GwtStyle1.*一、部署.*（一）责任.*按时办结/);
   for(const value of Object.values(fields)) assert.ok(xml(docx).includes(value));
 });
 test('C protected cells stay blank and form content wraps',()=>{
@@ -135,12 +135,12 @@ test('hyperlink fields keep only the visible words and drop addresses in every b
   for(const body of [complex(' HYPERLINK "'+url+'" '),complex(' HYPER','LINK \\l "书签王五" '),simple]){
     const parsed=parseDocx(fixture(body+shape));
     assert.equal(parsed.blocks[0].text,'{{标题}}见办事指南。');
-    const out=data(compileTemplate(parsed).cleanDocx);
+    const out=data(compileTemplate(agree(parsed)).cleanDocx);
     assert.match(out,/办事指南/);
     assert.doesNotMatch(out,/internal|王五|HYPERLINK|fldChar|instrText|fldSimple|gfxdata|href/);
   }
   for(const nested of [complex(' HYPERLINK "x" ').replace(run('办事指南'),mark('begin')+instr(' TOC ')+mark('separate')+run('1')+mark('end')),
-    '<w:p>'+run('{{标题}}')+instr(' HYPERLINK "x" ')+'</w:p>',complex(' HYPERLINKED "x" ')]) assert.doesNotMatch(data(compileTemplate(parseDocx(fixture(nested))).cleanDocx),/HYPERLINK|TOC|fldChar|instrText/);
+    '<w:p>'+run('{{标题}}')+instr(' HYPERLINK "x" ')+'</w:p>',complex(' HYPERLINKED "x" ')]) assert.doesNotMatch(data(compileTemplate(agree(parseDocx(fixture(nested)))).cleanDocx),/HYPERLINK|TOC|fldChar|instrText/);
 });
 test('machine-written control labels never become fields, while readable names keep their policy',()=>{
   const control=(tag,alias,text)=>'<w:sdt><w:sdtPr>'+(alias?'<w:alias w:val="'+alias+'"/>':'')+(tag?'<w:tag w:val="'+tag+'"/>':'')+'</w:sdtPr><w:sdtContent>'+p(text)+'</w:sdtContent></w:sdt>';
@@ -199,7 +199,7 @@ test('full-width numbers, bracket variants, identity numbers and cached page tex
     assert.throws(()=>compileTemplate(keep(text)),{code:'RESIDUE',message:/具体姓名/},text);
   for(const text of ['负责人签字：','联系人：见附件','申请人：','负责人：（签字）','审核人：意见','联系人：XXX','审核人：年 月 日','负责人：   ','联系人：职务：']) assert.ok(compileTemplate(keep(text)),text);
   // 同一段里字段以外的文字、字段名本身也要查。
-  assert.throws(()=>compileTemplate(parseDocx(fixture(p('{{标题}}')+p('联系人：张三，电话：{{电话}}')))),{code:'RESIDUE',message:/\{\{联系人\}\}/});
+  assert.throws(()=>compileTemplate(agree(parseDocx(fixture(p('{{标题}}')+p('联系人：张三，电话：{{电话}}'))))),{code:'RESIDUE',message:/\{\{联系人\}\}/});
   assert.ok(compileTemplate(parseDocx(fixture(p('{{标题}}')+p('联系人：{{联系人}}，电话：{{电话}}')))));
   assert.throws(()=>compileTemplate(parseDocx(fixture(p('{{经办人：张三}}')))),{code:'RESIDUE',message:/字段名/});
   const mark=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
@@ -245,7 +245,7 @@ test('a section break inside the body no longer pushes the signature onto a new 
     // 夹具末尾自带一节，去掉。
     zip.set('word/document.xml',Buffer.from(zip.get('word/document.xml').toString().replace(/<w:sectPr>(?:(?!<w:sectPr>).)*<\/w:sectPr><\/w:body>/,'</w:body>')));
     const parsed=parseDocx(writeZip(zip));
-    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：',signer:'新单位'},bodyMarkdown:'新正文。'}).docx);
+    const c=compileTemplate(parsed),out=xml(renderDocument({...c,fields:{title:'新函',addressee:'各单位：',signer:'新单位'},bodyMarkdown:'新正文。'}).docx).replace(/GwtPart\d+/g,id=>'ft'+new RegExp('Id="'+id+'"[^>]*footer(\\d)').exec(xml(c.cleanDocx,'word/_rels/document.xml.rels'))[1]);
     return {notes:c.notes,sections:out.match(/<w:sectPr>.*?<\/w:sectPr>/g),out};
   };
   // 第一页没有页码、第二节起有：合成一节，首页留空，其余页沿用第二节页脚，页码从头连续。
@@ -277,9 +277,9 @@ test('the settings relationship never reuses an id from the sample',()=>{
   const rel='<Relationship Id="GwtSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';
   const c=compileTemplate(parseDocx(fixture(p('{{标题}}'),{'word/footer1.xml':'<w:ftr '+ns+'>'+p('1')+'</w:ftr>','word/settings.xml':'<w:settings '+ns+'><w:evenAndOddHeaders/></w:settings>'},rel)));
   const ids=[...xml(c.cleanDocx,'word/_rels/document.xml.rels').matchAll(/ Id="([^"]*)"/g)].map(m=>m[1]);
-  assert.equal(new Set(ids).size,ids.length);
+  assert.ok(ids.includes('GwtSettings') && ids.every(id=>/^Gwt(?:Part\d+|Settings)$/.test(id)),ids.join());
   const forged=readZip(c.cleanDocx);
-  forged.set('word/_rels/document.xml.rels',Buffer.from(xml(c.cleanDocx,'word/_rels/document.xml.rels').replace('GwtSettings_','GwtSettings')));
+  forged.set('word/_rels/document.xml.rels',Buffer.from(xml(c.cleanDocx,'word/_rels/document.xml.rels').replace('GwtPart1','GwtSettings')));
   assert.throws(()=>auditPackage(writeZip(forged),true),{code:'INTEGRITY',message:/编号重复/});
 });
 test('slot count errors tell an empty template from an oversized form',()=>{
@@ -325,13 +325,13 @@ test('historical entities in style names never leave the sample',()=>{
   for(const value of ['电话 138 0000 1111','旧发〔2023〕17号','2023年12月1日','预算50万元']){
     const parsed=parseDocx(fixture(p('{{标题}}'),{'word/styles.xml':'<w:styles '+ns+'><w:style w:styleId="Local"><w:name w:val="'+value+'"/></w:style></w:styles>'}));
     const made=xml(compileTemplate(parsed).cleanDocx,'word/styles.xml');
-    assert.ok(!made.includes(value) && /w:styleId="Local"><w:name w:val="模板样式 1"/.test(made),made);
+    assert.ok(!made.includes(value) && /w:styleId="GwtStyle1"><w:name w:val="模板样式 1"/.test(made),made);
   }
 });
 test('historical sentences on either side of explicit slots still block compilation',()=>{
   const sentence='本次会议确定由办公室负责处理后续事项';
   for(const value of [sentence+'{{标题}}','{{标题}}'+sentence,'{{标题}}'+sentence+'{{日期}}']){
-    assert.throws(()=>compileTemplate(parseDocx(fixture(p(value)))),{code:'RESIDUE'});
+    assert.throws(()=>compileTemplate(agree(parseDocx(fixture(p(value))))),{code:'RESIDUE'});
   }
 });
 test('manual and automatic headings retain amounts, dates and a second apparent prefix',()=>{
@@ -541,17 +541,17 @@ test('zero numId cancels inherited numbering and ilvl without numbering.xml',()=
 
 test('PANOSE and numeric layout attributes are not prose, descriptive story attributes still audited',()=>{
   const digits = '02020603050405020304';
-  const fonts = '<w:fonts '+ns+'><w:font w:name="Test"><w:panose1 w:val="'+digits+'"/></w:font></w:fonts>';
+  const fonts = '<w:fonts '+ns+'><w:font w:name="Arial"><w:panose1 w:val="'+digits+'"/></w:font></w:fonts>';
   const part = '<w:p xmlns:w14="urn:test" w14:paraId="13800001111" w14:textId="'+digits+'">'+
-    '<w:pPr><w:ind w:left="'+digits+'"/><w:rPr><w:rFonts w:ascii="Test"/><w:color w:val="'+digits+'"/></w:rPr></w:pPr>'+
+    '<w:pPr><w:ind w:left="'+digits+'"/><w:rPr><w:rFonts w:ascii="Arial"/><w:color w:val="'+digits+'"/></w:rPr></w:pPr>'+
     '<w:bookmarkStart w:id="'+digits+'" w:name="Test"/>'+run('{{标题}}')+'</w:p>';
   const control = '<w:sdt><w:sdtPr><w:tag w:val="电话"/></w:sdtPr><w:sdtContent>'+p('13800001111')+'</w:sdtContent></w:sdt>';
   const c = compileTemplate(parseDocx(fixture(part+control,{'word/fontTable.xml':fonts})));
   assert.match(xml(previewDocument(c),'word/fontTable.xml'),/02020603050405020304/);
   const unsafe = '<w:hdr '+ns+'><w:p><w:r><w:pict><v:shape style="width:12pt" name="电话13800001111"/></w:pict></w:r></w:p></w:hdr>';
-  // 图形上的中文说明直接去掉，只剩数字的仍由检查拦下。
+  // 图形上的说明直接去掉，中文英文一样。
   assert.doesNotMatch(xml(compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe}))).cleanDocx,'word/header1.xml'),/电话|13800001111/);
-  assert.throws(()=>compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe.replace('电话13800001111','tel 13800001111')}))),{code:'RESIDUE'});
+  assert.doesNotMatch(xml(compileTemplate(parseDocx(fixture(part,{'word/header1.xml':unsafe.replace('电话13800001111','tel 13800001111')}))).cleanDocx,'word/header1.xml'),/tel|13800001111/);
 });
 
 test('PAGE and NUMPAGES fields and pure header/footer numbers survive compilation and rendering',()=>{
@@ -817,7 +817,8 @@ test('only local previews remove run fonts and replace sample run decoration, in
     assert.match(xml(bytes),/w:pBdr.*w:spacing.*w:ind.*w:jc.*w:b\/.*w:i\/.*C00000.*w:sz .*w:szCs/);
     assert.equal(textOf(parseXml(xml(bytes,'word/header1.xml'))),(bytes===marked?'① ':'')+title);
     const paragraphs=all(parseXml(xml(bytes)),'w:p');
-    assert.deepEqual(paragraphs.map(p=>all(p,'w:pStyle')[0].attrs['w:val']),['Title','Body','Level1','Level2','Body','Body','Body']);
+    // 没有定义的样式引用去掉，有定义的换成我们自己起的编号。
+    assert.deepEqual(paragraphs.map(p=>all(p,'w:pStyle')[0]?.attrs['w:val']),['GwtStyle1',...Array(6).fill(undefined)]);
     const text=paragraphs.map(textOf);
     assert.equal(text[0],bytes===marked?'① '+title+' / ② '+date:title+' / '+date);
     assert.equal(text[2],'一、督查重点内容');
@@ -880,7 +881,7 @@ test('mixed page fields retain review and explicit slots, only alternate non-pag
   const parsed=parse('<w:p>'+run('经办人：李敏    第 ')+complex+run(' 页')+'</w:p>'+
     '<w:p>'+simple+run(' 核对：王明')+'</w:p><w:p>'+run('{{标题}}')+simple+'</w:p>'+box(page)+alt(page));
   const rows=parsed.blocks.filter(b=>b.part!==MAIN && b.text);
-  assert.deepEqual(rows.map(b=>b.disposition),['REVIEW','REVIEW','FIELD','KEEP','KEEP','KEEP']);
+  assert.deepEqual(rows.map(b=>b.disposition),['REVIEW','REVIEW','REVIEW','KEEP','KEEP','KEEP']);
   assert.equal(rows[2].slots[0].key,'title');
   assert.ok(rows.slice(3).every(b=>b.role==='page'));
   assert.throws(()=>compileTemplate(parsed),{code:'REVIEW'});
@@ -900,7 +901,7 @@ test('normalized Chinese tags preserve manual policy and distinct print fields',
 });
 
 test('inline body tags retain fixed text and automatic flow stops at structural boundaries',()=>{
-  const c=compileTemplate(parseDocx(fixture(p('正文：{{正文}}（请立即执行）'))));
+  const c=compileTemplate(agree(parseDocx(fixture(p('正文：{{正文}}（请立即执行）')))));
   assert.equal(c.manifest.flow,false);
   assert.equal(textOf(parseXml(xml(renderDocument({...c,fields:{body:'内容'}}).docx))),'正文：内容（请立即执行）');
   assert.equal(parseDocx(fixture(p('  {{正文}}　'))).blocks[0].disposition,'FLOW');
@@ -923,8 +924,8 @@ test('inline body tags retain fixed text and automatic flow stops at structural 
 test('first nonempty run supplies FLOW font and size, pale colors darken only on annotated slots',()=>{
   const props='<w:rPr><w:rFonts w:eastAsia="仿宋"/><w:color w:val="FFFFFF" w:themeColor="background1"/>'+
     '<w:sz w:val="38"/><w:highlight w:val="yellow"/><w:shd w:fill="000080"/></w:rPr>';
-  const c=compileTemplate(parseDocx(fixture('<w:p>'+run('固定 {{标题}}',props)+'</w:p><w:p><w:r><w:t/></w:r>'+
-    run('{{正文}}',props.replace('FFFFFF','EAEAEA'))+'</w:p>')));
+  const c=compileTemplate(agree(parseDocx(fixture('<w:p>'+run('固定 {{标题}}',props)+'</w:p><w:p><w:r><w:t/></w:r>'+
+    run('{{正文}}',props.replace('FFFFFF','EAEAEA'))+'</w:p>'))));
   assert.match(JSON.parse(c.prototypes).body.xml,/仿宋.*w:sz w:val="38"/);
   const [fixed,...touched]=all(parseXml(xml(previewDocument(c))),'w:r');
   assert.equal(child(child(fixed,'w:rPr'),'w:color').attrs['w:val'],'FFFFFF');
@@ -992,7 +993,7 @@ test('standalone cc in an imported imprint fills only missing punctuation and st
 });
 
 test('cc respects fixed labels and punctuation on either side of each occurrence',()=>{
-  const c=compileTemplate(parseDocx(fixture(p('抄送：{{cc}}。')+p('分送：{{cc}}')+p('{{cc}}.')+p('另发：{{cc}}（存档）'))));
+  const c=compileTemplate(agree(parseDocx(fixture(p('抄送：{{cc}}。')+p('分送：{{cc}}')+p('{{cc}}.')+p('另发：{{cc}}（存档）')))));
   const lines=cc=>all(parseXml(xml(renderDocument({...c,fields:{cc}}).docx)),'w:p').map(textOf);
   assert.deepEqual(lines('市财政局'),['抄送：市财政局。','分送：市财政局','市财政局.','另发：市财政局（存档）']);
   assert.equal(lines('分送：市财政局。')[0],'抄送：市财政局。');

@@ -40,6 +40,9 @@ const fields = {title:'关于开展冬季安全检查的通知',addressee:'各�
 function write(parsed,values={},bodyMarkdown='新正文第一段。\n新正文第二段。') {
   const compiled = compileTemplate(parsed), docx = renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown}).docx;
   const body = child(child(parseXml(readZip(docx).get(MAIN)),'w:document'),'w:body').children.filter(n => n.attrs);
+  // 关系编号都换成了我们自己起的。核对页脚时看它指向哪个文件，再换回来样里的编号。
+  const files = readZip(docx), place = data => new Map([...String(data).matchAll(/Id="([^"]*)"[^>]*Target="([^"]*)"/g)].map(m => [m[1],m[2]])), now = place(files.get('word/_rels/document.xml.rels')), then = new Map([...place(parsed.files.get('word/_rels/document.xml.rels'))].map(([id,to]) => [to,id]));
+  for (const n of body.flatMap(n => all(n,'w:footerReference'))) { assert.match(n.attrs['r:id'],/^GwtPart\d+$/); n.attrs['r:id'] = then.get(now.get(n.attrs['r:id'])); }
   return {compiled,docx,body,texts:body.filter(n => n.name === 'w:p').map(textOf),sections:body.flatMap(n => all(n,'w:sectPr'))};
 }
 

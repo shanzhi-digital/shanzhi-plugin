@@ -7,7 +7,7 @@ import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
 import { blankColumns, besideSign, cardSide, columnGroups, columnName, groupAbove, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
-import { judge } from './kept.js';
+import { judge, unsure } from './kept.js';
 import { numberLevels } from './levels.js';
 import { brief, briefly, whole as full, written as shown } from './sight.js';
 
@@ -366,10 +366,11 @@ function setAside(b, s) {
 const toFill = (text, list) => !!list && list.every(x => blankDay.test(text.slice(x.start,x.end)));
 /** 整行只有空着的签字盖章栏。 */
 const toSign = (text, list) => toFill(text,list) && new RegExp(signMark+'|\\([^()]*章\\)').test(normal(text));
+/** 换掉字段以后这一段还剩什么，字段的位置用下划线代替。两处从同一个字开始的（前一处空着），先换长的那一处，不然后面的位置会错开。 */
+const besideOf = b => [...b.slots].sort((x,y) => y.start-x.start || y.end-x.end).reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text);
 /** 留在母版里的字，编译时过不过得了核对。和编译用的是同一套：固定保留的整行都查，字段只查旁边的字。 */
 function stays(b) {
-  // 两处从同一个字开始的（前一处空着），先换长的那一处，不然后面的位置会错开。
-  const rest = b.disposition === 'KEEP' ? b.text : [...b.slots].sort((x,y) => y.start-x.start || y.end-x.end).reduce((text,s) => text.slice(0,s.start)+'_'+text.slice(s.end),b.text);
+  const rest = b.disposition === 'KEEP' ? b.text : besideOf(b);
   return !personIn(rest) && (b.disposition === 'KEEP' || onlyLabels(rest,b.names)) && !judge(rest,b.disposition !== 'KEEP').problem;
 }
 /** 说不清归到哪一类的一行，里面有栏目名的照栏目处理。一个栏目名都没有的不动，返回假。 */
@@ -1305,6 +1306,8 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   bindCopies(blocks,b => picked.has(b.id) || manual.has(b.id));
   joinList(blocks,manual);
   keepPaste(blocks,manual);
+  // 来样写好的标记、控件，旁边留着说不清的字，整段先不要，由用户看过再定。用户指着这一段说是哪一项的，已经看过了。
+  for (const b of blocks) if (b.given && b.role !== 'cell' && b.disposition === 'FIELD' && !manual.has(b.id) && !picked.has(b.id) && unsure(besideOf(b),b.names).length) b.disposition = 'REVIEW';
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));

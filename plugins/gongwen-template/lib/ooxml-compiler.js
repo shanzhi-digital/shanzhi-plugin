@@ -5,12 +5,13 @@ import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, suppor
 import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
-import { judge } from './kept.js';
-import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
+import { judge, plainHead } from './kept.js';
+import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
 import { onRuns } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
+import { isMark } from './vouch.js';
 import { createFormatter, levelOf, sectionWidth, textWidth } from './format.js';
 import { textBoxes } from './boxes.js';
 import { containers, graphicItems, graphics, hasRedLine, isPlainLine, isPosition, length, lineRuns, lostGraphics, styleOf, typeShapes } from './graphics.js';
@@ -104,7 +105,7 @@ function firstTextFormat(p) {
  */
 /** 样板里的一截：只要格式，提示用的底色、偶尔出现的下划线这些去掉。 */
 function plainRun(props, odd) {
-  props.children = props.children.filter(n => !odd.includes(n.name));
+  props.children = props.children.filter(n => !odd.includes(n.name) && !Object.keys(n.attrs || {}).some(key => key.startsWith('r:')));
   const own = el('w:r',{},[props]);
   removeTint(own);
   return serializeXml(own);
@@ -132,6 +133,8 @@ function prototype(p, numbering, run, { level, lead = 0, format, turned, unlink,
   removeTint(child(clean,'w:r'));
   walk(clean,n => {
     if (n.children) n.children = n.children.filter(c => !/^(?:w:(?:sectPr|drawing|pict|bookmark.*|t|object)|mc:AlternateContent)$/.test(c.name));
+    // 样板里没有图、没有页眉页脚，用不到关系编号。
+    for (const key of Object.keys(n.attrs || {})) if (key.startsWith('r:')) delete n.attrs[key];
   });
   return { xml:serializeXml(clean), numbering };
 }
@@ -148,15 +151,17 @@ function cleanPart(doc, approved, links, output, media, docs, part, settings) {
     if (linked.test(n.name) && !Object.keys(n.attrs).some(key => key.startsWith('r:'))) return false;
     for (const attr of Object.keys(n.attrs || {})) {
       if (!/^r:|^o:relid$/.test(attr)) continue;
-      const rid = n.attrs[attr], link = links.get(rid);
+      const rid = n.attrs[attr], link = links.get(rid), own = kind => { if (!named.has(rid)) named.set(rid,'Gwt'+kind+(named.size+1)); return named.get(rid); };
       if (link?.type === 'image' && approved.has(n.imageId)) {
         const file = media.get(link.path);
         output.set(file.path,file.bytes);
-        // 关系编号有时就是原来的文件名，换成没有含义的。
-        for (let i = named.size+1; !named.has(rid); i++) if (!links.has('GwtImage'+i)) named.set(rid,'GwtImage'+i);
-        n.attrs[attr] = named.get(rid);
-        used.set(named.get(rid),{...link,path:file.path});
-      } else if (link && docs.has(link.path) && typeOf(link.path) === link.type) used.set(rid, link);
+        // 关系编号有时就是原来的文件名、人名，一律换成我们自己起的。
+        n.attrs[attr] = own('Image');
+        used.set(own('Image'),{...link,path:file.path});
+      } else if (link && docs.has(link.path) && typeOf(link.path) === link.type) {
+        n.attrs[attr] = own('Part');
+        used.set(own('Part'),link);
+      }
       else {
         if (linked.test(n.name)) return false;
         delete n.attrs[attr];
@@ -173,26 +178,25 @@ function cleanPart(doc, approved, links, output, media, docs, part, settings) {
     for (const level of all(bullets,'w:lvl')) level.children = level.children.filter(n => n.name !== 'w:lvlPicBulletId' || !ids.has(n.attrs['w:val']));
   }
   for (const [id, link] of links) {
-    if (docs.has(link.path) && typeOf(link.path) === link.type) used.set(id,link);
+    if (docs.has(link.path) && typeOf(link.path) === link.type && !named.has(id)) { named.set(id,'GwtPart'+(named.size+1)); used.set(named.get(id),link); }
   }
   const list = [...used].map(([id, link]) => [id,link.type,posix.relative(posix.dirname(part),link.path)]);
   if (part === MAIN && settings) {
-    let id = 'GwtSettings';
-    while (used.has(id)) id += '_';
-    list.push([id,'settings',posix.basename(SETTINGS)]);
+    list.push(['GwtSettings','settings',posix.basename(SETTINGS)]);
   }
   if (list.length) output.set(relPath(part), relationships(list));
 }
 function pack(parsed, docs, media, approved) {
   const out = new Map();
   const overrides = [];
+  const settings = parsed.settings && layoutSettings(plainSettings(parseXml(parsed.settings)));
   for (const [part,doc] of docs) {
-    cleanPart(doc, approved, parsed.rels.get(part), out, media, docs, part, parsed.settings);
+    cleanPart(doc, approved, parsed.rels.get(part), out, media, docs, part, settings);
     overrides.push(el('Override',{ PartName:'/'+part, ContentType:content+types[typeOf(part)]+'+xml' }));
     out.set(part, serializeXml(doc));
   }
-  if (parsed.settings) {
-    out.set(SETTINGS,parsed.settings);
+  if (settings) {
+    out.set(SETTINGS,settings);
     overrides.push(el('Override',{ PartName:'/'+SETTINGS, ContentType:content+'wordprocessingml.settings+xml' }));
   }
   const defaults = { rels:'application/vnd.openxmlformats-package.relationships+xml', xml:'application/xml' };
@@ -466,9 +470,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   for (const doc of docs.values()) dropMarks(doc);
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
-  const quoted = quoter((parsed.base || []).map(b => b.original ?? b.text).join('\n'));
-  plainStyles(docs,quoted);
-  plainTheme(docs);
+  // 先把名字、编号、取值清好，再取样板：样板里记的编号写法、样式和字体都从清过的来。
+  plainNames(docs);
   for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
   // 标题以上打出来的一串横线就是版头的线，字符原样留下，位置、粗细都和来样一样。
@@ -503,7 +506,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.apart && { number:true }), ...(long.colons*2 > long.n && { cut:'：' }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
-    if (mark) styles[role].mark = mark;
+    if (mark && isMark(mark)) styles[role].mark = mark;
     // full：这一级多数写着全文，不只是名称，如「第一条　为了……」。
     if (countOf(shape)) Object.assign(styles[role],{ count:countOf(shape), ...(peers.filter(b => b.text.trim().length > 40).length*2 >= peers.length && { full:true }) });
     // 来样章名一类的标题前后多数都空一行的，记下来，成品也空：[前面, 后面]。
@@ -555,12 +558,12 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       if (b.role === 'page' && !live.has(b.part)) livePageNumber(p);
       const column = personIn(b.text);
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
-      // 签批栏已经清空，页码和红头在识别时逐一核对过。
+      // 签批栏已经清空，页码和红头在识别时逐一核对过。红头看不出是单位名的，仍然列给用户。
       if (!b.readOnly && b.role !== 'page' && !(b.role === 'red_head' && b.text.trim().length <= 40 && !/[。；;！!？?]/.test(b.text))) {
         const {problem,ask} = judge(b.text,b.role === 'label');
         check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
         beside.push(...ask);
-      }
+      } else if (b.role === 'red_head' && !plainHead(b.text)) beside.push(b.text.trim().replace(/\s+/g,' '));
       continue;
     }
     if (b.disposition === 'FIELD') {
@@ -673,7 +676,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
   const rowed = besideOf(closing), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
-  const protos = Object.values(styles).map(s => s.xml+(s.long?.xml || '')).join(''), counted = plainNumbering(docs,protos,quoted);
+  const protos = Object.values(styles).map(s => s.xml+(s.long?.xml || '')).join(''), counted = plainNumbering(docs,protos);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);
   const cleanDocx = pack(parsed,docs,media,approved);

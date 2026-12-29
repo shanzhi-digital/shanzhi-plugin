@@ -1,6 +1,7 @@
 import { MAIN, fingerprints, normal } from './blocks.js';
 import { change } from './edit.js';
 import { createFormatter } from './format.js';
+import { strays } from './gate.js';
 import { hasImage, hasRedLine, isPlainLine } from './graphics.js';
 import { judge as nameLike } from './kept.js';
 import { ledger, unsaid } from './ledger.js';
@@ -185,11 +186,18 @@ function droppedNotes(dropped = [], parsed) {
     ...dropped.filter(x => x.kind !== 'label' && !(x.region === 'head' && /^(?:text|image)$/.test(x.kind))).map(({region,kind,text}) => ({...(region === 'head' && kind === 'line' ? {place:'红线'} : {}),
       text:place(region)+'里有'+(kind === 'line' ? '一条' : kind === 'text' ? '' : '一个')+(things[kind] || '东西')+(text ? '「'+clip(text)+'」' : '')+'没有放进模板，需要时请在成品里补上'}))];
 }
+export { strays };
 /**
- * 不用渲染就能查的。stops 是不能保存的：该有的字、栏目名或字段没了，或者混进了要清掉的旧文字。
+ * 不用渲染就能查的。stops 是不能保存的：该有的字、栏目名或字段没了，混进了要清掉的旧文字，或者有说不清来历的内容。
  * notes 是看起来不对、但不能断定的。papers 是涂好色、留着去渲染的两份稿子。
  */
 export function checkTemplate(parsed, compiled) {
+  // 说不清来历的一样都不能存，别的检查自己出了错也一样。
+  const odd = strays(parsed,compiled);
+  try { const seen = checkLook(parsed,compiled); return {...seen,stops:[...seen.stops,...odd]}; }
+  catch (error) { if (odd.length) return { stops:odd, notes:[], papers:{} }; throw error; }
+}
+function checkLook(parsed, compiled) {
   // 上传的不只是母版里的字，字段名、编号和正文样板也一起查。
   const packed = normal(JSON.stringify([compiled.manifest,compiled.bindings,compiled.prototypes])), stale = [...parsed.historical].find(mark => packed.includes(mark)), named = stale && compiled.manifest.fields.find(f => normal(f.label).includes(stale));
   const wanting = expected(parsed), { kept, fields, body } = wanting, { template, ids } = paintTemplate(compiled), // 每一条都要写明是哪几个字、去哪里改，而且照着改完一定存得了：不要了就清除，清不掉的从来样里删。

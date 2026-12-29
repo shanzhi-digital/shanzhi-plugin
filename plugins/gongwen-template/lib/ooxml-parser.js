@@ -8,7 +8,7 @@ import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, inPlace, normal, optionalHead, slot } from './blocks.js';
 import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
-import { takenFromText } from './kept.js';
+import { plainName } from './kept.js';
 import { spelled } from './carry.js';
 import { seen, sighted } from './sight.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
@@ -46,15 +46,15 @@ function hiddenRun(n, hiddenStyles) {
   const props = n.name === 'w:r' && child(n,'w:rPr');
   return !!props && (props.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle'))));
 }
-// 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。
-function controlLabel(props, inside, unnamed, paged) {
-  // 「经办人：张三」只取栏目名，字段名会随模板上传。
-  const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
-    .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
+// 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。「经办人：张三」只取栏目名。
+const namesOn = props => ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
+  .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
+// 字段名会随模板上传，也会告诉助手，所以只有整个由认识的栏目词拼成的才用，别的一律先叫「待命名栏目」，请用户起名。
+function controlLabel(names, inside, unnamed, paged) {
   // 控件里写着页码的，名称是机器编的。正文里的数字是金额、年份，仍是字段。
   if (!names.length || paged && /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
   const known = names.find(name => aliases.has(name.replace(/\s+/g,'')) || aliases.has(name.replace(/\s+/g,'').toLowerCase()));
-  return known || names.find(name => !takenFromText(name,inside)) || '待命名栏目'+(++unnamed.count);
+  return known || names.find(name => formFields.has(name) || plainName(name)) || '待命名栏目'+(++unnamed.count);
 }
 /** 这一支里有没有直接写着的文字。文本框里的不算。 */
 function written(branch) {
@@ -167,7 +167,7 @@ function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
       if (n.name === 'w:sdt') {
         const props = child(n, 'w:sdtPr'), content = child(n, 'w:sdtContent');
         if (!content) return [];
-        const label = controlLabel(props,all(content,'w:t').map(textOf).join('').replace(/\{\{[^{}]*\}\}/g,''),unnamed,edge || countsPages(content));
+        const names = namesOn(props), label = controlLabel(names,all(content,'w:t').map(textOf).join('').replace(/\{\{[^{}]*\}\}/g,''),unnamed,edge || countsPages(content));
         // 星数公文导出的控件标明了标题的位置，标题还没拟时靠它定位。
         if (/^xs:TITLE\|/.test(val(child(props,'w:alias')))) for (const p of parent.name === 'w:p' ? [parent] : all(content,'w:p')) p.titlePlace = true;
         // Word 和 WPS 自动生成的目录外面套着一层控件。
@@ -175,7 +175,7 @@ function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
         if (label && !all(content, 'w:t').length) {
           (child(content, 'w:p') || content).children.push(el('w:r', {}, [el('w:t', {}, [txt('')])]));
         }
-        visit(content, label ? { label, parent:control } : control, hiddenParagraph);
+        visit(content, label ? { label, names, parent:control } : control, hiddenParagraph);
         return lift(n,lift(content));
       }
       if (control && n.name === 'w:t') n.control = control;
@@ -206,7 +206,7 @@ function explicit(p, text, cell, warnings) {
   for (const n of runs(p)) {
     const next = offset + textOf(n).length;
     for (let control = n.control; control; control = control.parent) {
-      if (!controls.has(control)) controls.set(control, {...slot(control.label, offset, next, type, true),control:true});
+      if (!controls.has(control)) controls.set(control, {...slot(control.label, offset, next, type, true),control:true,names:control.names});
       controls.get(control).end = next;
     }
     offset = next;
@@ -219,23 +219,25 @@ function explicit(p, text, cell, warnings) {
         t.policy = 'user_only';
         t.policyLocked = true;
       }
-      if (t.label !== s.label) {
+      if (t.label !== s.label && !s.names.includes(t.label)) {
         warnings.add('内容控件「'+s.label+'」与字段「'+t.label+'」名称不一致，请人工核对字段含义。');
       }
     }
   }
   return inPlace(result);
 }
-/** 控件和来样里的标记同名的是同一个字段，用标记的编号。自动起的名称让开已有的标记。 */
+/** 控件和来样里的标记同名的是同一个字段，用标记的名称和编号：标记是写来样的人自己起的。自动起的名称让开已有的标记。 */
 function matchControls(blocks) {
   const slots = blocks.flatMap(b => b.slots), marks = new Map(slots.filter(s => !s.control).map(s => [s.label,s.key])), renamed = new Map();
   let n = 0;
   for (const s of slots) if (s.control) {
-    delete s.control;
-    if (/^待命名栏目\d+$/.test(s.label)) {
+    const same = (/^待命名栏目\d+$/.test(s.label) ? s.names : [s.label,...s.names]).find(name => marks.has(name));
+    delete s.control; delete s.names;
+    if (same) Object.assign(s,{label:same,key:marks.get(same)});
+    else if (/^待命名栏目\d+$/.test(s.label)) {
       if (!renamed.has(s.label)) { do n++; while (marks.has('待命名栏目'+n)); renamed.set(s.label,'待命名栏目'+n); }
       Object.assign(s,(({key,label}) => ({key,label}))(slot(renamed.get(s.label),0,0)));
-    } else if (marks.has(s.label)) s.key = marks.get(s.label);
+    }
   }
 }
 const formFields = new Set([
@@ -449,7 +451,8 @@ function formRows(doc, byNode) {
         continue;
       }
       if (!t || (!formFields.has(t) && (group.length > 1 || !values[0].slots.length))) continue;
-      for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
+      // 右边是写好的标记、控件时，左边这一格也要认得才留。「某某电话」带着人名、单位，留给用户决定。
+      if (formFields.has(t) || plainName(t)) for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
       if (!values[0].slots.length) Object.assign(values[0],fieldBlock(values[0],t),{role:'cell'});
       // 表单标签与值格的显式字段名冲突时，沿用更严格的填写权限。
       const key = aliases.get(t);

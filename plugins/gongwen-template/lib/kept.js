@@ -1,7 +1,7 @@
 import { normal } from './blocks.js';
 import { spelled } from './carry.js';
 import { isSurname, personIn, startsWithSurname } from './person.js';
-import { headingWords, isLabel, onlyLabels, rarer } from './columns.js';
+import { guessed, isLabel, onlyLabels, rarer, readsAsTitle } from './columns.js';
 
 // 原样留在母版里的文字，全部由这里判断。上传以后收不回来，所以只放行说得清的，拿不准的都列出来请用户核对。
 const general = /^(?:各|本|贵|我|该|你|有关|相关|上级|下级|所属|直属)|^.{0,2}(?:单位|机关|部门|公司|领导|同志)$/;
@@ -49,24 +49,24 @@ const decided = /(?:同意|批准|任命|免去|聘任|聘用|录用|给予|推�
 const someone = t => { const name = decided.exec(t)?.[1]; return !!name && startsWithSurname(name) && (name.length === 3 || !isSurname(name[0])) && !/[生工类员师者组部方级位队班岗科室人制图]$/.test(name); };
 const leaving = /^[\u4e00-\u9fa5]{2,4}(?:离职|辞职|晋升|调离|调任|任职|入职|转正|退休|入党)/;
 // 每份都一样的公文套话，整段由这些词连成的不用核对。
-const joiners = new Set('关于|根据|按照|依据|依照|为|为了|现|现将|兹|特|特此|有关|相关|规定|要求|精神|部署|安排|工作|情况|事项|问题|内容|意见|经|研究|函告|函复|函商|通知|报告|通报|公告|通告|公布|公示|批复|答复|说明|汇报|请示|决定|决议|纪要|方案|办法|证明|邀请函|复函|公函|函|申请|申请书|协议|协议书|合同|承诺书|会议|如下|以下|印发|转发|发给|报送|送|给|你|你们|我|我们|贵|本|该|各|单位|部门|机关|局|委|公司|请|予|予以|认真|切实|严格|遵照|参照|执行|贯彻|落实|抓好|做好|组织|实施|办理|结合|实际|联系|支持|配合|审阅|审议|审批|批示|批准|为盼|为荷|妥否|附件|编印|合计|共|共计|万元|亿元|元|工作日|年|月|日|期|号|第|之|的|地|和|与|及|并|对|向|在|于|将|把|就|由|至|等|人|名|份|项|个|次|届|页'.split('|')), joining = { test:t => { const plain = t.replace(/(?<!\d)\d{1,2}(?!\d)/g,''); return !!plain && spelled(plain,joiners); } };
-// 标记左边一格的文字也会留下。以这些词收尾的短语是栏目名，前面正好三个字、像人名的不算。
-const cellEnd = new RegExp('(?:'+headingWords+'):?$'), cellPerson = new RegExp('^.{3}(?:'+headingWords+'):?$');
-const cellName = t => t.length <= 14 && cellEnd.test(t) && !(startsWithSurname(t) && cellPerson.test(t));
-/** 内容控件的名称像不像原来写在里面的内容：和里面的文字一样、写着具体的人或事。这样的名称不能当字段名，字段名会随模板上传。 */
-export function takenFromText(name, inside) {
-  const n = normal(name).replace(/:$/,''), t = normal(inside), label = tail(n);
-  if (onlyLabels(n)) return false;
-  if (t && t === n) return true;
-  // 「请输入会议主题」是提示语，本来就写着栏目名。
-  const prompt = /^[\[【(<]?(?:请(?:输入|录入|填写|填入|选择|在此)|单击|点击|在此|此处)/.test(t) && t.length <= n.length+16;
-  if (!prompt && n.length >= 4 && t.includes(n) && !t.startsWith(n+':')) return true;
-  const front = label && n.slice(0,-label.length).replace(/的$/,'');
-  // 「批准人」「审议事项」「是否同意」是栏目，后面写了一长串的才是事情。
-  return n.length > (label ? 24 : 16) && /[\u4e00-\u9fa5]/.test(n) || /关于|[。;!?,、]/.test(n) || n.length > 6 && /同意/.test(n) || n.length > 8 && /决定|审议|批准/.test(n)
-    || /^(?:任命|免去|同意|聘任|录用|表彰|处分)./.test(n) && startsWithSurname(n.slice(2)) || startsWithSurname(n) && leaving.test(n)
-    || !!personIn(name) || !!judge(n,true).problem || !!front && front.length > 1 && !!judge(front,true).problem;
+const joiners = new Set('关于|根据|按照|依据|依照|为|为了|现|现将|兹|特|特此|有关|相关|规定|要求|精神|部署|安排|工作|情况|事项|问题|内容|意见|经|研究|函告|函复|函商|通知|报告|通报|公告|通告|公布|公示|批复|答复|说明|汇报|请示|决定|决议|纪要|方案|办法|证明|邀请函|复函|公函|函|申请|申请书|协议|协议书|合同|承诺书|会议|如下|以下|印发|转发|发给|报送|送|给|你|你们|我|我们|贵|本|该|各|单位|部门|机关|局|委|公司|请|予|予以|认真|切实|严格|遵照|参照|执行|贯彻|落实|抓好|做好|组织|实施|办理|结合|实际|联系|支持|配合|审阅|审议|审批|批示|批准|为盼|为荷|妥否|附件|编印|合计|共|共计|万元|亿元|元|工作日|年|月|日|期|号|第|之|的|地|和|与|及|并|对|向|在|于|将|把|就|由|至|等|人|名|份|项|个|次|届|页'.split('|'));
+/** 整个名称都由认识的栏目词拼成。内容控件的名称、标记左边一格的字，都是这样才能不问用户就留下。 */
+export const plainName = name => { const t = normal(name).replace(/:$/,''); return !!t && (onlyLabels(t) || readsAsTitle(t) || /^[\u4e00-\u9fa5]{2,}$/.test(t) && !guessed(t)); };
+// 一行开头的「1.」「（一）」「附件1：」。别处的数字都是内容。
+const ordinal = /^\s{0,8}[（(]?(?:(?:附件|附表|附图|附录|表|图)?\s{0,4}\d{1,2}\s{0,4}(?:[)）、:：]|[.．](?!\d)|(?=_))|[一二三四五六七八九十]{1,3}\s{0,4}[)）、.．])/;
+const gap = /[\s，,、：:（）()【】[\]《》“”"「」\-—–~～·…/¥￥]+/, sure = t => !t || /^[Xx×*○〇]+$/.test(t) || /^[\u4e00-\u9fa5]+$/.test(t) && (spelled(t,joiners) || plainName(t));
+/**
+ * 标记、控件旁边留下的字里，说不清的几截。text 里字段的位置用下划线代替，names 是这一行里另外认出来的栏目名。
+ * 整个由栏目词、连接词、空着的占位拼成才算说得清；带数字、英文的，写着《某某办法》的，都算说不清。
+ */
+export function unsure(text, names) {
+  if (onlyLabels(text,names)) return [];
+  return text.replace(ordinal,'').split(/_+|[。；;！!？?]/).map(x => x.trim()).filter(x => !onlyLabels(x) && !stock.test(normal(x)) && !x.split(gap).every(sure));
 }
+// 红头里看得出是单位名、文种名的字。
+const office = /单位|机[关构]|政府|委员会|办公|大学|学院|[中小]学|学校|公司|集团|协会|学会|中心|党[委组]|支部|工会|法院|检察|银行|医院|文件|发布|公报|规章|公告|通知|通报|纪要|简报|专报|快报|材料|[局厅部处院校所站署委办馆社表单书函令]$/;
+/** 红头照原样留。看不出是单位、文种的，或者夹着英文的，可能是谁的名字，要列给用户看一眼。 */
+export const plainHead = text => { const t = normal(text).replace(/_/g,''); return office.test(t) && !/[A-Za-z]{3}/.test(t); };
 /**
  * text 是会原样留下的文字，字段的位置用下划线代替。返回 problem（不能留的原因）或 ask（要列给用户核对的文字）。
  * loose 用于来样自己写了标记的段落和表格栏目：旁边的句子是来样有意写的，只查姓名、日期一类。
@@ -78,8 +78,8 @@ export function judge(text, loose = false) {
   if (name) return { problem:'「'+name.trim()+'」像是姓名' };
   if (loose) {
     if (someone(t)) return { problem:'「'+t.slice(0,20)+'」写的是具体某个人的事' };
-    // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。编号、金额没有汉字也算。
-    const beside = !/_/.test(text) ? (cellName(t) ? [] : [text.trim().replace(/\s+/g,' ')]) : text.split(/_+|[。；;！!？?]/).map(x => x.trim().replace(/^[，,、（(]+|(?<![，,、）):：])[，,、）):：]+$/g,'')).filter(x => ((normal(x).match(/[\u4e00-\u9fa5]/g) || []).length > 1 || /\d{3}|[¥$]\d/.test(normal(x))) && !onlyLabels(x) && !joining.test(normal(x)) && !stock.test(normal(x)));
+    // 字段旁边除了栏目名和「关于……的通知」这样的连接词，都要请用户看过。
+    const beside = unsure(text).map(x => x.replace(/\s+/g,' ').replace(/^[，,、（(]+|(?<![，,、）):：])[，,、）):：]+$/g,''));
     return { ask:[...new Set([...beside,...pieces.filter(namesOne)])] };
   }
   if (writtenDate.test(t)) return { problem:'「'+t.slice(0,20)+'」里有具体日期' };
