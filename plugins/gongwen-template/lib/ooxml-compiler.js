@@ -421,8 +421,12 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
   const vote = (list, body) => {
     const kinds = most(list,({format:f}) => [/[黑楷仿宋]/.exec(f.font)?.[0],f.align,f.size,f.bold].join('|')), [top] = kinds;
     // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。
-    const kind = body && top?.[0].format.bold && kinds.find(k => !k[0].format.bold && k.length*2 > top.length) || top;
-    return kind && most(most(kind,({format:f,lead}) => Math.round(f.left/f.size/20)+'|'+Math.round(f.first/f.size/20+lead))[0],x => looks(x.format,x.lead)+'|'+x.block.numbering)[0][0];
+    const won = body && top?.[0].format.bold && kinds.find(k => !k[0].format.bold && k.length*2 > top.length) || top;
+    if (!won) return;
+    // 正文只有两三段的，常常票数一样，取在前的全凭运气：字体、字号照字数多的；取在前的首行没有空，才换成空两个字的。
+    const tied = (groups, own) => body ? groups.filter(g => g.length === own.length) : [own], count = g => g.reduce((n,x) => n+x.length,0), kind = tied(kinds,won).filter(g => ['align','bold'].every(k => g[0].format[k] === won[0].format[k])).reduce((a,g) => count(g) > count(a) ? g : a);
+    const step = ({format:f,lead}) => Math.round(f.first/f.size/20+lead), insets = most(kind,x => Math.round(x.format.left/x.format.size/20)+'|'+step(x));
+    return most(step(insets[0][0]) <= 0 && tied(insets,insets[0]).find(g => step(g[0]) === 2) || insets[0],x => looks(x.format,x.lead)+'|'+x.block.numbering)[0][0];
   };
   // 像样的正文：写成话的一整段，没有居中，没有推到右边对着别处排，开头没有留着一长截空等人填。一句话拆成几行写的，后面几行顶格，不算。
   const plain = rows.filter((x,i) => { const above = rows[i-1]; x.goes = !!above && !titled(above) && above.length >= 20 && !above.ended && x.format.first <= 0 && !x.lead; return !titled(x); });
