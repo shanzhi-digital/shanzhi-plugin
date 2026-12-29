@@ -78,7 +78,8 @@ export function markOf(level, shape) {
 }
 function chinese(i) {
   const d = '零一二三四五六七八九';
-  if (i > 99) return String(i);
+  if (i > 999) return String(i);
+  if (i > 99) { const rest = i%100; return d[Math.floor(i/100)]+'百'+(!rest ? '' : rest < 10 ? '零'+d[rest] : (rest < 20 ? '一' : '')+chinese(rest)); }
   return i < 10 ? d[i] : (i < 20 ? '' : d[Math.floor(i/10)]) + '十' + (i%10 ? d[i%10] : '');
 }
 const known = /^(?:第[一1](?:部分[：:、]?|[篇编章节条款])|[（(][一1][）)]|1(?:[.．]1)+[.．、]?|一[、.．]|1[、.．)）]?)[ \u3000]*$/;
@@ -99,7 +100,7 @@ export function numberText(level, mark, counters) {
   if (shape === NONE) return '';
   const depth = shape.match(/[.．]1/g)?.length || 0, up = counters.slice(1,level).filter(Boolean), lead = [...Array(depth).fill(1),...up].slice(-depth || undefined).slice(0,depth);
   let at = 0;
-  return shape.replace('一',() => chinese(counters[level])).replace(/1/g,() => at < depth ? lead[at++] : counters[level]);
+  return shape.replace(/[一1]/g,c => c === '一' ? chinese(counters[level]) : at < depth ? lead[at++] : counters[level]);
 }
 // 助手自己写了编号的去掉，免得重复。「1.1」后面有空格、或者模板就是这样写的才算。「第三章　……」「第三条　……」在不分章条的模板里是内容，不动。
 const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第\\s*'+n+'\\s*(?:部分\\s*[：:、]?|[篇编章节条款])|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
