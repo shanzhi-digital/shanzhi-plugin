@@ -1,12 +1,13 @@
 import { check, humanOnly } from './common.js';
 import { flowEligible, inPlace } from './blocks.js';
-import { dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys } from './structure.js';
+import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, spaces } from './structure.js';
 import { reconcile } from './review.js';
+import { brief, whole } from './sight.js';
 
 const settable = ['label','required','policy','kind'];
 /** 用户逐段修改归属、字段名称和限制。改过的段落记在 manual，改过的设置记在 edits，重新识别后照样放回去。 */
 export function change(parsed, changes) {
-  const blocks = parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), at = new Map(blocks.map((b,i) => [b.id,i]));
+  const blocks = brief(parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))}))), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
   // 改的是文本框旧画法那一份的，算在正本上。
   changes = changes.map(x => { const twin = blocks[at.get(x.id)]?.twin; return twin ? {...x,id:twin} : x; });
@@ -35,7 +36,7 @@ export function change(parsed, changes) {
       // 恢复原来的字段时只记一起送来的那几样，没送来的不再写一遍，免得把旧名称带给同名的别处。
       const turned = before.disposition !== 'FIELD' && before.slots.length ? settable.filter(k => asked[k] != null) : null;
       // 改过的一格先记在这一格名下，编号时才不会和内容一样的别处并成一个字段。
-      if (b.cell && turned?.some(k => next[k] !== s[k])) edits.set('cell@'+given.id,{...edits.get('cell@'+given.id),...Object.fromEntries(turned.map(k => [k,next[k]]))});
+      if (b.cell && turned?.some(k => next[k] !== s[k])) edits.set(cellKey(b,s),{...edits.get(cellKey(b,s)),...Object.fromEntries(turned.map(k => [k,next[k]]))});
       if (turned ? turned.length : before.disposition !== 'FIELD' || settable.some(k => next[k] !== s[k])) edited.push({i,index,next,asked,turned,known:before.disposition === 'FIELD' && before.slots.length > 0});
     }
   }
@@ -60,6 +61,8 @@ export function change(parsed, changes) {
   harmonize(blocks,edits);
   record(edited.filter(x => !x.known));
   harmonize(blocks,edits);
+  // 记下来的位置要对着全文。
+  whole(blocks,spaces);
   for (const {id} of changes) {
     const {disposition,slots,role,drop,text,spare,wiped,parted} = blocks[at.get(id)];
     manual.delete(id);
@@ -67,7 +70,9 @@ export function change(parsed, changes) {
     manual.set(id,{disposition,slots,role,drop,parted,...(wiped ? {text,wiped,spare} : {})});
   }
   // 用户多设一处以后超过上限的，先把还没人动过的几栏留空。
+  brief(blocks);
   if (edited.some(x => !x.known)) leaveBlank(blocks,manual);
   markNames(blocks);
+  whole(blocks,spaces);
   return reconcile({...parsed,blocks,manual,edits});
 }

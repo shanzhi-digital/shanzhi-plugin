@@ -8,6 +8,7 @@ import { continued } from './blocks.js';
 import { judge } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNumbering, plainStyles, plainTheme, quoter } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
+import { onRuns } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
 import { createFormatter, levelOf, sectionWidth, textWidth } from './format.js';
@@ -460,6 +461,8 @@ function checkFlow(body, blocks) {
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
+  // 识别时制表符、软换行也算一个字，下面照 w:t 里的字改文件，先换回来。
+  for (const b of blocks) onRuns(b);
   for (const doc of docs.values()) dropMarks(doc);
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
