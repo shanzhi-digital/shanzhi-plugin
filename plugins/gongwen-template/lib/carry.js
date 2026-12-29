@@ -1,6 +1,6 @@
 import { all, child, el, walk } from './xml.js';
 import { cleanImage, imageKind } from './media.js';
-import { knownElement, knownFont, knownStyle, knownText, knownValue, ours, skeletonOf, spaces } from './vouch.js';
+import { knownElement, knownFont, knownStyle, knownText, knownValue, ours, skeletonOf, spaces, trimmed } from './vouch.js';
 
 export { spelled } from './vouch.js';
 
@@ -131,12 +131,13 @@ const declared = 'xml version="1.0" encoding="UTF-8" standalone="yes"';
 function settle(node, context) {
   const kept = [];
   for (const n of node.children) {
-    if (n.name === '#text') { if (node.name === 'w:t' || knownText(node.name,n.value)) kept.push(n); continue; }
+    if (n.name === '#text') { if (node.name !== 'w:t') n.value = trimmed(n.value); if (node.name === 'w:t' || knownText(node.name,n.value)) kept.push(n); continue; }
     if (n.name === '#pi') { if (node.name === '#document' && /^xml\s/.test(n.value)) kept.push({name:'#pi',value:declared}); continue; }
     if (!n.attrs) continue;
     if (!knownElement(n.name)) { const inner = unwrap(n,node); if (inner.length) kept.push(...settle({name:node.name,children:inner},context).children); continue; }
     let whole = true;
-    for (const [key,value] of Object.entries(n.attrs)) {
+    for (const [key,own] of Object.entries(n.attrs)) {
+      const value = n.attrs[key] = trimmed(own);
       if (knownValue(n.name,key,value,context)) continue;
       if (key === 'style') n.attrs[key] = value.split(';').filter(item => knownValue(n.name,key,item,context)).join(';');
       else if (key === 'mc:Ignorable') n.attrs[key] = value.split(/\s+/).filter(prefix => knownValue(n.name,key,prefix,context)).join(' ');

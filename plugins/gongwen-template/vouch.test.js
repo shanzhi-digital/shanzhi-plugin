@@ -257,6 +257,13 @@ test('编号、字体名、样式名里夹不进号码和金额，同一个词�
   const start = cpu(); for (const t of ['附录'.repeat(30)+'甲','附录附'.repeat(20)+'%1','%1章'+'附录'.repeat(28)+'甲']) { skeletonOf(t); isMark(t); } assert.ok(cpu()-start < 100,String(cpu()-start));
 });
 
+test('尺寸、线宽、图形路径中间夹的号码带不走，原来的尺寸还在',()=>{
+  const shape = more => '<w:p>'+run('{{事项}}')+'<w:r><w:pict><v:rect id="a" style="width:90pt;height:20pt;margin-left:'+more[0]+'pt" strokeweight="'+more[1]+'pt" stroked="t"/><v:shape id="b" path="m,l,21600r21600,'+more[2]+'l21600,xe" style="width:90pt;height:20pt" stroked="t"/></w:pict></w:r></w:p>';
+  const doc = more => { const r = build(shape(more)); assert.deepEqual(strays(r.q,r.c),[],more.join()); return r.part('word/document.xml'); };
+  assert.match(doc(['9.25','1.5','21600']),/margin-left:9\.25pt.*strokeweight="1\.5pt".*path="m,l,21600r21600,21600l21600,xe"/);
+  const out = doc(['9.213912348765','1.13912348765','2139123487651600']); assert.doesNotMatch(out,/13912348765/); assert.match(out,/margin-left:9\.2139pt.*strokeweight="1\.1391pt"/);
+});
+
 test('控件的标签和标题都认识又不一样的照标签；只有认不出名称的才拿别的名称去对标记',()=>{
   const at = (...names) => { const q = parseDocx(fixture(p('{{标题}}')+p('姓名：{{姓名}}')+p('电话：').replace('</w:p>',sdt(names[0],run('旧'),names[1])+'</w:p>')+p('{{正文}}'))), of = t => q.blocks.find(b => b.text.startsWith(t)).slots[0]; return [of('姓名'),of('电话')]; };
   let [a,b] = at('姓名','电话'); assert.equal(b.label,'电话'); assert.notEqual(a.key,b.key);

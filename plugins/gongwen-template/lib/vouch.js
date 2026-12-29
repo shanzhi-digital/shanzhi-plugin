@@ -117,7 +117,9 @@ export function skeletonOf(text) {
 export const isMark = mark => typeof mark === 'string' && (/^(?:无|\(\)|[.．、] ?)$/.test(mark) || mark.length <= 24 && figures(mark) <= MOST && isSkeleton(mark.replace(/[一1]/g,'%1')));
 
 // ---- 值 ----
-const number = '[-+]?(?:\\d{1,10}(?:\\.\\d{0,16})?|\\.\\d{1,16})', measure = new RegExp('^'+number+'(?:pt|in|cm|mm|px|pc|pi|em|ex|fd|f|%)?$'), short = /^[-+]?(?:\d{1,6}(?:\.\d{0,16})?|\.\d{1,16})%?$/;
+/** 小数点后面最多四位，再细也看不出来；多出来的位数里写得下一个电话号码。 */
+export const trimmed = value => value.replace(/(\.\d{4})\d+/g,'$1');
+const number = '[-+]?(?:\\d{1,10}(?:\\.\\d{0,4})?|\\.\\d{1,4})', measure = new RegExp('^'+number+'(?:pt|in|cm|mm|px|pc|pi|em|ex|fd|f|%)?$'), short = /^[-+]?(?:\d{1,6}(?:\.\d{0,4})?|\.\d{1,4})%?$/;
 const colour = /^#(?:[\da-fA-F]{6}|[\da-fA-F]{3})(?: ?\[\d{1,5}\])?$/, tinted = /^([a-zA-Z]+) ?\[\d{1,5}\]$/, reference = /^[#@]\d{1,3}$/;
 const plain = value => value === '' || measure.test(value) || choice.has(value);
 /** 图形里几个数写在一起的，用逗号、分号或者空格隔开。 */
@@ -128,7 +130,7 @@ const guide = /^(?:[whltrbn]|hc|vc|ls|ss|ssd\d{1,3}|wd\d{1,3}|hd\d{1,3}|\d?cd\d|
 /** 图形的算式：第一个词是算法，后面是数、别的算式的编号，或者规定好的几个量。 */
 const formula = value => { const [op,...rest] = value.trim().split(/\s+/); return value.length < 200 && steps.test(op) && rest.every(x => measure.test(x) || reference.test(x) || inputs.test(x) || guide.test(x)); };
 const pathStep = /(?:n[fs]|a[etlr]|w[ar]|q[xyb]|h[a-i]|[mlcxetrv])/gi;
-const outline = value => /^\s*m/i.test(value) && /[\d,]/.test(value) && !/[a-z]{5}/i.test(value) && /^[\d\s,.@#+-]*$/.test(value.replace(pathStep,''));
+const outline = value => /^\s*m/i.test(value) && !/\d{11}|\.\d{5}/.test(value) && /[\d,]/.test(value) && !/[a-z]{5}/i.test(value) && /^[\d\s,.@#+-]*$/.test(value.replace(pathStep,''));
 const looks = /^(?:position|left|top|right|bottom|width|height|margin(?:-(?:left|top|right|bottom))?|z-index|flip|rotation|visibility|text-align|direction|v-text-(?:anchor|align)|layout-flow|o:allow(?:incell|overlap)|mso-(?:wrap-(?:style|edited|mode|distance-(?:left|top|right|bottom))|position-(?:horizontal|vertical)(?:-relative)?|(?:width|height|left|top)-(?:percent|relative)|fit-(?:shape-to-text|text-to-shape)|layout-flow-alt|rotate|direction-alt))$/;
 const lookWords = new Set(wordsOf(`absolute relative static inherit visible hidden auto left right top bottom center inside outside middle top-center middle-center bottom-center top-baseline bottom-baseline margin page text char line paragraph column
   square none tight through topAndBottom horizontal vertical vertical-ideographic horizontal-ideographic bottom-to-top top-to-bottom left-margin-area right-margin-area top-margin-area bottom-margin-area inner-margin-area outer-margin-area justify x y t f true false`));
