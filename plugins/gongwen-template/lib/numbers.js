@@ -3,7 +3,7 @@ import { all, child } from './xml.js';
 const val = n => n?.attrs['w:val'];
 const cn = '[一二三四五六七八九十百零〇]{1,5}', n = '(?:'+cn+'|\\d{1,3})';
 // 手写的编号。「1.5万元」「2026年」「3.12」这样的数字不是。
-const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*[篇编章节条款]|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[^\\S\\n]*');
+const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*(?:部分\\s*[：:、]?|[篇编章节条款])|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[^\\S\\n]*');
 const NONE = '无';
 /** 编号的写法：数字换成「一」或「1」，别的照抄，后面隔开的空格留着，如「第一章　」「（一）」「1.1 」。没有编号的是「无」。 */
 function shapeOf(text) {
@@ -32,7 +32,9 @@ const bare = shape => shape?.trimEnd();
 export const alike = (a, b) => bare(a) === bare(b);
 // 写法的高低。同一层的几种标点不分。
 function rank(shape) {
-  const s = bare(shape), at = '篇编章节条款'.indexOf(/^第.([篇编章节条款])/.exec(s)?.[1] ?? '?');
+  const s = bare(shape);
+  if (/^第.部分/.test(s)) return 0;
+  const at = '篇编章节条款'.indexOf(/^第.([篇编章节条款])/.exec(s)?.[1] ?? '?');
   if (at >= 0) return at;
   return /^一/.test(s) ? 10 : /^[（(]一/.test(s) ? 11 : /^1/.test(s) ? (/^1[)）]/.test(s) ? 13 : 12+(s.match(/[.．]1/g)?.length || 0)/10) : /^[（(]1/.test(s) ? 13 : NaN;
 }
@@ -79,13 +81,13 @@ function chinese(i) {
   if (i > 99) return String(i);
   return i < 10 ? d[i] : (i < 20 ? '' : d[Math.floor(i/10)]) + '十' + (i%10 ? d[i%10] : '');
 }
-const known = /^(?:第[一1][篇编章节条款]|[（(][一1][）)]|1(?:[.．]1)+[.．、]?|一[、.．]|1[、.．)）]?)[ \u3000]*$/;
+const known = /^(?:第[一1](?:部分[：:、]?|[篇编章节条款])|[（(][一1][）)]|1(?:[.．]1)+[.．、]?|一[、.．]|1[、.．)）]?)[ \u3000]*$/;
 const shaped = (level, mark = '') => mark === '()' ? '(一)' : /^[.．、] ?$/.test(mark) ? '1'+mark : mark === NONE || known.test(mark) ? mark : usual[level];
 /** 这一级分的是章、节还是条，别的写法返回空。 */
-export const countOf = shape => /^第.([篇编章节条])/.exec(shape || '')?.[1] || '';
+export const countOf = shape => /^第.(部分|[篇编章节条])/.exec(shape || '')?.[1] || '';
 /** 告诉助手分章、分条的模板每一级写什么。只有通用说法。不分章条的不用说。 */
 export function levelGuide(styles) {
-  const own = [1,2,3].filter(level => styles?.['h'+level]), unit = level => /^[篇编章节条]$/.exec(styles['h'+level].count)?.[0];
+  const own = [1,2,3].filter(level => styles?.['h'+level]), unit = level => /^(?:部分|[篇编章节条])$/.exec(styles['h'+level].count)?.[0];
   if (!own.some(unit)) return;
   return Object.fromEntries(own.map(level => ['#'.repeat(level),!unit(level) ? '写标题，编号自动加' : (unit(level) === '条' && styles['h'+level].long ? '一段写一条的全文' : '写'+unit(level)+'名')+'，编号自动加「第几'+unit(level)+'」']));
 }
@@ -100,12 +102,12 @@ export function numberText(level, mark, counters) {
   return shape.replace('一',() => chinese(counters[level])).replace(/1/g,() => at < depth ? lead[at++] : counters[level]);
 }
 // 助手自己写了编号的去掉，免得重复。「1.1」后面有空格、或者模板就是这样写的才算。「第三章　……」「第三条　……」在不分章条的模板里是内容，不动。
-const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第'+n+'[篇编章节条款]|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
+const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第\\s*'+n+'\\s*(?:部分\\s*[：:、]?|[篇编章节条款])|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
 export function dropNumber(value, mark) {
   const own = wide.exec(value)?.[0];
   const same = /^第/.test(own) ? /^第/.test(mark || '') : /^1[.．]1/.test(mark || '') || /^\s/.test(value.slice(own?.length));
   return own && same ? value.slice(own.length).trimStart() : value.replace(written,'');
 }
 /** 正文里自己写着「第×章」「第×条」的一段，比它低的标题从头数。 */
-const part = new RegExp('^第'+n+'[篇编章节条](?=\\s)');
+const part = new RegExp('^第'+n+'(?:部分|[篇编章节条])(?=\\s)');
 export const opensPart = (value, level, mark) => part.test(value) && rank(shapeOf(value)) < rank(shaped(level,mark));
