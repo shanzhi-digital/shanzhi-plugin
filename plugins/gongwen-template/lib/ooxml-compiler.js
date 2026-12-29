@@ -5,7 +5,7 @@ import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, suppor
 import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
-import { judge, plainHead } from './kept.js';
+import { judge, plainHead, unsure } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
 import { guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
 import { onFile, onRuns } from './sight.js';
@@ -485,6 +485,7 @@ function closeSections(main) {
     structuredClone(own('w:pgMar')) || el('w:pgMar',{'w:top':'1440','w:right':'1800','w:bottom':'1440','w:left':'1800','w:header':'851','w:footer':'992','w:gutter':'0'})
   ]));
 }
+const dateIn = /[\d〇○零一二三四五六七八九]{2,4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}[日号]/;
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
@@ -568,7 +569,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
   if (wanted.length > approved.size) notes.push('有 '+(wanted.length-approved.size)+' 张图片的内容读不出来，没法去掉里面的附带信息，所以没有保留。需要时请在 Word 里另存成 PNG 再插入');
   const byNode = new Map(blocks.map(b => [b.node,b])), main = docs.get(MAIN), blank = blankTest(stylesDoc), leads = leadTest(stylesDoc);
-  const beside = [], live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
+  const beside = [], agreed = [], settled = new Set([...parsed.manual?.keys() || [],...Object.values(parsed.picks || {}).flat()]), live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   check(sectionsOf(main).length <= 1000,'LIMIT','来样里有 '+sectionsOf(main).length+' 处分节，超过上限 1000 处。请在 Word 中删掉不需要的分节符，另存后再导入。');
   for (const doc of docs.values()) typeShapes(doc);
   anchorFooterLine(main,blocks);
@@ -620,6 +621,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       const {problem,ask} = judge(rest,true);
       check(!problem,'RESIDUE','字段旁边的文字会留在模板里：'+problem+'。请在来样中改好后重新导入，或清除这一段。');
       beside.push(...ask);
+      // 旁边的字说得清的，或者这一段用户亲手定过、同意留下的，下面不再当成来样的旧原句。
+      if (settled.has(b.twin || b.id) || !unsure(rest,b.names).length) agreed.push(normal(rest));
       for (const s of b.slots) {
         check(!personIn(s.label) && !judge(s.label,true).problem,'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
         check(validKey(s.key));
@@ -730,8 +733,10 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { texts, anchors:found } = auditPackage(cleanDocx,true,{media,anchors});
   verifyBindings(found,bindings);
   const contents = normal(texts.join('\n') + JSON.stringify(manifest));
-  for (const fingerprint of parsed.historical) {
-    check(!contents.includes(fingerprint), 'RESIDUE','检测到历史日期、文号、联系方式、金额或原句，请检查固定保留内容。');
+  for (const old of parsed.historical) if (contents.includes(old)) {
+    // 日期、文号、号码、金额每份都不一样，同意留下的那几截里也不能有。
+    const exact = !!fingerprints(old).length || dateIn.test(old), told = '「'+(old.length > 24 ? old.slice(0,24)+'…' : old)+'」';
+    check(!exact && agreed.some(t => t.includes(old)),'RESIDUE',exact ? '来样的'+told+'还留在模板里，里面有日期、文号、号码或者金额。请在「逐段查看和修改」里把这一段清除，或者在来样里换成要填的标记再导入。' : '来样的'+told+'还留在模板里。每份都要有这句话的，请在「逐段查看和修改」里找到它，点「每次填写」；不要的就清除。');
   }
   dropped.push(...lostNames(parsed,docs));
   return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes, notes, dropped,

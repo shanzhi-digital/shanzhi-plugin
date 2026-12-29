@@ -29,7 +29,8 @@ export function change(parsed, changes) {
     if (disposition === 'REMOVE') blocks[i].gone = 'user';
     else delete blocks[i].gone;
     for (const [index,s] of b.slots.entries()) {
-      const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : {}), label = asked.label ?? s.label;
+      // 对着整行说的「每次填写」、必不必填，管这一行的每一格；名称只能是第一格的。
+      const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : patch.slots ? {} : {policy:patch.policy,required:patch.required}), label = asked.label ?? s.label;
       check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
       const next = { label:label.trim(), required:(asked.required ?? s.required) === true, kind:!b.cell && ['multi','single'].includes(asked.kind) ? asked.kind : s.kind,
         policy:s.policyLocked || humanOnly(s.key,label.trim()) || (asked.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model' };
