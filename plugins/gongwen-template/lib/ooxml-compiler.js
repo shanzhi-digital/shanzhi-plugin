@@ -396,11 +396,12 @@ function runIn(list, pieces) {
     };
     const item = countOf(shape) === '条', turn = !item && shown.find(x => x.at > begin && key(x) !== key(first)), rest = turn && usual(turn.at), number = from && holds(text.search(/\S/));
     // 分界不在标点上的，是正文里几个字的强调，不是标题：整段照字数最多的那种。
-    const split = !!rest && key(rest) !== key(first) && (/[。.：:]\s*$/.test(text.slice(0,turn.at)) || /^\s*[。.：:]/.test(text.slice(turn.at))), head = split ? first : usual(begin);
-    const own = { from:b.node, head:head.run, ...(split && { rest:rest.run }), ...(number && key(number) !== key(item ? head : first) && { number:number.run }) }, id = [key(head),split && key(rest),own.number && key(number)].join('|'), found = kinds.get(id);
+    const stop = turn && (/([。.：:])\s*$/.exec(text.slice(0,turn.at)) || /^\s*([。.：:])/.exec(text.slice(turn.at)))?.[1], split = !!stop && key(rest) !== key(first), head = split ? first : usual(begin);
+    const own = { from:b.node, head:head.run, ...(split && { rest:rest.run }), ...(number && key(number) !== key(item ? head : first) && { number:number.run }) }, id = [key(head),split && key(rest),own.number && key(number)].join('|'), kind = kinds.get(id) || {...own,n:0,colons:0};
     if (own.rest || own.number) parted++;
-    if (found) found.n++;
-    else kinds.set(id,{...own,n:1});
+    kinds.set(id,kind);
+    kind.n++;
+    if (split && /[：:]/.test(stop)) kind.colons++;
   }
   const most = [...kinds.values()].sort((a,b) => b.n-a.n);
   return { head:most[0]?.head, long:parted*2 >= total ? most.find(x => x.rest || x.number) : undefined };
@@ -503,7 +504,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       // 小标题一截的颜色只和各段的小标题比，不和后面的正文比。
       const parts = peers.flatMap(b => look.pieces(b.node)), key = x => JSON.stringify(x?.format), like = r => { const own = key(parts.find(x => x.run === r)); return parts.filter(x => key(x) === own).map(x => x.run); };
       const cells = [long.number || long.head,long.head,long.rest || long.head].map(r => plainRun(look.carried(r,long.from,block.node),['w:u',...oddMarks(r,peers,like(r))]));
-      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.apart && { number:true }) };
+      styles[role].long = { xml:'<w:p>'+cells.join('')+'</w:p>', ...(long.apart && { number:true }), ...(long.colons*2 > long.n && { cut:'：' }) };
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;

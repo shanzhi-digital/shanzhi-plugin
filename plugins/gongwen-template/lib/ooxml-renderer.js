@@ -66,9 +66,9 @@ function attachmentLines(lines) {
   for (let i = at+1; list[i] && !list[i].level && listed.test(list[i].value) && first.hang[1] > 3; i++) list[i].hang = [3,3+width(list[i].value)];
   return list;
 }
-/** 标题和正文写在一行里的，标题到第几个字为止：第一个句号。没有句号、句号在最后的是单独一行的标题，返回 0。 */
-function headEnd(value) {
-  const at = /。[”’）)」』]?/.exec(value), end = at ? at.index+at[0].length : 0;
+/** 标题和正文写在一行里的，标题到第几个字为止：第一个句号，来样断在冒号的冒号也算。没有、或者就在最后的是单独一行的标题，返回 0。 */
+function headEnd(value, cut) {
+  const at = (cut ? /[。：:][”’）)」』]?/ : /。[”’）)」』]?/).exec(value), end = at ? at.index+at[0].length : 0;
   return value.slice(end).trim() ? end : 0;
 }
 function flowParagraphs(doc, prototypes, lines, stylesDoc) {
@@ -106,8 +106,8 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
       value = dropNumber(value,fresh ? style.mark || '' : undefined);
       check(value);
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
-      // 「加强领导。各单位要……」：来样这一级就是这样写的，到第一个句号是标题的样子，后面是正文的样子。条只有编号是编号的样子。
-      const { long } = style, at = style.count === '条' ? 0 : headEnd(value);
+      // 「加强领导。各单位要……」：来样这一级就是这样写的，到第一个句号（来样断在冒号的也认冒号）是标题的样子，后面是正文的样子。条只有编号是编号的样子。
+      const { long } = style, at = style.count === '条' ? 0 : headEnd(value,long?.cut);
       whole = at || value.length > 40 || style.full;
       if (long && (at || long.number)) {
         const runs = all(format(long),'w:r'), [first,main,rest] = runs;

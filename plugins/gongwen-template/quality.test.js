@@ -9,7 +9,7 @@ import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
 import {createFormatter,describeLines,textWidth} from './lib/format.js';
 import {inPoints} from './lib/adjust.js';
-import {levelGuide} from './lib/numbers.js';
+import { levelGuide, numberShape } from './lib/numbers.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
 import {imprintOf,sunk} from './test-support.js';
@@ -197,6 +197,8 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   // 「第一部分」和章一样写，下面的「一、」从头数。
   assert.deepEqual(made([['第一部分　旧现状',1],['一、旧任务',2],['二、旧责任',2],['第二部分　旧对策',1]],'# 现状\n## 任务\n# 第三部分 对策\n## 责任').texts,['第一部分　现状','一、任务','第二部分　对策','一、责任']);
   assert.deepEqual(made([['一、旧任务',1],['二、旧责任',1]],'# 任务\n第二部分　说明。\n# 责任').texts,['一、任务','第二部分　说明。','一、责任']);
+  // 编号后面换行接名称的，换行不算编号的写法。
+  assert.deepEqual(['第一部分\n旧现状','第一部分　：旧现状','第一章\n旧现状'].map(text => numberShape({text},0)),['第一部分','第一部分：','第一章']);
   // 「第一部分，……」「第一部分为……」是正文里的话，不当编号，不抢「一、」的一级。
   for (const [one,two] of [['第一部分，旧要求','第二部分，旧做法'],['第一部分为旧要求','第二部分为旧做法']]) assert.deepEqual(made([['一、旧任务',1],['二、旧责任',1],[one,1],[two,1],['三、旧保障',1]],'# 任务\n# 第一部分是责任').texts,['一、任务','二、第一部分是责任']);
   // 编号后面隔开用的不换行空格、半角空格也算。
@@ -248,8 +250,12 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   const lines = '# 部署\n## 加强领导。成立工作专班。\n## 压实责任';
   // 开头一句是楷体加粗的，只到句号为止；单独成行的标题整行都是。
   assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain]),row(['（二）压实旧责任。',bold],[rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）压实责任']]);
-  // 只在第一个句号断开，来样到冒号为止的也一样；句号在最后的是单独一行的标题。
-  assert.deepEqual(made([row(['（一）旧目标：',bold],[rest,plain])],'# 部署\n## 目标：建成平台。按期交付。'),[['楷粗 （一）','楷粗 目标：建成平台。','仿 按期交付。']]);
+  // 来样多数断在冒号的也认冒号；断在句号的不认。标点归在后面一截的也算。
+  const goal = '# 部署\n## 目标：建成平台。按期交付。\n## 加强领导。成立工作专班。', stop = (n,mark) => row(['（'+n+'）旧目标'+mark,bold],[rest,plain]), colon = [['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。'],['楷粗 （二）','楷粗 加强领导。','仿 成立工作专班。']];
+  assert.deepEqual(made([stop('一','：')],goal),colon);
+  assert.deepEqual(made([stop('一','：'),stop('二','：'),stop('三','。')],goal),colon);
+  assert.deepEqual(made([row(['（一）旧目标',bold],['：'+rest,plain])],goal),colon);
+  assert.deepEqual(made([stop('一','：'),stop('二','。'),stop('三','。')],goal)[0],['楷粗 （一）','楷粗 目标：建成平台。','仿 按期交付。']);
   // 只有编号加粗的，后面的字不跟着加粗。
   assert.deepEqual(made([row(['第一条 ',bold],[rest,plain]),row(['第二条 ',bold],[rest,plain])],'# 部署\n## 加强领导'),[['楷粗 第一条 ','仿 加强领导']]);
   // 分界不在句号、冒号上的是强调，不当标题；填空的下划线不带走。
