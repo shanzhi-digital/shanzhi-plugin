@@ -8,7 +8,7 @@ import { continued } from './blocks.js';
 import { judge, plainHead } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
 import { guessed, lostNames, onlyLabels } from './structure.js';
-import { onRuns } from './sight.js';
+import { onRuns, sameWords } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
 import { isMark } from './vouch.js';
@@ -482,7 +482,14 @@ function closeSections(main) {
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   // 识别时制表符、软换行也算一个字，下面照 w:t 里的字改文件，先换回来。
-  for (const b of blocks) onRuns(b);
+  for (const b of blocks) {
+    onRuns(b);
+    // 记着的字和这一段自己的字对不上，按位置改就会改错地方。文本框的另一份写法整段清空，别的停下来。
+    if (['KEEP','FIELD'].includes(b.disposition) && !sameWords(logical(b.node),b.text,b.wiped)) {
+      check(b.twin,'BAD_SLOT','有一段文字和打开来样时对不上，请重新导入来样。');
+      Object.assign(b,{disposition:'REMOVE',slots:[],spare:undefined,wiped:undefined});
+    }
+  }
   for (const doc of docs.values()) dropMarks(doc);
   closeSections(docs.get(MAIN));
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));

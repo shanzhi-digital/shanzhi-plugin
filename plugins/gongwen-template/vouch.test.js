@@ -7,9 +7,13 @@ import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument} from './lib/ooxml-renderer.js';
 import {checkTemplate} from './lib/verify.js';
+import {change} from './lib/edit.js';
 import {strays} from './lib/gate.js';
 import {unsaid} from './lib/ledger.js';
-import {isMark,knownFont,knownStyle,skeletonOf} from './lib/vouch.js';
+import {aliases} from './lib/blocks.js';
+import {formFields,knownColumn} from './lib/columns.js';
+import {plainHead} from './lib/kept.js';
+import {isMark,isPageCode,knownFont,knownStyle,skeletonOf} from './lib/vouch.js';
 import {all,parseXml,serializeXml,walk} from './lib/xml.js';
 import {readZip,writeZip} from './lib/zip.js';
 
@@ -178,4 +182,97 @@ test('清名字、过闸都不会被长空格、长编号拖住',()=>{
   const start = cpu();
   for (const x of [blank,many,'第'+blank+'章','%1'.repeat(20000),'方正'.repeat(20000)]) { knownFont(x); knownStyle(x); skeletonOf(x); isMark(x); }
   assert.ok(cpu()-start < 400,String(cpu()-start));
+});
+
+// ---- 复审查出来的几类 ----
+const sdt = (alias,inner,tag) => '<w:sdt><w:sdtPr>'+(tag ? '<w:tag w:val="'+tag+'"/>' : '')+'<w:alias w:val="'+alias+'"/></w:sdtPr><w:sdtContent>'+inner+'</w:sdtContent></w:sdt>';
+const box = x => '<w:pict><v:shape style="width:200pt;height:33pt"><v:textbox><w:txbxContent><w:p>'+x+'</w:p></w:txbxContent></v:textbox></v:shape></w:pict>', twice = (a,b) => '<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">'+box(a)+'</mc:Choice><mc:Fallback>'+box(b)+'</mc:Fallback></mc:AlternateContent></w:r></w:p>';
+const tab = n => '<w:r>'+'<w:tab/>'.repeat(n)+'</w:r>', head = t => '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run(t,'<w:rPr><w:color w:val="FF0000"/><w:sz w:val="74"/></w:rPr>')+'</w:p>';
+const lines = c => all(parseXml(readZip(c.cleanDocx).get('word/document.xml')),'w:p').map(n => { let t = ''; walk(n,x => { if (x !== n && x.name === 'w:p') return false; if (x.name === 'w:t') t += x.children.map(y => y.value).join(''); }); return t; }).filter(Boolean);
+
+test('文本框的两份写法各按自己的断开算位置，制表符多几个少几个都换得干净',()=>{
+  const name = sdt('姓名',run('林海峰')), pair = '姓名：⟦GWT:field_50b5b1d2abef⟧';
+  for (const top of ['',head('林海峰科技公司文件')]) for (const [a,b] of [[0,0],[1,0],[3,0],[0,2],[2,1]]) {
+    const r = compileTemplate(parseDocx(fixture(top+twice((a ? tab(a) : '')+name,(b ? tab(b) : '')+name)+p('{{标题}}')+p('{{正文}}'))));
+    assert.deepEqual(lines(r).filter(x => /field_/.test(x)),['⟦GWT:field_50b5b1d2abef⟧','⟦GWT:field_50b5b1d2abef⟧'],[top.length,a,b].join()); assert.ok(!lines(r).some(x => /^林/.test(x) && !/公司/.test(x)));
+  }
+  // 栏目名和内容之间、内容中间断开的个数不同也一样。
+  const own = n => run('姓名：')+(n ? tab(n) : '')+name+(n ? tab(n) : ''), q = parseDocx(fixture(twice(own(2),own(0))+p('{{标题}}')+p('{{正文}}'))), c = compileTemplate(q);
+  assert.deepEqual(lines(c).filter(x => /field_/.test(x)),[pair,pair]); assert.deepEqual(strays(q,c),[]);
+  // 用户改过归属以后也要各算各的。
+  const again = change(q,[{id:q.blocks.find(b => b.twin).twin,disposition:'REMOVE'}]), back = change(again,[{id:q.blocks.find(b => b.twin).twin,disposition:'FIELD'}]);
+  assert.doesNotMatch(lines(compileTemplate(again)).join(),/林海峰/); assert.doesNotMatch(lines(compileTemplate(back)).join(),/林/);
+});
+
+test('记着的字和这一段自己的字对不上时不照位置改：另一份写法整段清空，别的停下来',()=>{
+  const q = parseDocx(fixture(twice(run('姓名：')+sdt('姓名',run('林海峰')),run('姓名：')+sdt('姓名',run('林海峰')))+p('{{标题}}')+p('联系人：{{联系人}}')+p('{{正文}}')));
+  const other = f => ({...q,blocks:q.blocks.map(b => f(b) ? {...b,text:'另'+b.text} : b)});
+  const c = compileTemplate(other(b => b.twin)); assert.deepEqual(lines(c).filter(x => /姓名|林/.test(x)),['姓名：⟦GWT:field_50b5b1d2abef⟧']);
+  assert.throws(() => compileTemplate(other(b => /联系人/.test(b.text))),{code:'BAD_SLOT'});
+});
+
+test('闸：留下的字要正好是用户同意的那一段，红头里有的字剩在别处也拦',()=>{
+  const q = parseDocx(fixture(head('林海峰科技公司文件')+p('{{标题}}')+p('联系人：{{联系人}}联系电话：{{电话}}')+p('{{正文}}'))), c = compileTemplate(q), r = {q,c,files:readZip(c.cleanDocx)}, doc = 'word/document.xml', who = '联系人：⟦GWT:'+c.manifest.fields[1].key+'⟧';
+  assert.deepEqual(strays(q,c),[]); assert.ok(String(r.files.get(doc)).includes('联系人：'));
+  const put = (a,b) => { const x = touched(r,doc,t => { const out = t.replace(a,b); assert.notEqual(out,t); return out; }); return strays(q,x).length; };
+  // 剩在填写位置旁边、自己单独一段、接在别的留下的字后面，或者留下的字只剩一半，都不是同意过的样子。
+  assert.equal(put('联系人：','林海联系人：'),1); assert.equal(put('联系人：','联系人：林海'),1); assert.equal(put('<w:body>','<w:body>'+p('林海')),1); assert.equal(put('文件','文件联系人'),1); assert.equal(put('联系电话：','电话：'),1); assert.equal(put('联系人：','联系电话：'),1);
+  assert.equal(put('<w:body>','<w:body>'+p('联系电话：')),0); assert.ok(who);
+});
+
+test('识别认的栏目名，闸一定放行；说的是具体哪一家单位的都不认',()=>{
+  for (const name of [...formFields,...aliases.keys(),'附件序号','副标题','题注','说明','联系信息','文件登记号']) assert.ok(knownColumn(name),name);
+  for (const name of formFields) {
+    const q = parseDocx(fixture(p('{{标题}}')+sdt(name,p('旧'))+p('{{正文}}'))), c = compileTemplate(q); assert.deepEqual(strays(q,c),[],name); assert.doesNotMatch(JSON.stringify(c.manifest),/待命名/,name);
+    const row = parseDocx(fixture(p('{{标题}}')+'<w:tbl><w:tr><w:tc>'+p(name)+'</w:tc><w:tc>'+p('{{事项一}}')+'</w:tc></w:tr></w:tbl>'+p('{{正文}}'))); assert.notEqual(row.blocks[1].disposition,'REVIEW',name);
+  }
+  for (const name of ['申报学院','所在学院','学院名称','开户银行','工会主席','校工会主席签字','教学院长意见','学术委员会意见','推荐单位(部门)联系人','机构办公室主任签名','承办单位联系人','公司联系人','盖章(公司印章)']) assert.ok(knownColumn(name),name);
+  for (const name of ['建设银行联系人','联合证券公司联系人','政府办公室','技术学院电话','管理学院','教育科研中心联系人','联合公司负责人']) {
+    assert.ok(!knownColumn(name),name);
+    const q = parseDocx(fixture(p('{{标题}}')+sdt(name,p('旧'))+p('{{正文}}'))), c = compileTemplate(q); assert.deepEqual(c.manifest.fields.map(f => f.label),['公文标题','待命名栏目1'],name);
+    assert.equal(parseDocx(fixture(p('{{标题}}')+p(name+'：{{事项}}')+p('{{正文}}'))).blocks[1].disposition,'REVIEW',name);
+    assert.equal(parseDocx(fixture(p('{{标题}}')+'<w:tbl><w:tr><w:tc>'+p(name)+'</w:tc><w:tc>'+sdt('事项',p('旧'))+'</w:tc></w:tr></w:tbl>'+p('{{正文}}'))).blocks[1].disposition,'REVIEW',name);
+    assert.equal(strays(q,{...c,manifest:{...c.manifest,fields:c.manifest.fields.map((f,i) => i ? {...f,label:name} : f)}}).length,1,name);
+  }
+  // 「审批」「局」都是连接词，连起来是一家单位。
+  assert.equal(parseDocx(fixture(p('{{标题}}')+p('审批局{{事项}}')+p('{{正文}}'))).blocks[1].disposition,'REVIEW'); assert.equal(parseDocx(fixture(p('{{标题}}')+p('现报送我局{{事项}}')+p('{{正文}}'))).blocks[1].disposition,'FIELD');
+});
+
+test('编号、字体名、样式名里夹不进号码和金额，同一个词重复几十遍也不慢',()=>{
+  for (const [from,to] of [['一三九一二三四八七六五、%1','%1'],['第一章一九五九四二一七五九七%1','%1'],['（￥88.9）%1','%1'],['¥99.9 %1','%1'],['€7 %1','%1'],['第一百二十三条%1','%1'],['第%1条','第%1条'],['附件%1','附件%1'],['%10.%2','%10.%2'],['二十%1、','二十%1、']]) assert.equal(skeletonOf(from),to,from);
+  for (const x of ['仿宋_GB13912348765','仿宋-87654321','方正仿宋_GBK12-34-56-78','仿宋_GB2312345;黑体_GB1234']) assert.equal(knownFont(x),'',x);
+  for (const x of ['仿宋_GB2312','方正小标宋_GBK','仿宋_GB18030','汉仪细圆B5']) assert.equal(knownFont(x),x);
+  for (const x of ['正文一三九标题一二三表格四八七','公文1二3四5六7标题','章小一','项三号']) assert.ok(!knownStyle(x),x);
+  for (const x of ['表格文字','章标题','标题一','表格5号','正文 小四']) assert.ok(knownStyle(x),x);
+  for (const x of ['一八七三六三一一.二二八四','€211.35一、','一一八一一一五一三一一','1.1.1.1.1.1.1']) assert.ok(!isMark(x),x);
+  assert.ok(isPageCode(' PAGE \\* MERGEFORMAT ')); assert.ok(isPageCode('=PAGE-1')); assert.ok(!isPageCode('PAGE \\* GB1 GB3 GB9 GB1 GB2 GB3 GB4'));
+  const start = cpu(); for (const t of ['附录'.repeat(30)+'甲','附录附'.repeat(20)+'%1','%1章'+'附录'.repeat(28)+'甲']) { skeletonOf(t); isMark(t); } assert.ok(cpu()-start < 100,String(cpu()-start));
+});
+
+test('控件的标签和标题都认识又不一样的照标签；只有认不出名称的才拿别的名称去对标记',()=>{
+  const at = (...names) => { const q = parseDocx(fixture(p('{{标题}}')+p('姓名：{{姓名}}')+p('电话：').replace('</w:p>',sdt(names[0],run('旧'),names[1])+'</w:p>')+p('{{正文}}'))), of = t => q.blocks.find(b => b.text.startsWith(t)).slots[0]; return [of('姓名'),of('电话')]; };
+  let [a,b] = at('姓名','电话'); assert.equal(b.label,'电话'); assert.notEqual(a.key,b.key);
+  [a,b] = at('姓名','Text1'); assert.equal(b.label,'姓名'); assert.equal(a.key,b.key);
+  [a,b] = at('日期','电话'); assert.equal(b.label,'电话');
+});
+
+test('页码的指令断成几截的合成一截，成品里还是会变的页码',()=>{
+  const field = codes => '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'+codes.map(x => x[0] === '<' ? x : '<w:r><w:instrText xml:space="preserve">'+x+'</w:instrText></w:r>').join('')+'<w:r><w:fldChar w:fldCharType="separate"/></w:r>'+run('3')+'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+  const codes = list => { const r = build(p('{{正文}}'),{'word/footer1.xml':'<w:ftr '+ns+'>'+field(list)+'</w:ftr>'}); assert.deepEqual(strays(r.q,r.c),[]); return all(parseXml(r.part('word/footer1.xml')),'w:instrText').map(n => n.children.map(x => x.value).join('')); };
+  assert.deepEqual(codes([' PAGE ']),[' PAGE ']); assert.deepEqual(codes([' PA','GE ']),[' PAGE ']); assert.deepEqual(codes([' P','AGE \\* MERGE','FORMAT ']),[' PAGE \\* MERGEFORMAT ']);
+  // 算式中间套着页码的，前后两截不能合到一起。
+  const inner = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PA</w:instrText></w:r><w:r><w:instrText>GE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'+run('4')+'<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  assert.deepEqual(codes([' ','= ',inner,' - ','1 ']),[' = ',' PAGE ',' - 1 ']);
+});
+
+test('没有定义的样式引用，叫什么名字都去掉；图形的种类不和图形重号',()=>{
+  const r = build(p(long,'<w:pPr><w:pStyle w:val="GwtStyle1"/></w:pPr>'),{'word/styles.xml':styles(style('Main','标题','<w:rPr><w:b/><w:sz w:val="96"/></w:rPr>'))});
+  assert.doesNotMatch(r.part('word/document.xml')+r.c.prototypes,/pStyle/); assert.match(r.part('word/styles.xml'),/w:styleId="GwtStyle1"/);
+  const drawn = build('<w:p>'+run('{{事项}}')+'<w:r><w:pict><v:shapetype id="GwtShape1" coordsize="21600,21600" path="m,l,21600r21600,21600l21600,xe"/><v:shape id="a" type="#GwtShape1" style="width:90pt;height:20pt" stroked="t"/><v:line id="b" from="0,0" to="90pt,0"/></w:pict></w:r></w:p>');
+  const ids = [...drawn.part('word/document.xml').matchAll(/<v:\w+ [^>]*?\bid="([^"]*)"/g)].map(m => m[1]); assert.equal(new Set(ids).size,ids.length,ids.join());
+});
+
+test('红头写着某个人、某件事的，照样留但列给用户看',()=>{
+  for (const t of ['陈子函','梁思远文件','林青河信访材料','江月笙拟调入银行','沈青与赵明劳动争议仲裁申请书','关于王磊的处理决定书','方正县张三诉李四材料']) assert.ok(!plainHead(t),t);
+  for (const t of ['示例市教育局文件','万宁市人民政府文件','方正县委办公室','江苏省财政厅','会议纪要','金华市文件']) assert.ok(plainHead(t),t);
 });

@@ -66,8 +66,10 @@ function plainStyles(docs) {
   }
   for (const doc of docs.values()) drop(doc,n => {
     if (!styleRef.test(n.name)) return false;
-    if (ids.has(val(n))) n.attrs['w:val'] = ids.get(val(n));
-    return !ours.style.test(val(n) || '');
+    // 按来样里有没有定义来定：没定义的引用碰巧也叫 GwtStyle1 的，留着就指到别的样式上去了。
+    if (!ids.has(val(n))) return true;
+    n.attrs['w:val'] = ids.get(val(n));
+    return false;
   });
   return new Set(ids.values());
 }
@@ -108,11 +110,11 @@ function plainIds(doc) {
     else if (/:(?:docPr|cNvPr)$/.test(n.name)) n.attrs.id = once(shapes,n.attrs.id);
     // 几截字合起来撑满一个宽度的，编号相同才算一组。
     else if (n.name === 'w:fitText' && n.attrs['w:id']) n.attrs['w:id'] = once(fits,n.attrs['w:id']);
-    else if (n.name === 'v:shapetype' && n.attrs.id && !ours.shape.test(n.attrs.id)) n.attrs.id = kinds.set(n.attrs.id,'GwtShape'+(900000+kinds.size)).get(n.attrs.id);
+    else if (n.name === 'v:shapetype' && n.attrs.id && !/^_x0000_t\d{1,3}$/.test(n.attrs.id)) n.attrs.id = kinds.set(n.attrs.id,'GwtShape'+(900000+kinds.size)).get(n.attrs.id);
     else if (n.name === 'a:custGeom') {
       // 自己画的图形里，算式的名字也是随便起的。
       guides = new Map();
-      for (const g of all(n,'a:gd')) if (!knownValue('a:gd','name',g.attrs.name ?? '')) guides.set(g.attrs.name,'gwt'+(guides.size+1));
+      for (const g of all(n,'a:gd')) if (/^gwt/.test(g.attrs.name) || !knownValue('a:gd','name',g.attrs.name ?? '')) guides.set(g.attrs.name,'gwt'+(guides.size+1));
       if (guides.size) walk(n,c => { for (const [key,value] of Object.entries(c.attrs || {})) if (/^a:(?:gd|pt|pos|arcTo|rect|cxn|ahXY|ahPolar)$/.test(c.name)) c.attrs[key] = value.split(' ').map(x => guides.get(x) ?? x).join(' '); });
     }
   });

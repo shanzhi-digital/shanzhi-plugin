@@ -1,6 +1,6 @@
 import { check, humanOnly } from './common.js';
 import { flowEligible, inPlace } from './blocks.js';
-import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, spaces } from './structure.js';
+import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, settleTwins, spaces } from './structure.js';
 import { reconcile } from './review.js';
 import { brief, whole } from './sight.js';
 
@@ -74,5 +74,6 @@ export function change(parsed, changes) {
   if (edited.some(x => !x.known)) leaveBlank(blocks,manual);
   markNames(blocks);
   whole(blocks,spaces);
+  settleTwins(blocks);
   return reconcile({...parsed,blocks,manual,edits});
 }

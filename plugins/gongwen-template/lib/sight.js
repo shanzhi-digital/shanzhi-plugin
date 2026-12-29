@@ -15,16 +15,36 @@ function parts(p) {
 }
 /** 一段看得见的文字。 */
 export const seen = p => parts(p).map(x => x.text).join('');
-/** 刚打开的段落：字和各栏的起止，从只数 w:t 里的字，换成看得见的文字。 */
-export function sighted(b) {
-  const list = parts(b.node), cuts = [];
-  if (!list.some(x => x.cut)) return b;
+/** 各处断开的前面有几个 w:t 里的字。 */
+function cutsOf(list) {
+  const cuts = [];
   let at = 0;
   for (const x of list) if (x.cut) cuts.push(at); else at += x.text.length;
-  // 从断开后面的第一个字算起，到断开前面的最后一个字为止。空着的一栏接在断开后面，和写进文件的位置一样。
-  const from = i => i+cuts.filter(c => c <= i).length, to = i => i+cuts.filter(c => c < i).length;
-  return {...b,text:list.map(x => x.text).join(''),slots:b.slots.map(s => ({...s,start:from(s.start),end:s.end > s.start ? to(s.end) : from(s.end)}))};
+  return cuts;
 }
+/** 各栏的起止，从只数 w:t 里的字，换成看得见的文字。从断开后面的第一个字算起，到断开前面的最后一个字为止。空着的一栏接在断开后面，和写进文件的位置一样。 */
+function placed(slots, cuts) {
+  const from = i => i+cuts.filter(c => c <= i).length, to = i => i+cuts.filter(c => c < i).length;
+  return slots.map(s => ({...s,start:from(s.start),end:s.end > s.start ? to(s.end) : from(s.end)}));
+}
+/** 刚打开的段落：字和各栏的起止，从只数 w:t 里的字，换成看得见的文字。 */
+export function sighted(b) {
+  const list = parts(b.node), cuts = cutsOf(list);
+  return cuts.length ? {...b,text:list.map(x => x.text).join(''),slots:placed(b.slots,cuts)} : b;
+}
+/**
+ * 文本框存了新旧两份写法，node 是另一份里的同一段。字照 b 现在的（留空的已经换成空白），断开照 node 自己的，各栏的位置跟着重算：两份里制表符、换行的个数可以不一样。
+ * 两份的字对不上时返回 null，不能照着位置改。
+ */
+export function twinned(b, node) {
+  const from = parts(b.node), to = parts(node), skip = new Set(cutsOf(from).map((c,i) => c+i)), plain = b.text.split('').filter((_,i) => !skip.has(i)).join(''), own = to.filter(x => !x.cut).map(x => x.text).join('');
+  if (!sameWords(own,plain,b.wiped)) return null;
+  const old = cutsOf(from), cuts = cutsOf(to), back = i => i-old.filter((c,k) => c+k < i).length, list = slots => placed(slots.map(s => ({...s,start:back(s.start),end:back(s.end)})),cuts);
+  let at = 0;
+  return {text:to.map(x => x.cut ? x.text : plain.slice(at,at += x.text.length)).join(''),slots:list(b.slots),...(b.spare && {spare:list(b.spare)})};
+}
+/** 记着的字和文件里这一段的字是不是一样。wiped 是有几栏留空了，那几个字记成空白，字数不变。 */
+export const sameWords = (own, text, wiped) => own === text || !!wiped && own.length === text.length && own.split('').every((c,i) => c === text[i] || !text[i].trim());
 /** 编译用：字和各栏的起止换回只数 w:t 里的字，直接改传进来的这一段。空着的一栏后面紧跟着断开的，在断开前面留一个放字的地方，不然会写到断开后面、和下一栏粘在一起。 */
 export function onRuns(b) {
   const list = parts(b.node), cuts = [];

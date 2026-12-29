@@ -8,7 +8,7 @@ import { layoutSettings } from './settings.js';
 import { MAIN, aliases, fieldBlock, fingerprints, inPlace, normal, optionalHead, slot } from './blocks.js';
 import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
-import { plainName } from './kept.js';
+import { formFields, knownColumn } from './columns.js';
 import { spelled } from './carry.js';
 import { seen, sighted } from './sight.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
@@ -53,8 +53,8 @@ const namesOn = props => ['w:tag','w:alias'].map(key => (val(child(props,key)) |
 function controlLabel(names, inside, unnamed, paged) {
   // 控件里写着页码的，名称是机器编的。正文里的数字是金额、年份，仍是字段。
   if (!names.length || paged && /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
-  const known = names.find(name => aliases.has(name.replace(/\s+/g,'')) || aliases.has(name.replace(/\s+/g,'').toLowerCase()));
-  return known || names.find(name => formFields.has(name) || plainName(name)) || '待命名栏目'+(++unnamed.count);
+  // 标签和标题都认识、又不一样的，照标签。
+  return names.find(knownColumn) || '待命名栏目'+(++unnamed.count);
 }
 /** 这一支里有没有直接写着的文字。文本框里的不算。 */
 function written(branch) {
@@ -77,7 +77,11 @@ function scrubShape(n, index) {
   }
 }
 const pageField = /(?<![A-Z])(?:PAGE|NUMPAGES|SECTIONPAGES)(?![A-Z])/i;
-const countsPages = content => all(content,'w:instrText').some(n => pageField.test(textOf(n))) || all(content,'w:fldSimple').some(n => pageField.test(n.attrs['w:instr'] || ''));
+// 指令有时断成「PA」「GE」几截，连起来也看一遍。
+const countsPages = content => {
+  const codes = all(content,'w:instrText').map(textOf);
+  return [...codes,codes.join(''),...all(content,'w:fldSimple').map(n => n.attrs['w:instr'] || '')].some(code => pageField.test(code));
+};
 const gone = n => n.name === 'w:del' || n.name === 'w:moveFrom';
 /** 除了修订里删掉的，这里面还有没有别的内容。 */
 function remains(n) {
@@ -226,12 +230,12 @@ function explicit(p, text, cell, warnings) {
   }
   return inPlace(result);
 }
-/** 控件和来样里的标记同名的是同一个字段，用标记的名称和编号：标记是写来样的人自己起的。自动起的名称让开已有的标记。 */
+/** 控件和来样里的标记同名的是同一个字段，用标记的名称和编号：标记是写来样的人自己起的。名称认得的只按它自己对，认不出的才拿原来的几个名称去对，免得电话写进姓名那一栏。自动起的名称让开已有的标记。 */
 function matchControls(blocks) {
   const slots = blocks.flatMap(b => b.slots), marks = new Map(slots.filter(s => !s.control).map(s => [s.label,s.key])), renamed = new Map();
   let n = 0;
   for (const s of slots) if (s.control) {
-    const same = (/^待命名栏目\d+$/.test(s.label) ? s.names : [s.label,...s.names]).find(name => marks.has(name));
+    const same = (/^待命名栏目\d+$/.test(s.label) ? s.names : [s.label]).find(name => marks.has(name));
     delete s.control; delete s.names;
     if (same) Object.assign(s,{label:same,key:marks.get(same)});
     else if (/^待命名栏目\d+$/.test(s.label)) {
@@ -240,13 +244,6 @@ function matchControls(blocks) {
     }
   }
 }
-const formFields = new Set([
-  '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
-  '申请日期','填表人','职务','性别','年龄','工作单位','申请事由','申请内容','联系电话','文号','发文字号','时间','地点',
-  '主送','主送机关','抄送','抄送机关','附件','文件名称','文件标题','文件编号','拟稿部门','拟稿单位','拟稿人','拟稿部门拟稿人',
-  '填报部门','填报单位','填报人','填报时间','编印时间','印发时间','校对','份数','印数','用印部门','用印时间','用印内容',
-  '处理情况','报告内容','请示事项','份号','密级','密级和保密期限','密级与保密期限','保密期限','缓急','缓急程度','紧急程度'
-]);
 const approvalLabels = new Set([
   '审核意见','领导签字','审批意见','签章','签名','签发','会签','核稿','复核','领导批示','批示意见','院长意见','书记意见',
   '校领导意见','负责人意见','分管领导意见','主要领导意见','会签意见','核稿意见','部门意见','签字','负责人',
@@ -452,7 +449,7 @@ function formRows(doc, byNode) {
       }
       if (!t || (!formFields.has(t) && (group.length > 1 || !values[0].slots.length))) continue;
       // 右边是写好的标记、控件时，左边这一格也要认得才留。「某某电话」带着人名、单位，留给用户决定。
-      if (formFields.has(t) || plainName(t)) for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
+      if (knownColumn(t)) for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
       if (!values[0].slots.length) Object.assign(values[0],fieldBlock(values[0],t),{role:'cell'});
       // 表单标签与值格的显式字段名冲突时，沿用更严格的填写权限。
       const key = aliases.get(t);

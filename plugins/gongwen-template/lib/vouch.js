@@ -34,6 +34,10 @@ const choice = new Set(wordsOf(choices));
 const builtIn = new Set(builtInStyles.split('|').map(name => name.trim().toLowerCase()).concat(['normal table','table normal','no list','default']));
 /** 软件自带的样式名，一字不差才算。 */
 export const isBuiltIn = name => builtIn.has(String(name).toLowerCase());
+/** 样式名、字体名里的数字，中文的也算，合起来最多这么多。「仿宋_GB18030」有五个，电话号码写不进来。 */
+const MOST = 6;
+/** 一截文字里写了几个数字，中文数字也算。「一三九一二三……」就是电话号码。 */
+const figures = text => (text.normalize('NFKC').match(/[\d〇零一二三四五六七八九十百]/g) || []).length;
 // 自建样式的名字里，常见的排版用词。都是两个字以上的普通词，单字一个不收：单字里有不少是姓氏。
 const layout = new Set(wordsOf(`模板 正文 标题 文本 文字 文档 文件 文章 文书 文头 文种 公文 内容 内文 表格 表头 表名 表文 表单 表注 表题 图表 图片 图题 图注 图名 段落 样式 格式 字符 字元 字体 字母 默认 缺省 普通 网站 缩进 首行 悬挂 左侧 右侧 居中 居左 居右
   左对齐 右对齐 两端对齐 分散对齐 对齐 行距 间距 段前 段后 固定值 最小值 多倍 单倍 字行 页眉 页脚 页码 页边 目录 目次 索引 手动 自动 批注框 批注 主题词 主题 修订 引用 明显 不明显 强调 参考 列出 列表 列项 纯文本 脚注 尾注 题注 注释 备注 称呼 结束语 日期 时间 签名 署名 落款
@@ -47,7 +51,8 @@ export function knownStyle(name) {
   if (name.length > 80) return false;
   const base = name.replace(/(?:\s+(?:Char|字符))+\d{0,2}$/,'').trim();
   if (isBuiltIn(base) || isBuiltIn(base.replace(/\s?\d{1,2}$/,''))) return true;
-  if ((name.match(/\d/g) || []).length > 6) return false;
+  // 「章小一」「项小三」单字后面只跟着字号、级别的，更像一个人的名字。
+  if (figures(name) > MOST || /^[级条章节段图表项页号磅倍字的](?:初号|小初|小?[一二三四五六]号?|[一二三四五六七八九]级)$/.test(name)) return false;
   let rest = name, words = 0, loose = 0;
   // 单字和标点夹在排版用词中间才算，连着写两个单字就说不清了。
   while (rest) {
@@ -77,13 +82,15 @@ const latin = new Set(`Times New Roman|Times New Roman PS|Times New Roman (正�
 const founder = /^FZ[A-Z]{2,5}K?(?:JW)?--GBK?1-0$/, weight = /(?:[- ]?(?:Regular|Bold|Italic|Light|Medium|Semibold|Black|MT|PSMT|W\d))+\d?$|-Identity-H$/;
 const oneFont = name => { const own = name.trim(), low = own.toLowerCase(); return own.length <= 40 && (latin.has(low) || latin.has(low.replace(/^@/,'')) || latin.has(own.replace(weight,'').toLowerCase()) || own === 'TimesNewRomanPSMT' || founder.test(own) || chinese.test(own.replace(/^@/,''))); };
 /** 字体名里认识的部分。几种字体用分号隔开的逐个看；子集字体前面有六个随便起的字母，去掉。一个都不认识的返回空。 */
-export const knownFont = value => value.split(/[;,]/).map(name => name.trim().replace(/^[A-Z]{6}\+/,'')).filter(oneFont).join(';');
+export const knownFont = value => { const kept = value.split(/[;,]/).map(name => name.trim().replace(/^[A-Z]{6}\+/,'')).filter(oneFont).join(';'); return figures(kept) > MOST ? '' : kept; };
 
 // ---- 编号的骨架 ----
-const ahead = '附件|附录|附表|附图|步骤|示例|案例|专栏|专题|问题|单元|阶段|任务|措施|目标|方案|第|附|录|问|答|例|注|表|图|[〇一二三四五六七八九十百]', behind = '部分|单元|阶段|课时|步骤|示例|[章节条款项目编篇卷步级课讲回注]', english = /^(?:tables?|figures?|fig|chapter|section|part|annex|appendix|article|step|note|example|item|question|unit)$/i;
-const before = new RegExp('^(?:'+ahead+')+$'), after = new RegExp('^(?:'+behind+')(?:'+ahead+')*$'), tail = new RegExp('^(?:'+behind+')'), front = new RegExp('(?:'+ahead+')$');
-const pieces = /%\d|[\u3400-\u9fff]+|[A-Za-z]+|\d+|[^\u3400-\u9fffA-Za-z\d%]+|%/gu, marks = /^[\p{P}\p{S}\p{Z}\p{Co}\s]+$/u;
-/** 编号文字里哪几截不是骨架。骨架是数字的位置、标点，紧挨着数字的「第」「条」这类字、通用的「Table」「附录」，和单个的字母、小数字。 */
+const han = '〇零一二三四五六七八九十百', ahead = new Set('附件|附录|附表|附图|步骤|示例|案例|专栏|专题|问题|单元|阶段|任务|措施|目标|方案|第|附|录|问|答|例|注|表|图'.split('|').concat([...han])), behind = '部分|单元|阶段|课时|步骤|示例|章|节|条|款|项|目|编|篇|卷|步|级|课|讲|回|注'.split('|'), english = /^(?:tables?|figures?|fig|chapter|section|part|annex|appendix|article|step|note|example|item|question|unit)$/i;
+// 都是一个词一个词往前走，不用「(?:附|录|附录)+」这样会来回试的正则：同一个词重复几十遍也不慢。
+const tail = text => behind.find(w => text.startsWith(w)) || '', front = text => [...ahead].filter(w => text.endsWith(w)).sort((a,b) => b.length-a.length)[0] || '';
+const leading = text => spelled(text,ahead), after = text => behind.some(w => text.startsWith(w) && spelled(text.slice(w.length),ahead));
+const pieces = /%\d|[\u3400-\u9fff]+|[A-Za-z]+|\d+|\p{Sc}+|[^\u3400-\u9fffA-Za-z\d%\p{Sc}]+|%/gu, marks = /^[\p{P}\p{Sm}\p{Sk}\p{So}\p{Z}\p{Co}\s]+$/u;
+/** 编号文字里哪几截不是骨架。骨架是数字的位置、标点，紧挨着数字的「第」「条」这类字、通用的「Table」「附录」，和单个的字母、小数字。写死的数字连中文的一起最多三个，「￥」这类金额符号不算标点。 */
 function odd(text) {
   const list = text.match(pieces) || [];
   let letters = 0, digits = 0;
@@ -92,7 +99,8 @@ function odd(text) {
     const last = list.slice(0,i).findLast(x => x.trim()), beside = last && /^%\d$/.test(last);
     if (/^[A-Za-z]+$/.test(t)) return { t, bad:!(english.test(t) || t.length === 1 && ++letters <= 2) };
     if (/^\d+$/.test(t)) return { t, bad:t.length > 2 || (digits += t.length) > 3 };
-    if (/^[\u3400-\u9fff]+$/.test(t)) return { t, bad:!(before.test(t) || beside && after.test(t)), beside, leads:/^%\d$/.test(list[i+1] || '') };
+    if (/^[\u3400-\u9fff]+$/.test(t) && (digits += figures(t)) > 3) return { t, bad:true, beside, leads:/^%\d$/.test(list[i+1] || '') };
+    if (/^[\u3400-\u9fff]+$/.test(t)) return { t, bad:!(leading(t) || beside && after(t)), beside, leads:/^%\d$/.test(list[i+1] || '') };
     return { t, bad:!marks.test(t) && !(/^\p{L}$/u.test(t.trim()) && t.trim().charCodeAt(0) < 256 && ++letters <= 2) };
   });
 }
@@ -101,12 +109,12 @@ export const isSkeleton = text => text.length <= 60 && !odd(text).some(x => x.ba
 export function skeletonOf(text) {
   if (isSkeleton(text)) return text;
   // 夹过旧文字的，旁边零星的字母、数字也说不清是谁的，一起去掉。
-  const kept = odd(text.slice(0,200)).map(({t,bad,beside,leads}) => !bad ? (/^(?:[a-z]|\d)/i.test(t) && !english.test(t) ? '' : t) : /^[\u3400-\u9fff]/.test(t) ? (beside && tail.exec(t)?.[0] || '')+(leads && front.exec(t)?.[0] || '') : '').join('')
-    .replace(/[（(【《「〔\[]\s*[)）】》」〕\]]/g,'').replace(/^[\s,，.．:：;；、\-—–]+(?=[^%]*%)/,'').trim();
+  const kept = odd(text.slice(0,200)).map(({t,bad,beside,leads}) => !bad ? (/^(?:[a-z]|\d)/i.test(t) && !english.test(t) ? '' : t) : /^[\u3400-\u9fff]/.test(t) ? (beside && tail(t) || '')+(leads && !figures(front(t)) && front(t) || '') : '').join('')
+    .replace(/[（(【《「〔\[][\s,，、.．:：\-—–]*[)）】》」〕\]]/g,'').replace(/^[\s,，.．:：;；、\-—–]+(?=[^%]*%)/,'').trim();
   return isSkeleton(kept) ? kept : '';
 }
 /** 样板里记的编号写法，数字写成「一」或「1」。整串都得是骨架。 */
-export const isMark = mark => typeof mark === 'string' && (/^(?:无|\(\)|[.．、] ?)$/.test(mark) || mark.length <= 24 && isSkeleton(mark.replace(/[一1]/g,'%1')));
+export const isMark = mark => typeof mark === 'string' && (/^(?:无|\(\)|[.．、] ?)$/.test(mark) || mark.length <= 24 && figures(mark) <= MOST && isSkeleton(mark.replace(/[一1]/g,'%1')));
 
 // ---- 值 ----
 const number = '[-+]?(?:\\d{1,10}(?:\\.\\d{0,16})?|\\.\\d{1,16})', measure = new RegExp('^'+number+'(?:pt|in|cm|mm|px|pc|pi|em|ex|fd|f|%)?$'), short = /^[-+]?(?:\d{1,6}(?:\.\d{0,16})?|\.\d{1,16})%?$/;
@@ -135,7 +143,7 @@ const tongue = /^(?:x-none|(?:zh|en|ja|ko|fr|de|es|it|pt|ru|ar|he|th|vi|hi|sa|ug
 const scripts = new Set(wordsOf('Arab Armn Beng Bopo Bugi Cans Cher Deva Ethi Geor Gujr Guru Hang Hans Hant Hebr Java Jpan Khmr Knda Laoo Lisu Mlym Mong Mymr Nkoo Olck Orya Osma Phag Sinh Sora Syre Syrj Syrn Syrc Tale Talu Taml Telu Tfng Thaa Thai Tibt Uigh Viet Yiii'));
 const codeWords = /\b(?:PAGE|NUMPAGES|SECTIONPAGES|IF|INT|MOD|ROUND|ABS|MIN|MAX|AND|OR|NOT|MERGEFORMAT|CHARFORMAT|ArabicDash|Arabic|roman|alphabetic|Ordinal|OrdText|CardText|Hex|CHINESENUM\d|DBNUM\d|DBCHAR|SBCHAR|GB\d|CIRCLENUM)\b/gi;
 /** 页码的指令：只有页码、算式和写法。 */
-export const isPageCode = code => { const rest = code.replace(codeWords,''); return code.length <= 200 && /^[\s\d\\*#@=<>+\-/(),;.%"“”—–－·第共页]*$/.test(rest) && (rest.match(/\d/g) || []).length <= 4; };
+export const isPageCode = code => { const rest = code.replace(codeWords,''); return code.length <= 200 && /^[\s\d\\*#@=<>+\-/(),;.%"“”—–－·第共页]*$/.test(rest) && (rest.match(/\d/g) || []).length <= 4 && figures(code) <= MOST; };
 export const ours = { style:/^GwtStyle\d{1,5}$/, link:/^Gwt(?:Image|Part|Settings)\d{0,5}$/, mark:/^GwtMark\d{1,5}$/, shape:/^(?:GwtShape\d{1,6}|_x0000_t\d{1,3})$/ };
 const hex = { 2:/^[\da-fA-F]{2}$/, 4:/^[\da-fA-F]{4}$/, 6:/^[\da-fA-F]{6}$/, 8:/^[\da-fA-F]{8}$/, 20:/^[\da-fA-F]{20}$/ };
 const hexOr = sizes => value => plain(value) || sizes.some(n => hex[n].test(value));
@@ -168,7 +176,7 @@ const rules = [
   [/^a:font@script$/, value => scripts.has(value)],
   [/^w:fldSimple@w:instr$/, isPageCode],
   [/^w:cnfStyle@w:val$/, value => /^[01]{12}$/.test(value)],
-  [/^w:numFmt@w:format$/, value => /^\d{1,5}(?:, \d{1,5}){2}, \.\.\.$/.test(value)],
+  [/^w:numFmt@w:format$/, value => /^0{0,4}1, 0{0,4}2, 0{0,4}3, \.\.\.$/.test(value)],
   [/^w:charset@w:characterSet$/, value => /^(?:GBK?|GB2312|GB18030|Big5|UTF-8|ISO-8859-\d{1,2}|windows-\d{4}|shift_jis)$/i.test(value)],
   [/^w:sym@w:char$/, hexOr([4])], [/^w:panose1@w:val$|@panose$/, hexOr([20])], [/^w:sig@w:/, hexOr([8])], [/^w:tblLook@w:val$/, hexOr([4])],
   [/^w:\w+@w:theme(?:Fill)?(?:Tint|Shade)$|^w:charset@w:val$/, hexOr([2])], [/@(?:w:)?(?:color|fill|lastClr)$|^(?:w:color@w:|a:srgbClr@|w14:srgbClr@w14:)val$/, value => hexOr([6])(value) || drawn(value)],

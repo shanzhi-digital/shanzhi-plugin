@@ -9,7 +9,7 @@ import { blankColumns, besideSign, cardSide, columnGroups, columnName, groupAbov
 import { personIn, startsWithSurname } from './person.js';
 import { judge, unsure } from './kept.js';
 import { numberLevels } from './levels.js';
-import { brief, briefly, whole as full, written as shown } from './sight.js';
+import { brief, briefly, seen, twinned, whole as full, written as shown } from './sight.js';
 
 export { guessed, onlyLabels };
 /** 识别时看一格、一行是不是只有栏目名，可以原样留下。 */
@@ -856,8 +856,18 @@ function mirror(blocks) {
   const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
   for (const b of blocks) if (b.twin) {
     const from = byId.get(b.twin);
-    for (const k of ['text','original','disposition','gone','into','linked','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
+    for (const k of ['text','disposition','gone','into','linked','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
     b.slots = from.slots.map(s => ({...s}));
+  }
+}
+/** 换回全文以后，旧的那份照自己的断开重新算各栏的位置：两份里制表符的个数可以不一样。字对不上的整段清空。认完、改完都要走这一步。 */
+export function settleTwins(blocks) {
+  mirror(blocks);
+  const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
+  for (const b of blocks) if (b.twin) {
+    const own = twinned(byId.get(b.twin),b.node);
+    if (own) Object.assign(b,own);
+    else { Object.assign(b,{text:seen(b.node),disposition:'REMOVE',slots:[]}); for (const k of ['spare','wiped','names','parted']) delete b[k]; }
   }
 }
 // 留空给人手写的格子和栏目，用户后来把这一段设成别的就不算了。
@@ -1312,6 +1322,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));
   full(blocks,spaces);
+  settleTwins(blocks);
   // 理由只跟着清掉的段落走，后来又留下、改成字段的不带。
   for (const b of blocks) if (b.disposition !== 'REMOVE' || !b.gone) delete b.gone;
   const isTitle = b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title');
