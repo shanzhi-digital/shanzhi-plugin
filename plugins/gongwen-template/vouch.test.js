@@ -219,6 +219,9 @@ test('记着的字和这一段自己的字对不上时不照位置改：另一�
   const other = f => ({...q,blocks:q.blocks.map(b => f(b) ? {...b,text:'另'+b.text} : b)});
   const c = compileTemplate(other(b => b.twin)); assert.deepEqual(lines(c).filter(x => /姓名|林/.test(x)),['姓名：⟦GWT:field_50b5b1d2abef⟧']);
   assert.throws(() => compileTemplate(other(b => /联系人/.test(b.text))),{code:'BAD_SLOT'});
+  // 固定保留的也一样：核对的是记着的字，留下的是文件里的字，两样得是一回事。
+  const red = parseDocx(fixture(head('示例市教育局文件')+p('{{标题}}')+p('{{正文}}'))); assert.equal(red.blocks[0].disposition,'KEEP');
+  assert.throws(() => compileTemplate({...red,blocks:red.blocks.map((b,i) => i ? b : {...b,text:'示例市民政局文件'})}),{code:'BAD_SLOT'});
 });
 
 test('闸：留下的字要正好是用户同意的那一段，红头里有的字剩在别处也拦',()=>{
