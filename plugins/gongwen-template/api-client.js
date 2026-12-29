@@ -213,8 +213,8 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
         form.set('cleanDocx',new Blob([bytes], {type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),'clean.docx');
         // 上传要等整份传完才有回应，按每秒 50 KB 的慢网络多给时间。
         const saved = await request(id ? pathId(id) : '',{ method:id ? 'PUT' : 'POST', task:id ? 'update' : 'create', body:form, extra:Math.ceil((json.length+bytes.length)/50) });
-        // 说存好了却没说存成哪一份、第几版的，不当作已经存好，草稿留着。
-        if (typeof saved?.id !== 'string' || !saved.id || id && saved.id !== id || !(Number.isSafeInteger(saved.version ?? saved.currentVersion) && (saved.version ?? saved.currentVersion) > 0)) throw garbled();
+        // 说存好了，却不是这一份、不是该有的那一版的，不当作已经存好，草稿留着。新建的是第 1 版，升级的正好加一版。
+        if (typeof saved?.id !== 'string' || !saved.id || id && saved.id !== id || (saved.version ?? saved.currentVersion) !== (id ? Number(metadata.expectedVersion)+1 : 1)) throw garbled();
         return saved;
       }
     };
