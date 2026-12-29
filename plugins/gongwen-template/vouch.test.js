@@ -65,7 +65,7 @@ test('样式名、字体名只留认识的：别的样式叫「模板样式」�
   const names = all(parseXml(r.part('word/styles.xml')),'w:name').map(n => n.attrs['w:val']);
   assert.deepEqual(names.filter(x => /^模板样式 \d+$/.test(x)).length >= 1 && names.filter(x => /王磊|Kotonabe/.test(x)),[]);
   assert.match(r.part('word/document.xml'),/<w:rFonts w:hAnsi="Times New Roman"\/>/); assert.doesNotMatch(r.all,/王磊|Kotonabe/);
-  for (const x of ['仿宋_GB2312','方正小标宋简体','Times New Roman','游明朝','ABCDEF+SimSun']) assert.ok(knownFont(x),x);
+  for (const x of ['仿宋_GB2312','方正小标宋简体','汉仪细圆B5','Times New Roman','游明朝','ABCDEF+SimSun']) assert.ok(knownFont(x),x);
   for (const x of ['王磊体','Kotonabe Sans','13912345678','方正王磊宋','var(--font)']) assert.equal(knownFont(x),'',x);
   for (const x of ['heading 1','Normal','Table Grid']) assert.ok(knownStyle(x),x);
   for (const x of ['wang正文','正文-xu','王磊','Kotonabe','13912345678']) assert.ok(!knownStyle(x),x);

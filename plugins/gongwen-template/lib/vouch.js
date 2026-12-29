@@ -63,7 +63,7 @@ export function knownStyle(name) {
 // ---- 字体名 ----
 const maker = '方正|华文|东文|文鼎|汉仪|文星|CESI|国标|长城|创艺|经典|微软|金山|汉鼎|永中|华康|荣耀|思源|文泉驿|腾祥|锐字|冬青|苹方|Adobe\\s?';
 const face = '仿宋|标宋|书宋|中宋|报宋|博雅宋|楷体|楷書|黑体|黑體|宋体|宋體|隶书|隸書|魏碑|行楷|行书|雅黑|等线|中等线|幼圆|细圆|圆体|舒体|姚体|综艺|明體|正黑|微米黑|兰亭黑|兰亭|君黑|旗黑|新魏|准圆|宋三|平安行|苹方|细黑|粗黑|中黑|大黑|粗宋|大宋', style = '公文|标题|超|特|大|小|粗|细|中|新|准|标楷|S';
-const script = '[-—]?超大字符集(?:扩|\\(SIP\\))?|_YS|二|简体|繁体|體|体|简|繁|_?GB(?:K|\\d{4,5})?|_gb\\d{4}|[-_]GB\\/?T?\\s?\\d{4,5}|[- ]?\\d{2}[SJWK]?|KW|CS|\\s?(?:CN|SC|TC|UI|Std|Light|Regular|Medium|Bold|Heavy|[LRBM])|-';
+const script = '[-—]?超大字符集(?:扩|\\(SIP\\))?|_YS|二|简体|繁体|體|体|简|繁|_?GB(?:K|\\d{4,5})?|_gb\\d{4}|[-_]GB\\/?T?\\s?\\d{4,5}|[- ]?\\d{2}[SJWK]?|KW|CS|B5|\\s?(?:CN|SC|TC|UI|Std|Light|Regular|Medium|Bold|Heavy|[LRBM])|-';
 const chinese = new RegExp('^(?:(?:'+maker+')(?:'+style+'|CS|圆|简)*(?:'+face+'|宋|黑|楷|圆[AB]|仿)(?:'+style+'|宋|黑|'+script+')*|(?:'+style+')*(?:'+face+')(?:'+script+')*)$');
 const latin = new Set(`Times New Roman|Times New Roman PS|Times New Roman (正文 CS 字体)|Times New Roman (标题 CS 字体)|Times|Arial|Arial Unicode MS|Arial Narrow|Arial Black|Arial Rounded MT|Calibri|Cambria|Cambria Math|CambriaMath|Candara|Consolas|Constantia|Corbel|Courier|Courier New|Tahoma|Verdana|Georgia|Garamond|Helvetica|Helvetica Neue|Helvetica LT Pro|Impact
   |Palatino|Palatino Linotype|Book Antiqua|Bookman Old Style|URW Bookman|Century|Century Gothic|Century Schoolbook|Franklin Gothic|Franklin Gothic Book|Franklin Gothic Medium|Gill Sans MT|Lucida Sans|Lucida Sans Unicode|Lucida Console|Trebuchet MS|Segoe UI|Segoe UI Symbol|Segoe UI Emoji|Segoe UI Variable Display|Segoe Print|Aptos|Aptos Display|Aptos Narrow|Ebrima|Leelawadee UI
