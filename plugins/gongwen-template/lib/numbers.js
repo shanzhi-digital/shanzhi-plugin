@@ -1,4 +1,5 @@
 import { all, child } from './xml.js';
+import { typed } from './levels.js';
 
 const val = n => n?.attrs['w:val'];
 const cn = '[一二三四五六七八九十百零〇]{1,5}', n = '(?:'+cn+'|\\d{1,3})';
@@ -105,21 +106,26 @@ export function numberText(level, mark, counters) {
 // 0.1.7 存的模板照它原来的办法去编号。三位以上的数是年份、案号，不是编号。
 const written = /^(?:[一二三四五六七八九十百]+、|[（(](?:[一二三四五六七八九十百]+|\d{1,2})[）)]|\d{1,2}(?:、|[.．](?!\d)))\s*/, parts = new RegExp('^第\\s*'+n+'\\s*部分(?![是为，,])\\s*');
 const numerals = new Map(Array.from({length:999},(_,i) => [chinese(i+1),i+1])), figures = text => (text.match(new RegExp(cn+'|\\d+','g')) || []).map(t => numerals.get(t.replace(/〇/g,'零')) || Number(t));
-const handOf = value => (hand.exec(value) || parts.exec(value))?.[0];
+// 「第十二条规定的情形」是引用别处，和识别用同一个判断。
+const cites = value => typed(value)?.kind === '提到', handOf = value => cites(value) ? undefined : (hand.exec(value) || parts.exec(value))?.[0];
 // 是不是同一种写法：「第×章」看单位，别的看高低。「5 个项目」这样光有数字的单算一种。
 const kindOf = shape => countOf(shape) || (/^1\s*$/.test(shape) ? '数' : rank(shape));
-/** 哪几级标题的手写编号整篇连着数。lines 是正文各段。返回的 Map 按级别记着是哪种写法、从几开始、一共几个。 */
+/** 哪几级标题的手写编号整篇连着数。lines 是正文各段。返回的 Map 按级别记着是哪种写法、从几开始、一共几个。「2.1」前面的数要和上一级数到第几对得上，不然是小数、日期。 */
 export function countedLevels(lines) {
-  const seen = new Map();
+  const seen = new Map(), at = [];
   for (const { level, value } of lines) if (level) {
-    const own = handOf(value), kind = own && kindOf(shapeOf(own)), last = own && figures(own).at(-1), run = seen.get(level) || { kind, first:last, many:0, last:last-1, fine:!!own };
-    seen.set(level,{...run, many:run.many+1, last, fine:run.fine && kind === run.kind && (last === 1 || last === run.last+1) });
+    at.splice(level+1);
+    at[level] = (at[level] || 0)+1;
+    if (cites(value)) continue;
+    const own = handOf(value), kind = own && kindOf(shapeOf(own)), all = own ? figures(own) : [], last = all.pop(), run = seen.get(level) || { kind, first:last, many:0, last:last-1, fine:!!own };
+    const under = !all.length || all.join() === at.slice(0,level).filter(Boolean).slice(-all.length).join();
+    seen.set(level,{...run, many:run.many+1, last, fine:run.fine && under && kind === run.kind && (last === 1 || last === run.last+1) });
   }
   return new Map([...seen].filter(([,run]) => run.fine));
 }
 /**
  * 助手自己写了编号的去掉，免得重复。「1.5 万元」「第十二条规定的情形」是内容，留着。是编号的只有两种：
- * 和这一级是同一种写法，数字正好是该数到的那个，或者这一级整篇都这样连着数；写法不同，可是整篇从一连着数下来的（「第×条」可能是在引用别处，不算）。
+ * 和这一级是同一种写法，数字正好是该数到的那个，或者这一级整篇都这样连着数；写法不同，可是整篇从一连着数下来的（「第×条」可能是在引用别处，不算）。连着数至少要有两个，只有一个的说不准，留着。
  * shape 是这一级的写法，不给的是 0.1.7 存的模板。
  */
 export function dropNumber(value, shape, { level, counters, counted } = {}) {
@@ -127,7 +133,7 @@ export function dropNumber(value, shape, { level, counters, counted } = {}) {
   const own = handOf(value), kind = own && kindOf(shapeOf(own));
   if (!own || kind === '数' && !/^1\s*$/.test(shape)) return value;
   const same = kind === kindOf(shaped(level,shape)), due = figures(own).join() === figures(numberText(level,shape,counters)).join();
-  return (same ? due || counted?.many > 1 : counted?.first === 1 && !/^\s*第/.test(own)) ? value.slice(own.length).trimStart() : value;
+  return (same && due || counted?.many > 1 && (same || counted.first === 1 && !/^\s*第/.test(own))) ? value.slice(own.length).trimStart() : value;
 }
 /** 正文里自己写着「第×章」「第×条」的一段，比它低的标题从头数。 */
 const part = new RegExp('^第'+n+'(?:部分|[篇编章节条])(?=\\s)');
