@@ -495,9 +495,10 @@ test('blanks after the text of a right-aligned line become a right indent before
   assert.deepEqual(rights(body,blank,line('示例市教育局'+s),line('2026年10月7日'+wide.repeat(4)),blank,line('2026年10月8日'+s,'<w:jc w:val="right"/><w:ind w:right="300"/>')),[0,1280,1280,1580]);
   // 没有空格、不靠右的不动；不间断空格和半字宽的空格引擎自己会算；居中的两边一样。
   for(const [text,jc] of [['2026年10月7日','right'],['2026年10月7日'+s,'left'],['2026年10月7日'+s,'center'],['2026年10月7日'+'\u00a0'.repeat(8),'right'],['2026年10月7日'+'\u2002'.repeat(8),'right']]) { const bytes=fixture(body+line(text,'<w:jc w:val="'+jc+'"/>')); assert.equal(forEngine(bytes),bytes,jc+JSON.stringify(text)); }
-  // 日期没填、写回「　　年　月　日」的，留给年份的四格也占着地方，和印着年份的一样算；前面没留空的才算散的。
-  for(const date of ['2021年  月  日','    年  月  日']) assert.deepEqual(rights(body,line('作者：'+' '.repeat(9)),line(date)),[0,1440,0],date);
-  assert.deepEqual(rights(body,line('作者：'+' '.repeat(9)),line('年  月  日')),[0,0,0]);
+  // 日期没填、写回「　　年　月　日」的，年份的地方也算着，和印着年份的一样；前面敲了几个空格都一样。
+  for(const date of ['2021年  月  日','    年  月  日','年  月  日','          年  月  日']) assert.deepEqual(rights(body,line('作者：'+' '.repeat(9)),line(date)),[0,1440,0],date);
+  // 不靠右、敲空格推过去的日期，看得见的字在哪就算哪。
+  assert.deepEqual(rights(body,line('示例市教育局办公室综合科示   '),line(' '.repeat(34)+'年   月','')),[0,480,0]);
   // 算上空格几行就散了的，写它的软件没算：都靠右的、摆法不一样的。
   assert.deepEqual(rights(body,line('示例市教育局'),line('2026年10月7日'+wide.repeat(7))),[0,0,0]);
   assert.deepEqual(rights(body,line('示例市芗城区人民政府','<w:ind w:right="842" w:firstLine="4640"/>'),line('2024年12月17日        ','<w:jc w:val="right"/><w:ind w:right="1282"/>')),[0,842,1282]);
