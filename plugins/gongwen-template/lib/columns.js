@@ -1,6 +1,40 @@
 import { normal } from './blocks.js';
 import { isSurname } from './person.js';
 
+/** 词表里的写法列成一个个词：「联系人?」是「联系」和「联系人」。只认竖线、括号、问号、方括号和斜杠转义。 */
+export function wordsIn(list) {
+  let at = 0;
+  const cross = (a, b) => a.flatMap(x => b.map(y => x+y));
+  const either = () => {
+    const found = [];
+    for (;;) {
+      let now = [''];
+      while (at < list.length && list[at] !== '|' && list[at] !== ')') {
+        let next;
+        if (list.startsWith('(?:',at)) { at += 3; next = either(); at++; }
+        else if (list[at] === '[') { const end = list.indexOf(']',at); next = [...list.slice(at+1,end)]; at = end+1; }
+        else { if (list[at] === '\\') at++; next = [list[at++]]; }
+        if (list[at] === '?') { at++; next = [...next,'']; }
+        now = cross(now,next);
+      }
+      found.push(...now);
+      if (list[at] !== '|') return found;
+      at++;
+    }
+  };
+  return either();
+}
+/**
+ * 整个名称是不是由词表里的词一个接一个拼成的。一个词一个词往前走，走过的地方不再走第二遍：
+ * 写成「(?:姓名|…)+」的正则，同一个词在几张表里都有时，每多一个词就慢几倍，十几个词能卡住十秒。
+ * tail 是末尾有多长一截全是这些词。
+ */
+function speller(...lists) {
+  const words = new Set(lists.flatMap(wordsIn).filter(Boolean)), most = Math.max(...[...words].map(w => w.length));
+  const reach = (t, from) => { const ok = new Set([from]); let end = from; for (let i = from; i < t.length; i++) if (ok.has(i)) for (let n = 1; n <= most && i+n <= t.length; n++) if (words.has(t.slice(i,i+n))) { ok.add(i+n); end = Math.max(end,i+n); } return end === t.length; };
+  return { test:t => t !== '' && reach(t,0), starts:t => [...words].some(w => t.startsWith(w)), tail:t => { let i = 0; while (i < t.length && !reach(t,i)) i++; return t.length-i; } };
+}
+
 // 栏目名：「联系人：」「（盖章）」这些每一份都有、只换后面内容的字。一行里哪几个字是栏目名，只在这里认；
 // 这一行归到哪一类、内容怎么处理，由 structure.js 定，和栏目名留不留没有关系。
 // 栏目名会留在母版里，只认通用的词。「王五联系电话：」带着姓名，交给用户决定。
@@ -14,9 +48,9 @@ export const columnWords = [
   // 「和」是姓氏，不收。
   '及','或','[、/()]'].join('|');
 // 「公司联系人」是栏目，「邮政公司联系人」「技术服务部经办人」带着具体单位，所以这些字眼只能出现在最前面。
-const columnShape = new RegExp('^(?:公司|企业|学院|学校|院校|院|校|系|部|处|科|室)?(?:'+columnWords+')+$');
+const heads = ['公司','企业','学院','学校','院校','院','校','系','部','处','科','室'], columnMade = speller(columnWords);
 /** 整个名称都由最常用的栏目词拼成，一看就是联系人一类的栏目。 */
-export const columnName = { test:text => text.length <= 24 && columnShape.test(text) };
+export const columnName = { test:text => text.length <= 24 && (columnMade.test(text) || heads.some(h => text.startsWith(h) && columnMade.test(text.slice(h.length)))) };
 // 版记里写给谁的几行：抄送、抄报、分送、报送、发。
 export const copyName = '[抄分报发呈][送报]?';
 const rowName = new RegExp('^(?:'+copyName+'|主?送|年月日)$');
@@ -46,16 +80,18 @@ const word = {
   // 「盖」「章」「和」「须」都是姓氏，单字不收，免得「盖处长」「和主任」拼得出来。
   link:'或者?|及|其|并|需|[、/]'
 };
-const ending = word.who+'|'+word.unit+'|'+word.name, plainWords = new RegExp('^(?!'+word.link+')(?:'+[ending,word.kind,word.sign,word.link].join('|')+')+$');
-const endsWell = new RegExp('(?:'+ending+')$'), signTail = new RegExp('(?:'+word.sign+'|'+word.link+')+$');
+const ending = word.who+'|'+word.unit+'|'+word.name, linking = speller(word.link), plainWords = speller(ending,word.kind,word.sign,word.link), signTail = speller(word.sign,word.link);
+const endsWell = new RegExp('(?:'+ending+')$');
+// 括号不看。不能从「或」「及」这样的连接词写起。
+const made = (list, t) => { const own = t.replace(/[()]/g,''); return !linking.starts(own) && list.test(own); }, trimmed = (list, t) => { const own = t.replace(/\([^()]*\)/g,''); return own.slice(0,own.length-list.tail(own)); };
 /** 是不是栏目名。识别时决定留不留、编译时核对留下的字，都只问这一个函数。 */
 export function columnTitle(text) {
   const t = normal(text).replace(/_/g,'').replace(/\(章\)/g,'(盖章)');
   // 名称断成两行，只剩半个括号的，不算。
   if (t.split('(').length !== t.split(')').length) return false;
   if (labelName.test(t) && t.length <= 30 || columnName.test(t) || signLine.test(t)) return true;
-  if (t.length < 2 || t.length > 40 || !plainWords.test(t.replace(/[()]/g,''))) return false;
-  const core = t.replace(/\([^()]*\)/g,'').replace(signTail,'');
+  if (t.length < 2 || t.length > 40 || !made(plainWords,t)) return false;
+  const core = trimmed(signTail,t);
   return endsWell.test(core) || !core;
 }
 // 用来说明是谁的几个词，认姓名栏时也用。
@@ -64,7 +100,7 @@ export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|�
 // 正文开头结尾那几栏常用的词，会议、课题、作品、案件各一批。每个都是说一种事的普通词，凑不成人名和单位名；单字一律不收。
 const matters = '成员|议题|议程|主审|指导|案由|住所地?|领域|年份|年限|年度|品牌|规格|型号|版本号?|经费号?|产品|作品|参赛|书稿|研究|课题|编写|审稿|责任编辑|听证员?|听证组|陈述人|书记员|住址|主体资格|证照|毕业|团队|汇报人|列席人|承担|联络员|被?行政处罚人|被?处罚|会议|现场|专职|兼职|出访';
 const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords,matters].join('|'),sign:word.sign+'|印(?:指印|手印)|签[字名章]处'};
-const wideWords = new RegExp('^(?!'+word.link+')(?:'+[wide.end,word.kind,wide.sign,word.link,roleWords].join('|')+')+$'), wideEnd = new RegExp('(?:'+wide.end+')$'), wideTail = new RegExp('(?:'+wide.sign+'|'+word.link+')+$');
+const wideWords = speller(wide.end,word.kind,wide.sign,word.link,roleWords), wideEnd = new RegExp('(?:'+wide.end+')$'), wideTail = speller(wide.sign,word.link);
 /**
  * 识别时认不认作栏目名，比 columnTitle 宽一些。只有 columnTitle 不认得的才算多认，要写进 names，编译时才放行，保存前照样列给用户核对。
  * 判断能不能留在母版里的 judge 只用 columnTitle，不用这个。
@@ -73,8 +109,8 @@ export function readsAsTitle(text) {
   if (columnTitle(text)) return true;
   const t = normal(text).replace(/_/g,'').replace(/\(章\)/g,'(盖章)');
   if (t.length < 2 || t.length > 40 || t.split('(').length !== t.split(')').length) return false;
-  if (!wideWords.test(t.replace(/[()]/g,''))) return false;
-  const core = t.replace(/\([^()]*\)/g,'').replace(wideTail,'');
+  if (!made(wideWords,t)) return false;
+  const core = trimmed(wideTail,t);
   // 「机构编制委员会办公室」说的是一个单位。
   return !core || wideEnd.test(core) && !/(?:委员会|办公室|党委|党组|工会|团委|理事会|董事会|银行)$/.test(core);
 }
@@ -113,13 +149,10 @@ function ownLabels(text, titled) {
 // 冒号后面整段取下来再去掉两头的空白，不在正则里去：中间隔着一长串空格的会越算越慢。
 const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：](.*)$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(.*)$/s;
 const toWhom = /(?:局|厅|委|办|部|处|室|院|校|会|中心|公司|政府|单位|机关|组织|同志|先生|女士|们)(?:\([^()]*\))?$/, vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]〔〕【】]*$/, leads = /(?:如下|下列|以下|包括|分别(?:为|是)|其中|名单)[^。]{0,12}[:：。]?$|[:：]$/, sentence = /[。；;!！?？]$/;
-/**
- * 正文区里成组的栏目：连着两行以上都是「短名称：内容」，名称不相同，后面和叙述分得开；或者有空着等人填的。
- * rows 是正文区里有字的每一段，按先后排：text、heading（标题或编了号的一条）、listed（附件条目）、gap（上面空了一行）。返回每一段的 'head'、'tail'、'mid' 或空。
- * 不算的：上一行是引出清单的话；在编了号的一节里面；一半以上写成完整的一句话；整个正文区只有这几行，拿走就没有正文了。
- */
-export function columnGroups(rows) {
-  const place = rows.map(() => ''), texts = rows.map(r => r.text.trim()), numbered = rows.findIndex(r => r.heading), read = i => {
+/** 逐行看是不是栏目、是不是接着上一栏写的。每行只读一遍，后面反复来问也不重算。 */
+function columnRows(rows) {
+  const texts = rows.map(r => r.text.trim()), known = [], read = i => known[i] !== undefined ? known[i] : known[i] = one(i);
+  const one = i => {
     const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]), value = m && m[2].trim();
     // 「示例市教育局：」「各示例单位：」冒号后面空着的，是写给谁的，不是栏目。
     const to = name && !value && toWhom.test(name) && !readsAsTitle(name);
@@ -131,15 +164,28 @@ export function columnGroups(rows) {
   const roll = t => /^[\u4e00-\u9fa5、\s]+$/.test(t) && /[\u4e00-\u9fa5]\s+[\u4e00-\u9fa5]/.test(t);
   // 最后一行只剩一个人的，紧跟着才算。
   const rolls = i => !!rows[i] && !rows[i].heading && !rows[i].listed && (roll(texts[i]) || !rows[i].gap && /^[\u4e00-\u9fa5]{2,3}$/.test(texts[i]));
-  const long = x => sentence.test(x.value) && x.value.length >= 15;
+  // 第 i 行自己不是栏目，能不能接着上一行往下写。上一栏写的是一排姓名、或者上一行也是接着写的，才接得上姓名。
+  const goes = i => folded(i) || (read(i-1) ? roll(read(i-1).value) : true) && rolls(i);
+  return { texts, read, goes };
+}
+const long = x => sentence.test(x.value) && x.value.length >= 15;
+/**
+ * 正文区里成组的栏目：连着两行以上都是「短名称：内容」，名称不相同，后面和叙述分得开；或者有空着等人填的。
+ * rows 是正文区里有字的每一段，按先后排：text、heading（标题或编了号的一条）、listed（附件条目）、gap（上面空了一行）。返回每一段的 'head'、'tail'、'mid' 或空。
+ * 不算的：上一行是引出清单的话；在编了号的一节里面；一半以上写成完整的一句话；整个正文区只有这几行，拿走就没有正文了。
+ */
+export function columnGroups(rows) {
+  const place = rows.map(() => ''), numbered = rows.findIndex(r => r.heading), {texts,read,goes} = columnRows(rows);
   for (let i = 0; i < rows.length; i++) {
     const own = [];
     let k = i;
-    for (let x, rolled = false; (x = read(k)) || own.length >= 2 && (folded(k) || rolled && rolls(k)); k++) { if (x) own.push(x); rolled = x ? roll(x.value) : true; }
+    for (let x; (x = read(k)) || own.length >= 2 && goes(k); k++) if (x) own.push(x);
+    const end = k, same = new Set(own.map(x => x.name)).size < 2;
     // 开头几栏下面紧接着「认定的事实：经调查，……。」写成整句的，从那一行起是正文。
     while (!i && own.length > 2 && long(own.at(-1)) && k > 1 && read(k-1)) { own.pop(); k--; }
     const names = new Set(own.map(x => x.name)).size;
-    if (names < 2) continue;
+    // 一连几百行都叫一个名字的，从中间哪一行数起都凑不成一组，直接跳过去。
+    if (names < 2) { if (same) i = Math.max(i,end-1); continue; }
     // 分得开：后面空了一行，是标题、附件，或者一段写完整的话。
     const below = rows[k], apart = !below || below.heading || below.listed || below.gap || texts[k].length >= 25 || sentence.test(texts[k]), blank = own.some(x => vacant.test(x.value));
     const told = own.filter(long).length*2 >= own.length, inside = i > 0 && (leads.test(texts[i-1]) || rows[i-1].heading || k < rows.length && numbered >= 0 && numbered < i);
@@ -147,6 +193,21 @@ export function columnGroups(rows) {
     i = k-1;
   }
   return place;
+}
+/** 最后一行是正文。紧挨在它上面、一直排到它为止的一组栏目从第几行开始，没有时返回最后一行。算不算一组和 columnGroups 开头那一组一样，从下往上只走一遍。 */
+export function groupAbove(rows) {
+  const {read,goes} = columnRows([...rows.slice(0,-1),{...rows.at(-1),heading:true}]), to = rows.length-1, names = new Set();
+  let best = to, count = 0, told = 0, after = to;
+  // 最末一栏写成整句的，从那一行起是正文，凑不成一组。
+  const tail = read(to-1) && long(read(to-1));
+  for (let i = to-1; i >= 0; i--) {
+    const x = read(i);
+    // 接着往下写的几行，上面至少要有两栏。
+    if (!x) { if (!goes(i)) break; after = i; continue; }
+    names.add(x.name); count++; told += long(x);
+    if ((after === to || after-i >= 2) && names.size >= 2 && names.size*2 >= count && told*2 < count && !(tail && count > 2)) best = i;
+  }
+  return best;
 }
 /** 整段只有栏目名和空白，等人手写。 */
 export const blankColumns = text => {
@@ -165,7 +226,7 @@ export const headingWords = '名称|单位|机构|部门|科室|姓名|人员|�
 const signs = new RegExp('(?:'+wide.sign+'|章)$'), official = /^(?:加盖|盖)?本?(?:单位|公司|部门|学校|机关)(?:对外|人事|行政|党务|业务|合同|财务|法人|部门|专用|骑缝|公|印)*章$/;
 // 「院长和书记签字」「盖章和签字」的「和」是连词；「签章、和院长签字」的不是，那是一位姓和的院长。
 const joined = /(?<=[\u4e00-\u9fa5])[和与](?=签|盖|加盖|手印|指印)|(?<=[\u4e00-\u9fa5])(?<!签字|签名|[签盖公]章|手印|指印)[和与](?=.)/g;
-export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(joined,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || wideWords.test(t)) || official.test(t)); };
+export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$1').replace(joined,'或'); return t.length <= 20 && (t === '章' || signs.test(t) && (signLine.test('('+t+')') || !linking.starts(t) && wideWords.test(t)) || official.test(t)); };
 const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^[（(][^（()）]{1,20}[）)]$/, person = new RegExp('(?:'+word.who+')$');
 // 「万元」「平方米」「人次」。
 const measure = /^(?:人民币)?[十百千万亿]{0,3}(?:元|美元|平方米|平方公里|公里|公顷|米|m|亩|吨|公斤|人次?|户|个|家|台|辆|套|件|次|天|岁|分|%|％|k?g|mg|m[²³23])(?:[/、·*]\S{1,8})?$/i;

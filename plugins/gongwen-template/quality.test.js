@@ -561,7 +561,7 @@ test('自己写的标记两边留的下划线空白不动，标题旁边文本�
   assert.ok(textOf(parseXml(readZip(docx).get(MAIN))).includes('单位名称：    云溪区应急管理局    '));
   const box = '<w:r><w:pict><v:shape style="position:absolute;width:100pt;height:20pt"><v:textbox><w:txbxContent><w:p><w:r><w:tab/></w:r><w:r><w:t>内部资料</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>';
   const title = '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+box+run('关于历史事项的通知','<w:rPr><w:sz w:val="44"/></w:rPr>')+'</w:p>';
-  const {body} = write(settled(parseDocx(sample(head.replace(/^<w:p>.*?<\/w:p>/,title)+closing)),b => b.text === '内部资料' ? keep : undefined));
+  const {body} = write(settled(parseDocx(sample(head.replace(/^<w:p>.*?<\/w:p>/,title)+closing)),b => b.text.trim() === '内部资料' ? keep : undefined));
   assert.equal(all(body[0],'w:tab').length,1);
 });
 test('正文后面的空表格里画着版记线时，线不丢',()=>{

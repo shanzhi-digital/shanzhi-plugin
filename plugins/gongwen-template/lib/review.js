@@ -157,9 +157,9 @@ function swept({ blocks, accepted = new Set() }) {
     return [{ id, itemised:false, text:'已清除'+name+'（'+size+'）'+(id === 'appendix_text' ? '，从「'+clip(first.text)+'」开始' : '') }];
   });
 }
-// 整批清除只问一次。其他疑问记下涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。
+// 整批清除只问一次。其他疑问记下是哪一项、涉及哪些段落、当时怎么处理，换了段落或改过归属就要重新问。项名一定写在最前面，forget 按它找。
 const answered = (d,byId) => d.item.endsWith('_text') ? d.item :
-  [d.item,...new Set([...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))])].map(id => { const b = byId.get(id); return b ? id+':'+b.disposition+':'+(b.slots[0]?.key || '') : id; }).sort().join('|');
+  [d.item,...[...new Set([...d.lines,...d.alternatives.flatMap(a => Object.keys(a.pins))])].map(id => { const b = byId.get(id); return b ? id+':'+b.disposition+':'+(b.slots[0]?.key || '') : id; }).sort()].join('|');
 /** 用户已经指定过的项，把眼下还剩的疑问都算作答过。以后归属再变，编号跟着变，会重新问。 */
 export function settle(parsed) {
   const byId = new Map(parsed.blocks.map(b => [b.id,b])), accepted = new Set(parsed.accepted);

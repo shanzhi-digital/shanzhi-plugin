@@ -54,8 +54,10 @@ test('lines nobody can place are written out in full, wherever they were lost',(
 test('a line said to have joined another is only believed while that other one is there',()=>{
   const q=read(para('关于开展示例工作','center',22),para('有关事项的通知','center',22),blank,to,body,body,closing),two=q.blocks.find(b=>b.text==='有关事项的通知');
   assert.deepEqual(of(q,two.text),['title','gone','joined']); assert.deepEqual(listed(q),[]);
-  const lost={...q,blocks:q.blocks.map(b=>b.slots.some(s=>s.key==='title')?{...b,disposition:'REMOVE',gone:'filler',slots:[]}:b)};
-  assert.deepEqual(listed(lost),['有关事项的通知']);
+  // 用户把标题那一行清掉，第二行没有地方可并，退回来等用户定；标题又填了，再并回去。
+  const head=q.blocks.find(b=>b.slots.some(s=>s.key==='title')), lost=change(q,[{id:head.id,disposition:'REMOVE'}]), at=x=>x.blocks.find(b=>b.id===two.id);
+  assert.equal(at(lost).disposition,'REVIEW'); assert.deepEqual(listed(lost),['有关事项的通知']);
+  assert.equal(at(change(lost,[{id:head.id,disposition:'FIELD'}])).gone,'joined');
 });
 test('keeping a line as it is, is only offered when it carries nothing of the sample',()=>{
   const q=read(para(odd),title,blank,to,body,body,closing),at=q.blocks.find(b=>b.text===odd),keep=text=>unsaid({...q,blocks:q.blocks.map(b=>b===at?{...b,text}:b)}).lines[0].keep;

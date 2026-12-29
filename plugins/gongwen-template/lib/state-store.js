@@ -376,7 +376,7 @@ export function createStore(ctx, options = {}) {
     // 默认清除的旧内容不用用户处理，只说一声有这回事。
     const swept = cleared.map(x => ({contents_text:'旧目录',body_text:'旧正文里的表格',appendix_text:'旧附件'})[x.id]).join('和');
     return {kind:'gongwen-template-review',draftId,draftRevision,doubtCount,hintCount,pendingCount,imageCount,
-      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+(absent.total ? '卡上列出了不会出现在新公文里的 '+absent.total+' 行，请用户看一眼有没有要留的。' : '')+(parsed.blocks.some(b => b.toc) ? '旧目录已去掉，需要时请在成品里重新插入。' : '')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
+      hint:'请转告用户：核对卡上'+(todo.length ? todo.join('，') : '没有需要点选的地方')+'。'+(hintCount ? '有 '+hintCount+' 项标着「建议看一眼」，不影响保存。' : '')+(swept && swept+'已默认清除，需要时可在卡上改为逐段处理。')+(absent.total > absent.open ? '卡上列出了不会出现在新公文里的 '+(absent.total-absent.open)+' 行，请用户看一眼有没有要留的。' : '')+(parsed.blocks.some(b => b.toc) ? '旧目录已去掉，需要时请在成品里重新插入。' : '')+'看一眼六项识别结果，认错的点「改」指给它看，预览后自行保存。'};
   }
   async function prepare({templateId,templateName},exec) {
     const env = await online(exec.signal);

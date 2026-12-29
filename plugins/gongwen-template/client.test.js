@@ -1066,7 +1066,7 @@ test('blank signature and date open for confirmation, and content notes mark the
 });
 test('the first screen keeps every line of an item, small remarks, what stays fixed and what to look at',async()=>{
   const items=outline().items.map(x=>x.item==='title'?{...x,text:'第一行标题\n第二行标题'}:x.item==='body'?{...x,note:'来样分成 4 节，写作时按您给的提纲来'}:x);
-  const kept=['第一条','第二条','第三条'].map((t,i)=>({id:'k'+i,text:'固定保留'+t})),unsaid={total:9,lines:[{id:'b90',where:'正文后面',text:'旧正文的一行',old:true},{id:'b1',where:'标题上面',text:'示例市民政局',keep:true},...['二','三','四','五','六','七'].map((t,i)=>({id:'b2'+i,where:'标题下面',text:'第'+t+'行'}))]};
+  const kept=['第一条','第二条','第三条'].map((t,i)=>({id:'k'+i,text:'固定保留'+t})),unsaid={total:11,open:2,lines:[{id:'b80',where:'标题上面',text:'仅供内部传阅',open:true,keep:true},{id:'b81',where:'版记',text:'没定的一行',open:true},{id:'b90',where:'正文后面',text:'旧正文的一行',old:true},{id:'b1',where:'标题上面',text:'示例市民政局',keep:true},...['二','三','四','五','六','七'].map((t,i)=>({id:'b2'+i,where:'标题下面',text:'第'+t+'行'}))]};
   const card=await mountCard(review,{folded:true,respond:()=>({...draft,metaNotes:['模板名称里有「王小明」，会跟着模板一起上传'],outline:{...outline(),items,kept,unsaid}})});
   const cell=card.nodes.filter(n=>n.props?.title==='第一行标题\n第二行标题')[0];
   assert.deepEqual([cell.props.style.whiteSpace,cell.props.style.overflowWrap,cell.props.style.textOverflow],['pre-line','anywhere',undefined]);
@@ -1076,13 +1076,18 @@ test('the first screen keeps every line of an item, small remarks, what stays fi
   assert.doesNotMatch(card.text(),/固定保留第三条/);
   assert.doesNotMatch(card.text(),/建议看一眼/);
   // 不会出现的几行一行行写全，旧正文里的排在最后；能原样留的才给「每份都留」。
-  assert.match(card.text(),/这 9 行不会出现在新公文里.*标题上面.*示例市民政局.*标题下面.*第二行.*第六行.*查看其余 2 行/s);
+  // 还没定、不处理就存不了的单独列在前面，每一行都能当场清除。
+  assert.match(card.text(),/这 2 行还没定，不处理就不能保存.*每一行都要选一样.*仅供内部传阅.*没定的一行.*这 9 行已经清掉，不会出现在新公文里/s);
+  assert.ok(card.button('每份都留 仅供内部传阅')&&card.button('清除 没定的一行')); assert.ok(!card.button('每份都留 没定的一行')&&!card.button('清除 示例市民政局'));
+  assert.match(card.text(),/这 9 行已经清掉，不会出现在新公文里.*标题上面.*示例市民政局.*标题下面.*第二行.*第六行.*查看其余 2 行/s);
   assert.doesNotMatch(card.text(),/第七行|旧正文的一行/);
   assert.ok(card.button('每份都留 示例市民政局')); assert.ok(!card.button('每份都留 第二行'));
   await card.click('查看其余 2 行');
   assert.match(card.text(),/第七行.*旧正文里.*旧正文的一行.*后面还有 1 行没有列出/s);
   await card.click('每次填写 第二行');
   assert.deepEqual(Array.from(card.calls.findLast(c=>c.method==='updateImportDraft').args.patch.blocks,b=>({...b})),[{id:'b20',disposition:'FIELD',policy:'user_only',required:false}]);
+  await card.click('清除 没定的一行');
+  assert.deepEqual(Array.from(card.calls.findLast(c=>c.method==='updateImportDraft').args.patch.blocks,b=>({...b})),[{id:'b81',disposition:'REMOVE'}]);
   assert.match(card.text(),/模板名称里有「王小明」/);
 });
 test('what the trial drafts found is written beside its row, and a lost field keeps saving closed',async()=>{
