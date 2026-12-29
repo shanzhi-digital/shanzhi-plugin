@@ -2,7 +2,7 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
-import {trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
+import {cpu,trackA,trackB,trackC,fixture,ns,run,hiddenSample} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
 import {overview} from './lib/review.js';
@@ -1023,4 +1023,46 @@ test('sample body headings adapt to the allowed level including zero',()=>{
       assert.equal(text.includes(title),maxHeadingLevel>i);
     });
   }
+});
+// 编译自造的来样，待确认的都当作清掉。
+const settledMaster = z => { const q = parseDocx(z); for (const b of q.blocks) if (b.disposition === 'REVIEW') b.disposition = 'REMOVE'; return compileTemplate(q); };
+const written = (c, values, body='内容。') => renderDocument({...c,fields:values,bodyMarkdown:body}).docx, texts = docx => all(parseXml(xml(docx)),'w:p').map(textOf).filter(t => t.trim());
+const keyOf = (c, label) => c.manifest.fields.find(f => f.label === label).key;
+test('填进页眉的编号只有数字，也不当成页码，跟着空出来的末节去掉',()=>{
+  const sect = refs => '<w:sectPr>'+refs+'<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+  const header = (id,text) => ['<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="'+id+'.xml"/>',{['word/'+id+'.xml']:'<w:hdr '+ns+'>'+text+'</w:hdr>'}];
+  const made = (text,values) => {
+    const [rel,file] = header('h1',text), c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:pPr>'+sect('')+'</w:pPr></w:p>'+p('{{收件单位}}')+sect('<w:headerReference w:type="default" r:id="h1"/>'),file,rel));
+    c.manifest = {...c.manifest,fields:c.manifest.fields.map(f => f.label === '收件单位' ? {...f,required:false} : f)};
+    return /headerReference/.test(xml(written(c,{title:'新通知',...Object.fromEntries(Object.entries(values).map(([k,v]) => [keyOf(c,k),v]))})));
+  };
+  assert.equal(made(p('{{编号}}'),{编号:'132789'}),true);
+  // 只有页码的，空出来的末节照旧去掉。
+  assert.equal(made('<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p>',{}),false);
+});
+test('没写分节属性的文件也能编译，成品补上一节；前面有过分节的，纸张照前面那一节',()=>{
+  const bare = z => { const files = Object.fromEntries([...readZip(z)].map(([n,d]) => [n,d.toString()])); files[MAIN] = files[MAIN].replace(/<w:sectPr>(?:(?!<w:sectPr>).)*<\/w:sectPr>(?=<\/w:body>)/,''); return writeZip(files); };
+  const size = body => { const z = bare(fixture(body)); assert.doesNotMatch(xml(z).slice(-60),/sectPr/); return {...child(all(parseXml(xml(written(settledMaster(z),{title:'新通知'}))),'w:sectPr').at(-1),'w:pgSz').attrs}; };
+  assert.deepEqual(size(p('{{标题}}')+p('{{正文}}')),{'w:w':'11906','w:h':'16838'});
+  assert.deepEqual(size(p('{{标题}}')+'<w:p><w:pPr><w:sectPr><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr></w:p>'+p('{{正文}}')),{'w:w':'10000','w:h':'14000'});
+});
+test('几行的字段又写了一遍栏目名，先去掉再数行数',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('签发人：{{签发人}}'))), key = keyOf(c,'签发人');
+  c.manifest = {...c.manifest,fields:c.manifest.fields.map(f => f.key === key ? {...f,kind:'multi'} : f)};
+  assert.deepEqual(texts(written(c,{title:'新通知',[key]:'签发人：\n示例甲\n示例乙'})).slice(-2),['签发人：示例甲','　　　　示例乙']);
+  assert.deepEqual(texts(written(c,{title:'新通知',[key]:'签发人：\n示例甲'})).slice(-1),['签发人：示例甲']);
+});
+test('一行连一个字都放不下时照样排，不出错；几万字的一段、几千个空文字块都不卡',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}','<w:pPr><w:ind w:firstLine="8900"/></w:pPr>')+p('{{落款}}')+p('{{日期}}'))), values = {title:'新通知',signer:'新办公室',date:'2026年1月2日'};
+  assert.deepEqual(texts(written(c,values,'示')),['新通知','示','新办公室','2026年1月2日']);
+  const box = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:17pt;height:40pt"><v:textbox><w:txbxContent>'+p('{{说明}}')+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>'));
+  assert.ok(texts(written(box,{title:'新通知',[keyOf(box,'说明')]:'示例说明'})).includes('示例说明'));
+  const spent = run => { const from = cpu(); run(); return cpu()-from; };
+  const plain = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), long = spent(() => written(plain,values,'示'.repeat(60000)));
+  assert.ok(long < 1000,'60000 字用了 '+long+' 毫秒');
+  const parsed = parseDocx(fixture(p('关于开展示例工作的通知','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各示例单位：')+p('各单位要按照有关规定认真办理，并及时上报。')+p('示例市办公室','<w:pPr><w:jc w:val="right"/></w:pPr>')+p('2025年6月1日','<w:pPr><w:jc w:val="right"/></w:pPr>')+'<w:p>'+run('星城')+'<w:r><w:t></w:t></w:r>'.repeat(4500)+run('办公室　2025年6月1日印发')+'</w:p>'));
+  for (const b of parsed.blocks) if (b.disposition === 'REVIEW') b.disposition = 'REMOVE';
+  assert.equal(parsed.blocks.at(-1).role,'print_info');
+  const many = spent(() => compileTemplate(parsed));
+  assert.ok(many < 1000,'4500 个空块用了 '+many+' 毫秒');
 });

@@ -243,14 +243,15 @@ function splitLines(p, values, { paragraph }) {
   if (!slot || slot.kind === 'cell' && !/^(?:cc|print_info)$/.test(slot.key) || slot.key === 'title') return [p];
   const label = text.slice(0,tokens[0].index), named = !!label.trim(), tail = text.slice(label.length+tokens[0][0].length).trim();
   if (tail && !/^(?:[（(][^（）()]+[）)]\s*)+[：:]?$/.test(tail) || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
-  const count = slot.value.trim().split(/\r?\n/).length;
+  // 先去掉和模板重复的栏目名，再数有几行。
+  const whole = inContext(slot.value,label,'',slot,false), lines = whole.trim().split(/\r?\n/), count = lines.length;
   if (count < 2) return [p];
   dropHollow(p);
   const after = new Set();
   let passed = false;
   walk(p,n => { if (n.name === 'w:t' && textOf(n).includes(tokens[0][0])) passed = true; else if (passed && isTurn(n)) after.add(n); });
   // 字段后面的分页跟着最后一行，前面的留在第一行。
-  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n)), shared = {};
+  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n)), shared = { whole, lines, most:Math.max(...lines.map(t => textWidth(t,1)/20)) };
   return Array.from({length:count},(_,i) => {
     const copy = structuredClone(p), last = i === count-1;
     copy.line = i;
@@ -317,14 +318,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       if (start < m.index) parts.push({value:raw.slice(start,m.index)});
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
-      // 分成几行的，每一行都要用到整个字段，只算一次。
-      let known = p.shared?.known;
-      if (!known) {
-        const whole = inContext(slot.value,before,after,slot,inCell), lines = p.shared ? whole.trim().split(/\r?\n/) : [];
-        known = {whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)};
-        if (p.shared) p.shared.known = known;
-      }
-      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      // 分成几行的，拆的时候已经算好了。
+      const { whole, lines, most } = p.shared || {whole:inContext(slot.value,before,after,slot,inCell)}, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
       if (!annotated && copyName(slot) && !filled && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
@@ -436,15 +431,16 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   }]));
   for (const {label,value} of values.values()) checkLines(label,value);
   const files = readZip(cleanDocx), [stylesDoc,numberingDoc] = ['word/styles.xml','word/numbering.xml'].map(name => files.has(name) ? parseXml(files.get(name)) : null), formatter = createFormatter(stylesDoc,numberingDoc);
-  // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串。
+  // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串；填进去的编号只有数字，也是内容。
   const master = new Map(files), speaks = part => {
     if (!master.has(part)) return '';
     const doc = parseXml(master.get(part)), links = linksOf(master,part), found = [];
+    let said = false;
     walk(doc,n => {
-      if (n.name === 'w:p') found.push(logical(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value.trim() ?? ''));
+      if (n.name === 'w:p') found.push(logical(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => { const own = values.get(key)?.value.trim() || ''; said ||= !!own; return own; }));
       for (const key of Object.keys(n.attrs || {})) if (links.get(n.attrs[key])?.type === 'image') found.push(links.get(n.attrs[key]).path);
     });
-    return found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
+    return said || found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
   };
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;

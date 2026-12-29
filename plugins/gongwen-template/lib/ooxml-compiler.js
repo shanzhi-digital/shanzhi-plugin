@@ -17,7 +17,7 @@ import { countHead, keptIn, readImprint, readParts, slimLines, unwanted } from '
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { besideOf, readClosing, unwrapClosing, writeClosing } from './closing.js';
-import { blankTest, dropHollow, leadTest } from './tidy.js';
+import { blankTest, bodyOf, dropHollow, leadTest } from './tidy.js';
 import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, numberingOf, openFields, partsOf, pitchOf, printedBlank, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -72,9 +72,10 @@ function replaceSpans(p, spans) {
     let list = hits;
     const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
     if (s.key === 'print_info') {
-      const size = h => child(child(owner.get(h.n),'w:rPr'),'w:sz')?.attrs['w:val'], total = h => hits.filter(x => size(x) === size(h)).reduce((n,x) => n+x.length,0);
-      const most = hits.reduce((a,b) => total(b) > total(a) ? b : a);
-      list = hits.filter(h => size(h) === size(most));
+      const size = h => child(child(owner.get(h.n),'w:rPr'),'w:sz')?.attrs['w:val'], sums = new Map();
+      for (const h of hits) sums.set(size(h),(sums.get(size(h)) || 0)+h.length);
+      const [most] = [...sums].reduce((a,b) => b[1] > a[1] ? b : a);
+      list = hits.filter(h => size(h) === most);
     }
     const count = list.some(h => h.han > 3) ? 'han' : 'length', longest = Math.max(...list.map(h => h[count])), main = list.find(h => h[count]*3 >= longest);
     for (const h of hits) setText(h.n,h.before+(h === main ? token(s.key) : '')+h.after);
@@ -457,10 +458,21 @@ function checkFlow(body, blocks) {
     }
   }
 }
+/** 文末没写分节属性的补上一节，照前面一节的纸张，前面也没有的用 A4。后面都按「最后一节写在文末」来算。 */
+function closeSections(main) {
+  const body = bodyOf(main);
+  if (!body || body.children.some(n => n.name === 'w:sectPr')) return;
+  const last = sectionsOf(main).at(-1), own = name => child(last,name);
+  body.children.push(el('w:sectPr',{},[
+    structuredClone(own('w:pgSz')) || el('w:pgSz',{'w:w':'11906','w:h':'16838'}),
+    structuredClone(own('w:pgMar')) || el('w:pgMar',{'w:top':'1440','w:right':'1800','w:bottom':'1440','w:left':'1800','w:header':'851','w:footer':'992','w:gutter':'0'})
+  ]));
+}
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   for (const doc of docs.values()) dropMarks(doc);
+  closeSections(docs.get(MAIN));
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
   const quoted = quoter((parsed.base || []).map(b => b.original ?? b.text).join('\n'));
