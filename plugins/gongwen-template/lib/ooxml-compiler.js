@@ -7,8 +7,8 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge, plainHead } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
-import { guessed, lostNames, onlyLabels } from './structure.js';
-import { onRuns } from './sight.js';
+import { guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
+import { onFile, onRuns } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
 import { isMark } from './vouch.js';
@@ -56,10 +56,11 @@ function replaceSpans(p, spans) {
   }
   for (const s of [...spans].reverse()) {
     let offset = 0;
-    const hits = [];
+    // 空着的一栏旁边有制表符、换行的，换位置时已经找好填在哪里。
+    const hits = [], own = nodes.includes(s.holder) && s.holder;
     for (const n of nodes) {
       const value = textOf(n), end = offset + value.length;
-      if ((offset < s.end && end > s.start) || (!hits.length && s.start === s.end && offset === s.start)) {
+      if ((offset < s.end && end > s.start) || s.start === s.end && (own ? n === own : !hits.length && offset === s.start)) {
         const before = value.slice(0,Math.max(0,s.start-offset)), after = value.slice(Math.max(0,s.end-offset));
         const own = value.slice(before.length,value.length-after.length).trim();
         hits.push({n,before,after,length:own.length,han:own.match(/\p{Script=Han}/gu)?.length || 0});
@@ -486,7 +487,16 @@ function closeSections(main) {
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   // 识别时制表符、软换行也算一个字，下面照 w:t 里的字改文件，先换回来。
-  for (const b of blocks) onRuns(b);
+  const byId = new Map(blocks.map(b => [b.id,b]));
+  for (const b of blocks) {
+    // 识别时说是页码、整段原样留下的，这里照全文再认一遍。
+    check(b.role !== 'page' || b.disposition !== 'KEEP' || pageOnly(b),'RESIDUE','页眉页脚里有一段不只是页码。请把这一段清除，或者在来样里改好再导入。');
+    onRuns(b,byId.get(b.twin)?.node);
+    if (onFile(b) || !b.slots.length && !b.wiped) continue;
+    // 文本框旧画法那一份对不上正本的，整段不要，不照正本的位置去改。
+    check(b.twin,'BAD_SLOT','字段定位失败，请重新检查段落。');
+    Object.assign(b,{disposition:'REMOVE',slots:[],wiped:false});
+  }
   for (const doc of docs.values()) dropMarks(doc);
   closeSections(docs.get(MAIN));
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
