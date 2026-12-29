@@ -7,10 +7,15 @@ import { cellsOf, rowsOf } from './regions.js';
 
 // 版记写成一张和版心同宽的表格：一行就是一行，线都是行的边框，字到哪里线就到哪里。来样怎么画的由 regions.js 读，这里只管写。
 const val = n => n?.attrs['w:val'], none = {'w:w':'0','w:type':'dxa'};
-/** 是不是这里写出来的表格。写的时候记下，存模板时记着是文件里的第几张，写作时照记的认。长得像的普通表格不算；以前保存的母版里没有这种表格，版记照原来的办法收拾。 */
+/** 是不是这里写出来的表格。写的时候记下，存模板时记着是文件里的第几张。 */
 export const rebuilt = table => table.imprint === true;
-/** 写作时按模板里记的第几张认出版记。 */
-export const claimImprint = (doc, at) => { const table = Number.isInteger(at) && all(doc,'w:tbl')[at]; if (table) table.imprint = true; };
+const only = (n, names) => names.test((n?.children || []).map(c => c.name).join(' '));
+/** 认出版记：模板里记着第几张的照记的。没记的（早先存的模板、拿成品当来样）看骨架，属性要和这里写的一样不多一样不少，长得像的普通表格不算。 */
+export function claimImprint(doc, at) {
+  const tables = all(doc,'w:tbl'), whole = t => only(child(t,'w:tblPr'),/^(?:w:tblpPr )?(?:w:tblOverlap )?w:tblW w:tblInd w:tblLayout w:tblCellMar$/) && Number(child(child(t,'w:tblPr'),'w:tblW').attrs['w:w']) > 0 &&
+    rowsOf(t).every(row => only(child(row,'w:trPr'),/^w:cantSplit(?: w:trHeight)?$/) && cellsOf(row).every(c => only(child(c,'w:tcPr'),/^w:tcW (?:w:gridSpan )?w:tcBorders w:vAlign$/)));
+  for (const table of at === undefined ? tables.filter(whole) : [tables[at]]) if (table) table.imprint = true;
+}
 /** 段落在这种表格里、又独占一行的，和正文里的段落一样处理。 */
 export const freed = parents => { const at = parents.findLastIndex(n => n.name === 'w:tbl'); return at >= 0 && rebuilt(parents[at]) && cellsOf(parents[at+1]).length === 1; };
 // 版记里的一段只带这几样排版属性。图文框、边框、分页、分节都归版记自己管。

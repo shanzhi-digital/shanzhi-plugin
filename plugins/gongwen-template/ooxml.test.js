@@ -2,6 +2,7 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
+import {sha256} from './lib/common.js';
 import {readBindings,readStyles} from './lib/handed.js';
 import {cpu,trackA,trackB,trackC,fixture,ns,run,hiddenSample,agree} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
@@ -1078,7 +1079,15 @@ test('长得像版记的普通表格不按版记收拾：放标题的能生成�
   const full = settledMaster(fixture(p('{{标题}}')+table([p('{{收件单位}}'),p('')])+p('{{正文}}')+p('抄送：{{抄送}}')+p('示例市办公室　2025年6月1日印发'))), values = {title:'新通知',[keyOf(full,'收件单位')]:'示例单位',print_info:'示例市办公室　2026年1月2日印发'};
   full.manifest = {...full.manifest,fields:full.manifest.fields.map(f => f.label === '抄送' ? {...f,required:false} : f)};
   assert.equal(full.bindings.imprint,1);
-  assert.deepEqual(['抄送：示例市教育局',''].map(cc => rows(written(full,{...values,[keyOf(full,'抄送')]:cc}))),[4,3]);
+  const filled = (c,cc) => written(c,{...values,[keyOf(full,'抄送')]:cc});
+  assert.deepEqual(['抄送：示例市教育局',''].map(cc => rows(filled(full,cc))),[4,3]);
+  // 早先存的模板没记第几张，看骨架认；多一样、少一样属性的都不算。
+  const {imprint:_,...before} = full.bindings, body = parts => (Object.fromEntries([...readZip(full.cleanDocx)].map(([n,d]) => [n,n === MAIN ? parts(d.toString()) : d]))), old = change => { const cleanDocx = writeZip(body(change)); return {...full,bindings:before,cleanDocx,cleanHash:sha256(cleanDocx)}; }, last = (from,to) => t => { const at = t.lastIndexOf(from); assert.ok(at > 0,from); return t.slice(0,at)+to+t.slice(at+from.length); };
+  assert.equal(filled(old(t => t),'').equals(filled(full,'')),true);
+  for (const change of [last('</w:tblCellMar>','</w:tblCellMar><w:tblLook w:val="04A0"/>'),last('<w:cantSplit/>',''),last('<w:vAlign w:val="center"/>',''),last('<w:tblInd w:w="0" w:type="dxa"/>','')]) assert.equal(rows(filled(old(change),'')),4);
+  // 拿成品当来样再导一次，还认得是版记。
+  const again = settledMaster(filled(full,'抄送：示例市教育局'));
+  assert.match(textOf(all(parseXml(xml(again.cleanDocx)),'w:tbl')[again.bindings.imprint]),/print_info/);
 });
 test('模板的样板和绑定被改过的，多出来的文字、域代码、算不出来的尺寸都不进成品，也不报错',()=>{
   const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), values = {title:'新通知',signer:'新办公室',date:'2026年1月2日'}, body = '# 加强领导。各单位落实。\n内容。';
