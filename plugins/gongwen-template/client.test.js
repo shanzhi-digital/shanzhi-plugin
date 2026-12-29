@@ -111,7 +111,11 @@ async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWor
     useRef(initial){return hooks[cursor++]??={current:initial};},
     useEffect(effect,deps){
       const i=cursor++, old=hooks[i];
-      if(!old || deps?.some((d,k)=>d!==old[k])){hooks[i]=deps || [];queueMicrotask(effect);}
+      if(!old || deps?.some((d,k)=>d!==old[k])){
+        const now=hooks[i]=[...deps || []];
+        // 和真的一样，换掉、关掉以前先收尾。
+        queueMicrotask(()=>{old?.off?.();const off=effect();if(typeof off==='function') now.off=off;});
+      }
     }
   };
   const services={
@@ -131,7 +135,7 @@ async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWor
     if(slot) slots.get(slot)(props);
     else slots.get('conversation.chat.turnTail')({turn,sessionId,openFile});
     // 这次没画出来的部件算关掉了，再打开时从头来。
-    hooks.length=cursor;
+    for(const gone of hooks.splice(cursor)) gone?.off?.();
   }
   render();
   const initial=nodes.slice();
@@ -145,7 +149,7 @@ async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWor
     nodes,calls,button,initial,
     async settle(){await new Promise(resolve=>setImmediate(resolve));render();},
     /** 整张卡片关掉再打开，例如切到别的对话又回来。 */
-    async reopen(){hooks.length=0;render();await this.settle();},
+    async reopen(){for(const gone of hooks.splice(0)) gone?.off?.();render();await this.settle();},
     text:()=>nodes.flatMap(n=>n.children).filter(c=>typeof c==='string').join('\n'),
     async click(label){
       const el=button(label);
@@ -885,6 +889,32 @@ test('同一份任务在两轮对话里都有补充卡，在哪张上填的另�
   await sent;
   await card.settle();
   assert.deepEqual(values(),[[''],['后来改的机关']]);
+});
+test('两张补充卡，交这一张时那一张刚改的保存目录还在，交上去的内容那一张也看得到',async()=>{
+  const item={kind:'gongwen-draft-supplement',jobId:'job',jobRevision:3}, tel={key:'phone',label:'电话',required:true,policy:'user_only',kind:'single'};
+  let finish, job={jobRevision:3,templateName:'通知模板',version:2,fields:{title:'拟定标题'},slots:[title,docNo,tel],missing:[docNo,tel]};
+  const card=await mountCard(item,{more:[item],respond:(method,args)=>{
+    if(method==='getWritingJob') return job;
+    job={...job,jobRevision:4,fields:{...job.fields,...args.userFields},missing:[]};
+    return new Promise(r=>{finish=()=>r(result);});
+  }});
+  const all=label=>card.nodes.filter(n=>n.type==='label' && n.children.includes(label)).map(n=>n.children.find(c=>c?.type)), button=label=>card.nodes.filter(n=>n.type==='button' && n.children.includes(label));
+  const no='发文字号 * · 仅人工填写', phone='电话 * · 仅人工填写', dir='输出目录（可选绝对路径）';
+  button('自定义保存目录（可选） ▸')[0].props.onClick();
+  await card.settle();
+  card.change(all(no)[1],{value:'甲填的文号'});
+  card.change(all(phone)[1],{value:'5982'});
+  card.change(all(dir)[0],{value:'/目录甲'});
+  const sent=button('确认补充并生成').at(-1).props.onClick();
+  await card.settle();
+  // 等结果的工夫，另一张上又改了电话和目录。
+  card.change(all(phone)[0],{value:'5013'});
+  card.change(all(dir)[0],{value:'/目录乙'});
+  finish();
+  await sent;
+  await card.settle();
+  assert.deepEqual([all(phone)[0].props.value,all(dir)[0].props.value],['5013','/目录乙']);
+  assert.equal(all(no)[0].props.value,'甲填的文号');
 });
 test('选好要升级的模板在别处又升了一版，刷新后提醒重新看过，交上去的是新版本',async()=>{
   const versions=[1,2], data=()=>({...draft,templates:[{id:'T',name:'通知',currentVersion:versions[0]}],overwriteTemplateId:'T',expectedVersion:1});
