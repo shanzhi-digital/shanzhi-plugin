@@ -527,6 +527,8 @@ body[data-ds-dark-theme] .gwt {
     // 还没提交的修改，按草稿或任务编号留着：刷新、来了新修订、卡片关掉再打开都不丢，提交成功或点了「放弃修改」才清掉。
     // base 是改的时候看到的数据，用来分辨哪些内容别处也改过。
     const unsent = new Map();
+    // 同一份任务的补充卡在几轮对话里都有的，共用一份没提交的内容：在哪张卡上填的，别的卡马上跟着变。
+    const twins = new Map();
     function clashNote(names) {
       return names.length>0 && h("p",{role:"alert",style:tones.amber},"「"+names.join("」「")+"」也有新的改动，已先保留您手里的修改。不想要的话，请点「放弃修改」。");
     }
@@ -673,6 +675,10 @@ body[data-ds-dark-theme] .gwt {
         const expectedVersion = data.templates.find(t=>t.id===id)?.currentVersion ?? changes.expectedVersion;
         if (id!==(data.overwriteTemplateId ?? null) || expectedVersion!==(data.expectedVersion ?? null)) Object.assign(next,{overwriteTemplateId:id,expectedVersion});
         if (next.overwriteTemplateId!==undefined && ((base.overwriteTemplateId ?? null)!==(data.overwriteTemplateId ?? null) || expectedVersion!==changes.expectedVersion)) clash.push("保存方式");
+      } else if (data.overwriteTemplateId) {
+        // 早就选好、已经交上去的升级对象，别处又升了一版的，换成最新的，请用户重新看过再存。
+        const newest = data.templates.find(t=>t.id===data.overwriteTemplateId)?.currentVersion;
+        if (newest!==undefined && data.expectedVersion!=null && newest!==data.expectedVersion) { Object.assign(next,{overwriteTemplateId:data.overwriteTemplateId,expectedVersion:newest}); clash.push("保存方式"); }
       }
       for (const change of Object.values(changes.images || {})) {
         const kept = list=>!!list.find(img=>img.id===change.id)?.keep;
@@ -978,7 +984,7 @@ body[data-ds-dark-theme] .gwt {
       async function load(target,quick = true) {
         const data = await rpcCall(connection,"getImportDraft",{draftId,page:target,pageSize:PAGE_SIZE,quick});
         if (data.status==="SAVED") return setDone(data);
-        const mine = unsent.get(draftId), result = mine ? mergeDraft(mine.base,data,mine.changes,mine.lost) : {changes:{},clash:[],lost:[]};
+        const mine = unsent.get(draftId), result = mergeDraft(mine?.base || data,data,mine?.changes || {},mine?.lost || []);
         if (data.overwriteTemplateId || ["summary","overwriteTemplateId"].some(key=>key in result.changes)) setDetails(true);
         setDraft(data);
         setPage(target);
@@ -1125,11 +1131,20 @@ body[data-ds-dark-theme] .gwt {
       const [showFilled,setFilled] = useState(false), [showDir,setShowDir] = useState(!!folder);
       const {run,busy,notice} = useAction();
       const stored = (data,key)=>key==="bodyMarkdown" ? data.bodyMarkdown : data.fields[key];
+      const pending = ()=>unsent.get(jobId)?.fields || {};
+      function show() {
+        setFields(pending());
+        setDir(unsent.get(jobId)?.outputDir || "");
+      }
+      useEffect(()=>{
+        const cards = twins.get(jobId) || new Set();
+        twins.set(jobId,cards.add(show));
+        return ()=>{cards.delete(show);};
+      },[jobId]);
       function keep(fields,outputDir,base) {
-        setFields(fields);
-        setDir(outputDir);
         if (Object.keys(fields).length || outputDir) unsent.set(jobId,{fields,outputDir,base});
         else unsent.delete(jobId);
+        for (const card of new Set([show,...twins.get(jobId) || []])) card();
       }
       async function load() {
         const data = await rpcCall(connection,"getWritingJob",{jobId});
@@ -1159,16 +1174,18 @@ body[data-ds-dark-theme] .gwt {
         (optionalManual.length>2 ? "等 "+optionalManual.length+" 项" : "");
       function editor(s) {
         const label = s.label+(s.required?" *":"")+(s.policy==="user_only"?" · 仅人工填写":"");
-        return h("div",{key:s.key},field(label,value(s.key),v=>keep({...userFields,[s.key]:v},outputDir,job),s.kind!=="single"));
+        return h("div",{key:s.key},field(label,value(s.key),v=>keep({...pending(),[s.key]:v},outputDir,job),s.kind!=="single"));
       }
       async function submit() {
         const result = await rpcCall(connection,"submitSupplementAndRender",{jobId,expectedRevision:job.jobRevision,userFields,outputDir,sessionId});
+        // 交上去的已经收下。等结果的工夫又在别的卡上填的留着。
+        const later = Object.fromEntries(Object.entries(pending()).filter(([key,text])=>text!==userFields[key]));
         if (result.status!=="GENERATED") {
-          // 填的内容已经收下，只有保存目录还要留着。
-          unsent.set(jobId,{fields:{},outputDir,base:job});
+          // 只有保存目录还要留着。
+          keep(later,outputDir,job);
           return load();
         }
-        unsent.delete(jobId);
+        keep(later,"",job);
         (onGenerated || setDone)(result);
       }
       return h("section",{style},
@@ -1191,7 +1208,7 @@ body[data-ds-dark-theme] .gwt {
           filled.length>0 && h("div",{style:group},disclosure("已填写内容（可微调）",showFilled,setFilled),
             showFilled && filled.map(editor)),
           h("div",{style:group},disclosure("自定义保存目录（可选）",showDir,setShowDir),
-            showDir && field("输出目录（可选绝对路径）",outputDir,dir=>keep(userFields,dir,job))),
+            showDir && field("输出目录（可选绝对路径）",outputDir,dir=>keep(pending(),dir,job))),
           h("div",{style:{...group,textAlign:"right"}},button("确认补充并生成",()=>run(submit,MEASURING),busy || incomplete,true))));
     }
     function Result({item,connection,sessionId,openFile,sidebarRight}) {

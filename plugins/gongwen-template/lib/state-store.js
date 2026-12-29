@@ -497,12 +497,17 @@ export function createStore(ctx, options = {}) {
     check(!chosen || isAbsolute(chosen),'BAD_FOLDER','保存目录要填完整的路径，请从盘符或根目录写起，例如 '+(process.platform === 'win32' ? 'D:\\公文' : '/Users/我的名字/Documents')+'。');
     const sessionId = exec.agent?.id || exec.sessionId, own = human ? jobs.get(args.jobId) : null;
     // 本人填的先收进任务再联网。断了网、刷新了都不会丢，助手也改不了。
-    let reserved = null;
+    let reserved = null, held;
+    // 已经点了取消的，一个字也不收。
+    check(!exec.signal?.aborted,'CANCELLED','已取消，没有继续处理。需要时请重新操作。');
     if (own && own.expires > Date.now()) {
       stale(typeof sessionId === 'string' && sessionId.trim());
       validateSession(own,sessionId);
       idle(own);
-      reserved = hold(own,merge(own,args,true));
+      // 空着的日期算不算本人看过，等真的往下走了才记。
+      const {confirmed,...kept} = merge(own,args,true);
+      reserved = hold(own,kept);
+      held = own.jobRevision;
       // 收下就算操作过一次，等联网的工夫不会过期。
       own.expires = Date.now()+ttl;
     }
@@ -511,9 +516,12 @@ export function createStore(ctx, options = {}) {
     stale(typeof sessionId === 'string' && sessionId.trim());
     const candidates = [...jobs.values()].filter(j => j.sessionId === sessionId && j.expires > Date.now());
     if (!args.jobId && !human && candidates.length !== 1) return {status:'SELECT_JOB',candidates:candidates.map(({jobId,templateName,jobRevision}) => ({jobId,templateName,jobRevision}))};
-    const job = args.jobId ? jobs.get(args.jobId) : candidates[0];
+    // 本人提交的要说清是哪一份，不替他挑。
+    const job = args.jobId || human ? jobs.get(args.jobId) : candidates[0];
     validate(job,env,sessionId);
     return locked(job,env,async () => {
+      // 联网的工夫别的窗口又交了新的，以后交的为准，不拿这一次的盖回去。
+      if (held !== undefined) conflict(held,job.jobRevision);
       const merged = merge(job,args,human), {bodyMarkdown,confirmed,...edits} = merged;
       const {jobId,templateId,version,cleanHash} = job;
       // 刚才收进任务时已经加过修订号的，不再加一次。

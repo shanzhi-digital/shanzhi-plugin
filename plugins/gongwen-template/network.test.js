@@ -506,6 +506,40 @@ test('暂存的内容没让对方看过，就不会混进对方提交的成品',
   await assert.rejects(submit(id,4,{doc_no:'乙窗口补的'}),{code:'REVISION_CONFLICT'});
   assert.equal((await submit(id,5,{doc_no:'看过以后补的'})).status,'GENERATED');
 });
+test('同时开着两个窗口，后交的为准，先交的不会过一会儿又盖回来',async t=>{
+  const w=await world(t,{waits:[5000,5000,5000],stallMs:5000}), id=await job(w), submit=title=>w.rpc.submitSupplementAndRender(id,1,{...values,title},'','s');
+  // 两次提交都卡在联网，先放行第一次。
+  const gates=[], arrived=n=>new Promise(r=>{const look=()=>gates.length>=n ? r() : setTimeout(look,2);look();});
+  w.capture(LIST,()=>new Promise(r=>gates.push(r)));
+  const first=submit('先前的标题');
+  await arrived(1);
+  const second=submit('后来更正的标题');
+  await arrived(2);
+  gates[0]();
+  await assert.rejects(first,{code:'REVISION_CONFLICT'});
+  gates[1]();
+  assert.equal((await second).status,'GENERATED');
+  w.capture(/$^/);
+  assert.equal((await w.rpc.getWritingJob(id)).fields.title,'后来更正的标题');
+});
+test('已经取消的提交不收内容，也不算本人看过空着的日期；没说是哪一份的不替他挑',async t=>{
+  const w=await world(t), first=await job(w), other=await job(w), done=AbortSignal.abort();
+  await assert.rejects(w.rpc.submitSupplementAndRender(first,1,{title:'取消的标题'},'','s',done),{code:'CANCELLED'});
+  const card=await w.rpc.getWritingJob(first);
+  assert.deepEqual([card.jobRevision,card.fields.title,card.protected],[1,undefined,[]]);
+  await assert.rejects(w.rpc.submitSupplementAndRender('',1,values,'','s'),{code:'NOT_FOUND'});
+  for (const id of [first,other]) assert.equal((await w.rpc.getWritingJob(id)).fields.title,undefined);
+});
+test('保存的回应没说存成哪一份、第几版，不当作已经存好',async t=>{
+  for (const odd of [{version:1},{id:'tpl'},{id:'tpl',version:0}]) {
+    const w=await world(t), {draftId}=await w.call('gwt_import',{filePath:w.filePath}), {cleanHash}=await w.rpc.previewImportDraft(draftId,1);
+    // 回应说成功了，其实没存上。
+    w.inject(SAVE,()=>reply({accountId:w.server.accountId,cleanHash,...odd}));
+    await assert.rejects(w.rpc.confirmImportDraft(draftId,1,cleanHash,'s'),{code:'BAD_RESPONSE',message:/再点一次保存/});
+    w.heal();
+    assert.equal((await w.rpc.confirmImportDraft(draftId,1,cleanHash,'s')).status,'SAVED');
+  }
+});
 test('助手生成时断网，内容已暂存，带上新修订号就不用重发正文',async t=>{
   const w=await world(t), id=await job(w);
   await w.rpc.submitSupplementAndRender(id,1,{date:'日期',signer:'落款',doc_no:'文号'},'','s');

@@ -93,7 +93,7 @@ test('TurnTail passes the viewer and caller from conversation context, never fro
 });
 
 // Retain hook state across simulated clicks on a card or plugin slot.
-async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWorkspace,slot,props,siblings=[],folded=false}={}){
+async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWorkspace,slot,props,siblings=[],folded=false,more=[]}={}){
   const hooks=[],nodes=[],calls=[],slots=new Map();
   let cursor=0;
   const react={
@@ -124,7 +124,7 @@ async function mountCard(item,{openFile,sidebarRight,sessionId='s',respond,uiWor
     }}}
   };
   load(react).apply({get:key=>services[key]});
-  const turn={data:new Map([['gongwenTemplate',[item]]])};
+  const turn={data:new Map([['gongwenTemplate',[item,...more]]])};
   function render(){
     cursor=nodes.length=0;
     for(const name of siblings) slots.get(name)(props);
@@ -863,6 +863,39 @@ test('Supplement separates blank manual fields and allows submitting only the re
   await card.click('确认补充并生成');
   assert.deepEqual(structuredClone(card.calls.at(-1)),{method:'submitSupplementAndRender',
     args:{jobId:'job',expectedRevision:3,userFields:{doc_no:'新文号'},outputDir:'',sessionId:'s'}});
+});
+test('同一份任务在两轮对话里都有补充卡，在哪张上填的另一张都看得见，刷新不会丢',async()=>{
+  const item={kind:'gongwen-draft-supplement',jobId:'job',jobRevision:3}, other={key:'addressee',label:'主送机关',required:true,policy:'user_only',kind:'single'};
+  const job={jobRevision:3,templateName:'通知模板',version:2,fields:{title:'拟定标题'},slots:[title,docNo,other],missing:[docNo,other]};
+  let finish;
+  const card=await mountCard(item,{more:[item],respond:m=>m==='getWritingJob' ? job : new Promise(r=>{finish=()=>r(result);})});
+  const all=label=>card.nodes.filter(n=>n.type==='label' && n.children.includes(label)).map(n=>n.children.find(c=>c?.type));
+  const no='发文字号 * · 仅人工填写', to='主送机关 * · 仅人工填写', values=()=>[no,to].map(l=>all(l).map(n=>n.props.value || ''));
+  card.change(all(no)[0],{value:'甲填的文号'});
+  card.change(all(to)[1],{value:'乙填的机关'});
+  assert.deepEqual(values(),[['甲填的文号','甲填的文号'],['乙填的机关','乙填的机关']]);
+  await card.click('刷新核对卡');
+  await card.settle();
+  assert.deepEqual(values(),[['甲填的文号','甲填的文号'],['乙填的机关','乙填的机关']]);
+  // 等结果的工夫在另一张上接着改的，留在那一张。
+  const sent=card.nodes.findLast(n=>n.type==='button' && n.children.includes('确认补充并生成')).props.onClick();
+  await card.settle();
+  card.change(all(to)[0],{value:'后来改的机关'});
+  finish();
+  await sent;
+  await card.settle();
+  assert.deepEqual(values(),[[''],['后来改的机关']]);
+});
+test('选好要升级的模板在别处又升了一版，刷新后提醒重新看过，交上去的是新版本',async()=>{
+  const versions=[1,2], data=()=>({...draft,templates:[{id:'T',name:'通知',currentVersion:versions[0]}],overwriteTemplateId:'T',expectedVersion:1});
+  const card=await mountCard(review,{respond:(method,args)=>method==='getImportDraft' ? data() : method==='updateImportDraft' ? {draftRevision:2} : preview(args)});
+  assert.doesNotMatch(card.text(),/也有新的改动/);
+  versions.shift();
+  await card.click('刷新');
+  await card.settle();
+  assert.match(card.text(),/「保存方式」也有新的改动/);
+  await card.click('预览模板效果');
+  assert.deepEqual(structuredClone(card.calls.find(c=>c.method==='updateImportDraft').args.patch),{overwriteTemplateId:'T',expectedVersion:2});
 });
 test('Supplement keeps manual inputs in their loaded groups and submits optional and required edits together',async()=>{
   const card=await mountSupplement({note:'公开发布',print_info:'办公室印发'});

@@ -200,7 +200,7 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
       download:(id,v,hash) => request(pathId(id)+'/versions/'+version(v)+'/clean-docx',{pin:{version:v,cleanHash:hash}}),
       delete:(id,v) => request(pathId(id)+'?expectedVersion='+version(v),{method:'DELETE'}),
       // 服务器按账号和 clientRequestId 去重，同一份内容重发只会得到原来的结果，所以保存也可以重试。
-      save(id,metadata,bytes) {
+      async save(id,metadata,bytes) {
         check(bytes.length <= MASTER_LIMIT && sha256(bytes) === metadata.cleanHash,'HASH_MISMATCH','请重新预览并确认模板。');
         const { clientRequestId,name,docType,summary,cleanHash,manifest,bindings,prototypes } = metadata;
         const json = JSON.stringify({clientRequestId,name,docType,summary,cleanHash,manifest,bindings,prototypes,
@@ -212,7 +212,10 @@ export function createApiClient(ctx, { allowTestHttp = false, fetchImpl = fetch,
         form.set('metadata',json);
         form.set('cleanDocx',new Blob([bytes], {type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),'clean.docx');
         // 上传要等整份传完才有回应，按每秒 50 KB 的慢网络多给时间。
-        return request(id ? pathId(id) : '',{ method:id ? 'PUT' : 'POST', task:id ? 'update' : 'create', body:form, extra:Math.ceil((json.length+bytes.length)/50) });
+        const saved = await request(id ? pathId(id) : '',{ method:id ? 'PUT' : 'POST', task:id ? 'update' : 'create', body:form, extra:Math.ceil((json.length+bytes.length)/50) });
+        // 说存好了却没说存成哪一份、第几版的，不当作已经存好，草稿留着。
+        if (typeof saved?.id !== 'string' || !saved.id || id && saved.id !== id || !(Number.isSafeInteger(saved.version ?? saved.currentVersion) && (saved.version ?? saved.currentVersion) > 0)) throw garbled();
+        return saved;
       }
     };
   }
