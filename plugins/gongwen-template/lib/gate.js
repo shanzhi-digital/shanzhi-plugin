@@ -24,10 +24,11 @@ function named(label, told, kept) {
   const [,base,where = ''] = /^(.*?)(?:（([^（）]*)）)?$/.exec(label);
   return fine(label) || [base,base.replace(/\d{1,2}$/,''),base.replace(/[前后]的内容\d{0,2}$/,'')].some(fine) && fine(where.replace(counted,' ').trim());
 }
-const slotOf = key => '⟦'+key+'⟧';
+/** 一段写成一截一截的，字和填写位置隔开：「\n联系人\n⟦signer⟧\n」。两头都有隔开的记号，找的时候只会从一截的开头找到一截的末尾。 */
+const cutUp = bits => { const own = bits.filter(Boolean); return own.length ? '\n'+own.join('\n')+'\n' : ''; }, slotOf = key => '⟦'+key+'⟧';
 /**
- * 用户同意留下的字，一段一段记：lines 是每个部件里，一段应该写成的样子，填写位置写成 ⟦编号⟧；words 是一截一截的字。只比字母、汉字和数字。
- * 一段在母版里可能从填写位置那里断成几行，所以从哪一截到哪一截连着的都记下。
+ * 用户同意留下的字：lines 是每个部件里各段应该写成的样子，words 是一截一截的字。只比字母、汉字和数字。
+ * whole 是整段，一查就有；一段在母版里可能从填写位置那里断成几行，查不到整段的再到 parted 里找它是哪一段的哪几截。
  */
 function agreed(blocks) {
   const lines = new Map(), words = new Set();
@@ -37,12 +38,14 @@ function agreed(blocks) {
     let at = 0;
     for (const s of slots) { bits.push(letters(b.text.slice(at,s.start)),slotOf(s.key)); at = Math.max(at,s.end); }
     bits.push(letters(b.text.slice(at)));
-    const own = bits.filter(Boolean), list = lines.get(b.part) || lines.set(b.part,new Set()).get(b.part);
-    for (const x of own) if (x[0] !== '⟦') words.add(x);
-    for (let from = 0; from < own.length; from++) for (let to = from+1; to <= own.length; to++) list.add(own.slice(from,to).join(''));
+    for (const x of bits) if (x && x[0] !== '⟦') words.add(x);
+    const own = lines.get(b.part) || lines.set(b.part,{whole:new Set(),parted:new Set()}).get(b.part), line = cutUp(bits);
+    own.whole.add(line);
+    if (slots.length) own.parted.add(line);
   }
   return { lines, words };
 }
+const allowed = (line, kept) => !!kept && (kept.whole.has(line) || [...kept.parted].some(x => x.includes(line)));
 /** 查一棵标记。odd 收下说不清的是哪一类。 */
 function inspect(doc, context, odd, kept) {
   walk(doc,(n,parents) => {
@@ -60,9 +63,9 @@ function inspect(doc, context, odd, kept) {
     // 一段一段地看：整段要正好是用户同意留下的某一段，或者那一段从填写位置断开的一截，多一个字、少一个字都不行。文本框里的段落另算。
     let text = '', paged = false;
     walk(n,c => { if (c !== n && c.name === 'w:p') return false; if (c.name === 'w:t') text += textOf(c); paged ||= /^w:(?:instrText|fldSimple)$/.test(c.name); });
-    const line = text.split(placeholder).map((x,i) => i%2 ? slotOf(x) : letters(x)).join('');
+    const bits = text.split(placeholder).map((x,i) => i%2 ? slotOf(x) : letters(x)), line = cutUp(bits);
     // 会变的页码，里面写着的数是我们填的样子。
-    if (line && line !== slotOf('BODY_FLOW') && !(paged && /^第?\d{1,3}页?(?:共\d{1,3}页)?$/.test(line)) && !kept?.has(line)) odd('没有经过确认的文字',text);
+    if (line && line !== cutUp([slotOf('BODY_FLOW')]) && !(paged && /^第?\d{1,3}页?(?:共\d{1,3}页)?$/.test(bits.join(''))) && !allowed(line,kept)) odd('没有经过确认的文字',text);
   });
 }
 const kindOf = (name, key) => /^w:(?:pStyle|rStyle|tblStyle|basedOn|next|link|style|numStyleLink|styleLink)$/.test(name) && /^w:(?:val|styleId)$/.test(key) ? '样式编号' : name === 'w:name' || name === 'w:lsdException' ? '样式名' :
