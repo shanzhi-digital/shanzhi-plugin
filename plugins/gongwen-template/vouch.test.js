@@ -106,6 +106,9 @@ test('书签、图形、合起来撑宽的几截字重新编号，成对的仍�
   assert.equal((doc.match(/<w:fitText [^>]*w:id="1"/g) || []).length,2);
   const type = /<v:shapetype [^>]*\bid="([^"]*)"/.exec(doc)[1]; assert.match(type,/^GwtShape\d+$/); assert.ok(doc.includes('type="#'+type+'"'));
   assert.match(doc,/联系人：/); assert.deepEqual(strays(r.q,r.c),[]);
+  // 样式上多写了一个说不清的取值，只去掉这个取值，样式和指着它的都在。
+  const extra = build('<w:p><w:pPr><w:pStyle w:val="Local"/></w:pPr>'+run('{{事项}}')+'</w:p>',{'word/styles.xml':styles(style('Local','Normal','<w:rPr><w:sz w:val="36"/></w:rPr>').replace('<w:style ','<w:style w:val="陈晴" '))});
+  assert.doesNotMatch(extra.all,/陈晴/); assert.match(extra.part('word/styles.xml'),/w:sz w:val="36"/); assert.match(extra.part('word/document.xml'),/<w:pStyle w:val="GwtStyle1"/); assert.deepEqual(strays(extra.q,extra.c),[]);
 });
 test('排版设置里的取值也查：语言代号的位置写不了名字',()=>{
   const made = lang => { const r = build(p('{{正文}}'),{'word/settings.xml':'<w:settings '+ns+'><w:defaultTabStop w:val="420"/><w:themeFontLang w:val="'+lang+'" w:eastAsia="zh-CN"/></w:settings>'},link('se','settings','settings.xml')); assert.deepEqual(strays(r.q,r.c),[]); return r.part('word/settings.xml'); };

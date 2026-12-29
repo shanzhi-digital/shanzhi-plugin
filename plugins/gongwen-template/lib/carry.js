@@ -125,7 +125,7 @@ const lasting = /^w:(?:p|tbl|r)$/;
 /** 认不出的外壳去掉，里面的段落、表格、文字留下。 */
 const unwrap = (n, parent) => (n.children || []).flatMap(c => lasting.test(c.name) && (c.name === 'w:r') === (parent.name === 'w:p') ? [c] : c.attrs ? unwrap(c,parent) : []);
 const declared = 'xml version="1.0" encoding="UTF-8" standalone="yes"';
-/** 一个元素一个元素、一个值一个值地看，说不清是什么的去掉。只有一个取值的元素，取值去掉了，整个也去掉。 */
+/** 一个元素一个元素、一个值一个值地看，说不清是什么的去掉。只有一个取值、里面没有别的东西的元素，取值去掉了，整个也去掉。 */
 function settle(node, context) {
   const kept = [];
   for (const n of node.children) {
@@ -142,7 +142,7 @@ function settle(node, context) {
       // 元素名认得，声明的网址对不上的，照规定的写。
       else if (Object.hasOwn(spaces,key.slice(6)) && key.startsWith('xmlns:')) n.attrs[key] = spaces[key.slice(6)];
       else if (/^w:rFonts$/.test(n.name) && knownFont(value)) n.attrs[key] = knownFont(value);
-      else { delete n.attrs[key]; if (key === 'w:val' && n.name !== 'w:lvlText' || key === 'Requires') whole = false; }
+      else { delete n.attrs[key]; if (key === 'w:val' && !n.children.length && n.name !== 'w:lvlText' || key === 'Requires') whole = false; }
     }
     if (!whole) continue;
     // 新写法认不出时，用旧写法那一份。
