@@ -7,7 +7,7 @@ import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
 import { readBindings, readStyles } from './handed.js';
 import { claimImprint, freed, settleImprint } from './imprint.js';
-import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from './adjust.js';
+import { areaWidths, extraLines, fitLine, keepCenter, numberingOf, setIndent, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
 import { textBoxes } from './boxes.js';
@@ -72,7 +72,7 @@ function headEnd(value, cut) {
   const at = (cut ? /[。：:][”’）)」』]?/ : /。[”’）)」』]?/).exec(value), end = at ? at.index+at[0].length : 0;
   return value.slice(end).trim() ? end : 0;
 }
-function flowParagraphs(styles, lines, stylesDoc) {
+function flowParagraphs(styles, lines, stylesDoc, numberingDoc) {
   const counters = [0,0,0,0];
   // 助手常把正文的一级标题写成 ##，照排就会从「（一）」开始。最高一级对齐到模板自己的第一级，
   // 比它还高时从「一、」开始，其余跟着上移。
@@ -83,7 +83,10 @@ function flowParagraphs(styles, lines, stylesDoc) {
   // 0.1.7 存的模板没有这个记号，编号、分页照它原来的写。
   const fresh = !!styles.body?.closing;
   let size = 0, look, spaced = true;
-  const over = low => [1,2,3].forEach(k => { const mark = styles['h'+k]?.mark; if (low(k,mark) && !runsOn(mark)) counters[k] = 0; });
+  // 自动编号的那一级从不从头数，看列表自己怎么设的：默认上级出现就从头，w:lvlRestart 写 0 的一直数，写几的到那一层才从头。
+  const lists = [0,1,2,3].map(k => { const style = fresh && styles['h'+k]; return style?.numbering === 'auto' ? numberingOf(style.p,stylesDoc,numberingDoc) : null; });
+  const restarts = (k, from) => { const own = lists[k], upper = lists[from], set = child(own.lvl,'w:lvlRestart')?.attrs['w:val']; return !!upper && upper.numId === own.numId && upper.level < Math.min(own.level,Number(set ?? 9)); };
+  const over = (low, from) => [1,2,3].forEach(k => { const mark = styles['h'+k]?.mark; if (low(k,mark) && (lists[k] ? restarts(k,from) : !runsOn(mark))) counters[k] = 0; });
   const counted = countedLevels(lines);
   return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }, i, list) => {
     const level = given && given-shift;
@@ -92,7 +95,7 @@ function flowParagraphs(styles, lines, stylesDoc) {
     const p = structuredClone(style.p), put = (r, text) => r.children.push(el('w:t',{'xml:space':'preserve'},[txt(text)]));
     let number = '', cells, whole;
     if (level) {
-      over(k => k > level);
+      over(k => k > level,level);
       counters[level]++;
       value = dropNumber(value,fresh ? style.auto || style.mark || '' : undefined,{level,counters,counted:counted.get(given)});
       check(value);
@@ -442,7 +445,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     if (part === 'word/document.xml' && manifest.flow) {
       const markdown = preview ? (annotated ? '【正文示例】' : '')+sampleBodyMarkdown.split('\n')
         .filter(line => /^#*/.exec(line)[0].length <= manifest.maxHeadingLevel).join('\n') : bodyMarkdown;
-      body = flowParagraphs(styles,bodyLines(markdown,manifest.maxHeadingLevel),stylesDoc);
+      body = flowParagraphs(styles,bodyLines(markdown,manifest.maxHeadingLevel),stylesDoc,numberingDoc);
       if (preview) for (const p of body) {
         preparePreview(p);
         if (annotated) for (const run of all(p,'w:r')) shade(run,'E8F1FE');

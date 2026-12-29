@@ -475,8 +475,10 @@ function checkFlow(body, blocks) {
 }
 /** 文末没写分节属性的补上一节，照前面一节的纸张，前面也没有的用 A4。后面都按「最后一节写在文末」来算。 */
 function closeSections(main) {
-  const body = bodyOf(main);
-  if (!body || body.children.some(n => n.name === 'w:sectPr')) return;
+  const body = bodyOf(main), given = body?.children.findLast(n => n.name === 'w:sectPr');
+  if (!body) return;
+  // 写坏的文件把它夹在中间，后面的段落就不属于哪一节了，挪回最后。
+  if (given) { body.children = [...body.children.filter(n => n !== given),given]; return; }
   const last = sectionsOf(main).at(-1), own = name => child(last,name);
   body.children.push(el('w:sectPr',{},[
     structuredClone(own('w:pgSz')) || el('w:pgSz',{'w:w':'11906','w:h':'16838'}),
