@@ -1,3 +1,4 @@
+import { wordsIn } from './columns.js';
 import { attributes, builtInStyles, choices, elements } from './ooxml-names.js';
 
 // 母版里的每一个名字、每一个值，都要说得出是什么：格式规定的取值、数字、颜色、我们自己起的编号、认识的样式名和字体名、编号的骨架。
@@ -66,10 +67,19 @@ export function knownStyle(name) {
 }
 
 // ---- 字体名 ----
-const maker = '方正|华文|东文|文鼎|汉仪|文星|CESI|国标|长城|创艺|经典|微软|金山|汉鼎|永中|华康|荣耀|思源|文泉驿|腾祥|锐字|冬青|苹方|Adobe\\s?';
+const maker = '方正|华文|东文|文鼎|汉仪|文星|CESI|国标|长城|创艺|经典|微软|金山|汉鼎|永中|华康|荣耀|思源|文泉驿|腾祥|锐字|冬青|苹方|Adobe ?';
 const face = '仿宋|标宋|书宋|中宋|报宋|博雅宋|楷体|楷書|黑体|黑體|宋体|宋體|隶书|隸書|魏碑|行楷|行书|雅黑|等线|中等线|幼圆|细圆|圆体|舒体|姚体|综艺|明體|正黑|微米黑|兰亭黑|兰亭|君黑|旗黑|新魏|准圆|宋三|平安行|苹方|细黑|粗黑|中黑|大黑|粗宋|大宋', style = '公文|标题|超|特|大|小|粗|细|中|新|准|标楷|S';
-const script = '[-—]?超大字符集(?:扩|\\(SIP\\))?|_YS|二|简体|繁体|體|体|简|繁|_?GB(?:K|\\d{4,5})?|_gb\\d{4}|[-_]GB\\/?T?\\s?\\d{4,5}|[- ]?\\d{2}[SJWK]?|KW|CS|B5|\\s?(?:CN|SC|TC|UI|Std|Light|Regular|Medium|Bold|Heavy|[LRBM])|-';
-const chinese = new RegExp('^(?:(?:'+maker+')(?:'+style+'|CS|圆|简)*(?:'+face+'|宋|黑|楷|圆[AB]|仿)(?:'+style+'|宋|黑|'+script+')*|(?:'+style+')*(?:'+face+')(?:'+script+')*)$');
+// 后缀里的数字先都换成 0 再比，写几位在这里定死。
+const script = '[-—]?超大字符集(?:扩|\\(SIP\\))?|_YS|二|简体|繁体|體|体|简|繁|_?GB(?:K|0000|00000)?|_gb0000|[-_]GB/?T? ?(?:0000|00000)|[- ]?00[SJWK]?|KW|CS|B0| ?(?:CN|SC|TC|UI|Std|Light|Regular|Medium|Bold|Heavy|[LRBM])|-';
+const words = (...lists) => new Set(lists.flatMap(wordsIn).filter(Boolean)), fontWords = { maker:words(maker), made:words(style,'CS|圆|简'), face:words(face), short:words(face,'宋|黑|楷|圆[AB]|仿'), styled:words(style,'宋|黑',script), style:words(style), script:words(script) };
+/** 从 from 里的每个位置往后走一个词能到哪里。many 是想走几个就走几个，走过的位置不再走第二遍。 */
+const next = (text, from, list) => { const to = new Set(); for (const i of from) for (let n = 1; n <= 12 && i+n <= text.length; n++) if (list.has(text.slice(i,i+n))) to.add(i+n); return to; };
+const many = (text, from, list) => { const all = new Set(from); for (let now = all; now.size;) { now = new Set([...next(text,now,list)].filter(i => !all.has(i))); for (const i of now) all.add(i); } return all; };
+/** 中文字体名：厂商、字形、后缀一个词一个词往前走，「简体」写多少遍都不慢。 */
+function chinese(name) {
+  const t = name.replace(/\d/g,'0'), w = fontWords, start = new Set([0]);
+  return many(t,next(t,many(t,next(t,start,w.maker),w.made),w.short),w.styled).has(t.length) || many(t,next(t,many(t,start,w.style),w.face),w.script).has(t.length);
+}
 const latin = new Set(`Times New Roman|Times New Roman PS|Times New Roman (正文 CS 字体)|Times New Roman (标题 CS 字体)|Times|Arial|Arial Unicode MS|Arial Narrow|Arial Black|Arial Rounded MT|Calibri|Cambria|Cambria Math|CambriaMath|Candara|Consolas|Constantia|Corbel|Courier|Courier New|Tahoma|Verdana|Georgia|Garamond|Helvetica|Helvetica Neue|Helvetica LT Pro|Impact
   |Palatino|Palatino Linotype|Book Antiqua|Bookman Old Style|URW Bookman|Century|Century Gothic|Century Schoolbook|Franklin Gothic|Franklin Gothic Book|Franklin Gothic Medium|Gill Sans MT|Lucida Sans|Lucida Sans Unicode|Lucida Console|Trebuchet MS|Segoe UI|Segoe UI Symbol|Segoe UI Emoji|Segoe UI Variable Display|Segoe Print|Aptos|Aptos Display|Aptos Narrow|Ebrima|Leelawadee UI
   |Symbol|Wingdings|Wingdings 2|Wingdings 3|Webdings|Marlett|MT Extra|Standard Symbols PS|MathJax_Vector|Copperplate Gothic|Arno Pro|Letter Gothic|Luxi Sans|C059|Mangal|Latha|Mongolian Baiti|Microsoft Himalaya|Microsoft Uighur|Microsoft Yi Baiti
@@ -80,9 +90,10 @@ const latin = new Set(`Times New Roman|Times New Roman PS|Times New Roman (正�
   |Liberation Sans|Liberation Serif|Liberation Mono|DejaVu Sans|DejaVu Serif|DejaVu Sans Mono|DejaVu Math TeX Gyre|FreeSans|FreeSerif|FreeMono|Nimbus Roman No9 L|Nimbus Sans L|Ubuntu|Bitstream Vera Sans|Lohit Devanagari|OpenSymbol
   |MS Gothic|MS PGothic|MS Mincho|MS PMincho|MS UI Gothic|ＭＳ 明朝|ＭＳ Ｐ明朝|ＭＳ ゴシック|ＭＳ Ｐゴシック|Yu Gothic|Yu Mincho|游明朝|游明朝 Light|游ゴシック|游ゴシック Light|メイリオ|ヒラギノ角ゴ Pro W3|ヒラギノ明朝 Pro W3|Meiryo|Malgun Gothic|Malgun Gothic Semilight|Batang|Gulim|Dotum|Gungsuh|sans-serif|serif|monospace|+西文正文|+中文正文|+西文标题|+中文标题|+mn-ea|+mn-lt|+mn-cs|+mj-ea|+mj-lt|+mj-cs`.split('|').map(name => name.trim().toLowerCase()));
 const founder = /^FZ[A-Z]{2,5}K?(?:JW)?--GBK?1-0$/, weight = /(?:[- ]?(?:Regular|Bold|Italic|Light|Medium|Semibold|Black|MT|PSMT|W\d))+\d?$|-Identity-H$/;
-const oneFont = name => { const own = name.trim(), low = own.toLowerCase(); return own.length <= 40 && (latin.has(low) || latin.has(low.replace(/^@/,'')) || latin.has(own.replace(weight,'').toLowerCase()) || own === 'TimesNewRomanPSMT' || founder.test(own) || chinese.test(own.replace(/^@/,''))); };
+const oneFont = name => { const own = name.trim(), low = own.toLowerCase(); return own.length <= 40 && (latin.has(low) || latin.has(low.replace(/^@/,'')) || latin.has(own.replace(weight,'').toLowerCase()) || own === 'TimesNewRomanPSMT' || founder.test(own) || chinese(own.replace(/^@/,''))); };
 /** 字体名里认识的部分。几种字体用分号隔开的逐个看；子集字体前面有六个随便起的字母，去掉。一个都不认识的返回空。 */
-export const knownFont = value => { const kept = value.split(/[;,]/).map(name => name.trim().replace(/^[A-Z]{6}\+/,'')).filter(oneFont).join(';'); return figures(kept) > MOST ? '' : kept; };
+export const knownFont = value => { if (!fonts.has(value)) { if (fonts.size > 5000) fonts.clear(); fonts.set(value,fontsIn(value)); } return fonts.get(value); };
+const fonts = new Map(), fontsIn = value => { const kept = value.split(/[;,]/).map(name => name.trim().replace(/^[A-Z]{6}\+/,'')).filter(oneFont).join(';'); return figures(kept) > MOST ? '' : kept; };
 
 // ---- 编号的骨架 ----
 const han = '〇零一二三四五六七八九十百', ahead = new Set('附件|附录|附表|附图|步骤|示例|案例|专栏|专题|问题|单元|阶段|任务|措施|目标|方案|第|附|录|问|答|例|注|表|图'.split('|').concat([...han])), behind = '部分|单元|阶段|课时|步骤|示例|章|节|条|款|项|目|编|篇|卷|步|级|课|讲|回|注'.split('|'), english = /^(?:tables?|figures?|fig|chapter|section|part|annex|appendix|article|step|note|example|item|question|unit)$/i;

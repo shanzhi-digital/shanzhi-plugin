@@ -108,8 +108,8 @@ function plainIds(doc) {
     if (!n.attrs) return;
     if (/^w:bookmark(?:Start|End)$/.test(n.name)) { const id = once(marks,n.attrs['w:id']); n.attrs['w:id'] = id; if (n.name.endsWith('Start')) n.attrs['w:name'] = 'GwtMark'+id; }
     else if (/:(?:docPr|cNvPr)$/.test(n.name)) n.attrs.id = once(shapes,n.attrs.id);
-    // 几截字合起来撑满一个宽度的，编号相同才算一组。
-    else if (n.name === 'w:fitText' && n.attrs['w:id']) n.attrs['w:id'] = once(fits,n.attrs['w:id']);
+    // 几截字合起来撑满一个宽度的、双行合一的，编号相同才算一组。
+    else if (/^w:(?:fitText|eastAsianLayout)$/.test(n.name) && n.attrs['w:id']) n.attrs['w:id'] = once(fits,n.attrs['w:id']);
     else if (n.name === 'v:shapetype' && n.attrs.id && !/^_x0000_t\d{1,3}$/.test(n.attrs.id)) n.attrs.id = kinds.set(n.attrs.id,'GwtShape'+(900000+kinds.size)).get(n.attrs.id);
     else if (n.name === 'a:custGeom') {
       // 自己画的图形里，算式的名字也是随便起的。
@@ -126,6 +126,8 @@ function plainIds(doc) {
 const lasting = /^w:(?:p|tbl|r)$/;
 /** 认不出的外壳去掉，里面的段落、表格、文字留下。 */
 const unwrap = (n, parent) => (n.children || []).flatMap(c => lasting.test(c.name) && (c.name === 'w:r') === (parent.name === 'w:p') ? [c] : c.attrs ? unwrap(c,parent) : []);
+// 少了就会变样的几样尺寸。正常都换算得出来，这里只是兜底：真去掉了要告诉用户。
+const vital = {'w:pgSz':'纸张大小','w:pgMar':'页边距','w:sz':'字号'};
 const declared = 'xml version="1.0" encoding="UTF-8" standalone="yes"';
 /** 一个元素一个元素、一个值一个值地看，说不清是什么的去掉。只有一个取值、里面没有别的东西的元素，取值去掉了，整个也去掉。 */
 function settle(node, context) {
@@ -145,7 +147,7 @@ function settle(node, context) {
       // 元素名认得，声明的网址对不上的，照规定的写。
       else if (Object.hasOwn(spaces,key.slice(6)) && key.startsWith('xmlns:')) n.attrs[key] = spaces[key.slice(6)];
       else if (/^w:rFonts$/.test(n.name) && knownFont(value)) n.attrs[key] = knownFont(value);
-      else { delete n.attrs[key]; if (key === 'w:val' && !n.children.length && n.name !== 'w:lvlText' || key === 'Requires') whole = false; }
+      else { delete n.attrs[key]; if (value.trim() && vital[n.name]) context.lost?.add(vital[n.name]); if (key === 'w:val' && !n.children.length && n.name !== 'w:lvlText' || key === 'Requires') whole = false; }
     }
     if (!whole) continue;
     // 新写法认不出时，用旧写法那一份。
@@ -158,11 +160,12 @@ function settle(node, context) {
   node.children = kept;
   return node;
 }
-/** 各部件里的名字、编号、取值一次清好。以后取样板、量样子都照清过的来。 */
+/** 各部件里的名字、编号、取值一次清好。以后取样板、量样子都照清过的来。返回去掉了哪几样要紧的尺寸。 */
 export function plainNames(docs) {
-  const styles = plainStyles(docs);
+  const styles = plainStyles(docs), lost = new Set();
   plainNumbers(docs);
-  for (const doc of docs.values()) { plainIds(doc); settle(doc,{styles}); }
+  for (const doc of docs.values()) { plainIds(doc); settle(doc,{styles,lost}); }
+  return [...lost];
 }
 /** 文档设置只有排版开关，也照同一套看一遍。 */
 export const plainSettings = doc => settle(doc,{styles:new Set()});

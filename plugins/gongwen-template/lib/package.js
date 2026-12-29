@@ -81,22 +81,29 @@ export function openPackage(bytes) {
   return out;
 }
 
-// 「严格」格式的尺寸带单位，左右写成首尾，换算成常用写法。
+// 尺寸可以带单位写，「210mm」「16pt」，换算成常用写法，后面清理时只认数字。「严格」格式还把左右写成首尾，一起换。
 const unit = { pt:20, pc:240, pi:240, in:1440, cm:1440/2.54, mm:144/2.54 };
 const halves = /^w:(?:sz|szCs|kern|position)$/, sided = /^w:(?:tblBorders|tcBorders|tblCellMar|tcMar)$/, plainSide = { start:'left', end:'right' };
+// 名称、编号里的「16pt」是字，不是尺寸。
+const wording = /^w:(?:name|aliases|alias|tag|lvlText|font|altName|style|rFonts)$/;
 export function loosen(doc) {
   walk(doc,n => {
-    if (n.attrs?.uri) n.attrs.uri = usual(n.attrs.uri);
-    if (!n.attrs || !n.name.startsWith('w:')) return;
+    if (doc.strict && n.attrs?.uri) n.attrs.uri = usual(n.attrs.uri);
+    if (!n.attrs || !n.name.startsWith('w:') || wording.test(n.name)) return;
     for (const [key,value] of Object.entries(n.attrs)) {
-      const [,size,name] = /^(-?\d+(?:\.\d+)?)(pt|pc|pi|in|cm|mm)$/.exec(value) || [];
+      const [,size,name] = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+))(pt|pc|pi|in|cm|mm)$/.exec(value) || [];
       if (size) n.attrs[key] = String(Math.round(size*unit[name]/(halves.test(n.name) ? 10 : 1)));
-      const side = /^(w:)(start|end)(Chars)?$/.exec(key);
+      // 负数有的软件写成大数：4294961151 就是 -6145。编号不是尺寸，不换。
+      if (/^\d{10}$/.test(value) && value >= 2**31 && value < 2**32 && !/id$/i.test(key) && !/Id$/.test(n.name)) n.attrs[key] = String(value-2**32);
+      const side = doc.strict && /^(w:)(start|end)(Chars)?$/.exec(key);
       if (n.name === 'w:ind' && side) {
         n.attrs[side[1]+plainSide[side[2]]+(side[3] || '')] = n.attrs[key];
         delete n.attrs[key];
       }
     }
+    // 表格样式的开关有的写成八位，前四位没有用处。
+    if (n.name === 'w:tblLook' && /^[\da-fA-F]{8}$/.test(n.attrs['w:val'])) n.attrs['w:val'] = n.attrs['w:val'].slice(4);
+    if (!doc.strict) return;
     if (n.name === 'w:jc') n.attrs['w:val'] = plainSide[n.attrs['w:val']] || n.attrs['w:val'];
     if (sided.test(n.name)) for (const c of n.children) c.name = c.name.replace(/^w:(start|end)$/,(_,side) => 'w:'+plainSide[side]);
   });

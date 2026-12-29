@@ -300,3 +300,37 @@ test('红头写着某个人、某件事的，照样留但列给用户看',()=>{
   for (const t of ['陈子函','梁思远文件','林青河信访材料','江月笙拟调入银行','沈青与赵明劳动争议仲裁申请书','关于王磊的处理决定书','方正县张三诉李四材料']) assert.ok(!plainHead(t),t);
   for (const t of ['示例市教育局文件','万宁市人民政府文件','方正县委办公室','江苏省财政厅','会议纪要','金华市文件']) assert.ok(plainHead(t),t);
 });
+
+test('连接词里的单字拼不出人名；「请各单位于」「印发给你们」照样留',()=>{
+  const at = t => parseDocx(fixture(p('{{标题}}')+p(t)+p('{{正文}}'))).blocks[1].disposition;
+  for (const t of ['联系人于元元，电话：{{联系电话}}','（联系人于月：{{联系电话}}）','请与项贵元联系，电话：{{联系电话}}','经办人向和：{{联系电话}}','由于向之报送{{材料}}','联系人贵月月{{联系电话}}']) assert.equal(at(t),'REVIEW',t);
+  for (const t of ['请各单位于{{截止日期}}前报送。','现将{{文件名称}}印发给你们，请结合实际认真贯彻执行。','请于{{截止日期}}前报送我局','根据{{依据}}的有关规定和要求','{{金额}}元','{{年度}}年{{月份}}月{{日}}日']) assert.equal(at(t),'FIELD',t);
+});
+
+test('带单位的尺寸换算成常用写法，纸张、页边距、字号都在；去掉了的要提醒',()=>{
+  const body = '<w:p><w:pPr><w:spacing w:line="28pt" w:lineRule="exact"/><w:ind w:firstLine="32pt"/></w:pPr>'+run('{{事项}}','<w:rPr><w:sz w:val="16pt"/></w:rPr>')+'</w:p>', page = (w,h) => '<w:sectPr><w:pgSz w:w="'+w+'" w:h="'+h+'"/><w:pgMar w:top="37mm" w:right="26mm" w:bottom="35mm" w:left="1.1in" w:header="0" w:footer="0" w:gutter="0"/><w:docGrid w:type="linesAndChars" w:linePitch="579" w:charSpace="4294961151"/></w:sectPr>';
+  const r = build(body+page('210mm','29.7cm'),{'word/styles.xml':styles(style('a','16pt'))}), doc = r.part('word/document.xml');
+  assert.match(doc,/<w:pgSz w:w="11906" w:h="16838"\/>/); assert.match(doc,/<w:pgMar w:top="2098" w:right="1474" w:bottom="1984" w:left="1584"/); assert.match(doc,/w:line="560"/); assert.match(doc,/w:firstLine="640"/); assert.match(doc,/<w:sz w:val="32"\/>/); assert.match(doc,/w:charSpace="-6145"/);
+  assert.doesNotMatch(r.c.notes.join(),/认不出来/); assert.deepEqual(strays(r.q,r.c),[]);
+  assert.match(build(body+page('约二十一厘米','16838')).c.notes.join(),/纸张大小的写法认不出来/);
+});
+
+test('八位的表格样式开关、双行合一都留着，编号重新起',()=>{
+  const r = build('<w:tbl><w:tblPr><w:tblLook w:val="000004A0"/></w:tblPr><w:tr><w:tc>'+p('联系电话')+'</w:tc><w:tc>'+p('{{电话}}')+'</w:tc></w:tr></w:tbl><w:p>'+run('联系人：','<w:rPr><w:eastAsianLayout w:id="-1391234567" w:combine="1"/></w:rPr>')+run('{{联系人}}')+'</w:p>'), doc = r.part('word/document.xml');
+  assert.match(doc,/<w:tblLook w:val="04A0"\/>/); assert.match(doc,/<w:eastAsianLayout w:id="1" w:combine="1"\/>/); assert.doesNotMatch(r.all,/1391234567/); assert.deepEqual(strays(r.q,r.c),[]);
+});
+
+test('红头写着某个人的劳模工作室、请假、事迹，列给用户看；怪字体名写多少遍都不慢',()=>{
+  for (const t of ['王建国劳模创新工作室文件','李卫东先进事迹材料','李卫东示例大学请假审批表']) assert.ok(!plainHead(t),t);
+  for (const t of ['万宁市人民政府考核表','方正县委办公室','示例大学请假审批表']) assert.ok(plainHead(t),t);
+  for (const x of ['国标黑体-GB/T 2312','方正宋体S-超大字符集(SIP)','宋体简体简体']) assert.equal(knownFont(x),x);
+  const start = cpu(); for (let i = 0; i < 1500; i++) knownFont('宋体'+'简体'.repeat(16)+i%10+'某'); assert.ok(cpu()-start < 300,String(cpu()-start));
+});
+
+test('闸：说是页码的一段，去掉页码和标点还有别的字的，拦下',()=>{
+  const foot = t => ({'word/footer1.xml':'<w:ftr '+ns+'>'+p(t)+'</w:ftr>'}), made = t => { const q = parseDocx(fixture(p('{{标题}}')+p('{{正文}}'),foot(t))); return {...q,blocks:q.blocks.map(b => /footer/.test(b.part) ? {...b,disposition:'KEEP',role:'page'} : b)}; };
+  for (const t of ['— 3 —','第3页','第 3 页 共 10 页']) { const q = made(t); assert.deepEqual(strays(q,compileTemplate(q)),[],t); }
+  // 编译会先停下来；编译没拦住的，闸也拦。
+  const q = made('第3页'), c = compileTemplate(q), r = {q,c,files:readZip(c.cleanDocx)}, bad = {...q,blocks:q.blocks.map(b => b.role === 'page' ? {...b,text:'第3页陈晴'} : b)}, part = [...r.files.keys()].find(x => /footer\d*\.xml$/.test(x));
+  assert.equal(strays(bad,touched(r,part,t => t.replace('</w:p>',run('陈晴')+'</w:p>'))).length,1);
+});

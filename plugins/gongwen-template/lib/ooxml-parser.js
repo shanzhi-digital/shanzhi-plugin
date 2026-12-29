@@ -502,7 +502,7 @@ export function parseDocx(bytes) {
     if (/^word\/(?:embeddings|activeX|charts|diagrams|footnotes|endnotes)/i.test(part)) warnings.add('将剥离嵌入对象、图表、脚注与尾注，请核对预览。');
     if (!supported.test(part)) continue;
     const doc = parseXml(data);
-    if (doc.strict) loosen(doc);
+    loosen(doc);
     const art = story.test(part) ? convertWordArt(doc) : {};
     if (art.converted) warnings.add('来样里的艺术字已改成普通文字，请在预览中核对字体、大小和位置。');
     if (art.dropped) warnings.add('来样里有艺术字，已去掉，需要时请在成品里补上。');
@@ -601,7 +601,7 @@ export function parseDocx(bytes) {
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');
   let settings = '';
   // 设置不规范时只是少了排版开关，不影响导入。
-  try { if (files.has('word/settings.xml')) settings = layoutSettings(parseXml(files.get('word/settings.xml'))); }
+  try { if (files.has('word/settings.xml')) { const own = parseXml(files.get('word/settings.xml')); loosen(own); settings = layoutSettings(own); } }
   catch { warnings.add('来样的排版设置无法读取，表格位置可能有细微偏移，请在预览中核对。'); }
   return { files, docs, rels, images, base, ...found, settings, lostGraphics:lost, warnings:noteSpare([...warnings],found.blocks) };
 }

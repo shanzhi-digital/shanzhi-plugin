@@ -34,6 +34,8 @@ function agreed(blocks) {
   const lines = new Map(), words = new Set();
   for (const b of blocks) {
     if (!['KEEP','FIELD'].includes(b.disposition)) continue;
+    // 说是页码的那一段没有请用户看过，去掉页码和标点以后还有别的字的，不算同意留下。
+    if (b.role === 'page' && b.disposition === 'KEEP' && /[^\d第页共ivxlc]/i.test(letters(b.text))) continue;
     const bits = [], slots = b.disposition === 'FIELD' ? [...b.slots].sort((x,y) => x.start-y.start || x.end-y.end) : [];
     let at = 0;
     for (const s of slots) { bits.push(letters(b.text.slice(at,s.start)),slotOf(s.key)); at = Math.max(at,s.end); }
