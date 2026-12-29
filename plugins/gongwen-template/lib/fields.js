@@ -107,6 +107,10 @@ function scan(root, found) {
     }
   })(root,null);
   while (stack.length) fields.push(stack.pop());
+  // 每一处后面同一段里第一处有字的地方，从后往前记一遍；这些字在哪个文字块里、要在哪一块后面补上结束标记，也先记着，最后一起放。残缺的域有几千个也只走一遍。
+  const words = [], holders = new Map(), patches = new Map();
+  for (let i = items.length-1; i >= 0; i--) words[i] = homes[i+1] !== homes[i] ? undefined : items[i+1].name === 'w:t' && textOf(items[i+1]).trim() ? items[i+1] : words[i+1];
+  const runOf = (p, t) => { if (!holders.has(p)) holders.set(p,new Map(p.children.flatMap(n => all(n,'w:t').map(x => [x,n])))); return holders.get(p).get(t); };
   /** 页码域缺结束标记或跨到下一段时，在本段内补全，否则各段分开处理后只剩半个域。补不了时返回 false。 */
   function mend(f) {
     if (f.coded || f.split || !f.home || !page.test(f.codes.map(textOf).join(''))) return false;
@@ -114,9 +118,9 @@ function scan(root, found) {
     const end = el('w:fldChar',{'w:fldCharType':'end'});
     if (homes[f.ready] !== f.home) return !!f.run.children.push(end);
     // 接在页码数字后面。找不到数字时放在段末。
-    const list = f.home.children, number = items.find((n,i) => i > f.ready && homes[i] === f.home && n.name === 'w:t' && textOf(n).trim());
-    const at = number && /^[\s\d—–－-]*$/.test(textOf(number)) ? list.findIndex(n => all(n,'w:t').includes(number)) : -1;
-    return !!list.splice(at < 0 ? list.length : at+1,0,el('w:r',{},[end]));
+    const number = words[f.ready], after = number && /^[\s\d—–－-]*$/.test(textOf(number)) && runOf(f.home,number) || null;
+    const own = patches.get(f.home) || patches.set(f.home,new Map()).get(f.home);
+    return !!(own.get(after) || own.set(after,[]).get(after)).push(el('w:r',{},[end]));
   }
   // 指令部分从哪一项到哪一项，用首尾加减一来记，套了多少层都只算一遍。
   const cover = new Int32Array(items.length+1);
@@ -152,6 +156,7 @@ function scan(root, found) {
     }
     if (contents.test(code)) tables.push({ ...f, complete, items, homes, rows });
   }
+  for (const [p,own] of patches) p.children = [...p.children.flatMap(n => own.has(n) ? [n,...own.get(n)] : [n]),...own.get(null) || []];
   for (let i = 0, depth = 0; i < items.length; i++) {
     depth += cover[i];
     if (depth > 0) (items[i].name === 'w:fldSimple' ? lifted : gone).add(items[i]);

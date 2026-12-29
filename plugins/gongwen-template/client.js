@@ -825,19 +825,23 @@ body[data-ds-dark-theme] .gwt {
             item!=="body_end" && button(item==="appendix" ? "没有附件" : body ? "来样里没有正文" : "来样里没有",()=>settle(()=>pick(item,[]))),
             button("取消",()=>setPicker(null))));
       }
-      // 说不清是什么的几行，一行一行写全，少了什么一眼看得见。跟着旧正文一起清掉的排在后面。
+      // 说不清是什么的几行，一行一行写全，少了什么一眼看得见。还没定的排在前面，三样里必须选一样；已经清掉的只是告诉用户一声，跟着旧正文一起清掉的排在最后。
       function absent() {
-        const rows = [...unsaid.lines.filter(x=>!x.old),...unsaid.lines.filter(x=>x.old)], seen = everyLine ? rows : rows.slice(0,6), act = {...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0};
-        return h("div",{role:"group","aria-label":"不会出现在新公文里的内容",style:{border,borderRadius:9,padding:"6px 10px",margin:"8px 0"}},
-          h("strong",null,"这 "+unsaid.total+" 行不会出现在新公文里"),
-          h("div",{style:muted},"每份都一样的点「每份都留」，每次要换的点「每次填写」，用不上的不用点。"),
-          seen.map(x=>h("div",{key:x.id,style:{...line,borderTop:border,padding:"4px 0"}},
+        const act = {...link,...tones.blue,background:"none",padding:"3px 4px",flexShrink:0}, waiting = unsaid.lines.filter(x=>x.open), gone = unsaid.lines.filter(x=>!x.open);
+        const part = (rows,total,title,told)=>total>0 && h("div",{role:"group","aria-label":title,style:{border,borderRadius:9,padding:"6px 10px",margin:"8px 0",...(rows===waiting ? tones.amber : {})}},
+          h("strong",null,title),
+          h("div",{style:muted},told),
+          (everyLine ? rows : rows.slice(0,6)).map(x=>h("div",{key:x.id,style:{...line,borderTop:border,padding:"4px 0"}},
             h("span",{style:{...muted,width:52,flexShrink:0}},x.old ? "旧正文里" : x.where),
             h("span",{style:{flex:1,minWidth:0,overflowWrap:"anywhere"}},x.text),
             x.keep && h("button",{type:"button","aria-label":"每份都留 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"KEEP"}))},"每份都留"),
-            !x.locked && h("button",{type:"button","aria-label":"每次填写 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"FIELD",policy:"user_only",required:false}))},"每次填写"))),
-          rows.length>seen.length && h("button",{type:"button",style:{...link,marginTop:4},onClick:()=>showLines(true)},"查看其余 "+(rows.length-seen.length)+" 行"),
-          everyLine && unsaid.total>rows.length && h("div",{style:muted},"后面还有 "+(unsaid.total-rows.length)+" 行没有列出，请在「逐段查看和修改」里翻页看。"));
+            !x.locked && h("button",{type:"button","aria-label":"每次填写 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"FIELD",policy:"user_only",required:false}))},"每次填写"),
+            x.open && h("button",{type:"button","aria-label":"清除 "+x.text,style:act,onClick:()=>settle(()=>settleLine({id:x.id,disposition:"REMOVE"}))},"清除"))),
+          !everyLine && rows.length>6 && h("button",{type:"button",style:{...link,marginTop:4},onClick:()=>showLines(true)},"查看其余 "+(rows.length-6)+" 行"),
+          (everyLine || rows.length<=6) && total>rows.length && h("div",{style:muted},"后面还有 "+(total-rows.length)+" 行没有列出，请在「逐段查看和修改」里翻页看。"));
+        return h("div",null,
+          part(waiting,unsaid.open || 0,"这 "+unsaid.open+" 行还没定，不处理就不能保存","每一行都要选一样：每份都一样的点「每份都留」，每次要换的点「每次填写」，用不上的点「清除」。"),
+          part([...gone.filter(x=>!x.old),...gone.filter(x=>x.old)],unsaid.total-(unsaid.open || 0),"这 "+(unsaid.total-(unsaid.open || 0))+" 行已经清掉，不会出现在新公文里","用不上的不用点。要留的，每份都一样的点「每份都留」，每次要换的点「每次填写」。"));
       }
       const question = d=>h("div",{key:d.id,style:{marginTop:10}},
         d.question && h("div",{style:{fontWeight:600}},d.question),

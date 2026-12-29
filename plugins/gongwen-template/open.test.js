@@ -180,13 +180,16 @@ test('自动目录整段去掉，标上记号，说明一句，成品里不留�
   assert.deepEqual(parseDocx(fixture(letter())).warnings,[]);
 });
 test('不会出现在新公文里的几行，核对卡写全，回给助手的只有行数',async t=>{
-  const {call,rpc,filePath}=await harness(t);
-  for(const [head,rows] of [['',[]],[p('示例编号甲乙丙'),['示例编号甲乙丙']]]){
-    await writeFile(filePath,fixture(head+letter()));
-    const item=await call('gwt_import',{filePath}),{outline}=await rpc.getImportDraft(item.draftId,1,10);
-    assert.deepEqual(outline.unsaid.lines.map(x=>x.text),rows);
-    assert.equal(/卡上列出了不会出现在新公文里的 1 行/.test(item.hint),rows.length>0); assert.doesNotMatch(JSON.stringify(item),/甲乙丙/);
-  }
+  const {call,rpc,filePath}=await harness(t), shown=/不会出现在新公文里/, waiting=/有 1 段待确认/;
+  await writeFile(filePath,fixture(letter()));
+  const plain=await call('gwt_import',{filePath}); assert.doesNotMatch(plain.hint,shown); assert.doesNotMatch(plain.hint,waiting);
+  await writeFile(filePath,fixture(p('示例编号甲乙丙')+letter()));
+  const item=await call('gwt_import',{filePath}),{outline}=await rpc.getImportDraft(item.draftId,1,10);
+  // 还没定的是要处理的事，不说成已经清掉了。
+  assert.deepEqual(outline.unsaid.lines.map(x=>[x.text,x.open]),[['示例编号甲乙丙',true]]); assert.deepEqual([outline.unsaid.total,outline.unsaid.open],[1,1]);
+  assert.match(item.hint,waiting); assert.doesNotMatch(item.hint,shown); assert.doesNotMatch(JSON.stringify(item),/甲乙丙/);
+  const {id}=outline.unsaid.lines[0], next=await rpc.updateImportDraft(item.draftId,1,{blocks:[{id,disposition:'REMOVE'}]}), after=(next.outline || (await rpc.getImportDraft(item.draftId,next.draftRevision,10)).outline).unsaid;
+  assert.deepEqual([after.total,after.open,after.lines[0].open],[1,0,undefined]);
 });
 test('导入时请助手转告旧目录已去掉，不带条目原文',async t=>{
   const {call,filePath}=await harness(t);
@@ -208,7 +211,7 @@ test('目录域里夹着的正文不会跟着丢，用户改过位置后旧目�
   assert.doesNotMatch(data(compileTemplate(settle(again)).cleanDocx),/过去/);
   // 没有结束标记时只去掉一条条的目录，后面的正文留着，以制表位和数字结尾的也不动。
   const phone=para(run('联系电话')+'<w:r><w:tab/></w:r>'+run('88886666')), open=texts(parseDocx(fixture(toc(old,{end:''})+letter(phone),styles)));
-  assert.ok(open.includes(words)&&open.includes('联系电话88886666')&&!open.some(t=>/过去/.test(t)));
+  assert.ok(open.includes(words)&&open.includes('联系电话\t88886666')&&!open.some(t=>/过去/.test(t)));
 });
 test('转成普通文字的旧目录，只要用着目录样式、末尾是页码，也一并去掉',()=>{
   const plain=old.map((t,i)=>para(run(t)+'<w:r><w:tab/></w:r>'+run(String(i+1)),'<w:pStyle w:val="T1"/>')).join('');

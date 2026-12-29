@@ -292,3 +292,67 @@ test('repeated words, thousands of numbers and a long blank never hold things up
   const name='示政发〔2026〕7号 签发人：杨'+' '.repeat(20000)+'岸'; assert.ok(spent(()=>parse(para(name),notice(),closing))<400);
   assert.deepEqual(parse(para('示政发〔2026〕7号　　签发人：王 小明  '),notice(),closing).blocks[0].slots.map(s=>s.key),['doc_no','issuer_person']);
 });
+// 发布前那次独立审查：手改以后字段串在一起的几处。
+test('one cell with two columns keeps the settings of each',()=>{
+  const t='联系人：陈晴    电话：13856781234', q=parse(notice(),closing,table([t,'备注'])), b=at(q,t), keys=b.slots.map(s=>s.key);
+  const names=x=>x.blocks.find(y=>y.id===b.id).slots.map(s=>[s.label,s.required]), next=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:keys[0],label:'项目经办姓名',required:true}]}]);
+  assert.deepEqual(names(next),[['项目经办姓名',true],['电话',false]]);
+  // 重新识别、再改另一栏，都不动先改的那一栏。
+  assert.deepEqual(names(put(next,'date','2026年11月8日')),names(next));
+  const both=change(next,[{id:b.id,disposition:'FIELD',slots:[{key:next.blocks.find(y=>y.id===b.id).slots[1].key,label:'值班电话'}]}]); assert.deepEqual(names(both),[['项目经办姓名',true],['值班电话',false]]);
+  // 清掉再改回来，一起送来的设置也只管自己那一栏。
+  const back=change(change(q,[{id:b.id,disposition:'REMOVE'}]),[{id:b.id,disposition:'FIELD',slots:[{key:keys[1],label:'值班电话',required:true}]}]); assert.deepEqual(names(back),[['联系人',false],['值班电话',true]]);
+});
+test('each person who signs for issue has a field of their own, and only a person may fill it',()=>{
+  const slots=q=>q.blocks.flatMap(b=>b.slots.filter(s=>/签/.test(s.label)).map(s=>[b.text.slice(s.start,s.end),s.label,s.key,s.policy,s.required]));
+  const two=[['陈晴','签发人','issuer_person','user_only',true],['梁光','签发人2','issuer_person_2','user_only',true]];
+  assert.deepEqual(slots(parse(right('签发人：陈晴'),right('签发人：梁光'),notice(),closing)),two);
+  // 和文号写在一行的那一位也是签发人，不会变成会签人，更不会让模型来填。
+  assert.deepEqual(slots(parse(left('晨公〔2026〕5号    签发人：陈晴'),right('签发人：梁光'),notice(),closing)),two);
+  // 同一位写了两遍的是一个人。会签的人另算，也只许本人填。
+  const q=parse(right('签发人：陈晴'),right('签发人：陈晴'),right('会签人：李小红'),left('示政字〔2026〕12号　　　　　　　　孙小文'),title('关于开展示例工作的通知'),blank,left('各有关单位：'),body(long),body(more),closing);
+  assert.deepEqual(slots(q).map(s=>[s[1],s[3]]),[['签发人','user_only'],['签发人','user_only'],['会签人','user_only'],['会签人2','user_only']]);
+  // 版头排在表格里的也一样。
+  const boxed=slots(parse(table(['签发人：陈晴','签发人：梁光']),notice(),closing)); assert.deepEqual(boxed.map(s=>[s[1],s[3]]),[['签发人','user_only'],['签发人2','user_only']]);
+  // 有一处改了名称，别的不跟着变；锁着的不能改成模型来填。
+  const first=parse(right('签发人：陈晴'),right('签发人：梁光'),notice(),closing), next=change(first,[{id:at(first,'签发人：梁光').id,disposition:'FIELD',slots:[{key:'issuer_person_2',label:'乙方签发人',policy:'model'}]}]);
+  assert.deepEqual(slots(next).map(s=>[s[1],s[3]]),[['签发人','user_only'],['乙方签发人','user_only']]);
+});
+test('a remark that was renamed is not shared by the next one when the letter is read again',()=>{
+  let q=parse(notice(),closing,left('（会议期间有效）'),left('联系人：陈晴'),left('（此件主动公开）'));
+  const labels=x=>['（会议期间有效）','（此件主动公开）'].map(t=>slot(x,t)).map(s=>[s.label,s.required]);
+  assert.deepEqual(labels(q),[['附注',false],['附注2',false]]);
+  q=set(q,'（会议期间有效）',{label:'有效期限',required:true}); q=put(q,'date','2026年11月8日');
+  assert.deepEqual(labels(q),[['有效期限',true],['附注2',false]]); assert.equal(new Set(['（会议期间有效）','（此件主动公开）'].map(t=>slot(q,t).key)).size,2);
+  assert.match(master(q).text,/note.*field_/s);
+});
+test('pointing at the start of the body leaves the lines pointed at before alone',()=>{
+  for(const [item,line,key] of [['addressee','主送：各部门','addressee'],['doc_no','编号：原发总字第八号','doc_no']]){
+    let q=parse(title('关于开展示例工作的通知'),left(line),left('会议时间：上午九点'),left('会议地点：一号厅'),body(long),body(more),closing);
+    q=put(q,item,line); q=put(q,'body_start',long);
+    assert.deepEqual(q.picks[item],[at(q,line).id],item); assert.equal(slot(q,line).key,key); assert.doesNotMatch(q.warnings.join(),/先前指定/); assert.deepEqual(flow(q),[long,more]);
+  }
+});
+test('a question put aside for one place comes back once that place is taken away',()=>{
+  const start=()=>parse(title('关于开展示例工作的通知'),blank,left('各有关单位：'),body(long),body(more),right('示例市教育局'),right('2026年8月12日'),right('2026年8月13日')), clear=q=>drop(put(q,'date','2026年8月12日'),'2026年8月12日');
+  const straight=clear(start()), detour=clear(on(start(),pick(start(),'date',[])));
+  assert.deepEqual(detour.picks.date,undefined); assert.equal(asked(straight,'date').length,1); assert.equal(asked(detour,'date').length,1);
+});
+test('names listed under an empty column are filled in there, and come back when that column is taken away',()=>{
+  const names='陈晴、郭杰、刘西', q=parse(title('关于召开示例会议的通知'),left('各有关单位：'),left('会议时间：上午九点'),left('参会人员：'),left(names),left('会议地点：晴原'),body(long),body(more),closing);
+  const host=at(q,'参会人员：'), s=host.slots[0]; assert.deepEqual([host.disposition,s.label,s.required,s.kind],['FIELD','参会人员',true,'multi']); assert.deepEqual([at(q,names).gone,at(q,names).into],['joined',host.id]);
+  assert.match(master(q).text,/参会人员：<\/w:t>.*?⟦GWT:|参会人员：⟦GWT:/s); assert.equal(unsaid(q).total,0);
+  const gone=change(q,[{id:host.id,disposition:'KEEP'}]); assert.equal(at(gone,names).disposition,'REVIEW'); assert.deepEqual(unsaid(gone).lines.map(x=>[x.text,x.open]),[[names,true]]);
+});
+test('numbers given to fields of the same name stay clear of the names written in the sample or chosen by the user',()=>{
+  const all=q=>q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.map(s=>s.label):[]), two=[left('联系人：陈晴'),left('联系人：梁光')], notes=[left('（会议期间有效）'),left('联系电话：13856781234'),left('（此件主动公开）')];
+  // 来样里写着 {{联系人2}} {{附注2}} 的，自动编的往后排，不和它填成一样的内容。
+  for(const [mark,rows,own] of [['{{联系人2}}',two,['联系人','联系人3']],['{{附注2}}',notes,['附注','附注3']]]){
+    const q=parse(notice(),closing,left(mark),rows), slots=q.blocks.flatMap(b=>b.slots), keys=slots.filter(s=>own.concat(mark.slice(2,-2)).includes(s.label)).map(s=>s.key);
+    assert.deepEqual([keys.length,new Set(keys).size],[3,3],mark);
+  }
+  for(const [name,rows] of [['联系人2',two],['附注2',notes],['签发人2',[left('签发人：陈晴'),left('签发人：梁光')]]]){
+    const odd='备用说明一行', q=parse(notice(),closing,rows,left(odd)), next=change(q,[{id:at(q,odd).id,disposition:'FIELD',label:name}]);
+    for(const x of [next,put(next,'date','2026年11月8日')]){ const list=all(x); assert.equal(new Set(list).size,list.length,list.join()); assert.equal(slot(x,odd).label,name); }
+  }
+});
