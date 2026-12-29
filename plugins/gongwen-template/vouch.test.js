@@ -209,7 +209,9 @@ test('文本框的两份写法各按自己的断开算位置，制表符多几�
   assert.deepEqual(lines(c).filter(x => /field_/.test(x)),[pair,pair]); assert.deepEqual(strays(q,c),[]);
   // 用户改过归属以后也要各算各的。
   const again = change(q,[{id:q.blocks.find(b => b.twin).twin,disposition:'REMOVE'}]), back = change(again,[{id:q.blocks.find(b => b.twin).twin,disposition:'FIELD'}]);
-  assert.doesNotMatch(lines(compileTemplate(again)).join(),/林海峰/); assert.doesNotMatch(lines(compileTemplate(back)).join(),/林/);
+  assert.doesNotMatch(lines(compileTemplate(again)).join(),/林海峰/); assert.deepEqual(lines(compileTemplate(back)).filter(x => /field_|林/.test(x)),[pair,pair]);
+  // 别处改了一段，这里也不能乱。
+  const elsewhere = change(q,[{id:q.blocks.find(b => b.text === '{{标题}}').id,disposition:'FIELD',label:'另一个名称'}]); assert.deepEqual(lines(compileTemplate(elsewhere)).filter(x => /field_50|林/.test(x)),[pair,pair]);
 });
 
 test('记着的字和这一段自己的字对不上时不照位置改：另一份写法整段清空，别的停下来',()=>{
@@ -226,6 +228,8 @@ test('闸：留下的字要正好是用户同意的那一段，红头里有的�
   // 剩在填写位置旁边、自己单独一段、接在别的留下的字后面，或者留下的字只剩一半，都不是同意过的样子。
   assert.equal(put('联系人：','林海联系人：'),1); assert.equal(put('联系人：','联系人：林海'),1); assert.equal(put('<w:body>','<w:body>'+p('林海')),1); assert.equal(put('文件','文件联系人'),1); assert.equal(put('联系电话：','电话：'),1); assert.equal(put('联系人：','联系电话：'),1);
   assert.equal(put('<w:body>','<w:body>'+p('联系电话：')),0); assert.ok(who);
+  // 字段名称也一样：正好是留下的一截才认，只是红头里的两个字不算。
+  const called = label => strays(q,{...c,manifest:{...c.manifest,fields:c.manifest.fields.map((f,i) => i ? {...f,label} : f)}}).length; assert.equal(called('林海'),1); assert.equal(called('林海峰科技公司文件'),0);
 });
 
 test('识别认的栏目名，闸一定放行；说的是具体哪一家单位的都不认',()=>{
@@ -283,8 +287,10 @@ test('页码的指令断成几截的合成一截，成品里还是会变的页�
 test('没有定义的样式引用，叫什么名字都去掉；图形的种类不和图形重号',()=>{
   const r = build(p(long,'<w:pPr><w:pStyle w:val="GwtStyle1"/></w:pPr>'),{'word/styles.xml':styles(style('Main','标题','<w:rPr><w:b/><w:sz w:val="96"/></w:rPr>'))});
   assert.doesNotMatch(r.part('word/document.xml')+r.c.prototypes,/pStyle/); assert.match(r.part('word/styles.xml'),/w:styleId="GwtStyle1"/);
-  const drawn = build('<w:p>'+run('{{事项}}')+'<w:r><w:pict><v:shapetype id="GwtShape1" coordsize="21600,21600" path="m,l,21600r21600,21600l21600,xe"/><v:shape id="a" type="#GwtShape1" style="width:90pt;height:20pt" stroked="t"/><v:line id="b" from="0,0" to="90pt,0"/></w:pict></w:r></w:p>');
-  const ids = [...drawn.part('word/document.xml').matchAll(/<v:\w+ [^>]*?\bid="([^"]*)"/g)].map(m => m[1]); assert.equal(new Set(ids).size,ids.length,ids.join());
+  for (const n of [1,2,3,4]) {
+    const drawn = build('<w:p>'+run('{{事项}}')+'<w:r><w:pict><v:shapetype id="GwtShape'+n+'" coordsize="21600,21600" path="m,l,21600r21600,21600l21600,xe"/><v:shape id="a" type="#GwtShape'+n+'" style="width:90pt;height:20pt" stroked="t"/><v:line id="b" from="0,0" to="90pt,0"/></w:pict></w:r></w:p>'), doc = drawn.part('word/document.xml');
+    const ids = [...doc.matchAll(/<v:\w+ [^>]*?\bid="([^"]*)"/g)].map(m => m[1]); assert.equal(ids.length,3); assert.equal(new Set(ids).size,3,ids.join()); assert.ok(doc.includes('type="#'+/<v:shapetype [^>]*\bid="([^"]*)"/.exec(doc)[1]+'"'));
+  }
 });
 
 test('红头写着某个人、某件事的，照样留但列给用户看',()=>{
