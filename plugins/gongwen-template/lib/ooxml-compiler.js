@@ -412,8 +412,8 @@ function runIn(list, pieces) {
 export function flowSamples(blocks, stylesDoc, numberingDoc) {
   const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), samples = {}, brief = x => x.length <= 40, sentence = /[。；;：:！!？?…][”’"）)》」』]?$/;
   const all = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && !b.listed).map(b => { const format = paragraph(b.node), text = b.text.trim(); return { block:b, format, run:format.run, lead:leading(b,format), length:text.length, ended:sentence.test(text) }; }), inset = x => x.format.left+x.format.first+x.lead*x.format.size*20;
-  // 栏目自己空了两个字，下面又缩进去一层的几行，是这一栏的内容，不是正文。
-  all.forEach((x,i) => { const above = all[i-1], host = above && (above.block.column ? above : above.under); if (host && !x.block.column && inset(host) > 0 && inset(x) > inset(host)) x.under = host; });
+  // 栏目自己空了两个字，下面又缩进去一层（多出一个字以上）的几行，是这一栏的内容，不是正文。
+  all.forEach((x,i) => { const above = all[i-1], host = above && (above.block.column ? above : above.under); if (host && !x.block.column && inset(host) > 0 && inset(x) >= inset(host)+x.format.size*20) x.under = host; });
   const rows = all.filter(({block:b}) => b.column !== 'head' && b.column !== 'tail');
   const levels = [1,2,3].map(n => rows.filter(x => x.block.role === 'h'+n).map(x => ({ x, b:x.block, shape:numberShape(x.block,x.block.numbering === 'auto' && numberingOf(x.block.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))).map(list => { const own = list.filter(({x,shape}) => brief(x) || shape !== '无'); return own.length ? own : list; }), shapes = relevel(levels), titled = x => /^h[1-3]$/.test(x.block.role);
   const most = (list, key) => { const groups = new Map(); for (const x of list) { const k = key(x); if (groups.has(k)) groups.get(k).push(x); else groups.set(k,[x]); } return [...groups.values()].sort((a,b) => b.length-a.length); };

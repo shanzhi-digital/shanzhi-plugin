@@ -823,6 +823,9 @@ test('正文样子从真正的正文取：主送和正文写在一段里的，�
   const inset = write(settled(parseDocx(sample(title+items+under+tail+closing)),b => b.disposition === 'FLOW' || /如下|座谈|看望|为做好/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[],column:/如下/.test(b.text) ? 'mid' : undefined} : undefined)).body, got = paragraphOf(inset,'新正文第一段');
   assert.equal(spotOf(got).left,2);
   assert.equal(all(got,'w:b').some(n => n.attrs['w:val'] !== '0'),false);
+  // 栏目和正文的缩进只差一点点的，是同一层。
+  const near = write(settled(parseDocx(sample(title+para('工作安排如下：',{ind:'w:firstLine="630"'})+para(long,first).repeat(2)+para('一、'+long+long,{ind:'w:firstLine="900"'})+closing)),b => /如下/.test(b.text) ? {disposition:'FLOW',role:/^一/.test(b.text) ? 'h1' : 'body',slots:[],column:/安排/.test(b.text) ? 'head' : undefined} : undefined)).body;
+  assert.equal(indent(paragraphOf(near,'新正文第一段'))['w:firstLine'],'640');
   // 左边往外伸、首行又缩回来同样多的，看上去是顶格。
   const level = ['会议时间：2026年10月16日上午','会议地点：总部三层第二会议室','出席人员：张三、李四、王五'].map(t => para(t,{ind:'w:left="-160" w:firstLine="160"'})).join('');
   assert.equal(lead(level+para(long,first),/^(?:会议|出席|为做好)/),2);
