@@ -683,7 +683,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
-  const rowed = besideOf(closing), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
+  const rowed = besideOf(closing), signed = all(docs.get(MAIN),'w:tbl').findIndex(rebuilt), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }), ...(signed >= 0 && { imprint:signed }) }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml+(s.long?.xml || '')).join(''), counted = plainNumbering(docs,protos,quoted);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);

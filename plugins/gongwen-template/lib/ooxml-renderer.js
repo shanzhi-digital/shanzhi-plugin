@@ -5,7 +5,7 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
-import { freed, settleImprint } from './imprint.js';
+import { claimImprint, freed, settleImprint } from './imprint.js';
 import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -447,6 +447,7 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     const doc = parseXml(data);
     // 以前保存的模板里可能还带着。
     dropMarks(doc);
+    if (part === 'word/document.xml') claimImprint(doc,bindings.imprint);
     if (preview) preparePreview(doc);
     let body = null;
     if (part === 'word/document.xml' && manifest.flow) {

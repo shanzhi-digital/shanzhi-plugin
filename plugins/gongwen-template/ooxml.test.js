@@ -1066,3 +1066,15 @@ test('一行连一个字都放不下时照样排，不出错；几万字的一�
   const many = spent(() => compileTemplate(parsed));
   assert.ok(many < 1000,'4500 个空块用了 '+many+' 毫秒');
 });
+test('长得像版记的普通表格不按版记收拾：放标题的能生成，空着的一行也留着；真的版记记着是第几张表',()=>{
+  const table = (rows,wide='<w:tblW w:w="9026" w:type="dxa"/>') => '<w:tbl><w:tblPr>'+wide+'<w:tblInd w:w="0" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="9026"/></w:tblGrid>'+rows.map(r => '<w:tr><w:tc><w:tcPr><w:tcW w:w="9026" w:type="dxa"/><w:tcBorders/></w:tcPr>'+r+'</w:tc></w:tr>').join('')+'</w:tbl>';
+  for (const wide of [undefined,'']) assert.deepEqual(texts(written(settledMaster(fixture(table([p('{{标题}}')],wide)+p('{{正文}}'))),{title:'新通知'})),['新通知','内容。']);
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+table([p('{{收件单位}}'),p('')]))), rows = docx => all(parseXml(xml(docx)),'w:tr').length;
+  assert.equal(c.bindings.imprint,undefined);
+  assert.equal(rows(written(c,{title:'新通知',[keyOf(c,'收件单位')]:'示例单位'})),2);
+  // 前面另有一张表格的，记的是第二张；没填抄送时那一行收起来，前面的表格不动。
+  const full = settledMaster(fixture(p('{{标题}}')+table([p('{{收件单位}}'),p('')])+p('{{正文}}')+p('抄送：{{抄送}}')+p('示例市办公室　2025年6月1日印发'))), values = {title:'新通知',[keyOf(full,'收件单位')]:'示例单位',print_info:'示例市办公室　2026年1月2日印发'};
+  full.manifest = {...full.manifest,fields:full.manifest.fields.map(f => f.label === '抄送' ? {...f,required:false} : f)};
+  assert.equal(full.bindings.imprint,1);
+  assert.deepEqual(['抄送：示例市教育局',''].map(cc => rows(written(full,{...values,[keyOf(full,'抄送')]:cc}))),[4,3]);
+});

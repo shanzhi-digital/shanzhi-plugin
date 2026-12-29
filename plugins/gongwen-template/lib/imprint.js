@@ -7,11 +7,10 @@ import { cellsOf, rowsOf } from './regions.js';
 
 // 版记写成一张和版心同宽的表格：一行就是一行，线都是行的边框，字到哪里线就到哪里。来样怎么画的由 regions.js 读，这里只管写。
 const val = n => n?.attrs['w:val'], none = {'w:w':'0','w:type':'dxa'};
-/** 是不是这里写出来的表格：和版心同宽，格里不留边。以前保存的母版里没有这种表格，版记照原来的办法收拾。 */
-export const rebuilt = table => {
-  const props = child(table,'w:tblPr'), sides = child(props,'w:tblCellMar')?.children.filter(n => n.attrs) || [];
-  return child(props,'w:tblInd')?.attrs['w:w'] === '0' && val(child(props,'w:tblLayout')) === undefined && child(props,'w:tblLayout')?.attrs['w:type'] === 'fixed' && sides.length === 2 && sides.every(n => n.attrs['w:w'] === '0');
-};
+/** 是不是这里写出来的表格。写的时候记下，存模板时记着是文件里的第几张，写作时照记的认。长得像的普通表格不算；以前保存的母版里没有这种表格，版记照原来的办法收拾。 */
+export const rebuilt = table => table.imprint === true;
+/** 写作时按模板里记的第几张认出版记。 */
+export const claimImprint = (doc, at) => { const table = Number.isInteger(at) && all(doc,'w:tbl')[at]; if (table) table.imprint = true; };
 /** 段落在这种表格里、又独占一行的，和正文里的段落一样处理。 */
 export const freed = parents => { const at = parents.findLastIndex(n => n.name === 'w:tbl'); return at >= 0 && rebuilt(parents[at]) && cellsOf(parents[at+1]).length === 1; };
 // 版记里的一段只带这几样排版属性。图文框、边框、分页、分节都归版记自己管。
@@ -81,8 +80,8 @@ export function writeImprint(main, region, formatter) {
     const place = {'w:leftFromText':'0','w:rightFromText':'0','w:vertAnchor':'margin','w:horzAnchor':'margin','w:tblpXSpec':'left','w:tblpYSpec':'bottom'}, after = el('w:p',{},ending ? [el('w:pPr',{},[ending])] : []);
     flatten(after);
     if (region.outside && !bottom) made.push(gapOf(region.outside));
-    made.push(el('w:tbl',{},[el('w:tblPr',{},[...(bottom ? [el('w:tblpPr',place),el('w:tblOverlap',{'w:val':'never'})] : []),el('w:tblW',{'w:w':String(width),'w:type':'dxa'}),el('w:tblInd',none),el('w:tblLayout',{'w:type':'fixed'}),el('w:tblCellMar',{},[el('w:left',none),el('w:right',none)])]),
-      el('w:tblGrid',{},edges.map((x,i) => el('w:gridCol',{'w:w':String(x-(edges[i-1] || 0))}))),...table]),after);
+    made.push(Object.assign(el('w:tbl',{},[el('w:tblPr',{},[...(bottom ? [el('w:tblpPr',place),el('w:tblOverlap',{'w:val':'never'})] : []),el('w:tblW',{'w:w':String(width),'w:type':'dxa'}),el('w:tblInd',none),el('w:tblLayout',{'w:type':'fixed'}),el('w:tblCellMar',{},[el('w:left',none),el('w:right',none)])]),
+      el('w:tblGrid',{},edges.map((x,i) => el('w:gridCol',{'w:w':String(x-(edges[i-1] || 0))}))),...table]),{imprint:true}),after);
   }
   body.children = body.children.flatMap((n,i) => [...(i === place ? made : []),...(nodes.has(n) ? [] : [n])]);
 }
