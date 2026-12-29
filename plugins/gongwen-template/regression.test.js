@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {access,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fixture,cpu} from './fixtures.js';
+import {agree,fixture,cpu} from './fixtures.js';
 import {harness} from './test-support.js';
 import {parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate,flowSamples} from './lib/ooxml-compiler.js';
@@ -47,7 +47,8 @@ test('large red text outside the masthead never stays in the template by itself'
 });
 test('names and units beside a marker are pointed out before saving',()=>{
   for(const [text,shown] of [['李明，{{职务}}，海港公司','李明'],['{{单位}}张三负责跟进','张三负责跟进']]){
-    const {notes}=compileTemplate(parse({extra:para(text)}));
+    const q=parse({extra:para(text)}); assert.equal(q.blocks.find(b=>b.text===text).disposition,'REVIEW',text);
+    const {notes}=compileTemplate(agree(q));
     assert.ok(notes.some(n=>n.includes(shown)),text);
   }
   assert.deepEqual(compileTemplate(parse({extra:para('现将{{事项}}有关情况函告如下')})).notes,[]);

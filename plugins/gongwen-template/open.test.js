@@ -421,7 +421,7 @@ test('部件换了名字也按关系找到：正文、页眉、页脚和样式',
   const {made}=same(renamed({'word/document.xml':'word/document2.xml','word/_rels/document.xml.rels':'word/_rels/document2.xml.rels','word/header1.xml':'word/header_a.xml','word/footer1.xml':'word/Footer-1.xml','word/styles.xml':'word/styles2.xml'}),'改名');
   assert.match(made,/<w:hdr[ >]/);
   assert.match(made,/instrText[^>]*> PAGE /);
-  assert.match(made,/w:styleId="Local"/);
+  assert.match(made,/w:styleId="GwtStyle1"/);
   // 主文档改了名，页眉恰好占着它的名字。
   const swapped=same(renamed({'word/document.xml':'word/main.xml','word/_rels/document.xml.rels':'word/_rels/main.xml.rels','word/header1.xml':'word/document.xml'}),'互换');
   assert.match(swapped.made,/<w:hdr[ >]/);

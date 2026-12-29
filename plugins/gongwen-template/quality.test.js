@@ -40,6 +40,9 @@ const fields = {title:'关于开展冬季安全检查的通知',addressee:'各�
 function write(parsed,values={},bodyMarkdown='新正文第一段。\n新正文第二段。') {
   const compiled = compileTemplate(parsed), docx = renderDocument({...compiled,fields:{...fields,...values},bodyMarkdown}).docx;
   const body = child(child(parseXml(readZip(docx).get(MAIN)),'w:document'),'w:body').children.filter(n => n.attrs);
+  // 关系编号都换成了我们自己起的。核对页脚时看它指向哪个文件，再换回来样里的编号。
+  const files = readZip(docx), place = data => new Map([...String(data).matchAll(/Id="([^"]*)"[^>]*Target="([^"]*)"/g)].map(m => [m[1],m[2]])), now = place(files.get('word/_rels/document.xml.rels')), then = new Map([...place(parsed.files.get('word/_rels/document.xml.rels'))].map(([id,to]) => [to,id]));
+  for (const n of body.flatMap(n => all(n,'w:footerReference'))) { assert.match(n.attrs['r:id'],/^GwtPart\d+$/); n.attrs['r:id'] = then.get(now.get(n.attrs['r:id'])); }
   return {compiled,docx,body,texts:body.filter(n => n.name === 'w:p').map(textOf),sections:body.flatMap(n => all(n,'w:sectPr'))};
 }
 
@@ -217,6 +220,9 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.deepEqual(wide.texts,['第一章 总则','','内容一。','','第二章 职责','','第三章 附则']);
   assert.ok(child(child(wide.body[1],'w:pPr'),'w:keepNext'),'空着的一行也和下面同页');
   assert.deepEqual(apart('<w:p><w:r><w:br w:type="page"/></w:r></w:p>','# 总则\n内容一。\n# 附则').texts,['第一章 总则','内容一。','第二章 附则']);
+  const num = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
+  // 自动编号的写法记下来认重复；长得出奇的保存前的闸不认，不记，照样能存。
+  assert.deepEqual(['第%1章','（'.repeat(13)+'%1'+'）'.repeat(13)].map(text => made([['旧部署',1,num(1)],['旧任务',1,num(1)]],'# 部署',[[[1,'chineseCounting',text]]]).styles.h1.auto),['第一章　',undefined]);
   // 光有标题、下面空着、紧接着又是标题的，空行是留着填内容的，不照着空；上一级标题写着全文的不算。
   const loose = rows => made(rows.flatMap(row => [['',0],row]).concat([['',0]]),'# 任务').styles.h1.blank;
   assert.equal(loose([['一、旧任务',1],['二、旧责任',1],['三、旧保障',1]]),undefined);
@@ -241,7 +247,6 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.deepEqual(kept([['第一部分　旧现状',1],['第二部分　旧对策',1]],['# 第一部分现状','# 第二部分是对策']),['第一部分　现状','第二部分　第二部分是对策']);
   assert.deepEqual(kept(plain,['# 修改内容','## 第一条修改为以下内容','## 第二条修改为以下内容']),['一、修改内容','（一）第一条修改为以下内容','（二）第二条修改为以下内容']);
   // 自动编号的列表接不上上一级、要改成手写时，也照列表的写法。
-  const num = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
   assert.deepEqual(made([['旧部署',1,num(1)],['旧任务',2,num(2)],['旧责任',2,num(2)],['旧保障',1,num(1)]],'# 部署\n## 任务\n## 责任',[[[1,'chineseCounting','第%1章']],[[1,'decimal','第%1条']]]).texts,['部署','第1条　任务','第2条　责任']);
   // 同级标题一个挨一个的，不写「和下一段同页」，不然整串会一起挪到下一页。
   const {out} = made([['一、旧部署',1],['二、旧保障',1]],'# 部署\n# 保障\n内容。');

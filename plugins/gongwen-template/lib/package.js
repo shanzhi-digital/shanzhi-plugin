@@ -8,8 +8,9 @@ export const TYPES = '[Content_Types].xml';
 const ROOT = '_rels/.rels';
 export const relPath = part => posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
 const kindOf = type => type?.split('/').at(-1);
-const own = { header:/^word\/header\d*\.xml$/, footer:/^word\/footer\d*\.xml$/, styles:/^word\/styles\.xml$/, numbering:/^word\/numbering\.xml$/,
-  fontTable:/^word\/fontTable\.xml$/, settings:/^word\/settings\.xml$/, theme:/^word\/theme\/theme\d+\.xml$/, image:/^word\/media\/[^/]+$/ };
+// 后面的数超过四位的不是序号，照样改名：那里能写下一个电话号码。
+const own = { header:/^word\/header\d{0,4}\.xml$/, footer:/^word\/footer\d{0,4}\.xml$/, styles:/^word\/styles\.xml$/, numbering:/^word\/numbering\.xml$/,
+  fontTable:/^word\/fontTable\.xml$/, settings:/^word\/settings\.xml$/, theme:/^word\/theme\/theme\d{1,3}\.xml$/, image:/^word\/media\/[^/]+$/ };
 
 /** 找出一条关系指向包里的哪个文件。外部地址和找不到的返回 undefined。 */
 function resolve(files, part, {Target, TargetMode}, folded = {}) {

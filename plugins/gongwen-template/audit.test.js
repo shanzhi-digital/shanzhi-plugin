@@ -1,13 +1,13 @@
 // 独立审查查出的问题：认错的、字段串在一起的、旧内容不声不响留下的、一行怪字让导入卡住的。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,ns} from './fixtures.js';
+import {fixture,ns,agree} from './fixtures.js';
 import {fingerprints,parseDocx} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
 import {answer,hints,openDoubts,overview,pick} from './lib/review.js';
 import {readZip} from './lib/zip.js';
-import {judge} from './lib/kept.js';
+import {judge,plainHead,plainName,unsure} from './lib/kept.js';
 import {unsaid} from './lib/ledger.js';
 import {checkTemplate} from './lib/verify.js';
 import {blankClosing,contentNotes} from './lib/content.js';
@@ -101,16 +101,19 @@ test('a control named after the old text never names a field',()=>{
   }
   // 说得清是栏目名的照旧，编号里不带控件自己的名字。
   for(const [name,text] of [['事项','旧事项'],['联系电话','（略）'],['会议主题','示例会议'],['经办人','王小明'],['姓名','姓名']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name);
-  const tag=parse(control('ProjectOwner','（略）','tag'),marks).blocks[0].slots[0]; assert.equal(tag.label,'ProjectOwner'); assert.doesNotMatch(tag.key,/Owner/);
+  // 英文的名称说不清是栏目还是人名，中文英文一个规矩。
+  const tag=parse(control('ProjectOwner','（略）','tag'),marks).blocks[0].slots[0]; assert.equal(tag.label,'待命名栏目1'); assert.doesNotMatch(tag.key,/Owner/);
   // 来样作者自己写的标记照旧。
   assert.deepEqual(parse(para('{{ProjectOwner}}'),marks).blocks[0].slots.map(s=>[s.key,s.label]),[['ProjectOwner','ProjectOwner']]);
 });
 test('short words beside a mark are listed or refused, never left without a word',()=>{
   const dated='<w:p><w:r><w:t>同意王小明离职。</w:t></w:r><w:sdt><w:sdtPr><w:alias w:val="日期"/></w:sdtPr><w:sdtContent><w:r><w:t>2026年1月2日</w:t></w:r></w:sdtContent></w:sdt></w:p>';
-  assert.throws(()=>compileTemplate(parse(dated,marks)),{code:'RESIDUE',message:/同意王小明离职/});
-  const beside=t=>compileTemplate(parse(para(t),marks)).notes.join();
-  assert.match(beside('经研究通过{{事项}}'),/核对.*经研究通过/); assert.match(beside('甲方案终止，{{事项}}'),/甲方案终止/);
-  for(const t of ['关于{{事项}}的通知','（{{期号}}）','第{{期号}}期','{{部门}}：','特此{{文种}}','联系电话：{{电话}}']) assert.doesNotMatch(beside(t),/核对/,t);
+  assert.equal(parse(dated,marks).blocks[0].disposition,'REVIEW'); assert.throws(()=>compileTemplate(agree(parse(dated,marks))),{code:'RESIDUE',message:/同意王小明离职/});
+  // 说不清的整段先放着，列进「不会出现在新公文里」，用户说留才留，留的时候再列一遍。
+  const beside=t=>{const q=parse(para(t),marks); if(q.blocks[0].disposition==='REVIEW') assert.ok(unsaid(q).lines.some(x=>x.text===t.replace(/\s+/g,' ')),t); return (q.blocks[0].disposition==='REVIEW')+compileTemplate(agree(q)).notes.join();};
+  assert.match(beside('经研究通过{{事项}}'),/^true.*核对.*经研究通过/); assert.match(beside('甲方案终止，{{事项}}'),/^true.*甲方案终止/);
+  for(const t of ['{{发文代字}}第23号','第79期　{{发布日期}}','Amy Chen {{经办人}}','{{经办人}} amy@ab.cn','{{项目}} A4','根据《示例条例》，{{事项}}','{{事项}}（3份）']) assert.match(beside(t),/^true/,t);
+  for(const t of ['关于{{事项}}的通知','（{{期号}}）','第{{期号}}期','{{部门}}：','特此{{文种}}','联系电话：{{电话}}','附件1：{{附件}}','1.{{事项}}','（一）{{事项}}','¥{{金额}}元','{{年}}年　　月　　日']) assert.equal(beside(t),'false',t);
 });
 test('an approval column that carries a name waits for the person, general ones stay',()=>{
   const q=parse(title('示例登记表'),table(['王小明审批意见','同意'],['姓名','示例甲'])); assert.equal(at(q,'王小明审批意见').disposition,'REVIEW'); assert.equal(at(q,'同意').disposition,'REMOVE'); assert.doesNotMatch(master(q).text,/王小明/);
@@ -151,6 +154,11 @@ test('one odd line never holds the import up',()=>{
   for(const [name,t] of Object.entries(rows)) assert.ok(spent(()=>{ const q=parse(left(t),title('示例会议纪要'),para(t,'center'),body('地点：示例会议室'),body(t),body(long),body(long),closing,body(t)); openDoubts(q); hints(q); })<1000,name);
   // 列给用户看的几行、栏目名有没有混进内容，也不怕一长串空格。
   for(const t of ['示例附注'+' '.repeat(100000)+'x','示例'+' '.repeat(100000)+'：','  '.repeat(50000)+'示例：x']){ const q=on(parse(notice(),closing,para('示例附注一行')),'示例附注一行',{disposition:'FIELD',label:'附注'}),b=q.blocks.find(b=>b.text==='示例附注一行'),c=compileTemplate(q); Object.assign(b,{text:t}); b.slots[0].end=t.length; assert.ok(spent(()=>checkTemplate(q,c))<1500,t.slice(0,4)); assert.ok(spent(()=>unsaid({...q,blocks:q.blocks.map(x=>x===b?{...x,disposition:'REVIEW',slots:[]}:x)}))<300,t.slice(0,4)); }
+  // 标记、控件旁边的字，控件的名称，红头，编译时也都要看。
+  const beside={标记前面:'甲'+gap+'乙{{事项}}',标记后面:'{{事项}}（'+gap+'）'+gap+'x',编号和标记:'附件'+gap+'1'+gap+'：{{附件}}',一串顿号:'、'.repeat(40000)+'{{事项}}',一串括号:'（【'.repeat(20000)+'{{事项}}'};
+  for(const [name,t] of Object.entries(beside)) assert.ok(spent(()=>{ const q=agree(parse(para(t),marks)); try{compileTemplate(q)}catch{} })<1000,name);
+  for(const t of ['经办'+gap+'人','电话：'+gap+'x','xs'+gap+':a']) assert.ok(spent(()=>parse(control(t,'（略）'),marks))<1000,t.slice(0,3));
+  assert.ok(spent(()=>{ plainHead('示例'+gap+'局'+gap+'x'); plainName('联系'+gap+'电话'+gap+'x'); unsure('一'+gap+'、'+gap+'_'+gap+'x'); })<300);
   // 写法没变的照样认。
   assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
   for(const t of ['示政发〔2026〕5号','示政发〔2026〕第5号','示政发 〔 2026 〕 第 5 号']) assert.equal(slot(parse(para(t,'center'),notice(),closing),t).key,'doc_no',t);
@@ -168,13 +176,13 @@ test('wide tables and endless style chains are refused or read in time',()=>{
   assert.deepEqual(texts.filter(t=>t.startsWith('示例')),['示例D']);
 });
 test('ordinary words are not taken for somebody, and names before a department word are not kept in silence',()=>{
-  const beside=t=>{const q=parse(para(t),marks);try{return compileTemplate(q).notes.join();}catch(e){return e.code;}};
+  const beside=t=>{const q=agree(parse(para(t),marks));try{return compileTemplate(q).notes.join();}catch(e){return e.code;}};
   for(const t of ['推荐高中生入党{{事项}}','聘任高级工为{{岗位}}','给予金融类{{事项}}','同意施工方为{{施工方}}','同意项目组的{{事项}}']) assert.match(beside(t),/核对/,t);
   for(const t of ['同意王小明离职{{日期}}','任命王小明为{{职务}}','同意欧阳小明辞职{{日期}}']) assert.equal(beside(t),'RESIDUE',t);
   // 正常的栏目名、写着提示语的控件不用改名。
-  for(const [name,text] of [['批准人','（略）'],['批准文号','（略）'],['审议事项','（略）'],['审议意见','（略）'],['决定事项','（略）'],['是否同意','（略）'],['会议主题','请输入会议主题'],['会议主题','单击此处输入会议主题'],['会议主题','[请输入会议主题]'],['项目负责人姓名及联系方式','（略）']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name,name+text);
+  for(const [name,text] of [['批准人','（略）'],['批准文号','（略）'],['单位意见','（略）'],['是否同意','（略）'],['会议主题','请输入会议主题'],['会议主题','单击此处输入会议主题'],['会议主题','[请输入会议主题]'],['项目负责人姓名及联系方式','（略）']]) assert.equal(parse(control(name,text),marks).blocks[0].slots[0].label,name,name+text);
   assert.equal(parse(control('Title','Title'),para('{{正文}}')).blocks[0].slots[0].key,'title');
-  for(const [name,text='（略）'] of [['王小明离职'],['任命王小明'],['同意王小明离职'],['审议王小明晋升教授有关事项'],['示例市甲项目二期','示例市甲项目二期申请'],['王小明','[王小明]']]) assert.match(parse(control(name,text),marks).blocks[0].slots[0].label,/^待命名栏目/,name);
+  for(const [name,text='（略）'] of [['审议事项'],['审议意见'],['决定事项'],['王小明离职'],['任命王小明'],['同意王小明离职'],['审议王小明晋升教授有关事项'],['示例市甲项目二期','示例市甲项目二期申请'],['王小明','[王小明]']]) assert.match(parse(control(name,text),marks).blocks[0].slots[0].label,/^待命名栏目/,name);
   const form=t=>{const q=parse(title(t),table(['姓名',''])); return [q.blocks[0].disposition,compileTemplate(change(q,q.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'})))).notes.join()];};
   for(const t of ['王小明科室请假审批表','王小明学院请假审批表','欧阳小明办公室用车审批表']){const [kind,notes]=form(t); assert.ok(kind==='REVIEW'||notes.includes(t),t);}
   for(const t of ['示例市教育局用印审批表','安徽大学公务接待审批表']) assert.deepEqual(form(t),['KEEP',''],t);
@@ -206,7 +214,7 @@ test('a control named like a mark is the same field',()=>{
 test('a number in a named control of the text is a field, only page numbers are left out',()=>{
   const inline=(name,t)=>'<w:sdt><w:sdtPr><w:alias w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+t+'</w:sdtContent></w:sdt>';
   for(const [name,t] of [['Budget','8700'],['Year','2024'],['StaffCount','356']]){
-    const q=parse('<w:p>'+shown('{{项目}}（')+inline(name,shown(t))+shown('）')+'</w:p>',para('{{正文}}')); assert.deepEqual(q.blocks[0].slots.map(s=>s.label),['项目',name]); assert.ok(!master(q).text.includes(t),name);
+    const q=parse('<w:p>'+shown('{{项目}}（')+inline(name,shown(t))+shown('）')+'</w:p>',para('{{正文}}')); assert.deepEqual(q.blocks[0].slots.map(s=>s.label),['项目','待命名栏目1']); assert.ok(!master(q).text.includes(t),name);
   }
   assert.deepEqual(feet('<w:p>'+inline('BlockSdt1',shown('— 3 —'))+'</w:p>').blocks.at(-1).slots,[]);
   assert.deepEqual(parse('<w:p>'+inline('PageNo',page)+'</w:p>',marks).blocks[0].slots,[]);
@@ -216,9 +224,12 @@ test('a control whose name is its own text is never trusted, whatever it looks l
   for(const text of ['请输入会议主题','请填写会议主题','[请选择会议主题]','单击此处输入会议主题','点击输入会议主题','在此输入会议主题','此处填写会议主题']) assert.equal(parse(control('会议主题',text),marks).blocks[0].slots[0].label,'会议主题',text);
 });
 test('numbers beside a mark and plain sentences in the next cell are listed',()=>{
-  const notes=(...x)=>compileTemplate(parse(x,marks)).notes.join();
+  const notes=(...x)=>{const q=agree(parse(x,marks)); return compileTemplate({...q,blocks:q.blocks.map(b=>b.disposition==='REVIEW'?{...b,disposition:'KEEP',role:'label'}:b)}).notes.join();};
   for(const [t,say] of [['{{部门}} B-2024-6837','B-2024-6837'],['{{项目}} ¥8700','¥8700'],['{{项目}}（￥8）','8']]) assert.match(notes(para(t)),new RegExp('核对.*'+say),t);
-  for(const t of ['第{{期号}}期','附件1：{{附件}}','1.{{事项}}','¥{{金额}}元','{{项目}} A4']) assert.doesNotMatch(notes(para(t)),/核对/,t);
+  for(const t of ['第{{期号}}期','附件1：{{附件}}','1.{{事项}}','¥{{金额}}元']) assert.doesNotMatch(notes(para(t)),/核对/,t);
+  assert.match(notes(para('{{项目}} A4')),/核对.*A4/);
+  // 控件左边那一格也是一样：整个名称都认得才直接留下。
+  for(const [t,how] of [['陈晴电话','REVIEW'],['旧港物流有限公司联系人','REVIEW'],['盗窃案金额','REVIEW'],['南桥工程预算','REVIEW'],['第23号意见','REVIEW'],['Amy 电话','REVIEW'],['联系电话','KEEP'],['检查内容','KEEP'],['项目负责人姓名','KEEP']]) assert.equal(parse(table([t,'{{事项}}']),marks).blocks[0].disposition,how,t);
   assert.match(notes(table(['本月解聘薛玉江','{{事项}}'])),/核对.*本月解聘薛玉江/); assert.match(notes(table(['王小明意见','{{事项}}'])),/王小明/);
   assert.doesNotMatch(notes(table(['项目预算','{{预算}}'],['合作单位','{{单位}}'],['主要内容','{{内容}}'],['申报理由','{{理由}}'])),/核对/);
 });

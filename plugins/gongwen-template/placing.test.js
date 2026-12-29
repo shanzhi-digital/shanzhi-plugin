@@ -124,7 +124,7 @@ test('单元格里带自动编号的旧文字清掉以后，编号不单独留�
   const num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr>', zip = readZip(fixture(title+text+closing+table([[para('姓名'),para('已入组多少例',{props:num})],[para('序号'),para('',{props:num})]]),{'word/numbering.xml':numbering},'<Relationship Id="num" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>'));
   const parsed = parseDocx(writeZip(zip)), blocks = parsed.blocks.map(b => ({...b,...(b.cell && /^(?:姓名|序号)$/.test(b.text) ? {disposition:'KEEP',role:'label',slots:[]} : b.disposition === 'REVIEW' || /已入组/.test(b.text) ? {disposition:'REMOVE',slots:[]} : {})}));
   const doc = parseXml(readZip(compileTemplate({...parsed,blocks}).cleanDocx).get(MAIN)), ids = all(all(doc,'w:tbl')[0],'w:numId').map(n => n.attrs['w:val']);
-  assert.deepEqual(ids,['0','5']);
+  assert.deepEqual(ids,['0','1']);
 });
 test('正文的样式写着和下一段排在一起时，新正文不跟着连成一整块',()=>{
   const styles = '<w:style w:type="paragraph" w:styleId="b"><w:name w:val="b"/><w:pPr><w:keepNext/></w:pPr></w:style>', styled = text.replaceAll('<w:ind w:firstLine="640"/>','<w:pStyle w:val="b"/><w:ind w:firstLine="640"/>');
