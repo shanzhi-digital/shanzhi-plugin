@@ -501,6 +501,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark) styles[role].mark = mark;
+    // 自动编号画出来是什么写法，写作时认助手手写的编号是不是重复。
+    if (peers && follows && shape) styles[role].auto = shape;
     // full：这一级多数写着全文，不只是名称，如「第一条　为了……」。
     if (countOf(shape)) Object.assign(styles[role],{ count:countOf(shape), ...(peers.filter(b => b.text.trim().length > 40).length*2 >= peers.length && { full:true }) });
     // 来样章名一类的标题前后多数都空一行的，记下来，成品也空：[前面, 后面]。

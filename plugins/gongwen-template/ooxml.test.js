@@ -341,7 +341,7 @@ test('manual and automatic headings retain amounts, dates and a second apparent 
       auto?{'word/numbering.xml':'<w:numbering '+ns+'/>'}:{})));
     const styles=JSON.parse(c.prototypes);
     for(const level of ['h1','h2']) assert.equal(styles[level].numbering,auto?'auto':'manual');
-    const {docx}=renderDocument({...c,fields,bodyMarkdown:'# 1.5亿元资金安排\n## 2026.12.18行动计划\n## 一、2. 方案\n## 1．5亿元'});
+    const {docx}=renderDocument({...c,fields,bodyMarkdown:'# 1.5亿元资金安排\n## 2026.12.18行动计划\n## （二）2. 方案\n## 1．5亿元'});
     assert.equal(textOf(parseXml(xml(docx))),fields.title+(auto
       ? '1.5亿元资金安排2026.12.18行动计划2. 方案1．5亿元'
       : '一、1.5亿元资金安排（一）2026.12.18行动计划（二）2. 方案（三）1．5亿元'));

@@ -14,7 +14,7 @@ import { fitClosing, inColumns, linesOf, place } from './closing.js';
 import { dropMarks } from './carry.js';
 import { shownParts } from './settings.js';
 import { linksOf } from './package.js';
-import { dropNumber, numberText, opensPart, runsOn } from './numbers.js';
+import { countedLevels, dropNumber, numberText, opensPart, runsOn } from './numbers.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -94,6 +94,7 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
     return formats.get(style);
   };
   const over = low => [1,2,3].forEach(k => { const mark = styles['h'+k]?.mark; if (low(k,mark) && !runsOn(mark)) counters[k] = 0; });
+  const counted = countedLevels(lines);
   return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }, i, list) => {
     const level = given && given-shift;
     const style = styles['h'+level] || styles.body;
@@ -103,7 +104,7 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
     if (level) {
       over(k => k > level);
       counters[level]++;
-      value = dropNumber(value,fresh ? style.mark || '' : undefined);
+      value = dropNumber(value,fresh ? style.auto || style.mark || '' : undefined,{level,counters,counted:counted.get(given)});
       check(value);
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
       // 「加强领导。各单位要……」：到第一个句号（来样断在冒号的是第一个冒号）是标题的样子，后面是正文的样子，来样这一级自己有带正文的段落就照它的。条只有编号是编号的样子。

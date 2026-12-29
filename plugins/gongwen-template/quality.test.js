@@ -159,6 +159,12 @@ test('自动编号从头数起，下级标题不能随上级重新开始时改�
   const {docx,body:out} = write(listed(head+body+closing,[[[2,'chineseCounting','%1、']]]),{},'# 总体要求\n新正文。');
   assert.match(readZip(docx).get('word/numbering.xml').toString(),/<w:start w:val="1"\/>/);
   assert.equal(textOf(paragraphOf(out,'总体要求')),'总体要求');
+  // 自动编号的章条，助手又手写了编号的不写两遍；引用别处的条款留着。
+  const law = listed(head+para('旧总则',{num:num(1)})+['旧范围规定如下。','旧依据规定如下。'].map(t => para(t,{num:num(1,1)})).join('')+closing,[[[1,'chineseCounting','第%1章'],[1,'chineseCounting','第%2条']]]);
+  for (const b of law.blocks) if (/^旧/.test(b.text)) Object.assign(b,{disposition:'FLOW',role:b.text === '旧总则' ? 'h1' : 'h2',slots:[]});
+  const said = write(law,{},'# 第一章 总则\n## 第一条 适用范围。\n## 第十二条规定的情形除外。');
+  assert.equal(JSON.parse(said.compiled.prototypes).h2.numbering,'auto');
+  assert.deepEqual(said.texts.filter(t => /总则|适用|除外/.test(t)),['总则','适用范围。','第十二条规定的情形除外。']);
   // 二级标题用的是另一个列表，换到下一个一级标题时会接着往下数。
   const apart = para('旧部署',{...first,num:num(1)})+para('旧责任',{...first,num:num(2)})+para('旧分工',{...first,num:num(2)})+para('旧保障',{...first,num:num(1)})+para('旧经费',{...first,num:num(2)});
   const parsed = listed(head+apart+closing,[[[1,'chineseCounting','%1、']],[[1,'chineseCounting','（%1）','w:left="1280" w:hanging="640"']]]);
@@ -195,7 +201,7 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   // 上一级空着的，高的那种放到上一级去。
   assert.deepEqual(made([['第一章 旧总则',1],['1、旧任务',3],['1.1 旧责任',3],['1.2 旧分工',3],['2、旧保障',3],['2.1 旧经费',3]],'# 总则\n## 任务\n### 责任\n### 分工').texts,['第一章 总则','1、任务','1.1 责任','1.2 分工']);
   // 「第一部分」和章一样写，下面的「一、」从头数。
-  assert.deepEqual(made([['第一部分　旧现状',1],['一、旧任务',2],['二、旧责任',2],['第二部分　旧对策',1]],'# 现状\n## 任务\n# 第三部分 对策\n## 责任').texts,['第一部分　现状','一、任务','第二部分　对策','一、责任']);
+  assert.deepEqual(made([['第一部分　旧现状',1],['一、旧任务',2],['二、旧责任',2],['第二部分　旧对策',1]],'# 现状\n## 任务\n# 第二部分 对策\n## 责任').texts,['第一部分　现状','一、任务','第二部分　对策','一、责任']);
   assert.deepEqual(made([['一、旧任务',1],['二、旧责任',1]],'# 任务\n第二部分　说明。\n# 责任').texts,['一、任务','第二部分　说明。','一、责任']);
   // 编号后面换行接名称的，换行不算编号的写法。
   assert.deepEqual(['第一部分\n旧现状','第一部分　：旧现状','第一章\n旧现状'].map(text => numberShape({text},0)),['第一部分','第一部分：','第一章']);
@@ -212,7 +218,23 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.ok(child(child(wide.body[1],'w:pPr'),'w:keepNext'),'空着的一行也和下面同页');
   assert.deepEqual(apart('<w:p><w:r><w:br w:type="page"/></w:r></w:p>','# 总则\n内容一。\n# 附则').texts,['第一章 总则','内容一。','第二章 附则']);
   // 模板不分条的，「第三条　……」是内容，不当成多写的编号去掉。
-  assert.deepEqual(made([['一、旧部署',1],['（一）旧任务',2]],'# 部署\n## 第三条　关于经费\n## 第二章　关于人员\n## 1.2 关于分工').texts,['一、部署','（一）第三条　关于经费','（二）第二章　关于人员','（三）关于分工']);
+  assert.deepEqual(made([['一、旧部署',1],['（一）旧任务',2]],'# 部署\n## 第三条　关于经费\n## 第二章　关于人员\n## 1.2 关于分工').texts,['一、部署','（一）第三条　关于经费','（二）第二章　关于人员','（三）1.2 关于分工']);
+  // 助手写的编号只有两种去掉：和模板同一种写法、数字正好轮到，或者整级都连着数。金额、年份、案号、条款引用是内容。
+  const plain = [['一、旧部署',1],['（一）旧任务',2]], law = [['第一章 旧总则',1],['第一条 旧范围',2],['第二条 旧依据',2]], dotted = [['一、旧部署',1],['1.1 旧任务',2],['1.2 旧责任',2]], kept = (rows,lines) => made(rows,lines.join('\n')).texts;
+  assert.deepEqual(kept(plain,['# 1.5 万元以下补贴标准','## （2026）京01民初123号案','## 第十二条规定的情形','## 5 个重点项目','## 五、六月份安排']),['一、1.5 万元以下补贴标准','（一）（2026）京01民初123号案','（二）第十二条规定的情形','（三）5 个重点项目','（四）五、六月份安排']);
+  assert.deepEqual(kept(dotted,['# 部署','## 3.2%利率上限','## 1.5 万元以下','## 1.3 分工']),['一、部署','1.1 3.2%利率上限','1.2 1.5 万元以下','1.3 分工']);
+  assert.deepEqual(kept(law,['# 第一章 总则','## 适用范围。','## 第十二条规定的情形，由办公室负责。','# 职责','## 第三条 分工。']),['第一章 总则','第一条 适用范围。','第二条 第十二条规定的情形，由办公室负责。','第二章 职责','第三条 分工。']);
+  // 整级连着数的：换一种写法从一数的、同一种写法从别的数起的都去掉；引用别处的「第×条」不去掉。
+  assert.deepEqual(kept(plain,['# 1. 部署','## 1）任务','## 2）责任','# 2. 保障','## 1）经费']),['一、部署','（一）任务','（二）责任','二、保障','（一）经费']);
+  assert.deepEqual(kept(law,['# 总则','## 第二条 范围。','## 第三条 依据。']),['第一章 总则','第一条 范围。','第二条 依据。']);
+  // 只有一条、数字又对不上的，不从一数起的，写法混着的，光有数字没有标点的，都留着。
+  assert.deepEqual(kept(law,['# 总则','## 第十二条规定的情形除外。']),['第一章 总则','第一条 第十二条规定的情形除外。']);
+  assert.deepEqual(kept(plain,['# 部署','## 2. 任务','## 3. 责任']),['一、部署','（一）2. 任务','（二）3. 责任']);
+  assert.deepEqual(kept(plain,['# 部署','## 1 个中心','## 2 个基地']),['一、部署','（一）1 个中心','（二）2 个基地']);
+  assert.deepEqual(kept(plain,['# 部署','## 1. 任务','## （二）责任']),['一、部署','（一）1. 任务','（二）责任']);
+  assert.deepEqual(kept(dotted,['# 部署','## 1.1 亿元投资','## 分工']),['一、部署','1.1 1.1 亿元投资','1.2 分工']);
+  assert.deepEqual(kept([['第一部分　旧现状',1],['第二部分　旧对策',1]],['# 第一部分现状','# 第二部分是对策']),['第一部分　现状','第二部分　第二部分是对策']);
+  assert.deepEqual(kept(plain,['# 修改内容','## 第一条修改为以下内容','## 第二条修改为以下内容']),['一、修改内容','（一）第一条修改为以下内容','（二）第二条修改为以下内容']);
   // 自动编号的列表接不上上一级、要改成手写时，也照列表的写法。
   const num = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
   assert.deepEqual(made([['旧部署',1,num(1)],['旧任务',2,num(2)],['旧责任',2,num(2)],['旧保障',1,num(1)]],'# 部署\n## 任务\n## 责任',[[[1,'chineseCounting','第%1章']],[[1,'decimal','第%1条']]]).texts,['部署','第1条　任务','第2条　责任']);
@@ -224,7 +246,7 @@ test('分章分条的：章名居中，条的编号照来样加粗、全文是�
   const fmt = (name,extra='') => '<w:rPr><w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="32"/></w:rPr>', chapter = text => '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run(text,fmt('黑体'))+'</w:p>';
   const article = (n,text) => '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+run('第'+n+'条',fmt('黑体'))+run('　'+text,fmt('仿宋'))+'</w:p>', old = '为了加强旧档案管理，根据有关规定，制定本办法。各单位应当遵照执行，不得擅自变更。';
   const part = b => /^第.章/.test(b.text) ? {disposition:'FLOW',role:'h1',slots:[]} : /^第.条/.test(b.text) ? {disposition:'FLOW',role:'h2',slots:[]} : undefined;
-  const {body,compiled} = write(settled(parseDocx(sample(head+chapter('第一章　旧总则')+article('一',old)+article('二',old)+chapter('第二章　旧附则')+article('三',old)+closing)),part),{},'# 总则\n## 为规范管理，制定本办法。本办法自印发之日起施行。\n## 第九条 各单位负责落实。\n# 附则\n## 本办法由办公室解释。');
+  const {body,compiled} = write(settled(parseDocx(sample(head+chapter('第一章　旧总则')+article('一',old)+article('二',old)+chapter('第二章　旧附则')+article('三',old)+closing)),part),{},'# 总则\n## 为规范管理，制定本办法。本办法自印发之日起施行。\n## 第二条 各单位负责落实。\n# 附则\n## 本办法由办公室解释。');
   const lines = body.filter(p => /^第/.test(textOf(p))), styles = JSON.parse(compiled.prototypes);
   assert.deepEqual(lines.map(p => textOf(p)),['第一章　总则','第一条　为规范管理，制定本办法。本办法自印发之日起施行。','第二条　各单位负责落实。','第二章　附则','第三条　本办法由办公室解释。']);
   assert.deepEqual(lines.slice(0,2).map(p => [child(propsOf(p),'w:jc')?.attrs['w:val'],all(p,'w:r').map(r => all(r,'w:rFonts')[0].attrs['w:eastAsia']).join()]),[['center','黑体'],[undefined,'黑体,仿宋']]);
@@ -236,10 +258,10 @@ test('分章分条的：章名居中，条的编号照来样加粗、全文是�
   assert.equal(levelGuide({h1:{count:'部分'}})['#'],'写这一部分的名称，编号自动加「第几部分」');
   // 不分章条的不多说；服务器上的样板写着别的字也不照搬。
   assert.deepEqual([{h1:{xml:''}},{h1:{count:'张三'}},null].map(levelGuide),[undefined,undefined,undefined]);
-  // 0.1.7 存的模板照它原来的写法：不多去编号，不分两截，正文里的「第×条」不让编号从头数，标题都和下一段同页。
+  // 0.1.7 存的模板照它原来的写法：去编号还是老办法，只是年份、案号不再当编号，不分两截，正文里的「第×条」不让编号从头数，标题都和下一段同页。
   const old1 = write(settled(parseDocx(sample(head+para('一、旧部署',first)+para('（一）旧任务',first)+closing)),b => /^(?:一、|（一）)旧/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一') ? 'h1' : 'h2',slots:[]})).compiled, {body:kept,...rest1} = JSON.parse(old1.prototypes), {closing:_,was:__,...body0} = kept;
-  const plainOld = renderDocument({...old1,prototypes:JSON.stringify({body:body0,...rest1}),fields,bodyMarkdown:'# 部署\n## 1.2 落实。逐项推进。\n## 检查\n第二条 内容。\n## 总结'}).docx, rows = all(parseXml(readZip(plainOld).get(MAIN)),'w:p').filter(p => /^（.）/.test(textOf(p)));
-  assert.deepEqual(rows.map(p => [textOf(p),all(p,'w:t').length,child(propsOf(p),'w:keepNext').attrs['w:val']]),[['（一）1.2 落实。逐项推进。',1,undefined],['（二）检查',1,undefined],['（三）总结',1,undefined]]);
+  const plainOld = renderDocument({...old1,prototypes:JSON.stringify({body:body0,...rest1}),fields,bodyMarkdown:'# 部署\n## 1.2 落实。逐项推进。\n## 5、检查\n第二条 内容。\n## 总结\n## （2026）京01民初123号案'}).docx, rows = all(parseXml(readZip(plainOld).get(MAIN)),'w:p').filter(p => /^（.）/.test(textOf(p)));
+  assert.deepEqual(rows.map(p => [textOf(p),all(p,'w:t').length,child(propsOf(p),'w:keepNext').attrs['w:val']]),[['（一）1.2 落实。逐项推进。',1,undefined],['（二）检查',1,undefined],['（三）总结',1,undefined],['（四）（2026）京01民初123号案',1,undefined]]);
 });
 test('标题和正文写在一段里的，开头一句是标题的样子，后面是正文的样子',()=>{
   const bold = '<w:rFonts w:eastAsia="楷体"/><w:b/><w:sz w:val="32"/>', plain = '<w:rFonts w:eastAsia="仿宋"/><w:sz w:val="32"/>', cell = (text,fmt) => run(text,'<w:rPr>'+fmt+'</w:rPr>'), rest = '各单位要按照职责分工认真抓好落实，及时报告进展情况，确保按期完成各项任务，不得拖延。';
