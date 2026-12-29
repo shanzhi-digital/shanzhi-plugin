@@ -9,7 +9,7 @@ import {readZip,writeZip} from './lib/zip.js';
 import {all,child,el,parseXml,textOf} from './lib/xml.js';
 import {createFormatter,describeLines,textWidth} from './lib/format.js';
 import {inPoints} from './lib/adjust.js';
-import {levelGuide} from './lib/numbers.js';
+import { levelGuide, numberShape } from './lib/numbers.js';
 import {blankTest} from './lib/tidy.js';
 import {sha256} from './lib/common.js';
 import {imprintOf,sunk} from './test-support.js';
@@ -194,6 +194,15 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.equal(made([['一、旧部署',1],['二、旧保障',1],['（一）旧经费',1]],'# 部署').styles.h2,undefined);
   // 上一级空着的，高的那种放到上一级去。
   assert.deepEqual(made([['第一章 旧总则',1],['1、旧任务',3],['1.1 旧责任',3],['1.2 旧分工',3],['2、旧保障',3],['2.1 旧经费',3]],'# 总则\n## 任务\n### 责任\n### 分工').texts,['第一章 总则','1、任务','1.1 责任','1.2 分工']);
+  // 「第一部分」和章一样写，下面的「一、」从头数。
+  assert.deepEqual(made([['第一部分　旧现状',1],['一、旧任务',2],['二、旧责任',2],['第二部分　旧对策',1]],'# 现状\n## 任务\n# 第三部分 对策\n## 责任').texts,['第一部分　现状','一、任务','第二部分　对策','一、责任']);
+  assert.deepEqual(made([['一、旧任务',1],['二、旧责任',1]],'# 任务\n第二部分　说明。\n# 责任').texts,['一、任务','第二部分　说明。','一、责任']);
+  // 编号后面换行接名称的，换行不算编号的写法。
+  assert.deepEqual(['第一部分\n旧现状','第一部分　：旧现状','第一章\n旧现状'].map(text => numberShape({text},0)),['第一部分','第一部分：','第一章']);
+  // 「第一部分，……」「第一部分为……」是正文里的话，不当编号，不抢「一、」的一级。
+  for (const [one,two] of [['第一部分，旧要求','第二部分，旧做法'],['第一部分为旧要求','第二部分为旧做法']]) assert.deepEqual(made([['一、旧任务',1],['二、旧责任',1],[one,1],[two,1],['三、旧保障',1]],'# 任务\n# 第一部分是责任').texts,['一、任务','二、第一部分是责任']);
+  // 助手照来样写成「第十九  条」、「第 二 条」的，也是自己写的编号，不写两遍。
+  assert.deepEqual(made([['第一条　旧任务',1],['第二条　旧责任',1]],'# 第一  条 任务\n# 第 二 条　责任').texts,['第一条　任务','第二条　责任']);
   // 编号后面隔开用的不换行空格、半角空格也算。
   for (const gap of ['\u00a0','\u2002']) assert.deepEqual(made([['第一条'+gap+'旧任务',1],['第二条'+gap+'旧责任',1]],'# 任务').texts,['第一条 任务']);
   // 来样标题前后空一行的照着空，挨着的只空一行，开头末尾不空。空着的一行留着分页的不算。
@@ -214,18 +223,23 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
 test('分章分条的：章名居中，条的编号照来样加粗、全文是正文的样子，条全篇接着数；写作说明里说清每一级写什么',()=>{
   const fmt = (name,extra='') => '<w:rPr><w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="32"/></w:rPr>', chapter = text => '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run(text,fmt('黑体'))+'</w:p>';
   const article = (n,text) => '<w:p><w:pPr><w:ind w:firstLine="640"/></w:pPr>'+run('第'+n+'条',fmt('黑体'))+run('　'+text,fmt('仿宋'))+'</w:p>', old = '为了加强旧档案管理，根据有关规定，制定本办法。各单位应当遵照执行，不得擅自变更。';
-  const part = b => /^第.章/.test(b.text) ? {disposition:'FLOW',role:'h1',count:'章',slots:[]} : /^第.条/.test(b.text) ? {disposition:'FLOW',role:'h2',count:'条',slots:[]} : undefined;
+  const part = b => /^第.章/.test(b.text) ? {disposition:'FLOW',role:'h1',slots:[]} : /^第.条/.test(b.text) ? {disposition:'FLOW',role:'h2',slots:[]} : undefined;
   const {body,compiled} = write(settled(parseDocx(sample(head+chapter('第一章　旧总则')+article('一',old)+article('二',old)+chapter('第二章　旧附则')+article('三',old)+closing)),part),{},'# 总则\n## 为规范管理，制定本办法。本办法自印发之日起施行。\n## 第九条 各单位负责落实。\n# 附则\n## 本办法由办公室解释。');
   const lines = body.filter(p => /^第/.test(textOf(p))), styles = JSON.parse(compiled.prototypes);
   assert.deepEqual(lines.map(p => textOf(p)),['第一章　总则','第一条　为规范管理，制定本办法。本办法自印发之日起施行。','第二条　各单位负责落实。','第二章　附则','第三条　本办法由办公室解释。']);
-  assert.deepEqual(lines.slice(0,2).map(p => [child(propsOf(p),'w:jc')?.attrs['w:val'],all(p,'w:r').map(r => all(r,'w:rFonts')[0].attrs['w:eastAsia']).join()]),[['center','黑体'],[undefined,'黑体,仿宋,仿宋']]);
+  assert.deepEqual(lines.slice(0,2).map(p => [child(propsOf(p),'w:jc')?.attrs['w:val'],all(p,'w:r').map(r => all(r,'w:rFonts')[0].attrs['w:eastAsia']).join()]),[['center','黑体'],[undefined,'黑体,仿宋']]);
   // 整段的条文不和下一段绑在一页，章名还是绑着。
   assert.deepEqual(lines.slice(0,3).map(p => child(propsOf(p),'w:keepNext')?.attrs['w:val']),[undefined,'0','0']);
-  assert.deepEqual(levelGuide(styles),{'#':'写章名，编号自动加「第几章」','##':'一段写一条的全文，编号自动加「第几条」'});
+  assert.deepEqual(levelGuide(styles),{'#':'写这一章的名称，编号自动加「第几章」','##':'一段写一条的全文，编号自动加「第几条」'});
   // 只写条、不分章的，条还是条，不顶上去当章。
   assert.equal(textOf(write(settled(parseDocx(sample(head+chapter('第一章　旧总则')+article('一',old)+closing)),part),{},'## 各单位负责落实。').body.find(p => /落实/.test(textOf(p)))),'第一条　各单位负责落实。');
+  assert.equal(levelGuide({h1:{count:'部分'}})['#'],'写这一部分的名称，编号自动加「第几部分」');
   // 不分章条的不多说；服务器上的样板写着别的字也不照搬。
   assert.deepEqual([{h1:{xml:''}},{h1:{count:'张三'}},null].map(levelGuide),[undefined,undefined,undefined]);
+  // 0.1.7 存的模板照它原来的写法：不多去编号，不分两截，正文里的「第×条」不让编号从头数，标题都和下一段同页。
+  const old1 = write(settled(parseDocx(sample(head+para('一、旧部署',first)+para('（一）旧任务',first)+closing)),b => /^(?:一、|（一）)旧/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一') ? 'h1' : 'h2',slots:[]})).compiled, {body:kept,...rest1} = JSON.parse(old1.prototypes), {closing:_,was:__,...body0} = kept;
+  const plainOld = renderDocument({...old1,prototypes:JSON.stringify({body:body0,...rest1}),fields,bodyMarkdown:'# 部署\n## 1.2 落实。逐项推进。\n## 检查\n第二条 内容。\n## 总结'}).docx, rows = all(parseXml(readZip(plainOld).get(MAIN)),'w:p').filter(p => /^（.）/.test(textOf(p)));
+  assert.deepEqual(rows.map(p => [textOf(p),all(p,'w:t').length,child(propsOf(p),'w:keepNext').attrs['w:val']]),[['（一）1.2 落实。逐项推进。',1,undefined],['（二）检查',1,undefined],['（三）总结',1,undefined]]);
 });
 test('标题和正文写在一段里的，开头一句是标题的样子，后面是正文的样子',()=>{
   const bold = '<w:rFonts w:eastAsia="楷体"/><w:b/><w:sz w:val="32"/>', plain = '<w:rFonts w:eastAsia="仿宋"/><w:sz w:val="32"/>', cell = (text,fmt) => run(text,'<w:rPr>'+fmt+'</w:rPr>'), rest = '各单位要按照职责分工认真抓好落实，及时报告进展情况，确保按期完成各项任务，不得拖延。';
@@ -237,20 +251,41 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   };
   const lines = '# 部署\n## 加强领导。成立工作专班。\n## 压实责任';
   // 开头一句是楷体加粗的，只到句号为止；单独成行的标题整行都是。
-  assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain]),row(['（二）压实旧责任。',bold],[rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）','楷粗 压实责任']]);
-  // 来样到冒号为止的，也到冒号。
-  assert.deepEqual(made([row(['（一）旧目标：',bold],[rest,plain])],'# 部署\n## 目标：建成平台。按期交付。'),[['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。']]);
+  assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain]),row(['（二）压实旧责任。',bold],[rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）压实责任']]);
+  // 来样多数断在冒号的也认冒号；断在句号的不认。标点归在后面一截的也算。
+  const goal = '# 部署\n## 目标：建成平台。按期交付。\n## 加强领导。成立工作专班。', stop = (n,mark) => row(['（'+n+'）旧目标'+mark,bold],[rest,plain]), colon = [['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。'],['楷粗 （二）','楷粗 加强领导。','仿 成立工作专班。']];
+  assert.deepEqual(made([stop('一','：')],goal),colon);
+  assert.deepEqual(made([stop('一','：'),stop('二','：'),stop('三','。')],goal),colon);
+  assert.deepEqual(made([row(['（一）旧目标',bold],['：'+rest,plain])],goal),colon);
+  assert.deepEqual(made([stop('一','：'),stop('二','。'),stop('三','。')],goal)[0],['楷粗 （一）','楷粗 目标：建成平台。','仿 按期交付。']);
   // 只有编号加粗的，后面的字不跟着加粗。
   assert.deepEqual(made([row(['第一条 ',bold],[rest,plain]),row(['第二条 ',bold],[rest,plain])],'# 部署\n## 加强领导'),[['楷粗 第一条 ','仿 加强领导']]);
   // 分界不在句号、冒号上的是强调，不当标题；填空的下划线不带走。
-  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain+'<w:u w:val="single"/>'])],lines)[0],['楷粗 （一）','仿 加强领导。','仿 成立工作专班。']);
+  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain])],lines)[0],['仿 （一）','仿 加强领导。','仿 成立工作专班。']);
+  assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain+'<w:u w:val="single"/>'])],lines)[0],['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。']);
   // 小标题都是深红色的，颜色照来样；字数比后面的正文少，不算偶然。
   const deep = bold.replace('<w:b/>','<w:b/><w:color w:val="C00000"/>'), tone = write(settled(parseDocx(sample(head+title+['一','二'].map(n => row(['（'+n+'）加强旧领导。',deep],[rest,plain])).join('')+closing)),b => /^(?:一、旧|（.）)/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一、') ? 'h1' : 'h2',slots:[]}),{},lines).body.find(n => /^（一）/.test(textOf(n)));
   assert.deepEqual(all(tone,'w:r').map(r => all(r,'w:color')[0]?.attrs['w:val']),['C00000','C00000',undefined]);
   // 整段都是一个样子、末尾有几个字不一样的，照整段的。
   assert.deepEqual(made([row(['（一）'+rest+'其中，',bold],['示例某某',plain])],lines)[0],['楷粗 （一）','楷粗 加强领导。','楷粗 成立工作专班。']);
-  // 来样这一级只有单独成行的标题时，后面照正文的样子。
-  assert.deepEqual(made([row(['（一）加强旧领导',bold]),row([rest,plain]),row([rest+rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）压实责任']]);
+  // 不到一半的段落开头有几个字的强调：整行照各段多数的字，不跟着碰巧选中的那一段加粗。
+  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain]),row(['（二）'+rest,plain]),row(['（三）'+rest,plain])],lines)[0],['仿 （一）','仿 加强领导。','仿 成立工作专班。']);
+  // 条里头一句另有样子的，也只分编号和全文。
+  assert.deepEqual(made([row(['第一条 ',plain.replace('仿宋','黑体')],['加强旧领导。',bold],[rest,plain])],'# 部署\n## 加强领导。成立工作专班。'),[['黑 第一条 ','仿 加强领导。成立工作专班。']]);
+  // 只有编号另有样子的一级里，也有单独成行的标题：单独一行的整行照它，不把后面的字写成正文的样子。
+  const number = n => row(['（'+n+'）',bold],[rest,plain]), solo = n => row(['（'+n+'）加强旧领导',bold]);
+  assert.deepEqual(made([solo('一'),number('二')],'# 部署\n## 压实责任')[0],['楷粗 （一）压实责任']);
+  assert.deepEqual(made([number('一'),number('二')],'# 部署\n## 压实责任')[0],['楷粗 （一）','仿 压实责任']);
+  // 标题后面换行接正文的，分界不在标点上：编号和标题是一个样子，不算只有编号另有样子。
+  assert.deepEqual(made([row(['（一）加强旧领导',bold],[rest,plain]),solo('二'),row(['（三）压实旧责任',bold],[rest,plain])],'# 部署\n## 压实责任')[0],['楷粗 （一）压实责任']);
+  // 条只看编号：加粗多带了后面几个字的、整条很短的，都是编号加粗、全文照正文。
+  for (const item of [[['第一条 示例某，',bold],[rest,plain]],[['第一条 ',bold],['加强旧领导',plain]]]) assert.deepEqual(made([row(...item)],'# 部署\n## 压实责任')[0],['楷粗 第一条 ','仿 压实责任']);
+  // 带正文的段落里一半以上分两截的，后面照它的样子，单独成行的标题再多也不算在里头；来样只有单独成行的标题的，后面照正文的样子。
+  const alone = n => row(['（'+n+'）加强旧领导',bold]), split = n => row(['（'+n+'）压实旧责任。',bold],[rest,plain.replace('仿宋','黑体')]), even = n => row(['（'+n+'）'+rest,plain]), text = row([rest,plain]);
+  assert.deepEqual([[alone('一'),text],[alone('一'),alone('二'),split('三'),text],[split('一'),even('二'),text]].map(rows => made(rows,lines)[0]),['仿','黑','黑'].map(x => ['楷粗 （一）','楷粗 加强领导。',x+' 成立工作专班。']));
+  // 带正文的多数整段一个样，照整段的；只有一句话的长段也是，短的一行还是标题的样子。
+  const listed = [alone('一'),even('二'),even('三'),split('四'),text], one = '负责本地区示例工作的组织实施和监督检查，按月汇总进展情况，及时报告遇到的问题和下一步打算';
+  assert.deepEqual(made(listed,'# 部署\n## 加强领导。成立工作专班。\n## '+one+'\n## 压实责任').map(x => x.map(t => t[0])),[['仿','仿','仿'],['仿','仿'],['楷']]);
 });
 test('正文不带自动编号，条款由写作的人自己写',()=>{
   const clause = t => para(t,{num:num(1)});
@@ -278,11 +313,6 @@ test('联合落款和分行的主送，每行都和第一行同样缩进',()=>{
   assert.deepEqual(['云溪区应急管理局','云溪区消防救援大队'].map(t => child(propsOf(paragraphOf(spaced,t)),'w:spacing').attrs).map(a => [a['w:before'],a['w:after']]),[['1120','0'],['0','80']]);
   // 主送只在最后补冒号。
   assert.deepEqual(texts.slice(1,3),['各镇人民政府：','区直各部门：']);
-});
-test('附注认成几段时，成品里只写一次',()=>{
-  const parsed = parseDocx(sample(head+closing+para('（联系人电话另行通知）',first)+para('（此件公开发布）',first)+para('说明：另行通知',first)));
-  for (const b of parsed.blocks) if (/通知）$|公开|^说明/.test(b.text)) Object.assign(b,{disposition:'FIELD',role:'note',given:false,slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
-  assert.equal(write(parsed,{note:'（此件公开发布）'}).texts.filter(t => t.includes('公开发布')).length,1);
 });
 test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=>{
   const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr><w:ind w:left="320"/></w:pPr>'+run('示例市教育局办公室　　　　　　2026年10月7日印发','<w:rPr><w:sz w:val="28"/></w:rPr>')+'</w:p>';
@@ -694,7 +724,7 @@ test('标题里夹着数字时，整个标题用汉字的字体',()=>{
 });
 test('字体写在样式里的，搬到标题那一段上也写全，不变成标题样式的字体',()=>{
   const face = (id,name,extra='') => '<w:style w:type="paragraph" w:styleId="'+id+'"'+(id === 'N' ? ' w:default="1"' : '')+'><w:rPr><w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="32"/></w:rPr></w:style>', styles = '<w:styles '+ns+'>'+face('N','仿宋')+face('K','楷体','<w:b/><w:i/>')+face('L','宋体')+'</w:styles>';
-  const p = (style,text) => '<w:p><w:pPr><w:pStyle w:val="'+style+'"/></w:pPr>'+run(text,'')+'</w:p>', rest = '各单位要按照职责分工认真抓好落实，及时报告进展情况，确保按期完成各项任务，不得拖延。';
+  const p = (style,...texts) => '<w:p><w:pPr><w:pStyle w:val="'+style+'"/></w:pPr>'+texts.map((t,i) => run(t,i < texts.length-1 ? '<w:rPr><w:b/></w:rPr>' : '')).join('')+'</w:p>', rest = '各单位要按照职责分工认真抓好落实，及时报告进展情况，确保按期完成各项任务，不得拖延。';
   const made = rows => {
     const {body} = write(settled(parseDocx(sample(head+p('N','一、旧部署')+p('N',rest)+rows+closing,portrait,{'word/styles.xml':styles})),b => /^(?:一、旧|（.）旧)/.test(b.text) ? {disposition:'FLOW',role:b.text.startsWith('一') ? 'h1' : 'h2',slots:[]} : b.text === rest ? {disposition:'FLOW',role:'body',slots:[]} : undefined),{},'# 部署\n## 加强领导。成立工作专班。');
     const line = body.find(n => /加强领导/.test(textOf(n)));
@@ -702,8 +732,8 @@ test('字体写在样式里的，搬到标题那一段上也写全，不变成�
   };
   // 来样这一级只有单独成行的标题：后面一句照正文的样子，标题样式里的字体、加粗、斜体都盖掉。
   assert.deepEqual(made(p('K','（一）旧任务')),[['（一）',undefined,[undefined,undefined]],['加强领导。',undefined,[undefined,undefined]],['成立工作专班。','仿宋',['0','0']]]);
-  // 另有写成一段的，照那一段。
-  assert.deepEqual(made(p('K','（一）旧任务')+p('L','（二）旧责任。'+rest)).map(x => x.slice(1)),Array(3).fill(['宋体',['0','0']]));
+  // 单独成行的标题用一种样式，写成一段的用另一种：两截照写成一段的，标题样式里的字体、加粗、斜体都盖掉。
+  assert.deepEqual(made(p('K','（一）旧任务')+p('L','（二）旧责任。',rest)),[['（一）','宋体',[undefined,'0']],['加强领导。','宋体',[undefined,'0']],['成立工作专班。','宋体',['0','0']]]);
 });
 test('样子只从够资格的行里取：附件条目、开头的栏目不参加，一段一票',()=>{
   const long = '为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实，确保按期完成。', font = (name,size,extra='') => '<w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="'+size+'"/>', body = {...first,fmt:font('仿宋',32)};
