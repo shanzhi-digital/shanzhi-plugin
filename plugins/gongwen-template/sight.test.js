@@ -9,7 +9,8 @@ import {openDoubts,pick} from './lib/review.js';
 import {unsaid} from './lib/ledger.js';
 import {numberLevels} from './lib/levels.js';
 import {readZip} from './lib/zip.js';
-import {brief,whole} from './lib/sight.js';
+import {brief,onFile,whole} from './lib/sight.js';
+import {namesByLayout,signLine} from './lib/columns.js';
 const centre='<w:pPr><w:jc w:val="center"/></w:pPr>', side='<w:pPr><w:jc w:val="right"/></w:pPr>', long='各单位要按照有关规定认真办理，具体办法结合实际另行制定，并及时上报。';
 const head=p('关于开展示例工作的通知',centre)+p('各示例单位：'), body=p(long)+p(long), closing=p('示例市办公室',side)+p('2026年6月1日',side);
 const parse=(x,files)=>parseDocx(fixture(x,files)), t=x=>'<w:t xml:space="preserve">'+x+'</w:t>', tab='<w:tab/>', turn='<w:br/>', line=(...x)=>'<w:p><w:r>'+x.map(y=>y.startsWith('<')?y:t(y)).join('')+'</w:r></w:p>';
@@ -63,6 +64,55 @@ test('认的时候一段最多看四百个字，认完位置和全文都换回�
   assert.equal(b.text,long); assert.deepEqual(b.slots.map(s=>[s.start,s.end]),[[at,at+4],[200,40000],[long.length-100,long.length-96],[290,300]]);
   whole([again],x=>' '.repeat(x.length)); assert.equal(again.text,' '.repeat(long.length));
 });
+const control=(name,x='<w:r><w:t></w:t></w:r>')=>'<w:sdt><w:sdtPr><w:alias w:val="'+name+'"/></w:sdtPr><w:sdtContent>'+x+'</w:sdtContent></w:sdt>', part=(...x)=>'<w:p>'+x.map(y=>/^<w:(?:tab|br)\//.test(y)?'<w:r>'+y+'</w:r>':y).join('')+'</w:p>', words=x=>'<w:r>'+t(x)+'</w:r>';
+// 母版里的各段，要填的位置写成字段名。
+const lines=q=>{const c=compileTemplate(q), name=k=>c.manifest.fields.find(f=>f.key===k)?.label||k; return [...readZip(c.cleanDocx).get('word/document.xml').toString().matchAll(/<w:p>(?:(?!<w:p[ >]).)*?<\/w:p>/gs)].map(m=>m[0].replace(/<w:pPr>.*?<\/w:pPr>/gs,'').replace(/<w:tab\/>/g,'→').replace(/<w:br\/>/g,'↵').replace(/<[^>]*>/g,'').replace(/⟦GWT:(\w+)⟧/g,(_,k)=>'〔'+name(k)+'〕'));};
+test('断开两边都是空的内容控件，各填在自己那一边',()=>{
+  const made=(...x)=>lines(parse(p('{{标题}}')+part(...x)+p('{{正文}}')))[1], a=control('姓名'), b=control('电话');
+  assert.equal(made(a,tab,b),'〔姓名〕→〔电话〕'); assert.equal(made(a,turn,b),'〔姓名〕↵〔电话〕');
+  assert.equal(made(a,tab,b,tab,control('地址')),'〔姓名〕→〔电话〕→〔地址〕'); assert.equal(made(a,tab,b,tab),'〔姓名〕→〔电话〕→');
+  // 两个都在同一边的，不拆开；前面只有一截空字的，不算控件。
+  assert.equal(made(a,b,tab),'〔姓名〕〔电话〕→'); assert.equal(made('<w:r><w:t></w:t></w:r>',tab,b),'→〔电话〕');
+});
+const drawn=(a,b)=>'<w:p><w:r><mc:AlternateContent>'+[['Choice Requires="wps"',a],['Fallback',b]].map(([n,x])=>'<mc:'+n+'><w:pict><v:shape style="width:200pt;height:33pt"><v:textbox><w:txbxContent>'+x+'</w:txbxContent></v:textbox></v:shape></w:pict></mc:'+n.split(' ')[0]+'>').join('')+'</mc:AlternateContent></w:r></w:p>';
+test('文本框存着两种画法、断开的地方不一样的，每一份按自己的位置换，不留下旧内容的一两个字',()=>{
+  const one=control('姓名',words('林海峰')), two=control('部门',words('办公室甲组')), made=(a,b)=>lines(parse(drawn(part(...a),part(...b))+p('{{标题}}')+p('{{正文}}'))).slice(0,2);
+  for(const n of [0,1,2,3]){ const gap=Array(n).fill(tab); assert.deepEqual(made([...gap,one],[one]),['→'.repeat(n)+'〔姓名〕','〔姓名〕'],String(n)); assert.deepEqual(made([one],[...gap,one]),['〔姓名〕','→'.repeat(n)+'〔姓名〕'],String(n)); }
+  assert.deepEqual(made([one,tab,two],[turn,one,tab,tab,two]),['〔姓名〕→〔部门〕','↵〔姓名〕→→〔部门〕']);
+  // 自动拆出来的几栏、超过四百字的一段、手改过名称的，也一样。
+  const row=['联系人：陈晴',tab,'联系电话：13856789123'].map(x=>x.startsWith('<')?x:words(x)); assert.deepEqual(made(row,[tab,...row]),['联系人：〔联系人〕→联系电话：〔联系电话〕','→联系人：〔联系人〕→联系电话：〔联系电话〕']);
+  const wide=' '.repeat(460), far=[words('联系人：'+wide+'陈晴'),tab,words('联系电话：13856789123')]; assert.deepEqual(made(far,[tab,tab,...far]).map(x=>x.replace(wide,'…')),['联系人：…〔联系人〕→联系电话：〔联系电话〕','→→联系人：…〔联系人〕→联系电话：〔联系电话〕']);
+  // 正本刚好不到四百字、旧画法多几个制表符就超过的，照样对得上。
+  const near=' '.repeat(376), edge=[words('联系人：'+near+'陈晴'),tab,words('联系电话：13856789123')]; for(const n of [0,3,9]) assert.deepEqual(made(edge,[...Array(n).fill(tab),...edge]).map(x=>x.replace(near,'…')),['联系人：…〔联系人〕→联系电话：〔联系电话〕','→'.repeat(n)+'联系人：…〔联系人〕→联系电话：〔联系电话〕'],String(n));
+  const q=parse(drawn(part(one,tab,two),part(tab,one,tab,two))+p('{{标题}}')+p('{{正文}}')), b=q.blocks.find(b=>b.slots.length>1), next=change(q,[{id:b.id,disposition:'FIELD',slots:[{key:b.slots[1].key,label:'所在部门'}]}]);
+  assert.deepEqual(lines(next).slice(0,2),['〔姓名〕→〔所在部门〕','→〔姓名〕→〔所在部门〕']);
+});
+test('记着的文字和文件里的对不上，不照位置去改：旧画法那一份整段不要，别的停下来',()=>{
+  const one=control('姓名',words('林海峰')), q=parse(drawn(part(one),part(one))+p('{{标题}}')+p('经办人：陈晴')+p('{{正文}}')), old=b=>b.node.children.flatMap(function f(n){return n.name==='w:t'?[n]:(n.children||[]).flatMap(f)})[0];
+  assert.ok(q.blocks.every(onFile));
+  const twin=structuredClone(q); old(twin.blocks.find(b=>b.twin)).children[0].value='老林海峰'; assert.equal(onFile(twin.blocks.find(b=>b.twin)),false); assert.doesNotMatch(lines(twin).join(),/老|林|海|峰/);
+  const plain=structuredClone(q); old(plain.blocks.find(b=>/经办/.test(b.text))).children[0].value='本次经办人：陈晴'; assert.throws(()=>compileTemplate(plain),{code:'BAD_SLOT'});
+});
+test('先留空的几栏，改别处以后位置不变，改之前的那份草稿也不变',()=>{
+  const many=Array.from({length:11},(_,i)=>p('{{项目'+(i+1)+'}}')).join(''), q=parse(p('{{标题}}')+p('{{正文}}')+many+line('联系人：'+' '.repeat(460)+'吴丹',tab,'电话：554433')), spare=x=>last(x).spare.map(s=>[s.label,s.start,s.end]), was=[['联系人',464,466],['电话',470,476]];
+  assert.deepEqual(spare(q),was); const before=JSON.stringify([q.blocks,[...q.manual||[]]]);
+  const next=change(q,q.blocks.filter(b=>/项目[12]}/.test(b.text)).map(b=>({id:b.id,disposition:'REMOVE'}))); assert.deepEqual(spare(next),was); assert.equal(JSON.stringify([q.blocks,[...q.manual||[]]]),before);
+  // 留空的几栏在新草稿里重新编了号，原来那份不跟着改。
+  const list=parse(p('{{标题}}')+p('{{正文}}')+Array.from({length:15},(_,i)=>p('联系人：'+'陈林周吴郑王冯许何吕张孔曹严'[i%14]+'晴'+'一二三四五六七八九十甲乙丙丁戊'[i])).join('')), told=()=>JSON.stringify(list.blocks.map(b=>[b.slots,b.spare])), first=told(), empty=x=>x.blocks.flatMap(b=>(b.spare||[]).map(s=>s.label));
+  const fewer=change(list,[{id:list.blocks.find(b=>/联系人/.test(b.text)).id,disposition:'REMOVE'}]); assert.ok(empty(list).length); assert.notDeepEqual(empty(fewer),empty(list)); assert.equal(told(),first);
+  // 改回要填的以后，两栏各在各的位置；再改一次别处，记着的手改也不跟着变。
+  const back=change(next,[{id:last(q).id,disposition:'FIELD'}]), kept=JSON.stringify([...back.manual]); assert.deepEqual(last(back).slots.map(s=>[s.label,s.start,s.end]),was); change(back,[{id:back.blocks[0].id,disposition:'FIELD',label:'公文标题'}]); assert.equal(JSON.stringify([...back.manual]),kept);
+});
+test('中间夹着看不见的字的一大段，不会当成页码、栏目名原样留下',()=>{
+  const foot=x=>parseDocx(fixture(p('{{标题}}')+p('{{正文}}')+'<w:sectPr><w:footerReference w:type="default" r:id="f1"/></w:sectPr>',{'word/footer1.xml':'<w:ftr '+ns+'>'+p(x)+'</w:ftr>'},'<Relationship Id="f1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>')), gap=n=>' 　'.repeat(n);
+  for(const x of [gap(150)+'周云清'+gap(50)+'1','1'+gap(300)+'周云清',gap(200)+'周云清'+gap(200)+'第1页']){ const q=foot(x); assert.deepEqual([last(q).disposition,last(q).role],['REVIEW','body']); assert.equal(unsaid(q).open,1); }
+  const page=foot(gap(300)+'1'); assert.deepEqual([last(page).disposition,last(page).role],['KEEP','page']); compileTemplate(page);
+  // 编译再看一遍全文，说是页码的里面有别的字就停下来。
+  const forged={...page,blocks:page.blocks.map(b=>b.role==='page'?{...b,text:b.text.replace(/^.{3}/,'周云清')}:b)}; assert.throws(()=>compileTemplate(forged),{code:'RESIDUE'});
+  // 来样写了标记、控件的，中间没看见的原文也要用户看过。
+  const words='各单位要认真落实各项要求，及时反馈办理情况。'.repeat(60); for(const x of ['{{补充说明}}'+words+'{{结尾说明}}','申请人签字：'+gap(160)+'周云清'+gap(60)+'日期：']){ const q=parse(p('{{标题}}')+p('{{正文}}')+p(x)); assert.equal(last(q).disposition,'REVIEW',x.slice(0,8)); assert.equal(unsaid(q).open,1); }
+  const sign=parse(p('{{标题}}')+p('{{正文}}')+p('申请人签字：'+gap(260)+'日期：')); assert.equal(last(sign).disposition,'KEEP');
+});
 // 每一种位置塞各种长串。不是只防哪一条写法：以后新加的规则写得再不小心，这里也会报出来。
 const fill=(w,n)=>w.repeat(Math.ceil(n/w.length)).slice(0,n);
 const strings=n=>({一个字:fill('局',n),词重复:fill('姓名',n),词重复接别的字:fill('姓名',n)+'甲：某人',几个栏目词:fill('联系人电话单位名称签字盖章',n)+'甲：某人',空格:'同意'+fill(' ',n)+'陈晴',数字:fill('1',n),全角数字:'本法'+fill('第２条',n)+'。',横线:fill('_',n)+'甲',括号:fill('（',n),盖章:fill('（盖章）',n),冒号:fill('：',n),栏目:fill('联系人：陈晴　　',n),年月日:fill('年 月 日 ',n)+'号',书名号:fill('《关于',n),标记:fill('{{',n),单位:fill('某某局、',n)+'：'});
@@ -88,6 +138,16 @@ test('几千段删除修订只走一遍',()=>{
 test('几千个残缺的页码域只走一遍，每个都在自己的页码后面补上结束标记',()=>{
   const field='<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>', broken=fixture(head+body+closing+'<w:p>'+field.repeat(3000)+'</w:p>'); assert.ok(spent(()=>parseDocx(broken))<1000);
   const few=parse(head+body+closing+'<w:p>'+field.repeat(3)+'</w:p>'), kinds=[]; const look=n=>{if(n.name==='w:fldChar')kinds.push(n.attrs['w:fldCharType'][0]); if(n.name==='w:t'&&n.children[0]?.value==='1')kinds.push('1'); n.children?.forEach(look);}; look(last(few).node); assert.equal(kinds.join(''),'bs1e'.repeat(3));
+});
+test('很长的一段全是签字栏的词，打开、列清单都不反复去试',()=>{
+  const q=parse(p('{{标题}}')+p('{{正文}}')+p('申请人'.repeat(9600)+'笺')); assert.ok(spent(()=>{parse(p('{{标题}}')+p('{{正文}}')+p('申请人'.repeat(9600)+'笺')); unsaid(q);})<500);
+  // 横线再长也是签字栏。
+  assert.ok(signLine.test('申请人签字:'+'_'.repeat(120)+'日期:')); assert.ok(!signLine.test('申请人'.repeat(30)+'签字'));
+});
+test('同一个栏目名写了几千行、正文又很长的，全文只扫一遍；单位的字号照样认得出来',()=>{
+  const note=control('备注',p('示例'.repeat(300000))), many=fixture(p('{{标题}}')+p('{{正文}}')+note+p('授课时间：周三').repeat(2000)); assert.ok(spent(()=>parseDocx(many))<2500);
+  const cells=fixture(p('{{标题}}')+p('{{正文}}')+note+grid(...Array.from({length:3000},()=>['授课年度：周三','甲']))); assert.ok(spent(()=>parseDocx(cells))<2500);
+  const names=whole=>namesByLayout([{text:'光谱范围：一'},{text:'评价年度：二'}],whole); assert.deepEqual(names('见光谱中心，不是单位名'),['光谱范围','评价年度']); assert.deepEqual(names('光谱中心医院'),['评价年度']); assert.deepEqual(names(''),['光谱范围','评价年度']);
 });
 test('几百段同名栏目，指定正文开头也只走一遍',()=>{
   const same=parse(p('关于开展示例工作的通知',centre)+p('地点：晴原').repeat(480)+body+closing), at=same.blocks.find(b=>b.text===long).id; assert.ok(spent(()=>assert.ok(pick(same,'body_start',[at])))<1000);

@@ -149,7 +149,7 @@ test('提醒填写用的底色不带进成品，固定文字的底色照旧',()=
   const {body} = write(parseDocx(sample(para('关于【事项】的通知',{jc:'center',fmt:mark})+para('各有关单位：')+para('【此处填写正文，说明缘由和依据，语言简洁。】请结合实际认真抓好落实。',{...first,fmt:mark})+closing)),{},'新正文。\n# 新标题\n收尾。');
   for (const text of [fields.title,'新正文','收尾']) assert.doesNotMatch(xmlOf(paragraphOf(body,text)),/highlight|FFFF00/,text);
 });
-const numbered = levels => '<w:numbering '+ns+'>'+levels.map((lvls,i) => '<w:abstractNum w:abstractNumId="'+i+'">'+lvls.map(([start,fmt,text,ind],k) => '<w:lvl w:ilvl="'+k+'"><w:start w:val="'+start+'"/><w:numFmt w:val="'+fmt+'"/><w:lvlText w:val="'+text+'"/>'+
+const numbered = levels => '<w:numbering '+ns+'>'+levels.map((lvls,i) => '<w:abstractNum w:abstractNumId="'+i+'">'+lvls.map(([start,fmt,text,ind,more = ''],k) => '<w:lvl w:ilvl="'+k+'"><w:start w:val="'+start+'"/><w:numFmt w:val="'+fmt+'"/>'+more+'<w:lvlText w:val="'+text+'"/>'+
   (ind ? '<w:pPr><w:ind '+ind+'/></w:pPr>' : '')+'</w:lvl>').join('')+'</w:abstractNum>').join('')+levels.map((_,i) => '<w:num w:numId="'+(i+1)+'"><w:abstractNumId w:val="'+i+'"/></w:num>').join('')+'</w:numbering>';
 const num = (id,level=0) => '<w:numPr><w:ilvl w:val="'+level+'"/><w:numId w:val="'+id+'"/></w:numPr>';
 const listed = (body,levels) => {
@@ -220,7 +220,6 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.deepEqual(wide.texts,['第一章 总则','','内容一。','','第二章 职责','','第三章 附则']);
   assert.ok(child(child(wide.body[1],'w:pPr'),'w:keepNext'),'空着的一行也和下面同页');
   assert.deepEqual(apart('<w:p><w:r><w:br w:type="page"/></w:r></w:p>','# 总则\n内容一。\n# 附则').texts,['第一章 总则','内容一。','第二章 附则']);
-  const num = id => '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="'+id+'"/></w:numPr>';
   // 自动编号的写法记下来认重复；长得出奇的保存前的闸不认，不记，照样能存。
   assert.deepEqual(['第%1章','（'.repeat(13)+'%1'+'）'.repeat(13)].map(text => made([['旧部署',1,num(1)],['旧任务',1,num(1)]],'# 部署',[[[1,'chineseCounting',text]]]).styles.h1.auto),['第一章　',undefined]);
   // 光有标题、下面空着、紧接着又是标题的，空行是留着填内容的，不照着空；上一级标题写着全文的不算。
@@ -246,6 +245,21 @@ test('标题的编号写法跟来样：章、条、分层数字、不编号的�
   assert.deepEqual(kept(dotted,['# 部署','## 1.1 亿元投资','## 分工']),['一、部署','1.1 1.1 亿元投资','1.2 分工']);
   assert.deepEqual(kept([['第一部分　旧现状',1],['第二部分　旧对策',1]],['# 第一部分现状','# 第二部分是对策']),['第一部分　现状','第二部分　第二部分是对策']);
   assert.deepEqual(kept(plain,['# 修改内容','## 第一条修改为以下内容','## 第二条修改为以下内容']),['一、修改内容','（一）第一条修改为以下内容','（二）第二条修改为以下内容']);
+  // 换了写法的，小数、日期、数量、「几、几月」留着；小数后面空开、前面的数和上一级对得上的才是编号，一个也算。
+  for (const text of ['3.1％的收益增幅','5.1假期值班安排','5.1 假期值班安排','5.1公里管线改造','1.1迎新值班安排','1.1公里管线改造','1.1 公里管线改造','2.1吨物资接收安排','1.5 万元以下补贴标准','1、2月份安排','一、二季度安排']) assert.deepEqual(kept(text[0] === '一' ? [['1. 旧部署',1],['2. 旧任务',1]] : plain,['# '+text]),[(text[0] === '一' ? '1. ' : '一、')+text]);
+  for (const text of ['1.1 总体要求','1. 总体要求','1、总体要求','（一）总体要求','一、总体要求','1、2026年总体要求']) assert.deepEqual(kept(plain,['# '+text]),['一、'+text.replace(/^(?:1.1 |1. |1、|（一）|一、)/,'')]);
+  assert.deepEqual(kept(plain,['# 3.1公里建设目标','# 3.2公里考核目标']),['一、3.1公里建设目标','二、3.2公里考核目标']);
+  assert.deepEqual(kept(plain,['# 1.1 背景','# 1.2 目标']),['一、背景','二、目标']);
+  assert.deepEqual(kept(plain,['# 部署','## 1.1公里管网','## 1.2公里道路']),['一、部署','（一）1.1公里管网','（二）1.2公里道路']);
+  assert.deepEqual(kept(plain,['# 部署','## 3.1 管网','## 3.2 道路']),['一、部署','（一）3.1 管网','（二）3.2 道路']);
+  assert.deepEqual(kept(plain,['# 部署','## 1.1 任务','## 1.2 责任','# 保障','## 2.1 经费']),['一、部署','（一）任务','（二）责任','二、保障','（一）经费']);
+  assert.deepEqual(kept([...plain,['1.旧分工',3]],['# 部署','## 任务','## 责任','# 保障','## 经费','### 2.1.1 来源','### 2.1.2 用途']).slice(-2),['1.来源','2.用途']);
+  // 引用别处条款的，连着写几条也不当编号；别的几条照样认。
+  assert.deepEqual(kept(law,['# 总则','## 第十二条规定的情形，可以报销。','## 第十三条规定的情形，不予报销。']),['第一章 总则','第一条 第十二条规定的情形，可以报销。','第二条 第十三条规定的情形，不予报销。']);
+  assert.deepEqual(kept(law,['# 总则','## 第三条 范围。','## 第五条所列事项另行规定。','## 第四条 依据。']),['第一章 总则','第一条 范围。','第二条 第五条所列事项另行规定。','第三条 依据。']);
+  // 自动编号的条，换了章从不从头数看列表自己的设置：默认从头，写明不从头的一直数。和章不在一个列表里的，编译时改成手写。
+  const clauses = (id, ilvl, more) => made([['旧总则',1,num(1)],['旧范围',2,num(id,ilvl)],['旧职责',1,num(1)],['旧分工',2,num(id,ilvl)]],'# 总则\n## 范围。\n# 职责\n## 第二条 分工。',[[[1,'chineseCounting','第%1章'],[1,'chineseCounting','第%2条','',more]],[[1,'chineseCounting','第%1条']]]).texts.at(-1);
+  assert.deepEqual([clauses(1,1),clauses(1,1,'<w:lvlRestart w:val="0"/>'),clauses(1,1,'<w:lvlRestart w:val="1"/>'),clauses(2,0)],['第二条 分工。','分工。','第二条 分工。','第二条　分工。']);
   // 自动编号的列表接不上上一级、要改成手写时，也照列表的写法。
   assert.deepEqual(made([['旧部署',1,num(1)],['旧任务',2,num(2)],['旧责任',2,num(2)],['旧保障',1,num(1)]],'# 部署\n## 任务\n## 责任',[[[1,'chineseCounting','第%1章']],[[1,'decimal','第%1条']]]).texts,['部署','第1条　任务','第2条　责任']);
   // 同级标题一个挨一个的，不写「和下一段同页」，不然整串会一起挪到下一页。
@@ -795,6 +809,23 @@ test('样子只从够资格的行里取：附件条目、开头的栏目不参�
   assert.equal(spot(made(para(long,{ind:'w:left="4480"',fmt:font('楷体',32)}).repeat(3)+para(long,body),'新正文第一段。',b => b.text === long ? {disposition:'FLOW',role:'body',slots:[]} : {}),'新正文第一段')[0],'仿宋');
   // 居中的几行比正文多，也不当正文的样子。
   assert.equal(spot(made(para('（二〇二六年十月七日第三次全体会议审议通过，自公布之日起施行）',{jc:'center',fmt:font('楷体',32)}).repeat(3)+para(long,body),'新正文第一段。',b => /^(?:（二|为做好)/.test(b.text) ? {disposition:'FLOW',role:'body',slots:[]} : {}),'新正文第一段')[3],'left');
+});
+test('正文只有两三段、写法票数一样的：顶格的换成首行空两个字的，字体字号照字数多的',()=>{
+  const words = '为做好相关工作，现将有关事项通知如下，请结合实际认真抓好落实，确保按期完成。', fmt = (name,size,extra='') => '<w:rFonts w:eastAsia="'+name+'"/>'+extra+'<w:sz w:val="'+size+'"/>', flush = {fmt:fmt('仿宋',32)}, two = {...first,...flush};
+  const spot = (...rows) => { const {body} = write(settled(parseDocx(sample(title+rows.map(([t,x]) => para(t,x)).join('')+closing)),b => b.text.startsWith('为做好') ? {disposition:'FLOW',role:'body',slots:[]} : undefined)), q = paragraphOf(body,'新正文第一段'), r = all(q,'w:r').at(-1); return [all(r,'w:rFonts')[0]?.attrs['w:eastAsia'],all(r,'w:sz')[0]?.attrs['w:val'],indent(q)['w:firstLine'],all(r,'w:b').some(n => n.attrs['w:val'] !== '0')]; };
+  // 一段顶格、一段空两个字：谁在前、谁字多都照空两个字的。
+  for (const rows of [[[words,flush],[words,two]],[[words,two],[words,flush]],[[words.repeat(4),flush],[words,two]]]) assert.deepEqual(spot(...rows),['仿宋','32','640',false]);
+  // 取在前的首行已经空着的不动：挤在半边页面里的，写着空四个字看上去才是空两个字。
+  assert.equal(spot([words,{...flush,ind:'w:firstLine="1280"'}],[words,two])[2],'1280');
+  // 都不是空两个字的，照旧取在前面的。
+  assert.equal(spot([words,{...flush,ind:'w:firstLine="960"'}],[words.repeat(2),flush])[2],'960');
+  // 字号、字体一样一段：照字数多的。
+  for (const other of [fmt('仿宋',30),fmt('楷体',32)]) for (const rows of [[[words,{...first,fmt:other}],[words.repeat(3),two]],[[words.repeat(3),two],[words,{...first,fmt:other}]]]) assert.deepEqual(spot(...rows),['仿宋','32','640',false]);
+  // 加粗的字再多也是强调。
+  assert.equal(spot([words,two],[words.repeat(3),{...first,fmt:fmt('仿宋',32,'<w:b/>')}])[3],false);
+  // 票数不一样的不看这些：两段顶格、一段空两个字的照顶格，两段小字、一长段大字的照小字。
+  assert.equal(spot([words,flush],[words,flush],[words,two])[2],undefined);
+  assert.equal(spot([words,{...first,fmt:fmt('仿宋',30)}],[words,{...first,fmt:fmt('仿宋',30)}],[words.repeat(6),two])[1],'30');
 });
 test('来样正文多数段落没有首行缩进、只是让人填写的续行时，用有缩进的样子',()=>{
   const filled = title+para('兹证明本单位以下同志的身份和工作情况属实。',first)+para('　　　　　　　　，于某年某月至今在我单位从事相关岗位工作，现系我单位在编在岗正式人员。')+para('岗位工作期间遵守各项规章制度，同意其报考，并承诺配合办理后续人事档案等手续。')+closing;

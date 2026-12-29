@@ -1,13 +1,13 @@
 import { check, humanOnly } from './common.js';
 import { flowEligible, inPlace } from './blocks.js';
-import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, settleTwins, spaces } from './structure.js';
+import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, spaces } from './structure.js';
 import { reconcile } from './review.js';
-import { brief, whole } from './sight.js';
+import { brief, copied, whole } from './sight.js';
 
 const settable = ['label','required','policy','kind'];
 /** 用户逐段修改归属、字段名称和限制。改过的段落记在 manual，改过的设置记在 edits，重新识别后照样放回去。 */
 export function change(parsed, changes) {
-  const blocks = brief(parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))}))), at = new Map(blocks.map((b,i) => [b.id,i]));
+  const blocks = brief(parsed.blocks.map(copied)), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
   // 改的是文本框旧画法那一份的，算在正本上。
   changes = changes.map(x => { const twin = blocks[at.get(x.id)]?.twin; return twin ? {...x,id:twin} : x; });
@@ -29,7 +29,8 @@ export function change(parsed, changes) {
     if (disposition === 'REMOVE') blocks[i].gone = 'user';
     else delete blocks[i].gone;
     for (const [index,s] of b.slots.entries()) {
-      const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : {}), label = asked.label ?? s.label;
+      // 对着整行说的「每次填写」、必不必填，管这一行的每一格；名称只能是第一格的。
+      const asked = patch.slots?.find(v => v.key === s.key) || (index === 0 ? patch : patch.slots ? {} : {policy:patch.policy,required:patch.required}), label = asked.label ?? s.label;
       check(typeof label === 'string' && label.trim() && label.length <= 64 && !/[{}⟦⟧]/.test(label));
       const next = { label:label.trim(), required:(asked.required ?? s.required) === true, kind:!b.cell && ['multi','single'].includes(asked.kind) ? asked.kind : s.kind,
         policy:s.policyLocked || humanOnly(s.key,label.trim()) || (asked.policy ?? s.policy) === 'user_only' ? 'user_only' : 'model' };
@@ -74,6 +75,5 @@ export function change(parsed, changes) {
   if (edited.some(x => !x.known)) leaveBlank(blocks,manual);
   markNames(blocks);
   whole(blocks,spaces);
-  settleTwins(blocks);
   return reconcile({...parsed,blocks,manual,edits});
 }

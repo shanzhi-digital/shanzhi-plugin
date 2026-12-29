@@ -59,7 +59,9 @@ const rowName = new RegExp('^(?:'+copyName+'|主?送|年月日)$');
 const steps = '初审|复审|终审|会审|审核|审定|审签|审批|审阅|复核|核稿|核签|核准|校对|校核|拟稿|起草|签发|签批|会签|承办|经办|代办|批准|验收|监制|制单|制表|填报|填表|记录';
 const signWords = '(?:'+steps+'|法定|被?授权|委托|受托|项目|课题|研究者|参与者|工会|主席|单位|部门|机构|企业|公司|学院|学校|党组织|院|校|系|部|主管|主要|全称|名称|姓名|领导|代表|负责|承诺|申请|申报|推荐|确认|移交|接收|报考|报名|应征|参选|投标|报价|人员?|本人|家长|甲方|乙方|手写|或|[/、]|\\((?:印刷体|身份证号|部门|课题|主要负责人|直系亲属|承租方|甲方|乙方)?\\))*';
 export const signMark = '(?:\\((?:主要负责人|负责人|承租方|手|亲笔)?(?:签字|签名|签章|盖章|公章|鲜章|签)\\)|签字|手签|签名|签章|盖章|公章|鲜章)';
-export const signLine = new RegExp('^'+signWords+'(?:'+signMark+'|(?:承诺|申请|确认)人):?_*(?:'+signWords+signMark+':?_*)?(?:(?:签[订署字名])?(?:日期|时间):_*(?:年_*月_*日)?)?$');
+const signShape = new RegExp('^'+signWords+'(?:'+signMark+'|(?:承诺|申请|确认)人):?_*(?:'+signWords+signMark+':?_*)?(?:(?:签[订署字名])?(?:日期|时间):_*(?:年_*月_*日)?)?$');
+/** 整行都是签字栏。签字栏都很短，横线不算在内；先看长短再比，一段几万字、翻来覆去都是这些词的话也不会反复去试。 */
+export const signLine = { test:text => text.length <= 80 || text.replace(/_+/g,'').length <= 80 ? signShape.test(text) : false };
 // 能原样留在母版里的栏目名，一个栏目一个完整名称。并排几个栏目时逐个核对，免得把已经填写的单位当成栏目。
 const unitName = '(?:(?:公告|公示|发文|发布|制定|编制|编印|印发|委托|受托|主管|主办|承办|协办|经办|建设|施工|监理|用工|派出|举办|权利义务承接|承接|事业|评估|评估主体|报送|填报|申报|申请|推荐|承诺|移交|接收|投标|报价|应征|联系)?(?:单位|机关|机构|部门|科室|企业|公司)(?:名称|全称)?)';
 const personName = '(?:法定代表人?|被?委托人|受委?托人|被授权人|法人代表|授权代表|委托代理人|主要负责人|分管领导|主管领导|实际控制人|负责人|承诺人|申请人|申报人|报考人员?|报名人|推荐人|经办人|代办人|承办人|报送人|紧急联系人|联系人|审核人|审批人|签发人|填表人|填报人|制表人|校对人?|拟稿人|移交人|接收人|报价人|投标人|应征人|领导|本人|家长)';
@@ -239,7 +241,8 @@ export const sealed = text => { const t = normal(text).replace(/^\((.*)\):?$/,'$
 const bracket = /[（(][^（()）]{1,20}[）)](?:\s*[:：])?/g, onlyBracket = /^[（(][^（()）]{1,20}[）)]$/, person = new RegExp('(?:'+word.who+')$');
 // 「万元」「平方米」「人次」。
 const measure = /^(?:人民币)?[十百千万亿]{0,3}(?:元|美元|平方米|平方公里|公里|公顷|米|m|亩|吨|公斤|人次?|户|个|家|台|辆|套|件|次|天|岁|分|%|％|k?g|mg|m[²³23])(?:[/、·*]\S{1,8})?$/i;
-const spaced = /(?:^|\s{2,}|\t)(\S+(?: \S+)*)\s*$/;
+// 几栏之间隔着一大段空格、制表符，或者换了行。
+const spaced = /(?:^|\s{2,}|[\t\n])(\S+(?: \S+)*)\s*$/;
 // 空开单独写着、等人盖章的地方：「公　章」「公　　章（党委）」「科研管理部门公章」。全是通用词才算，「某某公司公章」带着具体名称，不算。
 const spread = /(?:^|\s{2,}|\t)([^\s:：]*公\s*章(?:[（(][^（()）]{1,10}[）)])?)\s*$/, letters = /^\s*((?:[\u4e00-\u9fa5]\s+){2,}章)\s*$/, stampPlace = t => /公章(?:\([^()]*\))?$/.test(t) && columnTitle(t);
 /** 冒号前面一小截里，哪几个字是栏目名。上一栏的内容和这一栏的名称之间隔着空格或标点，先看一大段空格后面的，再看最后一个词，再看「联 系 人」这样字中间空开的。 */
@@ -276,7 +279,7 @@ export function columnsIn(text, own) {
     if (!name || onlyBracket.test(name.trim()) && sealed(name)) continue;
     const at = near+front.length-name.length, before = text.slice(open,at);
     // 前面还有内容的，要隔着一大段空格或者括号，一句话里提到的不算。
-    if (!names.length && before.trim() && (!/(?:\s{2,}|\t|[（(]\s*|[〕\]）)]\s*\S{0,8}号\s*)$/.test(before) || before.length > 60 || /[，,。；;:：]/.test(before))) return null;
+    if (!names.length && before.trim() && (!/(?:\s{2,}|[\t\n]|[（(]\s*|[〕\]）)]\s*\S{0,8}号\s*)$/.test(before) || before.length > 60 || /[，,。；;:：]/.test(before))) return null;
     from = index+1;
     // 表格上面的「单位：万元」说的是数字用什么单位，不是栏目。
     if (/^(?:计量)?单位$/.test(normal(name)) && measure.test(normal(text.slice(from,end)))) continue;
@@ -449,6 +452,14 @@ function pairsIn(text) {
   }
   return found;
 }
+// 分出来的词在来样别处是一个单位名称的一部分，「腾飞科技有限公司」，就是单位的字号。
+const unitEnd = '公司|集团|科技|大学|学院|医院|银行|事务所|研究院|[县市区镇乡村局]', unitTail = new RegExp('(?:'+unitEnd+')$');
+let scanned = {whole:'',names:[]};
+/** 来样里前后都不是汉字、看着像一个单位名称的几个字。全文只扫一遍，接着问同一份来样的直接用。 */
+function unitsIn(whole) {
+  if (scanned.whole !== whole) scanned = {whole,names:[...new Set((whole.match(/[\u4e00-\u9fa5]+/g) || []).filter(x => x.length <= 28 && unitTail.test(x)))]};
+  return scanned.names;
+}
 /**
  * 按排法认词表里没有的栏目名：同一行或者挨着的几行里，好几处都是「短词：内容」的，或者单独一行写着「公开属性：主动公开」的。
  * 人名、单位名、地名、带数字的一律不认，见 plain；拿不准的不认，照原来的办法处理。
@@ -457,8 +468,7 @@ function pairsIn(text) {
 export function namesByLayout(lines, whole = '') {
   const found = new Set();
   let group = [];
-  // 分出来的词在来样别处是一个单位名称的一部分，「腾飞科技有限公司」，就是单位的字号。
-  const owned = t => restOf(t).some(x => new RegExp('(?<![\\u4e00-\\u9fa5])[\\u4e00-\\u9fa5]{0,4}'+x+'[\\u4e00-\\u9fa5]{0,8}(?:公司|集团|科技|大学|学院|医院|银行|事务所|研究院|[县市区镇乡村局])(?![\\u4e00-\\u9fa5])').test(whole));
+  const names = unitsIn(whole), owned = t => restOf(t).some(x => { const own = new RegExp('^.{0,4}'+x+'.{0,8}(?:'+unitEnd+')$'); return names.some(n => own.test(n)); });
   const close = () => {
     // 单独一行、前后没有别的栏目的，要写着内容才算。
     for (const x of group) if ((group.length > 1 || x.value.trim()) && !readsAsTitle(x.label) && plain(x.label) && !owned(x.label)) found.add(x.label);

@@ -15,50 +15,67 @@ function parts(p) {
 }
 /** 一段看得见的文字。 */
 export const seen = p => parts(p).map(x => x.text).join('');
-/** 各处断开的前面有几个 w:t 里的字。 */
-function cutsOf(list) {
+/** 要跟着一起换位置的：各栏，和先留空给人手写的几栏。两头换算、复制都从这里走，哪一头也不会漏。 */
+const placed = b => [...b.slots,...b.spare || []];
+/** 复制一段，各栏也各复制一份。换位置是直接改的，不复制就会改到别处还在用的那一份。 */
+export const copied = b => ({...b,slots:b.slots.map(s => ({...s})),...(b.spare ? {spare:b.spare.map(s => ({...s}))} : {})});
+/** 每处断开前面有几个 w:t 里的字。 */
+function cutsIn(list) {
   const cuts = [];
   let at = 0;
   for (const x of list) if (x.cut) cuts.push(at); else at += x.text.length;
   return cuts;
 }
-/** 各栏的起止，从只数 w:t 里的字，换成看得见的文字。从断开后面的第一个字算起，到断开前面的最后一个字为止。空着的一栏接在断开后面，和写进文件的位置一样。 */
-function placed(slots, cuts) {
-  const from = i => i+cuts.filter(c => c <= i).length, to = i => i+cuts.filter(c => c < i).length;
-  return slots.map(s => ({...s,start:from(s.start),end:s.end > s.start ? to(s.end) : from(s.end)}));
+/** 空着的内容控件，前面有几个字、几处断开。断开两边各有一个空控件的，前面的字一样多，只有它自己的位置分得开。 */
+function hollow(list) {
+  const found = new Map();
+  let at = 0, cuts = 0;
+  for (const x of list) if (x.cut) cuts++; else {
+    for (let c = x.n.control; c; c = c.parent) (found.get(c) || found.set(c,{at,cuts}).get(c)).end = at+x.text.length;
+    at += x.text.length;
+  }
+  return [...found.values()].filter(x => x.at === x.end);
 }
 /** 刚打开的段落：字和各栏的起止，从只数 w:t 里的字，换成看得见的文字。 */
 export function sighted(b) {
-  const list = parts(b.node), cuts = cutsOf(list);
-  return cuts.length ? {...b,text:list.map(x => x.text).join(''),slots:placed(b.slots,cuts)} : b;
+  const list = parts(b.node), cuts = cutsIn(list);
+  if (!cuts.length) return b;
+  // 从断开后面的第一个字算起，到断开前面的最后一个字为止。空着的一栏接在断开后面，和写进文件的位置一样；是空控件的，照它自己在哪一边。
+  const from = i => i+cuts.filter(c => c <= i).length, to = i => i+cuts.filter(c => c < i).length, blank = s => s.end <= s.start, controls = hollow(list);
+  const spot = s => { const own = controls.filter(x => x.at === s.start), same = b.slots.filter(x => blank(x) && x.start === s.start); return own.length === same.length ? s.start+own[same.indexOf(s)].cuts : from(s.start); };
+  return {...b,text:list.map(x => x.text).join(''),slots:b.slots.map(s => ({...s,...(blank(s) ? {start:spot(s),end:spot(s)} : {start:from(s.start),end:to(s.end)})}))};
 }
 /**
- * 文本框存了新旧两份写法，node 是另一份里的同一段。字照 b 现在的（留空的已经换成空白），断开照 node 自己的，各栏的位置跟着重算：两份里制表符、换行的个数可以不一样。
- * 两份的字对不上时返回 null，不能照着位置改。
+ * 编译用：字和各栏的起止换回只数 w:t 里的字，直接改传进来的这一段。from 是定位置时看的那一段，文本框旧画法那一份记的是正本的位置。
+ * 两份的字一样，断开的地方不一定一样，所以先换成「第几个字、同一处第几个断开后面」，再到自己这一段里找。
+ * 空着的一栏记下填在哪个 w:t 里（holder）；后面紧跟着断开的，在断开前面留一个放字的地方，不然会写到断开后面、和下一栏粘在一起。
  */
-export function twinned(b, node) {
-  const from = parts(b.node), to = parts(node), skip = new Set(cutsOf(from).map((c,i) => c+i)), plain = b.text.split('').filter((_,i) => !skip.has(i)).join(''), own = to.filter(x => !x.cut).map(x => x.text).join('');
-  if (!sameWords(own,plain,b.wiped)) return null;
-  const old = cutsOf(from), cuts = cutsOf(to), back = i => i-old.filter((c,k) => c+k < i).length, list = slots => placed(slots.map(s => ({...s,start:back(s.start),end:back(s.end)})),cuts);
-  let at = 0;
-  return {text:to.map(x => x.cut ? x.text : plain.slice(at,at += x.text.length)).join(''),slots:list(b.slots),...(b.spare && {spare:list(b.spare)})};
-}
-/** 记着的字和文件里这一段的字是不是一样。wiped 是有几栏留空了，那几个字记成空白，字数不变。 */
-export const sameWords = (own, text, wiped) => own === text || !!wiped && own.length === text.length && own.split('').every((c,i) => c === text[i] || !text[i].trim());
-/** 编译用：字和各栏的起止换回只数 w:t 里的字，直接改传进来的这一段。空着的一栏后面紧跟着断开的，在断开前面留一个放字的地方，不然会写到断开后面、和下一栏粘在一起。 */
-export function onRuns(b) {
-  const list = parts(b.node), cuts = [];
-  let at = 0;
-  for (const x of list) { if (x.cut) cuts.push({...x,at}); at += x.text.length; }
-  if (!cuts.length) return;
-  const back = i => i-cuts.filter(c => c.at < i).length;
-  for (const s of [...b.slots,...b.spare || []]) {
-    const start = back(s.start), end = back(s.end), next = start === end && cuts.find(c => c.at === s.start);
-    if (next && !next.held) { next.run.children.splice(next.run.children.indexOf(next.n),0,el('w:t',{},[txt('')])); next.held = true; }
+export function onRuns(b, from = b.node) {
+  const list = parts(b.node), own = cutsIn(list), cuts = cutsIn(parts(from)), held = new Map();
+  if (!own.length && !cuts.length) return;
+  const before = i => { let n = 0; while (n < cuts.length && cuts[n]+n < i) n++; return n; };
+  for (const s of placed(b)) {
+    const n = before(s.start), start = s.start-n, end = s.end-before(s.end), blank = s.start === s.end;
     Object.assign(s,{start,end});
+    if (!blank) continue;
+    // 同一处有几个断开的，照正本排在第几个后面；自己这一份没有那么多的，排在最后一个后面。
+    const first = own.filter(c => c < start).length, here = own.filter(c => c === start).length, turn = first+Math.min(n-cuts.filter(c => c < start).length,here);
+    let k = 0, at = 0, found, next;
+    for (const x of list) {
+      if (x.cut) { if (k++ === turn) { next = x; break; } }
+      else { if (k === turn && at === start) found ??= x.n; at += x.text.length; }
+    }
+    if (next && turn < first+here && !held.has(next)) { const t = el('w:t',{},[txt('')]); next.run.children.splice(next.run.children.indexOf(next.n),0,t); held.set(next,t); }
+    found ??= next && held.get(next);
+    if (found) s.holder = found;
   }
-  const own = new Set(cuts.map(c => c.at));
-  b.text = b.text.split('').filter((_,i) => !own.has(i)).join('');
+  const gone = new Set(cuts.map((c,i) => c+i));
+  b.text = b.text.split('').filter((_,i) => !gone.has(i)).join('');
+}
+/** 记着的文字和这一段文件里的是不是一回事。只有换成空白的地方可以不一样。对不上的，照位置去改就会改错地方。 */
+export function onFile(b) {
+  const text = parts(b.node).filter(x => !x.cut).map(x => x.text).join('');
+  return text === b.text || text.length === b.text.length && text.split('').every((c,i) => c === b.text[i] || !b.text[i].trim());
 }
 
 // 标题、栏目、落款、编号都写在一段的两头。再长的段落只给识别看开头 300 个字和结尾 100 个字，认的规则不管怎么写，都不会被一段几万字的话拖住。
@@ -92,7 +109,7 @@ const long = (list, i, end) => { let n = 0; for (const [a,z] of list) { if (i < 
 export function brief(blocks) {
   for (const b of blocks) if (b.full === undefined && b.text.length > LONG) {
     const list = kept(b.text);
-    for (const s of b.slots) { const own = [s.start,s.end]; Object.assign(s,{start:short(list,s.start),end:short(list,s.end)}); s.whole = [...own,s.start,s.end]; }
+    for (const s of placed(b)) { const own = [s.start,s.end]; Object.assign(s,{start:short(list,s.start),end:short(list,s.end)}); s.whole = [...own,s.start,s.end]; }
     b.full = b.text;
     b.text = pick(b.text,list);
   }
@@ -101,12 +118,12 @@ export function brief(blocks) {
 /** 来样这一段原来的字，识别用的那么长。 */
 export const written = b => { const text = b.original ?? b.text; return pick(text,kept(text)); };
 /** 只看不改的地方用：太长的几段换成识别用的副本，其余照旧。 */
-export const briefly = blocks => blocks.map(b => b.text.length > LONG ? brief([{...b,slots:b.slots.map(s => ({...s}))}])[0] : b);
+export const briefly = blocks => blocks.map(b => b.text.length > LONG ? brief([copied(b)])[0] : b);
 /** 认完以后换回全文。各栏的位置跟着换回去；断开的地方两边都被留空的，裁掉的那一截也换成空白。 */
 export function whole(blocks, blank) {
   for (const b of blocks) if (b.full !== undefined) {
     const list = kept(b.full), was = pick(b.full,list);
-    for (const s of [...b.slots,...b.spare || []]) {
+    for (const s of placed(b)) {
       const [start,end,a,z] = s.whole || [];
       delete s.whole;
       Object.assign(s,s.start === a && s.end === z ? {start,end} : {start:long(list,s.start),end:long(list,s.end,s.end > s.start)});
@@ -124,3 +141,12 @@ export function whole(blocks, blank) {
   }
   return blocks;
 }
+/** 太长的一段里，认的时候没看见、又不在哪一栏里的那一截有没有字。有的话不能说「看过了，可以原样留下」。 */
+export function unseen(b) {
+  if (b.full === undefined) return false;
+  const [all] = whole([copied(b)],text => ' '.repeat(text.length)), list = kept(b.full), hidden = all.text.split('');
+  for (const s of all.slots) hidden.fill(' ',s.start,s.end);
+  return list.some(([,z],i) => list[i+1] && /[^\s_]/.test(hidden.slice(z,list[i+1][0]).join('')));
+}
+/** 这一段的全文，识别裁短了的也是。能不能原样留下，一律看它。 */
+export const fullText = b => b.full ?? b.text;

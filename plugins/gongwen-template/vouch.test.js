@@ -189,7 +189,7 @@ test('清名字、过闸都不会被长空格、长编号拖住',()=>{
   for (const x of [blank,many,'第'+blank+'章','%1'.repeat(20000),'方正'.repeat(20000)]) { knownFont(x); knownStyle(x); skeletonOf(x); isMark(x); }
   assert.ok(cpu()-start < 400,String(cpu()-start));
   // 同一个标记在一段里写了几千遍，也只是一段。
-  const q = parseDocx(fixture(p('{{标题}}')+p('姓名：{{姓名}}'.repeat(4000))+p('{{正文}}'))), c = compileTemplate(q), from = cpu(); assert.deepEqual(strays(q,c),[]); assert.ok(cpu()-from < 1500,String(cpu()-from));
+  let q = parseDocx(fixture(p('{{标题}}')+p('姓名：{{姓名}}'.repeat(4000))+p('{{正文}}'))); q = change(q,[{id:q.blocks[1].id,disposition:'FIELD'}]); const c = compileTemplate(q), from = cpu(); assert.deepEqual(strays(q,c),[]); assert.ok(cpu()-from < 1500,String(cpu()-from));
 });
 
 // ---- 复审查出来的几类 ----

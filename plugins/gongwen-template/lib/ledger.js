@@ -36,7 +36,8 @@ const wheres = { head:'标题上面', title:'标题下面', body:'正文中间',
 export function unsaid(parsed) {
   const by = new Map(parsed.blocks.map(b => [b.id,b])), rows = ledger(parsed).filter(({id,use,why}) => {
     const b = by.get(id);
-    return /[\p{L}\p{N}]/u.test(b.text) && (use === 'open' || use === 'gone' && (!why || why === 'user' && unread.test(b.role) || why === 'body' && !b.cell));
+    // 还没定的不处理就存不了，只写着「☐☐」「……」的也要列；清掉的只列有字的。
+    return use === 'open' || use === 'gone' && /[\p{L}\p{N}]/u.test(b.text) && (!why || why === 'user' && unread.test(b.role) || why === 'body' && !b.cell);
   }), open = rows.filter(x => x.use === 'open');
   return { total:rows.length, open:open.length, lines:[...open,...rows.filter(x => x.use !== 'open')].slice(0,200).map(({id,place,use,why}) => { const b = by.get(id), text = b.text.replace(/\s+/g,' ').trim(); return { id, where:wheres[place], text:text.length > 120 ? text.slice(0,120)+'…' : text, ...(use === 'open' ? {open:true} : {}), ...(why === 'body' ? {old:true} : {}), ...(b.readOnly ? {locked:true} : !judge(b.text).problem && !personIn(b.text) && !fingerprints(b.text).length ? {keep:true} : {}) }; }) };
 }

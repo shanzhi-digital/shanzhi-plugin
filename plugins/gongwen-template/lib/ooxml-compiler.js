@@ -5,10 +5,10 @@ import { MAIN, TYPES, relPath, runs, logical, story, token, unsafeMarkup, suppor
 import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
-import { judge, plainHead } from './kept.js';
+import { judge, plainHead, unsure } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
-import { guessed, lostNames, onlyLabels } from './structure.js';
-import { onRuns, sameWords } from './sight.js';
+import { guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
+import { onFile, onRuns } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
 import { isMark } from './vouch.js';
@@ -56,10 +56,11 @@ function replaceSpans(p, spans) {
   }
   for (const s of [...spans].reverse()) {
     let offset = 0;
-    const hits = [];
+    // 空着的一栏旁边有制表符、换行的，换位置时已经找好填在哪里。
+    const hits = [], own = nodes.includes(s.holder) && s.holder;
     for (const n of nodes) {
       const value = textOf(n), end = offset + value.length;
-      if ((offset < s.end && end > s.start) || (!hits.length && s.start === s.end && offset === s.start)) {
+      if ((offset < s.end && end > s.start) || s.start === s.end && (own ? n === own : !hits.length && offset === s.start)) {
         const before = value.slice(0,Math.max(0,s.start-offset)), after = value.slice(Math.max(0,s.end-offset));
         const own = value.slice(before.length,value.length-after.length).trim();
         hits.push({n,before,after,length:own.length,han:own.match(/\p{Script=Han}/gu)?.length || 0});
@@ -421,8 +422,12 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
   const vote = (list, body) => {
     const kinds = most(list,({format:f}) => [/[黑楷仿宋]/.exec(f.font)?.[0],f.align,f.size,f.bold].join('|')), [top] = kinds;
     // 加粗的和不加粗的正文差不多一样多时，加粗的是强调。
-    const kind = body && top?.[0].format.bold && kinds.find(k => !k[0].format.bold && k.length*2 > top.length) || top;
-    return kind && most(most(kind,({format:f,lead}) => Math.round(f.left/f.size/20)+'|'+Math.round(f.first/f.size/20+lead))[0],x => looks(x.format,x.lead)+'|'+x.block.numbering)[0][0];
+    const won = body && top?.[0].format.bold && kinds.find(k => !k[0].format.bold && k.length*2 > top.length) || top;
+    if (!won) return;
+    // 正文只有两三段的，常常票数一样，取在前的全凭运气：字体、字号照字数多的；取在前的首行没有空，才换成空两个字的。
+    const tied = (groups, own) => body ? groups.filter(g => g.length === own.length) : [own], count = g => g.reduce((n,x) => n+x.length,0), kind = tied(kinds,won).filter(g => ['align','bold'].every(k => g[0].format[k] === won[0].format[k])).reduce((a,g) => count(g) > count(a) ? g : a);
+    const step = ({format:f,lead}) => Math.round(f.first/f.size/20+lead), insets = most(kind,x => Math.round(x.format.left/x.format.size/20)+'|'+step(x));
+    return most(step(insets[0][0]) <= 0 && tied(insets,insets[0]).find(g => step(g[0]) === 2) || insets[0],x => looks(x.format,x.lead)+'|'+x.block.numbering)[0][0];
   };
   // 像样的正文：写成话的一整段，没有居中，没有推到右边对着别处排，开头没有留着一长截空等人填。一句话拆成几行写的，后面几行顶格，不算。
   const plain = rows.filter((x,i) => { const above = rows[i-1]; x.goes = !!above && !titled(above) && above.length >= 20 && !above.ended && x.format.first <= 0 && !x.lead; return !titled(x); });
@@ -470,25 +475,31 @@ function checkFlow(body, blocks) {
 }
 /** 文末没写分节属性的补上一节，照前面一节的纸张，前面也没有的用 A4。后面都按「最后一节写在文末」来算。 */
 function closeSections(main) {
-  const body = bodyOf(main);
-  if (!body || body.children.some(n => n.name === 'w:sectPr')) return;
+  const body = bodyOf(main), given = body?.children.findLast(n => n.name === 'w:sectPr');
+  if (!body) return;
+  // 写坏的文件把它夹在中间，后面的段落就不属于哪一节了，挪回最后。
+  if (given) { body.children = [...body.children.filter(n => n !== given),given]; return; }
   const last = sectionsOf(main).at(-1), own = name => child(last,name);
   body.children.push(el('w:sectPr',{},[
     structuredClone(own('w:pgSz')) || el('w:pgSz',{'w:w':'11906','w:h':'16838'}),
     structuredClone(own('w:pgMar')) || el('w:pgMar',{'w:top':'1440','w:right':'1800','w:bottom':'1440','w:left':'1800','w:header':'851','w:footer':'992','w:gutter':'0'})
   ]));
 }
+const dateIn = /[\d〇○零一二三四五六七八九]{2,4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}[日号]/;
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   // 识别时制表符、软换行也算一个字，下面照 w:t 里的字改文件，先换回来。
+  const byId = new Map(blocks.map(b => [b.id,b]));
   for (const b of blocks) {
-    onRuns(b);
-    // 记着的字和这一段自己的字对不上，按位置改就会改错地方。文本框的另一份写法整段清空，别的停下来。
-    if (['KEEP','FIELD'].includes(b.disposition) && !sameWords(logical(b.node),b.text,b.wiped)) {
-      check(b.twin,'BAD_SLOT','有一段文字和打开来样时对不上，请重新导入来样。');
-      Object.assign(b,{disposition:'REMOVE',slots:[],spare:undefined,wiped:undefined});
-    }
+    // 识别时说是页码、整段原样留下的，这里照全文再认一遍。
+    check(b.role !== 'page' || b.disposition !== 'KEEP' || pageOnly(b),'RESIDUE','页眉页脚里有一段不只是页码。请把这一段清除，或者在来样里改好再导入。');
+    onRuns(b,byId.get(b.twin)?.node);
+    // 清掉的、归进正文区的不按位置改，不用对。
+    if (onFile(b) || !['KEEP','FIELD'].includes(b.disposition) && !b.wiped) continue;
+    // 文本框旧画法那一份对不上正本的，整段不要，不照正本的位置去改。
+    check(b.twin,'BAD_SLOT','字段定位失败，请重新检查段落。');
+    Object.assign(b,{disposition:'REMOVE',slots:[],wiped:false});
   }
   for (const doc of docs.values()) dropMarks(doc);
   closeSections(docs.get(MAIN));
@@ -559,7 +570,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
   if (wanted.length > approved.size) notes.push('有 '+(wanted.length-approved.size)+' 张图片的内容读不出来，没法去掉里面的附带信息，所以没有保留。需要时请在 Word 里另存成 PNG 再插入');
   const byNode = new Map(blocks.map(b => [b.node,b])), main = docs.get(MAIN), blank = blankTest(stylesDoc), leads = leadTest(stylesDoc);
-  const beside = [], live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
+  const beside = [], agreed = [], settled = new Set([...parsed.manual?.keys() || [],...Object.values(parsed.picks || {}).flat()]), live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));
   check(sectionsOf(main).length <= 1000,'LIMIT','来样里有 '+sectionsOf(main).length+' 处分节，超过上限 1000 处。请在 Word 中删掉不需要的分节符，另存后再导入。');
   for (const doc of docs.values()) typeShapes(doc);
   anchorFooterLine(main,blocks);
@@ -611,6 +622,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       const {problem,ask} = judge(rest,true);
       check(!problem,'RESIDUE','字段旁边的文字会留在模板里：'+problem+'。请在来样中改好后重新导入，或清除这一段。');
       beside.push(...ask);
+      // 旁边的字说得清的，或者这一段用户亲手定过、同意留下的，下面不再当成来样的旧原句。
+      if (settled.has(b.twin || b.id) || !unsure(rest,b.names).length) agreed.push(normal(rest));
       for (const s of b.slots) {
         check(!personIn(s.label) && !judge(s.label,true).problem,'RESIDUE','字段名里有具体姓名，请改成栏目名称。');
         check(validKey(s.key));
@@ -721,8 +734,10 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { texts, anchors:found } = auditPackage(cleanDocx,true,{media,anchors});
   verifyBindings(found,bindings);
   const contents = normal(texts.join('\n') + JSON.stringify(manifest));
-  for (const fingerprint of parsed.historical) {
-    check(!contents.includes(fingerprint), 'RESIDUE','检测到历史日期、文号、联系方式、金额或原句，请检查固定保留内容。');
+  for (const old of parsed.historical) if (contents.includes(old)) {
+    // 日期、文号、号码、金额每份都不一样，同意留下的那几截里也不能有。
+    const exact = !!fingerprints(old).length || dateIn.test(old), told = '「'+(old.length > 24 ? old.slice(0,24)+'…' : old)+'」';
+    check(!exact && agreed.some(t => t.includes(old)),'RESIDUE',exact ? '来样的'+told+'还留在模板里，里面有日期、文号、号码或者金额。请在「逐段查看和修改」里把这一段清除，或者在来样里换成要填的标记再导入。' : '来样的'+told+'还留在模板里。每份都要有这句话的，请在「逐段查看和修改」里找到它，点「每次填写」；不要的就清除。');
   }
   dropped.push(...lostNames(parsed,docs));
   return { cleanDocx, cleanHash:sha256(cleanDocx), manifest, bindings, prototypes, notes, dropped,

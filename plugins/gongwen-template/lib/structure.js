@@ -9,7 +9,7 @@ import { blankColumns, besideSign, cardSide, columnGroups, columnName, groupAbov
 import { personIn, startsWithSurname } from './person.js';
 import { judge, unsure } from './kept.js';
 import { numberLevels } from './levels.js';
-import { brief, briefly, seen, twinned, whole as full, written as shown } from './sight.js';
+import { brief, briefly, copied, fullText, unseen, whole as full, written as shown } from './sight.js';
 
 export { guessed, onlyLabels };
 /** 识别时看一格、一行是不是只有栏目名，可以原样留下。 */
@@ -66,8 +66,12 @@ export function pageNumber(b) {
   if (longNumber(cached) || longNumber(outside) || found && !/^[\dIVXLCivxlc—\-–－|｜\s\u0001]*$/.test(cached)) return false;
   // 「第1页，共10页」中间有逗号、顿号的也是。写死的数字不放宽：编译时换不成会变的，每一页都会印着同一个数。
   if (found) return !depth && /^[—\-–－|｜\s第页共/\d·.，,、\u0001]*$/.test(outside);
-  return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
+  // 太长的一段识别只看两头，中间夹着的姓名看不见，这里看全文。
+  const text = fullText(b);
+  return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(text) || /^第?\d+页(?:共\d+页)?$/.test(text.replace(/\s+/g,''));
 }
+/** 说是页码、整段原样留下的，全文里只能有页码用得到的字。识别认得更严，编译照这个再核一遍。 */
+export const pageOnly = b => pageNumber(b) || !longNumber(fullText(b)) && /^[—\-–－|｜\s第页共/\d·.，,、]*$/.test(fullText(b));
 const live = b => ['w:fldSimple','w:instrText'].some(name => all(b.node,name).length);
 /** 页眉页脚里每一段的前后是谁、这一处有几段会变的页码。先算好，几千段也只看一遍。 */
 function edgePlaces(blocks) {
@@ -225,7 +229,7 @@ function bindKnown(blocks, styles, formatter) {
     // 版记画成表格的，「分送：」那一格和写在外面的一样填。
     if (b.role === 'banji' && copyLine.test(t)) { bindCopy(b); copied = b; continue; }
     const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text), open = b.disposition === 'REVIEW';
-    if (issuer && open) bind(b,'issuer_person',true,issuer.indices[1]);
+    if (issuer && open) bindSigners(b) || bind(b,'issuer_person',true,issuer.indices[1]);
     else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
     else if (/^[（(]?此页无正文[）)]?[。]?$/.test(t)) Object.assign(b,{disposition:'REMOVE',gone:'filler'});
     else if (/^(?:抄\s*送|抄\s*报|送)\s*[:：]/.test(t) || /^[（(](?:抄\s*送|抄\s*报)\s*[:：].*[）)]$/.test(t)) {
@@ -309,6 +313,16 @@ function columnSlot(label, start = 0, end = 0) {
   const own = slot(label,start,end), person = own.key === 'issuer_person';
   return {...own,label,key:person || own.key.startsWith('field_') ? own.key : 'field_'+sha256('栏目'+label).slice(0,12),required:person,policy:'user_only',column:true};
 }
+/** 签发人、会签人开头，和别的栏目写在一段里的：先按全文拆开，再认各栏是谁。空着的也留在自己的栏目名后面，不会填到下一栏去。是这样的一段才归类，返回是不是。 */
+function bindSigners(b) {
+  const list = /^\s*[会签]/.test(b.text) && columnsIn(b.text,b.names), family = label => /^签发人?$/.test(label) ? 'issuer' : /^会签人?$/.test(label) ? 'cosigner' : undefined;
+  if (!list || list.length < 2 || !family(list[0].label) || !list.every(x => x.label && !x.stamp)) return false;
+  Object.assign(b,{disposition:'FIELD',role:'issuer_person',slots:inPlace(list.map(x => {
+    const kind = family(x.label);
+    return kind ? {...slot(families[kind].label,x.start,x.end),family:kind,required:kind === 'issuer' && x.end > x.start,policy:'user_only',policyLocked:true} : columnSlot(x.label,x.start,x.end);
+  }))});
+  return true;
+}
 // 一行有几栏的，哪一栏是文号、哪一栏是日期。
 const itemColumn = { doc_no:/(?:编号|文号|字号)$/, date:/(?:日期|时间)$/ }, empty = x => x.start === x.end;
 // 主送写着「（举报人姓名）：」的，整行就是要填的那一项。
@@ -344,8 +358,8 @@ function leaveNames(b, open = false) {
       if (!rest.trim()) x.end = b.text.length;
     }
     if (open) return made.slice(0,1);
-    // 同名的两栏只填前一栏，后一栏留空。
-    return made.filter(x => { const again = x.column && taken.has(x.key); taken.add(x.key); if (again) setAside(b,x); return !again; });
+    // 同名的两栏只填前一栏，后一栏留空。两位签发人是两个人，各填各的，名称由 harmonize 编号。
+    return made.filter(x => { const again = x.column && !familyOf(b,x) && taken.has(x.key); taken.add(x.key); if (again) setAside(b,x); return !again; });
   }));
   if (!b.slots.length) b.disposition = 'KEEP';
   b.parted = true;
@@ -626,8 +640,9 @@ export const cellKey = (b,s) => 'cell@'+placeOf(b,s);
 const settingKey = (b,s) => s.family ? s.family+'@'+placeOf(b,s) : s.apart ? cellKey(b,s) : s.key === 'date' && !b.cell ? 'day@'+placeOf(b,s) : s.key;
 /** 改一处要记到哪几处：几处共用一个字段的，每一处都记，清掉其中一处也不会丢。origin 是自动认出来的栏目才有的。 */
 export function settingKeys(blocks, b, s) {
-  if (s.family && s.family !== 'day') return [settingKey(b,s)];
   const same = (test,run) => blocks.flatMap(x => x.disposition === 'FIELD' ? x.slots.filter(v => v.key === s.key && test(v,x)).map(v => run(x,v)) : []);
+  // 同一位签发人写在两处的，两处都记。
+  if (s.family && s.family !== 'day') return same(v => v.family === s.family,settingKey);
   // 日期只有一处时也按字段记一份，重新指定位置以后还认得。
   return [...s.apart || s.family || s.split ? [] : [s.key],...same((v,x) => !x.cell && (v.family === 'day' || v.key === 'date'),(x,v) => 'day@'+placeOf(x,v)),...same(v => v.origin,cellKey)];
 }
@@ -635,7 +650,7 @@ export function settingKeys(blocks, b, s) {
 export function dropStray(before, blocks, edits) {
   const shared = (list,run) => { for (const b of list) if (b.disposition === 'FIELD') for (const s of b.slots) if (!s.apart && !s.family && !s.split && edits.has(s.key)) run(s.key,s.origin ? cellKey(b,s) : s.key === 'date' && !b.cell ? 'day@'+placeOf(b,s) : ''); };
   shared(before,(key,own) => { if (own && !edits.has(own)) edits.set(own,edits.get(key)); });
-  const trial = blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))})), known = new Map();
+  const trial = blocks.map(copied), known = new Map();
   harmonize(trial,edits);
   shared(trial,(key,own) => known.set(key,known.get(key) || !own || edits.has(own)));
   for (const [key,held] of known) if (!held) edits.delete(key);
@@ -663,8 +678,9 @@ const trait = /^(?:性别|年龄|民族|籍贯|职务|职称|职级|岗位|学�
 const unwritten = text => !text.trim() || /[X×_*○□☐]|\.{3}|…/.test(text);
 /** 自动编号要让开的名称：来样里自己写了标记的、用户定成字段的几处（slots）已经在用的，还有用户改过的。撞上了，两处就会填成一样的内容，或者名称一样分不清谁是谁。 */
 function inUse(slots, edits) {
-  const keys = new Set(slots.map(s => s.key)), labels = new Set([...edits.values()].map(x => x.label));
-  return s => keys.has(s.key) || labels.has(s.label);
+  // 只改过必填、没改名称的，记录里没有名称，不算占着。
+  const keys = new Set(slots.map(s => s.key)), labels = new Set([...slots,...edits.values()].map(x => x.label).filter(Boolean).map(normal));
+  return s => keys.has(s.key) || !!s.label && labels.has(normal(s.label));
 }
 /** 表格里、文末几处同名的栏目，写的不是同一个人时各填各的。用户清除其中几处以后重新排一遍。 */
 function separate(blocks, edits) {
@@ -798,8 +814,10 @@ export function harmonize(blocks, edits = new Map()) {
       if (taken(first ? {key:named.key} : named)) named = null;
     }
     if (name) persons.set(name,named);
-    // 第一家用「落款机关」，生成时会提醒是否留空。
-    Object.assign(s,{key:named.key,label:named.label},named.key === kind.key ? {} : {required:!!kind.required,policy:'user_only'},kind.lock ? {policyLocked:true} : {});
+    // 第一家用「落款机关」，生成时会提醒是否留空。自己的必填记在 must 上，排到后面去过、又排回第一家的，照原来的。
+    const lone = named.key === kind.key;
+    if (!lone) s.must ??= s.required;
+    Object.assign(s,{key:named.key,label:named.label},!lone ? {required:!!(kind.required && s.must),policy:'user_only'} : s.must === undefined ? {} : {required:s.must},kind.lock ? {policyLocked:true} : {});
   }
   const fields = blocks.filter(b => b.disposition === 'FIELD'), locked = new Set(), latest = new Map();
   // 几处共用一个字段、各有各的设置时，以最后改的为准。
@@ -851,23 +869,14 @@ function keepPaste(blocks, manual) {
     if (!b.box) above = b;
   }
 }
-/** 文本框存了新旧两种画法的，旧的那份从来不单独定，每次都照正本抄一遍，两份填的是同一个字段。 */
+/** 文本框存了新旧两种画法的，旧的那份从来不单独定，每次都照正本抄一遍，两份填的是同一个字段。位置记的是正本的，编译时换到旧的那份自己的节点上。 */
 function mirror(blocks) {
   const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
   for (const b of blocks) if (b.twin) {
     const from = byId.get(b.twin);
-    for (const k of ['text','disposition','gone','into','linked','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
-    b.slots = from.slots.map(s => ({...s}));
-  }
-}
-/** 换回全文以后，旧的那份照自己的断开重新算各栏的位置：两份里制表符的个数可以不一样。字对不上的整段清空。认完、改完都要走这一步。 */
-export function settleTwins(blocks) {
-  mirror(blocks);
-  const byId = blocks.some(b => b.twin) && new Map(blocks.map(b => [b.id,b]));
-  for (const b of blocks) if (b.twin) {
-    const own = twinned(byId.get(b.twin),b.node);
-    if (own) Object.assign(b,own);
-    else { Object.assign(b,{text:seen(b.node),disposition:'REMOVE',slots:[]}); for (const k of ['spare','wiped','names','parted']) delete b[k]; }
+    for (const k of ['text','full','original','disposition','gone','into','linked','role','drop','headed','loose','parted','names','spare','wiped','given']) if (k in from) b[k] = from[k]; else delete b[k];
+    const {slots,spare} = copied(from);
+    Object.assign(b,{slots,...(spare ? {spare} : {})});
   }
 }
 // 留空给人手写的格子和栏目，用户后来把这一段设成别的就不算了。
@@ -973,7 +982,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     else if (role === 'issuer_person') {
       // 会签的人和签发人各填各的，栏目名留下。下面接着只写姓名的几行并到上一栏，那一栏可以填几行。
       const own = /^\s*(?:会\s*签\s*人|签\s*发\s*人?)\s*[:：]\s*/.exec(b.text)?.[0] || '', from = own.length || lead(b), end = b.text.trimEnd().length;
-      if (/^\s*签/.test(own)) { bind(b,role,true,end > from ? [from,end] : [own.trimEnd().length,b.text.length]); issued = true; }
+      if (bindSigners(b)) issued ||= b.slots.some(s => s.family === 'issuer');
+      else if (/^\s*签/.test(own)) { bind(b,role,true,end > from ? [from,end] : [own.trimEnd().length,b.text.length]); issued = true; }
       else if (own) {
         bindOptional(b,'会签人','issuer_person');
         Object.assign(b.slots[0],{family:'cosigner'},end > from ? {start:from,end} : {start:own.trimEnd().length,end:b.text.length});
@@ -1304,7 +1314,7 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   bindHead(blocks,formatter);
   joinMasthead(blocks,formatter);
   release(blocks,picks);
-  for (const b of blocks) if (manual.has(b.id)) { const {slots,...rest} = manual.get(b.id); full([b],spaces); Object.assign(b,rest,{gone:rest.disposition === 'REMOVE' ? 'user' : undefined,slots:inPlace(slots).map(s => ({...s}))}); brief([b]); }
+  for (const b of blocks) if (manual.has(b.id)) { const own = copied(manual.get(b.id)); full([b],spaces); Object.assign(b,own,{gone:own.disposition === 'REMOVE' ? 'user' : undefined,slots:inPlace(own.slots)}); brief([b]); }
   single(blocks,manual);
   settleNames(blocks,manual,rows);
   joinNotes(blocks,manual);
@@ -1316,13 +1326,14 @@ export function recognize(base, docs, { picks = {}, whole = false, itemised = ne
   bindCopies(blocks,b => picked.has(b.id) || manual.has(b.id));
   joinList(blocks,manual);
   keepPaste(blocks,manual);
+  // 要原样留下的字，得看过全文。太长的一段中间还有没看见的字、又不在要填的地方里的，由用户定。
+  for (const b of blocks) if (['KEEP','FIELD'].includes(b.disposition) && !b.readOnly && !manual.has(b.id) && !picked.has(b.id) && unseen(b)) b.disposition = 'REVIEW';
   // 来样写好的标记、控件，旁边留着说不清的字，整段先不要，由用户看过再定。用户指着这一段说是哪一项的，已经看过了。
   for (const b of blocks) if (b.given && b.role !== 'cell' && b.disposition === 'FIELD' && !manual.has(b.id) && !picked.has(b.id) && unsure(besideOf(b),b.names).length) b.disposition = 'REVIEW';
   harmonize(blocks,edits);
   leaveBlank(blocks,manual);
   clearAttachmentSamples(blocks.filter(b => b.part === MAIN && !b.box));
   full(blocks,spaces);
-  settleTwins(blocks);
   // 理由只跟着清掉的段落走，后来又留下、改成字段的不带。
   for (const b of blocks) if (b.disposition !== 'REMOVE' || !b.gone) delete b.gone;
   const isTitle = b => b.disposition === 'FIELD' && b.slots.some(s => s.key === 'title');
