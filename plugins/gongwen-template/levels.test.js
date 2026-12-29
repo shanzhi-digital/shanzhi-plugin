@@ -105,3 +105,7 @@ test('a sentence about 第一部分 numbered by Word is not a heading',()=>{
   const files={'word/numbering.xml':'<w:numbering '+ns+'><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%1部分，"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'}, link='<Relationship Id="nu" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>', num='<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
   assert.deepEqual(levels(read(['一、起草背景',rest,'二、主要内容',para('是总体要求。'+rest,'left',0,num),para('是主要任务。'+rest,'left',0,num),'第三部分，是保障措施。'+rest],files,link)),['h1','body','h1','body','body','body']);
 });
+test('a sentence that introduces a part is no heading, whatever outline level the sample gave it',()=>{
+  const outlined=t=>para(t,'left',640,'<w:outlineLvl w:val="0"/>');
+  assert.deepEqual(levels(read(['一、起草背景',rest,'二、主要内容',outlined('第一部分为总体要求。'+rest),'第二部分为重点任务。'+rest,'第三部分为保障措施。'+rest])),['h1','body','h1','body','body','body']);
+});

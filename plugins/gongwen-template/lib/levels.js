@@ -20,12 +20,12 @@ export function ordinal(text) {
   }
   return total+unit;
 }
-/** 一段开头写的编号是哪一种，是第几。没有就返回空。 */
+/** 一段开头写的编号是哪一种，是第几。没有就返回空。一句话里提到第几条、第几部分的，记成「提到」，不当标题。 */
 export function typed(text) {
   const t = text.trimStart().slice(0,40).normalize('NFKC'), m = parts.exec(t);
   if (m) {
     const kind = kindOf(m[2]);
-    return mention.test(m[3]) || /^(?:部分|章)$/.test(kind) && /^[是为]/.test(m[3]) ? null : {kind,at:ordinal(m[1])};
+    return mention.test(m[3]) || /^(?:部分|章)$/.test(kind) && /^[是为]/.test(m[3]) ? {kind:'提到'} : {kind,at:ordinal(m[1])};
   }
   for (const [kind,form] of plain) { const n = form.exec(t); if (n) return {kind,at:ordinal(n[1]),under:kind === '1.1' ? parseInt(t) : undefined}; }
   // 「1　范围」只写数字的，短短一行才是标题。
