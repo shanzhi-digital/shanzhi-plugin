@@ -252,8 +252,8 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   const lines = '# 部署\n## 加强领导。成立工作专班。\n## 压实责任';
   // 开头一句是楷体加粗的，只到句号为止；单独成行的标题整行都是。
   assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain]),row(['（二）压实旧责任。',bold],[rest,plain])],lines),[['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。'],['楷粗 （二）压实责任']]);
-  // 来样多数断在冒号的也认冒号；断在句号的不认。标点归在后面一截的也算。
-  const goal = '# 部署\n## 目标：建成平台。按期交付。\n## 加强领导。成立工作专班。', stop = (n,mark) => row(['（'+n+'）旧目标'+mark,bold],[rest,plain]), colon = [['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。'],['楷粗 （二）','楷粗 加强领导。','仿 成立工作专班。']];
+  // 来样多数断在冒号的只认冒号，断在句号的只认句号，不两种都试。标点归在后面一截的也算。
+  const goal = '# 部署\n## 目标：建成平台。按期交付。\n## 加强领导。成立工作专班。', stop = (n,mark) => row(['（'+n+'）旧目标'+mark,bold],[rest,plain]), colon = [['楷粗 （一）','楷粗 目标：','仿 建成平台。按期交付。'],['楷粗 （二）加强领导。成立工作专班。']];
   assert.deepEqual(made([stop('一','：')],goal),colon);
   assert.deepEqual(made([stop('一','：'),stop('二','：'),stop('三','。')],goal),colon);
   assert.deepEqual(made([row(['（一）旧目标',bold],['：'+rest,plain])],goal),colon);
