@@ -371,8 +371,8 @@ const looks = (f,lead) => [f.align,f.size,f.bold,f.red,f.font,f.line,Math.round(
 // 段首的空格和制表符当作缩进。只差半个字的是手误，空得太多的是在摆位置，自动编号后面的只是和编号隔开，都不算。
 const leading = (b,f) => { const n = leadIn(b,f); return f.align === 'left' && b.numbering !== 'auto' && n >= 1 && n < 6.5 ? Math.round(n) : 0; };
 /**
- * 「（一）加强领导。各单位要……」「第一条　为了……」：标题和正文写在一段里，编号、开头一句、后面的正文常是几种样子。list 是同一级的标题。
- * head 是标题的字多数照哪里写。同级一半以上的段落开头一截和后面不一样时才有 long：几截各照哪里写。条只分编号和后面的全文。
+ * 「（一）加强领导。各单位要……」「第一条　为了……」：标题和正文写在一段里，编号、开头一句、后面的正文常是几种样子。list 是同一级里带着正文的段落。
+ * head 是标题的字多数照哪里写。long 是几截各照哪里写：一半以上的段落开头一截和后面不一样的分开记，否则整段一个样。条只分编号和后面的全文。
  */
 function runIn(list, pieces) {
   const key = x => JSON.stringify(x.format), kinds = new Map();
@@ -398,7 +398,7 @@ function runIn(list, pieces) {
     if (split && /[：:]/.test(stop)) kind.colons++;
   }
   const most = [...kinds.values()].sort((a,b) => b.n-a.n);
-  return { head:most[0]?.head, long:parted*2 >= total ? most.find(x => x.rest || x.number) : undefined };
+  return { head:most[0]?.head, long:most.find(x => !(x.rest || x.number) === parted*2 < total) };
 }
 /**
  * 正文和各级标题各选一段作样板。附件条目、开头结尾成组的栏目各有各的排法，不参加。一段一票：先定多数是什么字体、字号、对齐，再从中挑缩进、行距最常见的一段。
@@ -424,9 +424,9 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
     // 样板从编号写法、对齐都和多数一样的几段里挑：个别居中的一行，常是表名图名。
     const fits = x => !shapes[i] || alike(x.shape,shapes[i]), same = list.filter(fits), [group] = most(same.length ? same : list,({x}) => x.format.align), able = group?.map(({x}) => x);
     if (!able) continue;
-    const short = vote(able.filter(brief)), sample = short || vote(able), { head, long } = runIn(group,pieces);
+    const short = vote(able.filter(brief)), sample = short || vote(able), item = countOf(shapes[i]) === '条', { head, long } = runIn(group.filter(({x}) => item || !brief(x)),pieces);
     // 没有单独成行的，标题照各段里标题那一截的样子。
-    samples['h'+(i+1)] = { ...sample, ...(!short && head && { run:head }), long:long && {...long,apart:!!long.number && (!short || countOf(shapes[i]) === '条')}, shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
+    samples['h'+(i+1)] = { ...sample, ...(!short && head && { run:head }), long:long && {...long,apart:!!long.number && (!short || item)}, shape:shapes[i], fits:!!same.length, peers:list.map(({b}) => b) };
   }
   return samples;
 }

@@ -106,11 +106,11 @@ function flowParagraphs(doc, prototypes, lines, stylesDoc) {
       value = dropNumber(value,fresh ? style.mark || '' : undefined);
       check(value);
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
-      // 「加强领导。各单位要……」：来样这一级就是这样写的，到第一个句号（来样断在冒号的也认冒号）是标题的样子，后面是正文的样子。条只有编号是编号的样子。
+      // 「加强领导。各单位要……」：到第一个句号（来样断在冒号的也认冒号）是标题的样子，后面是正文的样子，来样这一级自己有带正文的段落就照它的。条只有编号是编号的样子。
       const { long } = style, at = style.count === '条' ? 0 : headEnd(value,long?.cut);
       whole = at || value.length > 40 || style.full;
-      if (long && (at || long.number)) {
-        const runs = all(format(long),'w:r'), [first,main,rest] = runs;
+      if (fresh && (at || long && whole) || long?.number) {
+        const body = format(styles.body), runs = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),el('w:r',{},[formatter.carried(child(body,'w:r'),body,p)])], [first,main,rest] = runs;
         check(runs.length === 3);
         cells = [[first,number],[main,value.slice(0,at || undefined)],[rest,at ? value.slice(at) : '']].filter(([,text]) => text).map(([r,text]) => { const own = structuredClone(r); put(own,text); return own; });
       }

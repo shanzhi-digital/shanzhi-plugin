@@ -261,15 +261,15 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   // 只有编号加粗的，后面的字不跟着加粗。
   assert.deepEqual(made([row(['第一条 ',bold],[rest,plain]),row(['第二条 ',bold],[rest,plain])],'# 部署\n## 加强领导'),[['楷粗 第一条 ','仿 加强领导']]);
   // 分界不在句号、冒号上的是强调，不当标题；填空的下划线不带走。
-  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain])],lines)[0],['仿 （一）加强领导。成立工作专班。']);
+  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain])],lines)[0],['仿 （一）','仿 加强领导。','仿 成立工作专班。']);
   assert.deepEqual(made([row(['（一）加强旧领导。',bold],[rest,plain+'<w:u w:val="single"/>'])],lines)[0],['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。']);
   // 小标题都是深红色的，颜色照来样；字数比后面的正文少，不算偶然。
   const deep = bold.replace('<w:b/>','<w:b/><w:color w:val="C00000"/>'), tone = write(settled(parseDocx(sample(head+title+['一','二'].map(n => row(['（'+n+'）加强旧领导。',deep],[rest,plain])).join('')+closing)),b => /^(?:一、旧|（.）)/.test(b.text) && {disposition:'FLOW',role:b.text.startsWith('一、') ? 'h1' : 'h2',slots:[]}),{},lines).body.find(n => /^（一）/.test(textOf(n)));
   assert.deepEqual(all(tone,'w:r').map(r => all(r,'w:color')[0]?.attrs['w:val']),['C00000','C00000',undefined]);
   // 整段都是一个样子、末尾有几个字不一样的，照整段的。
-  assert.deepEqual(made([row(['（一）'+rest+'其中，',bold],['示例某某',plain])],lines)[0],['楷粗 （一）加强领导。成立工作专班。']);
+  assert.deepEqual(made([row(['（一）'+rest+'其中，',bold],['示例某某',plain])],lines)[0],['楷粗 （一）','楷粗 加强领导。','楷粗 成立工作专班。']);
   // 不到一半的段落开头有几个字的强调：整行照各段多数的字，不跟着碰巧选中的那一段加粗。
-  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain]),row(['（二）'+rest,plain]),row(['（三）'+rest,plain])],lines)[0],['仿 （一）加强领导。成立工作专班。']);
+  assert.deepEqual(made([row(['（一）示例某，',bold],[rest,plain]),row(['（二）'+rest,plain]),row(['（三）'+rest,plain])],lines)[0],['仿 （一）','仿 加强领导。','仿 成立工作专班。']);
   // 条里头一句另有样子的，也只分编号和全文。
   assert.deepEqual(made([row(['第一条 ',plain.replace('仿宋','黑体')],['加强旧领导。',bold],[rest,plain])],'# 部署\n## 加强领导。成立工作专班。'),[['黑 第一条 ','仿 加强领导。成立工作专班。']]);
   // 只有编号另有样子的一级里，也有单独成行的标题：单独一行的整行照它，不把后面的字写成正文的样子。
@@ -280,9 +280,12 @@ test('标题和正文写在一段里的，开头一句是标题的样子，后�
   assert.deepEqual(made([row(['（一）加强旧领导',bold],[rest,plain]),solo('二'),row(['（三）压实旧责任',bold],[rest,plain])],'# 部署\n## 压实责任')[0],['楷粗 （一）压实责任']);
   // 条只看编号：加粗多带了后面几个字的、整条很短的，都是编号加粗、全文照正文。
   for (const item of [[['第一条 示例某，',bold],[rest,plain]],[['第一条 ',bold],['加强旧领导',plain]]]) assert.deepEqual(made([row(...item)],'# 部署\n## 压实责任')[0],['楷粗 第一条 ','仿 压实责任']);
-  // 同级一半以上这样写的才分两截。不到一半的、来样只有单独成行的标题的，整行都是标题的样子。
-  const alone = n => row(['（'+n+'）加强旧领导',bold]), split = n => row(['（'+n+'）压实旧责任。',bold],[rest,plain]), whole = ['楷粗 （一）加强领导。成立工作专班。'];
-  assert.deepEqual([[alone('一')],[alone('一'),alone('二'),split('三')],[alone('一'),split('二')]].map(rows => made(rows,lines)[0]),[whole,whole,['楷粗 （一）','楷粗 加强领导。','仿 成立工作专班。']]);
+  // 带正文的段落里一半以上分两截的，后面照它的样子，单独成行的标题再多也不算在里头；来样只有单独成行的标题的，后面照正文的样子。
+  const alone = n => row(['（'+n+'）加强旧领导',bold]), split = n => row(['（'+n+'）压实旧责任。',bold],[rest,plain.replace('仿宋','黑体')]), even = n => row(['（'+n+'）'+rest,plain]), text = row([rest,plain]);
+  assert.deepEqual([[alone('一'),text],[alone('一'),alone('二'),split('三'),text],[split('一'),even('二'),text]].map(rows => made(rows,lines)[0]),['仿','黑','黑'].map(x => ['楷粗 （一）','楷粗 加强领导。',x+' 成立工作专班。']));
+  // 带正文的多数整段一个样，照整段的；只有一句话的长段也是，短的一行还是标题的样子。
+  const listed = [alone('一'),even('二'),even('三'),split('四'),text], one = '负责本地区示例工作的组织实施和监督检查，按月汇总进展情况，及时报告遇到的问题和下一步打算';
+  assert.deepEqual(made(listed,'# 部署\n## 加强领导。成立工作专班。\n## '+one+'\n## 压实责任').map(x => x.map(t => t[0])),[['仿','仿','仿'],['仿','仿'],['楷']]);
 });
 test('正文不带自动编号，条款由写作的人自己写',()=>{
   const clause = t => para(t,{num:num(1)});
@@ -727,6 +730,8 @@ test('字体写在样式里的，搬到标题那一段上也写全，不变成�
     const line = body.find(n => /加强领导/.test(textOf(n)));
     return all(line,'w:r').map(r => [textOf(r),child(child(r,'w:rPr'),'w:rFonts')?.attrs['w:eastAsia'],['w:b','w:i'].map(k => child(child(r,'w:rPr'),k)?.attrs['w:val'])]);
   };
+  // 来样这一级只有单独成行的标题：后面一句照正文的样子，标题样式里的字体、加粗、斜体都盖掉。
+  assert.deepEqual(made(p('K','（一）旧任务')),[['（一）',undefined,[undefined,undefined]],['加强领导。',undefined,[undefined,undefined]],['成立工作专班。','仿宋',['0','0']]]);
   // 单独成行的标题用一种样式，写成一段的用另一种：两截照写成一段的，标题样式里的字体、加粗、斜体都盖掉。
   assert.deepEqual(made(p('K','（一）旧任务')+p('L','（二）旧责任。',rest)),[['（一）','宋体',[undefined,'0']],['加强领导。','宋体',[undefined,'0']],['成立工作专班。','宋体',['0','0']]]);
 });
