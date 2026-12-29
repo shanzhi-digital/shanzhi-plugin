@@ -5,7 +5,8 @@ import { story, token, logical, runs } from './ooxml-parser.js';
 import { auditPackage, verifyBindings, setText } from './ooxml-compiler.js';
 import { readZip, writeZip } from './zip.js';
 import { blankTest, dropHollow, dropImprint, dropUnfilled, keepClosing, keepImprint, trimCover, trimRuns, trimTail } from './tidy.js';
-import { freed, settleImprint } from './imprint.js';
+import { readBindings, readStyles } from './handed.js';
+import { claimImprint, freed, settleImprint } from './imprint.js';
 import { areaWidths, extraLines, fitLine, keepCenter, setIndent, setProp } from './adjust.js';
 import { createFormatter, textWidth } from './format.js';
 import { containers } from './graphics.js';
@@ -14,7 +15,7 @@ import { fitClosing, inColumns, linesOf, place } from './closing.js';
 import { dropMarks } from './carry.js';
 import { shownParts } from './settings.js';
 import { linksOf } from './package.js';
-import { dropNumber, numberText, opensPart, runsOn } from './numbers.js';
+import { countedLevels, dropNumber, numberText, opensPart, runsOn } from './numbers.js';
 
 export function schema(manifest) {
   check(Array.isArray(manifest?.fields) && manifest.fields.length <= 12, 'BAD_SCHEMA','模板字段清单无效。');
@@ -71,47 +72,36 @@ function headEnd(value, cut) {
   const at = (cut ? /[。：:][”’）)」』]?/ : /。[”’）)」』]?/).exec(value), end = at ? at.index+at[0].length : 0;
   return value.slice(end).trim() ? end : 0;
 }
-function flowParagraphs(doc, prototypes, lines, stylesDoc) {
-  const root = child(doc, 'w:document');
-  const ns = Object.fromEntries(Object.entries(root.attrs).filter(([key]) => key.startsWith('xmlns')));
-  const formats = new Map(), counters = [0,0,0,0];
-  const styles = typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes;
+function flowParagraphs(styles, lines, stylesDoc) {
+  const counters = [0,0,0,0];
   // 助手常把正文的一级标题写成 ##，照排就会从「（一）」开始。最高一级对齐到模板自己的第一级，
   // 比它还高时从「一、」开始，其余跟着上移。
   const highest = Math.min(...lines.filter(line => line.level).map(line => line.level));
   // 分章分条的模板，每一级写什么是说好了的，不挪级别。
   const heads = [1,2,3].filter(level => styles['h'+level]), own = heads[0] ?? 1, shift = heads.some(level => styles['h'+level].count) ? 0 : highest-(highest < own ? 1 : own);
-  const formatter = createFormatter(stylesDoc), space = () => { const n = structuredClone(format(styles.body)); n.children = n.children.filter(x => x.name === 'w:pPr'); return n; };
+  const formatter = createFormatter(stylesDoc), space = () => { const n = structuredClone(styles.body.p); n.children = n.children.filter(x => x.name === 'w:pPr'); return n; };
   // 0.1.7 存的模板没有这个记号，编号、分页照它原来的写。
   const fresh = !!styles.body?.closing;
   let size = 0, look, spaced = true;
-  const format = style => {
-    if (!formats.has(style)) {
-      const p = child(child(parseXml(serializeXml(el('root',ns)).slice(0,-2)+'>'+style.xml+'</root>'),'root'),'w:p');
-      check(p && child(p,'w:r') && !all(p,'w:t').length && !all(p,'w:sectPr').length && !all(p,'w:drawing').length);
-      formats.set(style,p);
-    }
-    return formats.get(style);
-  };
   const over = low => [1,2,3].forEach(k => { const mark = styles['h'+k]?.mark; if (low(k,mark) && !runsOn(mark)) counters[k] = 0; });
+  const counted = countedLevels(lines);
   return attachmentLines(lines).flatMap(({ level:given, value, hang, gap }, i, list) => {
     const level = given && given-shift;
     const style = styles['h'+level] || styles.body;
-    check(style && typeof style.xml === 'string' && (size += style.xml.length+(style.long?.xml?.length || 0)) < 8000000);
-    const p = structuredClone(format(style)), put = (r, text) => r.children.push(el('w:t',{'xml:space':'preserve'},[txt(text)]));
+    check(style && (size += style.size) < 8000000);
+    const p = structuredClone(style.p), put = (r, text) => r.children.push(el('w:t',{'xml:space':'preserve'},[txt(text)]));
     let number = '', cells, whole;
     if (level) {
       over(k => k > level);
       counters[level]++;
-      value = dropNumber(value,fresh ? style.mark || '' : undefined);
+      value = dropNumber(value,fresh ? style.auto || style.mark || '' : undefined,{level,counters,counted:counted.get(given)});
       check(value);
       if (style.numbering !== 'auto') number = numberText(level,style.mark,counters);
       // 「加强领导。各单位要……」：到第一个句号（来样断在冒号的也认冒号）是标题的样子，后面是正文的样子，来样这一级自己有带正文的段落就照它的。条只有编号是编号的样子。
       const { long } = style, at = style.count === '条' ? 0 : headEnd(value,long?.cut);
       whole = at || value.length > 40 || style.full;
       if (fresh && (at || long && whole) || long?.number) {
-        const body = format(styles.body), runs = long ? all(format(long),'w:r') : [child(p,'w:r'),child(p,'w:r'),el('w:r',{},[formatter.carried(child(body,'w:r'),body,p)])], [first,main,rest] = runs;
-        check(runs.length === 3);
+        const body = styles.body.p, [first,main,rest] = long ? long.runs : [child(p,'w:r'),child(p,'w:r'),el('w:r',{},[formatter.carried(child(body,'w:r'),body,p)])];
         cells = [[first,number],[main,value.slice(0,at || undefined)],[rest,at ? value.slice(at) : '']].filter(([,text]) => text).map(([r,text]) => { const own = structuredClone(r); put(own,text); return own; });
       }
     } else if (fresh) over((k,mark) => opensPart(value,k,mark));
@@ -242,14 +232,15 @@ function splitLines(p, values, { paragraph }) {
   if (!slot || slot.kind === 'cell' && !/^(?:cc|print_info)$/.test(slot.key) || slot.key === 'title') return [p];
   const label = text.slice(0,tokens[0].index), named = !!label.trim(), tail = text.slice(label.length+tokens[0][0].length).trim();
   if (tail && !/^(?:[（(][^（）()]+[）)]\s*)+[：:]?$/.test(tail) || named && (paragraph(p).align !== 'left' || !/[：:]\s*$/.test(label) || all(p,'w:tab').some(n => !n.attrs['w:val']))) return [p];
-  const count = slot.value.trim().split(/\r?\n/).length;
+  // 先去掉和模板重复的栏目名，再数有几行。
+  const whole = inContext(slot.value,label,'',slot,false), lines = whole.trim().split(/\r?\n/), count = lines.length;
   if (count < 2) return [p];
   dropHollow(p);
   const after = new Set();
   let passed = false;
   walk(p,n => { if (n.name === 'w:t' && textOf(n).includes(tokens[0][0])) passed = true; else if (passed && isTurn(n)) after.add(n); });
   // 字段后面的分页跟着最后一行，前面的留在第一行。
-  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n)), shared = {};
+  const turns = all(p,'w:br').filter(isTurn).map(n => after.has(n)), shared = { whole, lines, most:Math.max(...lines.map(t => textWidth(t,1)/20)) };
   return Array.from({length:count},(_,i) => {
     const copy = structuredClone(p), last = i === count-1;
     copy.line = i;
@@ -316,14 +307,8 @@ function resolveSlots(p, values, replacements, inCell, annotated) {
       if (start < m.index) parts.push({value:raw.slice(start,m.index)});
       start = m.index + m[0].length;
       const before = text.slice(0,offset+m.index), after = text.slice(offset+start);
-      // 分成几行的，每一行都要用到整个字段，只算一次。
-      let known = p.shared?.known;
-      if (!known) {
-        const whole = inContext(slot.value,before,after,slot,inCell), lines = p.shared ? whole.trim().split(/\r?\n/) : [];
-        known = {whole,lines,most:lines.reduce((most,t) => Math.max(most,textWidth(t,1)/20),0)};
-        if (p.shared) p.shared.known = known;
-      }
-      const { whole, lines, most } = known, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
+      // 分成几行的，拆的时候已经算好了。
+      const { whole, lines, most } = p.shared || {whole:inContext(slot.value,before,after,slot,inCell)}, line = p.line === undefined ? whole : lines[p.line], filled = slot.key === 'print_info' ? splitEnds(p,line) : line;
       if (!annotated && copyName(slot) && !filled && dedicatedCc(before,after)) {
         for (const t of nodes) setText(t,'');
         return;
@@ -427,35 +412,37 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
   check(slots.every(s => keys.has(s.key)) && keys.has('BODY_FLOW') === !!manifest.flow, 'BAD_BINDINGS','槽位清单不完整。');
   const annotated = preview && mode !== 'clean';
   // 来样里各字段原来有几个字宽。以前保存的模板没有记，就不调整空格。
-  const { was = {}, closing:placed = false } = manifest.flow && (typeof prototypes === 'string' ? JSON.parse(prototypes) : prototypes)?.body || {};
-  const { blanks = {} } = bindings, values = new Map(slots.map((s,i) => [s.key,{
+  const files = readZip(cleanDocx), root = child(parseXml(files.get('word/document.xml')),'w:document'), styles = manifest.flow ? readStyles(prototypes,Object.fromEntries(Object.entries(root.attrs).filter(([key]) => key.startsWith('xmlns')))) : {};
+  const { was = {}, closing:placed = false } = styles.body || {}, { blanks, beside, boxes, imprint:signed } = readBindings(bindings), values = new Map(slots.map((s,i) => [s.key,{
     key:s.key, label:s.label, kind:s.kind, blank:Object.hasOwn(blanks,s.key) && blanks[s.key], was:Object.hasOwn(was,s.key) ? was[s.key] : undefined,
     value:preview ? sampleValueForSlot(s) : (fields[s.key] ?? ''), badge:annotated ? badges[i]+' ' : '',
     fill:s.policy === 'user_only' ? 'FEF3C7' : 'E8F1FE'
   }]));
   for (const {label,value} of values.values()) checkLines(label,value);
-  const files = readZip(cleanDocx), [stylesDoc,numberingDoc] = ['word/styles.xml','word/numbering.xml'].map(name => files.has(name) ? parseXml(files.get(name)) : null), formatter = createFormatter(stylesDoc,numberingDoc);
-  // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串。
+  const [stylesDoc,numberingDoc] = ['word/styles.xml','word/numbering.xml'].map(name => files.has(name) ? parseXml(files.get(name)) : null), formatter = createFormatter(stylesDoc,numberingDoc);
+  // 一个页眉或页脚会显示的内容，字段按填写的来。空着的、只有页码的返回空串；填进去的编号只有数字，也是内容。
   const master = new Map(files), speaks = part => {
     if (!master.has(part)) return '';
     const doc = parseXml(master.get(part)), links = linksOf(master,part), found = [];
+    let said = false;
     walk(doc,n => {
-      if (n.name === 'w:p') found.push(logical(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => values.get(key)?.value.trim() ?? ''));
+      if (n.name === 'w:p') found.push(logical(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => { const own = values.get(key)?.value.trim() || ''; said ||= !!own; return own; }));
       for (const key of Object.keys(n.attrs || {})) if (links.get(n.attrs[key])?.type === 'image') found.push(links.get(n.attrs[key]).path);
     });
-    return found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
+    return said || found.some(text => text.replace(/[\s—–―\-\d/第页共]/g,'')) ? found.join('\n') : '';
   };
   for (const [part, data] of files) {
     if (!(preview ? styled(part) : story.test(part))) continue;
     const doc = parseXml(data);
     // 以前保存的模板里可能还带着。
     dropMarks(doc);
+    if (part === 'word/document.xml') claimImprint(doc,signed);
     if (preview) preparePreview(doc);
     let body = null;
     if (part === 'word/document.xml' && manifest.flow) {
       const markdown = preview ? (annotated ? '【正文示例】' : '')+sampleBodyMarkdown.split('\n')
         .filter(line => /^#*/.exec(line)[0].length <= manifest.maxHeadingLevel).join('\n') : bodyMarkdown;
-      body = flowParagraphs(doc,prototypes,bodyLines(markdown,manifest.maxHeadingLevel),stylesDoc);
+      body = flowParagraphs(styles,bodyLines(markdown,manifest.maxHeadingLevel),stylesDoc);
       if (preview) for (const p of body) {
         preparePreview(p);
         if (annotated) for (const run of all(p,'w:r')) shade(run,'E8F1FE');
@@ -463,13 +450,13 @@ export function renderDocument({ cleanDocx, cleanHash, manifest, bindings, proto
     }
     if (story.test(part)) fill(doc,values,body,annotated,formatter);
     // 文本框里填的比来样多占几行的，框长高几行，不然末尾的字被挡住。以前保存的模板没有记，不动。
-    if (!annotated && bindings.boxes?.[part]) textBoxes(doc,formatter,p => p.keys).forEach((b,i) => { const more = b.tall-bindings.boxes[part][i]; if (more > 0) b.grow(more); });
+    if (!annotated && boxes[part]) textBoxes(doc,formatter,p => p.keys).forEach((b,i) => { const more = b.tall-boxes[part][i]; if (more > 0) b.grow(more); });
     if (part === 'word/document.xml') {
       const width = areaWidths(doc), free = (n,parents) => n.filled && !parents.some(a => a.name === 'w:txbxContent') && (!parents.some(a => a.name === 'w:tc') || freed(parents));
       const closing = [];
       for (const p of all(doc,'w:p')) if (p.filled === 'closing' && p.alone && textOf(p).trim()) {
         // 填的和来样一样并排写在一行里的，还从来样的地方写起。
-        const from = bindings.beside?.[p.keys[0]];
+        const from = beside[p.keys[0]];
         if (from !== undefined && inColumns(textOf(p))) place(p,'left',from,0);
         else closing.push(p);
       }

@@ -2,7 +2,8 @@ import test from 'node:test';
 import {writeFile,symlink} from 'node:fs/promises';
 import {harness} from './test-support.js';
 import assert from 'node:assert/strict';
-import {trackA,trackB,trackC,fixture,ns,run,hiddenSample,agree} from './fixtures.js';
+import {readBindings,readStyles} from './lib/handed.js';
+import {cpu,trackA,trackB,trackC,fixture,ns,run,hiddenSample,agree} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate,auditPackage} from './lib/ooxml-compiler.js';
 import {overview} from './lib/review.js';
@@ -341,7 +342,7 @@ test('manual and automatic headings retain amounts, dates and a second apparent 
       auto?{'word/numbering.xml':'<w:numbering '+ns+'/>'}:{})));
     const styles=JSON.parse(c.prototypes);
     for(const level of ['h1','h2']) assert.equal(styles[level].numbering,auto?'auto':'manual');
-    const {docx}=renderDocument({...c,fields,bodyMarkdown:'# 1.5亿元资金安排\n## 2026.12.18行动计划\n## 一、2. 方案\n## 1．5亿元'});
+    const {docx}=renderDocument({...c,fields,bodyMarkdown:'# 1.5亿元资金安排\n## 2026.12.18行动计划\n## （二）2. 方案\n## 1．5亿元'});
     assert.equal(textOf(parseXml(xml(docx))),fields.title+(auto
       ? '1.5亿元资金安排2026.12.18行动计划2. 方案1．5亿元'
       : '一、1.5亿元资金安排（一）2026.12.18行动计划（二）2. 方案（三）1．5亿元'));
@@ -1024,4 +1025,81 @@ test('sample body headings adapt to the allowed level including zero',()=>{
       assert.equal(text.includes(title),maxHeadingLevel>i);
     });
   }
+});
+// 编译自造的来样，待确认的都当作清掉。
+const settledMaster = z => { const q = parseDocx(z); for (const b of q.blocks) if (b.disposition === 'REVIEW') b.disposition = 'REMOVE'; return compileTemplate(q); };
+const written = (c, values, body='内容。') => renderDocument({...c,fields:values,bodyMarkdown:body}).docx, texts = docx => all(parseXml(xml(docx)),'w:p').map(textOf).filter(t => t.trim());
+const keyOf = (c, label) => c.manifest.fields.find(f => f.label === label).key;
+test('填进页眉的编号只有数字，也不当成页码，跟着空出来的末节去掉',()=>{
+  const sect = refs => '<w:sectPr>'+refs+'<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+  const header = (id,text) => ['<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="'+id+'.xml"/>',{['word/'+id+'.xml']:'<w:hdr '+ns+'>'+text+'</w:hdr>'}];
+  const made = (text,values) => {
+    const [rel,file] = header('h1',text), c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:pPr>'+sect('')+'</w:pPr></w:p>'+p('{{收件单位}}')+sect('<w:headerReference w:type="default" r:id="h1"/>'),file,rel));
+    c.manifest = {...c.manifest,fields:c.manifest.fields.map(f => f.label === '收件单位' ? {...f,required:false} : f)};
+    return /headerReference/.test(xml(written(c,{title:'新通知',...Object.fromEntries(Object.entries(values).map(([k,v]) => [keyOf(c,k),v]))})));
+  };
+  assert.equal(made(p('{{编号}}'),{编号:'132789'}),true);
+  // 只有页码的，空出来的末节照旧去掉。
+  assert.equal(made('<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p>',{}),false);
+});
+test('没写分节属性的文件也能编译，成品补上一节；前面有过分节的，纸张照前面那一节',()=>{
+  const bare = z => { const files = Object.fromEntries([...readZip(z)].map(([n,d]) => [n,d.toString()])); files[MAIN] = files[MAIN].replace(/<w:sectPr>(?:(?!<w:sectPr>).)*<\/w:sectPr>(?=<\/w:body>)/,''); return writeZip(files); };
+  const size = body => { const z = bare(fixture(body)); assert.doesNotMatch(xml(z).slice(-60),/sectPr/); return {...child(all(parseXml(xml(written(settledMaster(z),{title:'新通知'}))),'w:sectPr').at(-1),'w:pgSz').attrs}; };
+  assert.deepEqual(size(p('{{标题}}')+p('{{正文}}')),{'w:w':'11906','w:h':'16838'});
+  assert.deepEqual(size(p('{{标题}}')+'<w:p><w:pPr><w:sectPr><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr></w:p>'+p('{{正文}}')),{'w:w':'10000','w:h':'14000'});
+});
+test('几行的字段又写了一遍栏目名，先去掉再数行数',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('签发人：{{签发人}}'))), key = keyOf(c,'签发人');
+  c.manifest = {...c.manifest,fields:c.manifest.fields.map(f => f.key === key ? {...f,kind:'multi'} : f)};
+  assert.deepEqual(texts(written(c,{title:'新通知',[key]:'签发人：\n示例甲\n示例乙'})).slice(-2),['签发人：示例甲','　　　　示例乙']);
+  assert.deepEqual(texts(written(c,{title:'新通知',[key]:'签发人：\n示例甲'})).slice(-1),['签发人：示例甲']);
+});
+test('一行连一个字都放不下时照样排，不出错；几万字的一段、几千个空文字块都不卡',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}','<w:pPr><w:ind w:firstLine="8900"/></w:pPr>')+p('{{落款}}')+p('{{日期}}'))), values = {title:'新通知',signer:'新办公室',date:'2026年1月2日'};
+  assert.deepEqual(texts(written(c,values,'示')),['新通知','示','新办公室','2026年1月2日']);
+  const box = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+'<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:17pt;height:40pt"><v:textbox><w:txbxContent>'+p('{{说明}}')+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>'));
+  assert.ok(texts(written(box,{title:'新通知',[keyOf(box,'说明')]:'示例说明'})).includes('示例说明'));
+  const spent = run => { const from = cpu(); run(); return cpu()-from; };
+  const plain = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), long = spent(() => written(plain,values,'示'.repeat(60000)));
+  assert.ok(long < 1000,'60000 字用了 '+long+' 毫秒');
+  const parsed = parseDocx(fixture(p('关于开展示例工作的通知','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各示例单位：')+p('各单位要按照有关规定认真办理，并及时上报。')+p('示例市办公室','<w:pPr><w:jc w:val="right"/></w:pPr>')+p('2025年6月1日','<w:pPr><w:jc w:val="right"/></w:pPr>')+'<w:p>'+run('星城')+'<w:r><w:t></w:t></w:r>'.repeat(4500)+run('办公室　2025年6月1日印发')+'</w:p>'));
+  for (const b of parsed.blocks) if (b.disposition === 'REVIEW') b.disposition = 'REMOVE';
+  assert.equal(parsed.blocks.at(-1).role,'print_info');
+  const many = spent(() => compileTemplate(parsed));
+  assert.ok(many < 1000,'4500 个空块用了 '+many+' 毫秒');
+});
+test('长得像版记的普通表格不按版记收拾：放标题的能生成，空着的一行也留着；真的版记记着是第几张表',()=>{
+  const table = (rows,wide='<w:tblW w:w="9026" w:type="dxa"/>') => '<w:tbl><w:tblPr>'+wide+'<w:tblInd w:w="0" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="9026"/></w:tblGrid>'+rows.map(r => '<w:tr><w:tc><w:tcPr><w:tcW w:w="9026" w:type="dxa"/><w:tcBorders/></w:tcPr>'+r+'</w:tc></w:tr>').join('')+'</w:tbl>';
+  for (const wide of [undefined,'']) assert.deepEqual(texts(written(settledMaster(fixture(table([p('{{标题}}')],wide)+p('{{正文}}'))),{title:'新通知'})),['新通知','内容。']);
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+table([p('{{收件单位}}'),p('')]))), rows = docx => all(parseXml(xml(docx)),'w:tr').length;
+  assert.equal(c.bindings.imprint,undefined);
+  assert.equal(rows(written(c,{title:'新通知',[keyOf(c,'收件单位')]:'示例单位'})),2);
+  // 前面另有一张表格的，记的是第二张；没填抄送时那一行收起来，前面的表格不动。
+  const full = settledMaster(fixture(p('{{标题}}')+table([p('{{收件单位}}'),p('')])+p('{{正文}}')+p('抄送：{{抄送}}')+p('示例市办公室　2025年6月1日印发'))), values = {title:'新通知',[keyOf(full,'收件单位')]:'示例单位',print_info:'示例市办公室　2026年1月2日印发'};
+  full.manifest = {...full.manifest,fields:full.manifest.fields.map(f => f.label === '抄送' ? {...f,required:false} : f)};
+  assert.equal(full.bindings.imprint,1);
+  assert.deepEqual(['抄送：示例市教育局',''].map(cc => rows(written(full,{...values,[keyOf(full,'抄送')]:cc}))),[4,3]);
+});
+test('模板的样板和绑定被改过的，多出来的文字、域代码、算不出来的尺寸都不进成品，也不报错',()=>{
+  const c = settledMaster(fixture(p('{{标题}}')+p('{{正文}}')+p('{{落款}}')+p('{{日期}}'))), values = {title:'新通知',signer:'新办公室',date:'2026年1月2日'}, body = '# 加强领导。各单位落实。\n内容。';
+  const loose = {...c,manifest:{...c.manifest,fields:c.manifest.fields.map(f => f.key === 'date' ? {...f,required:false} : f)}}, styles = JSON.parse(c.prototypes), sheet = own => JSON.stringify({...styles,h1:{...structuredClone(styles.body),...own}});
+  const plain = xml(written({...c,prototypes:sheet({})},values,body)), out = change => xml(written({...c,...change},values,body)), bound = own => ({prototypes:sheet({}),bindings:{...c.bindings,...own}});
+  // 换成别的内容的，和没有这一项写出来一样。
+  for (const own of [{beside:{signer:'abc'}},{beside:{signer:-5}},{beside:{signer:1e9}},{beside:[1]},{beside:null},{boxes:{[MAIN]:['-Infinity']}},{boxes:{[MAIN]:'x'}},{blanks:'x'},{imprint:'1'},{imprint:99}]) assert.equal(out(bound(own)),plain,JSON.stringify(own));
+  for (const own of [{blank:{}},{blank:[1]},{blank:['1','1']},{blank:[2,0]},{mark:{}},{mark:5},{mark:'旧签署人一、'},{count:[]},{count:'旧章'},{long:{xml:5}},{long:{xml:'<w:p><w:r/>'}},{long:{xml:'<w:p><w:r/></w:p>'}}]) assert.equal(out({prototypes:sheet(own)}),plain,JSON.stringify(own));
+  const bindings = readBindings({beside:{a:12,b:'12',c:-1,d:1e9,e:null},boxes:{x:[1,2],y:[1,'2'],z:[NaN]},blanks:{a:[['年 月',true]],b:[['年',1]],c:'年'}});
+  assert.deepEqual({...bindings,imprint:0},{blanks:{a:[['年 月',true]]},beside:{a:12},boxes:{x:[1,2]},imprint:0});
+  for (const bad of ['{',null,'null',5,'{"body":{"xml":"<w:p>"}}']) assert.deepEqual(readStyles(bad,{'xmlns:w':'w'}),{});
+  const read = readStyles(sheet({mark:'第一章',auto:'旧签署人一、',count:'章',was:{}}),{'xmlns:w':'w'}).h1;
+  assert.deepEqual([read.mark,read.auto,read.count,read.was],['第一章',undefined,'章',undefined]);
+  assert.equal(readStyles(sheet({count:'旧章'}),{'xmlns:w':'w'}).h1.count,undefined);
+  const dated = blanks => texts(written({...loose,bindings:{...c.bindings,blanks}},{title:'新通知',signer:'新办公室'})).at(-1);
+  assert.equal(dated({date:[['旧签署人胡某某',false]]}),'新办公室');
+  assert.equal(dated({date:[['　　年　月　日',false]]}),'　　年　月　日');
+  // 样板里只有排版属性留下。
+  const dirty = '<w:r><w:rPr><w:rStyle w:val="a1"/><w:b/><w:rPrChange w:author="旧作者"/></w:rPr><w:t>旧说明</w:t><w:instrText>AUTHOR</w:instrText></w:r>', long = out({prototypes:sheet({long:{xml:'<w:p><w:hyperlink><w:r><w:t>旧链接</w:t></w:r></w:hyperlink>'+dirty.repeat(3)+'</w:p>'}})});
+  assert.match(long,/<w:rStyle w:val="a1"\/><w:b\/>/);
+  const whole = out({prototypes:sheet({xml:'<w:p><w:pPr><w:jc w:val="center"/><w:sectPr/><w:pPrChange w:author="旧作者"/></w:pPr>'+dirty+'<w:sdt/></w:p>'})});
+  assert.match(whole,/<w:jc w:val="center"\/>/);
+  for (const x of [long,whole]) assert.doesNotMatch(x,/旧|instrText|AUTHOR|sdt|Change/);
 });

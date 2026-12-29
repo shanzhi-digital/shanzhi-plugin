@@ -102,14 +102,14 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
     if (!keyed.test(f.key) && !(f.key === f.label && told.has(f.label)) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
   }
   if (!same(manifest,['fields','flow','maxHeadingLevel']) || typeof manifest.flow !== 'boolean' || ![0,2,3].includes(manifest.maxHeadingLevel)) odd('字段的设置');
-  const { anchors, blanks = {}, beside = {}, boxes = {}, ...rest } = bindings, numbers = list => list.every(x => typeof x === 'number');
+  const { anchors, blanks = {}, beside = {}, boxes = {}, imprint, ...rest } = bindings, numbers = list => list.every(x => typeof x === 'number');
   if (Object.keys(rest).length || !anchors.every(a => same(a,['key','part']) && keys.has(a.key) && files.has(a.part)) || !Object.entries(blanks).every(([key,list]) => keys.has(key) && list.every(([text,line]) => printed.test(text) && typeof line === 'boolean')) ||
-    !Object.keys(beside).every(key => keys.has(key)) || !numbers(Object.values(beside)) || !Object.entries(boxes).every(([part,list]) => files.has(part) && numbers(list))) odd('填写位置的登记');
+    !Object.keys(beside).every(key => keys.has(key)) || !numbers(Object.values(beside)) || !Object.entries(boxes).every(([part,list]) => files.has(part) && numbers(list)) || imprint !== undefined && !(Number.isInteger(imprint) && all(docs.get('word/document.xml'),'w:tbl')[imprint])) odd('填写位置的登记');
   const shell = xml => parseXml('<w:body '+Object.entries(spaces).map(([prefix,uri]) => 'xmlns:'+prefix+'="'+uri+'"').join(' ')+'>'+xml+'</w:body>');
   for (const [role,s] of Object.entries(JSON.parse(prototypes))) {
-    const { xml, numbering, mark = '', count = '', blank = [0,0], gap = false, full = true, long, was = {}, closing = true, ...more } = s;
+    const { xml, numbering, mark = '', auto = '', count = '', blank = [0,0], gap = false, full = true, long, was = {}, closing = true, ...more } = s;
     if (!/^(?:body|h[1-3])$/.test(role) || Object.keys(more).length || !['auto','manual'].includes(numbering) || !/^(?:部分|[篇编章节条])?$/.test(count) || blank.some(x => x !== 0 && x !== 1) || blank.length !== 2 || gap !== false || closing !== true || full !== true || !numbers(Object.values(was)) || !Object.keys(was).every(key => keys.has(key) || keyed.test(key)) || long && !(Object.keys(long).every(key => ['xml','cut','number'].includes(key)) && (long.cut ?? '：') === '：' && (long.number ?? true) === true)) odd('正文样子的登记');
-    if (mark && !/^(?:\(\)|[.．、] ?)$/.test(mark) && !isMark(mark)) odd('自动编号里的文字');
+    for (const text of [mark,auto]) if (text && !isMark(text)) odd('自动编号里的文字');
     for (const part of [xml,long?.xml]) if (part) inspect(shell(part),{styles,links:none},odd,[]);
   }
 }

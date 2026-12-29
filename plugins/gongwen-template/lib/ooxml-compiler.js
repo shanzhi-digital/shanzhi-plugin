@@ -19,7 +19,7 @@ import { countHead, keptIn, readImprint, readParts, slimLines, unwanted } from '
 import { fitImprint, rebuilt, writeImprint } from './imprint.js';
 import { assemble } from './assemble.js';
 import { besideOf, readClosing, unwrapClosing, writeClosing } from './closing.js';
-import { blankTest, dropHollow, leadTest } from './tidy.js';
+import { blankTest, bodyOf, dropHollow, leadTest } from './tidy.js';
 import { areaWidths, centerTitle, closeTitle, dropBreaks, fieldSpans, foldIndent, inPoints, leadIn, livePageNumber, numberingOf, openFields, partsOf, pitchOf, printedBlank, removeTint, restart, setIndent, setProp, sortProps } from './adjust.js';
 
 const word = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -74,9 +74,10 @@ function replaceSpans(p, spans) {
     let list = hits;
     const owner = new Map(all(p,'w:r').flatMap(r => r.children.map(t => [t,r])));
     if (s.key === 'print_info') {
-      const size = h => child(child(owner.get(h.n),'w:rPr'),'w:sz')?.attrs['w:val'], total = h => hits.filter(x => size(x) === size(h)).reduce((n,x) => n+x.length,0);
-      const most = hits.reduce((a,b) => total(b) > total(a) ? b : a);
-      list = hits.filter(h => size(h) === size(most));
+      const size = h => child(child(owner.get(h.n),'w:rPr'),'w:sz')?.attrs['w:val'], sums = new Map();
+      for (const h of hits) sums.set(size(h),(sums.get(size(h)) || 0)+h.length);
+      const [most] = [...sums].reduce((a,b) => b[1] > a[1] ? b : a);
+      list = hits.filter(h => size(h) === most);
     }
     const count = list.some(h => h.han > 3) ? 'han' : 'length', longest = Math.max(...list.map(h => h[count])), main = list.find(h => h[count]*3 >= longest);
     for (const h of hits) setText(h.n,h.before+(h === main ? token(s.key) : '')+h.after);
@@ -411,7 +412,10 @@ function runIn(list, pieces) {
  */
 export function flowSamples(blocks, stylesDoc, numberingDoc) {
   const { paragraph, pieces } = createFormatter(stylesDoc,numberingDoc), samples = {}, brief = x => x.length <= 40, sentence = /[。；;：:！!？?…][”’"）)》」』]?$/;
-  const all = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && !b.listed).map(b => { const format = paragraph(b.node), text = b.text.trim(); return { block:b, format, run:format.run, lead:leading(b,format), length:text.length, ended:sentence.test(text) }; }), rows = all.filter(({block:b}) => b.column !== 'head' && b.column !== 'tail');
+  const all = blocks.filter(b => b.disposition === 'FLOW' && b.text.trim() && !b.listed).map(b => { const format = paragraph(b.node), text = b.text.trim(); return { block:b, format, run:format.run, lead:leading(b,format), length:text.length, ended:sentence.test(text) }; }), inset = x => x.format.left+x.format.first+x.lead*x.format.size*20;
+  // 栏目自己空了两个字，下面又缩进去一层（多出一个字以上）的几行，是这一栏的内容，不是正文。
+  all.forEach((x,i) => { const above = all[i-1], host = above && (above.block.column ? above : above.under); if (host && !x.block.column && inset(host) > 0 && inset(x) >= inset(host)+x.format.size*20) x.under = host; });
+  const rows = all.filter(({block:b}) => b.column !== 'head' && b.column !== 'tail');
   const levels = [1,2,3].map(n => rows.filter(x => x.block.role === 'h'+n).map(x => ({ x, b:x.block, shape:numberShape(x.block,x.block.numbering === 'auto' && numberingOf(x.block.node,stylesDoc,numberingDoc),(...at) => levelOf(numberingDoc,...at)[0]) }))).map(list => { const own = list.filter(({x,shape}) => brief(x) || shape !== '无'); return own.length ? own : list; }), shapes = relevel(levels), titled = x => /^h[1-3]$/.test(x.block.role);
   const most = (list, key) => { const groups = new Map(); for (const x of list) { const k = key(x); if (groups.has(k)) groups.get(k).push(x); else groups.set(k,[x]); } return [...groups.values()].sort((a,b) => b.length-a.length); };
   const vote = (list, body) => {
@@ -422,9 +426,11 @@ export function flowSamples(blocks, stylesDoc, numberingDoc) {
   };
   // 像样的正文：写成话的一整段，没有居中，没有推到右边对着别处排，开头没有留着一长截空等人填。一句话拆成几行写的，后面几行顶格，不算。
   const plain = rows.filter((x,i) => { const above = rows[i-1]; x.goes = !!above && !titled(above) && above.length >= 20 && !above.ended && x.format.first <= 0 && !x.lead; return !titled(x); });
-  const steady = plain.filter(({format:f,lead}) => f.align !== 'center' && f.align !== 'right' && f.first+lead*f.size*20 <= f.size*90 && f.left <= f.size*120), whole = steady.filter(x => !x.goes && leadIn(x.block,x.format) < 6.5 && (x.length >= 25 || x.length >= 12 && /[。！!？?]/.test(x.block.text)));
+  const steady = plain.filter(({format:f,lead,under}) => !under && f.align !== 'center' && f.align !== 'right' && f.first+lead*f.size*20 <= f.size*90 && f.left <= f.size*120), whole = steady.filter(x => !x.goes && leadIn(x.block,x.format) < 6.5 && (x.length >= 25 || x.length >= 12 && /[。！!？?]/.test(x.block.text)));
   // 一段也没有的，依次看：标题和正文写在一段里的、别的几行、栏目、标题。
-  samples.body = [whole,rows.filter(x => titled(x) && !brief(x)),steady,plain,all.filter(x => !titled(x)),all].map(list => vote(list,true)).find(Boolean);
+  const [first,...rest] = [whole,rows.filter(x => titled(x) && !brief(x)),steady,plain,all.filter(x => !titled(x)),all].map(list => vote(list,true));
+  // 整段的只有加粗的，别的行多数不加粗：加粗的是强调。
+  samples.body = !first ? rest.find(Boolean) : first.format.bold && rest[1]?.format.bold === false ? rest[1] : first;
   for (const [i,list] of levels.entries()) {
     // 样板从编号写法、对齐都和多数一样的几段里挑：个别居中的一行，常是表名图名。
     const fits = x => !shapes[i] || alike(x.shape,shapes[i]), same = list.filter(fits), [group] = most(same.length ? same : list,({x}) => x.format.align), able = group?.map(({x}) => x);
@@ -462,12 +468,23 @@ function checkFlow(body, blocks) {
     }
   }
 }
+/** 文末没写分节属性的补上一节，照前面一节的纸张，前面也没有的用 A4。后面都按「最后一节写在文末」来算。 */
+function closeSections(main) {
+  const body = bodyOf(main);
+  if (!body || body.children.some(n => n.name === 'w:sectPr')) return;
+  const last = sectionsOf(main).at(-1), own = name => child(last,name);
+  body.children.push(el('w:sectPr',{},[
+    structuredClone(own('w:pgSz')) || el('w:pgSz',{'w:w':'11906','w:h':'16838'}),
+    structuredClone(own('w:pgMar')) || el('w:pgMar',{'w:top':'1440','w:right':'1800','w:bottom':'1440','w:left':'1800','w:header':'851','w:footer':'992','w:gutter':'0'})
+  ]));
+}
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
   // 识别时制表符、软换行也算一个字，下面照 w:t 里的字改文件，先换回来。
   for (const b of blocks) onRuns(b);
   for (const doc of docs.values()) dropMarks(doc);
+  closeSections(docs.get(MAIN));
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
   // 先把名字、编号、取值清好，再取样板：样板里记的编号写法、样式和字体都从清过的来。
@@ -491,6 +508,14 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { setting } = createFormatter(stylesDoc);
   let above = null;
   const order = blocks.filter(b => b.part === MAIN && !b.box), at = new Map(order.map((b,i) => [b,i])), empty = b => !!b && !b.cell && !b.text.trim() && !['w:drawing','w:pict','w:object','w:br'].some(name => all(b.node,name).length);
+  // 光有标题、下面空着，紧接着又是同级或上一级的标题，或者正文就到头了的，空行是留着填内容的，不是版式。
+  const rankOf = b => b?.disposition === 'FLOW' ? Number(/^h([1-3])$/.exec(b.role)?.[1]) || 9 : 0, spaced = i => {
+    let from = i, to = i;
+    while (empty(order[from])) from--;
+    while (empty(order[to])) to++;
+    const above = order[from], bare = rankOf(above) % 9 > 0 && above.text.trim().length <= 40 && !/[。；;：:]\s*$/.test(above.text);
+    return from < i && to > i && !(bare && rankOf(above) >= rankOf(order[to]));
+  };
   for (const [role,sample] of Object.entries(samples)) if (sample) {
     const { block, run, lead, format, shape, fits, peers, long } = sample, level = block.numbering === 'auto' && numberingOf(block.node,stylesDoc,numberingDoc);
     // 下级标题要跟着上级重新从一数起，只有同一个多级列表才做得到。
@@ -507,10 +532,12 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     }
     const mark = peers && !follows && markOf(Number(role[1]),shape);
     if (mark && isMark(mark)) styles[role].mark = mark;
+    // 自动编号画出来是什么写法，写作时认助手手写的编号是不是重复。
+    if (peers && follows && shape && isMark(shape)) styles[role].auto = shape;
     // full：这一级多数写着全文，不只是名称，如「第一条　为了……」。
     if (countOf(shape)) Object.assign(styles[role],{ count:countOf(shape), ...(peers.filter(b => b.text.trim().length > 40).length*2 >= peers.length && { full:true }) });
     // 来样章名一类的标题前后多数都空一行的，记下来，成品也空：[前面, 后面]。
-    const blank = [-1,1].map(d => peers?.length > 1 && peers.filter(b => empty(order[at.get(b)+d])).length*2 > peers.length ? 1 : 0);
+    const blank = [-1,1].map(d => peers?.length > 1 && peers.filter(b => spaced(at.get(b)+d)).length*2 > peers.length ? 1 : 0);
     if (blank.some(Boolean)) styles[role].blank = blank;
     if (role !== 'body') above = { level:follows && level };
   }
@@ -675,7 +702,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
-  const rowed = besideOf(closing), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }) }, prototypes = JSON.stringify(styles);
+  const rowed = besideOf(closing), signed = all(docs.get(MAIN),'w:tbl').findIndex(rebuilt), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }), ...(signed >= 0 && { imprint:signed }) }, prototypes = JSON.stringify(styles);
   const protos = Object.values(styles).map(s => s.xml+(s.long?.xml || '')).join(''), counted = plainNumbering(docs,protos);
   if (counted.length) notes.push('自动编号里夹着的文字没有带进模板：'+counted.map(t => '「'+t+'」').join('')+'。需要时请在成品里补上');
   plainFonts(docs,protos);

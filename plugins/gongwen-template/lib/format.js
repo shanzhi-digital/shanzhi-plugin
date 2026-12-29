@@ -19,7 +19,8 @@ export function levelOf(numberingDoc, numId, level = '0') {
   return [child(override,'w:lvl') || all(abstract,'w:lvl').find(n => n.attrs['w:ilvl'] === level),override];
 }
 // 字的各项格式在文件里有规定的先后。
-const runOrder = 'rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout'.split(' ').map(n => 'w:'+n);
+/** 文字的排版属性，按规范要求的先后。 */
+export const runProps = 'rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout'.split(' ').map(n => 'w:'+n);
 export function createFormatter(stylesDoc, numberingDoc) {
   const root = child(stylesDoc,'w:styles'), defaults = child(root,'w:docDefaults');
   const baseRun = child(child(defaults,'w:rPrDefault'),'w:rPr'), basePara = child(child(defaults,'w:pPrDefault'),'w:pPr');
@@ -132,7 +133,7 @@ export function createFormatter(stylesDoc, numberingDoc) {
       if (!had) made.set(n.name,el(n.name,{...n.attrs}));
       else if (n.name === 'w:rFonts') for (const [key,v] of Object.entries(n.attrs)) if (!Object.keys(had.attrs).some(k => bare(k) === bare(key))) had.attrs[key] = v;
     }
-    return el('w:rPr',{},[...made.values()].sort((a,b) => runOrder.indexOf(a.name)-runOrder.indexOf(b.name)));
+    return el('w:rPr',{},[...made.values()].sort((a,b) => runProps.indexOf(a.name)-runProps.indexOf(b.name)));
   }
   /** 半角空格有多宽，以字为单位。西文字体的空格只有四分之一个字宽，中文字体是半个。 */
   function spaceWidth(run, p) {

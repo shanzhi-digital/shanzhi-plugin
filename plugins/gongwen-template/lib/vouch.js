@@ -106,7 +106,7 @@ export function skeletonOf(text) {
   return isSkeleton(kept) ? kept : '';
 }
 /** 样板里记的编号写法，数字写成「一」或「1」。整串都得是骨架。 */
-export const isMark = mark => mark === '无' || mark.length <= 24 && isSkeleton(mark.replace(/[一1]/g,'%1'));
+export const isMark = mark => typeof mark === 'string' && (/^(?:无|\(\)|[.．、] ?)$/.test(mark) || mark.length <= 24 && isSkeleton(mark.replace(/[一1]/g,'%1')));
 
 // ---- 值 ----
 const number = '[-+]?(?:\\d{1,10}(?:\\.\\d{0,16})?|\\.\\d{1,16})', measure = new RegExp('^'+number+'(?:pt|in|cm|mm|px|pc|pi|em|ex|fd|f|%)?$'), short = /^[-+]?(?:\d{1,6}(?:\.\d{0,16})?|\.\d{1,16})%?$/;

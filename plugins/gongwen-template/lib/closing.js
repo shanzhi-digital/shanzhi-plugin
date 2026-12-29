@@ -9,12 +9,14 @@ import { containers } from './graphics.js';
 const val = n => n?.attrs['w:val'], turned = p => { const n = child(child(p,'w:pPr'),'w:bidi'); return n && !['0','false','off'].includes(val(n)); };
 // 「××××年××月××日」里的叉用的是中文字体，占一个字宽。
 const han = ch => ch.codePointAt(0) > 255 || ch === '×';
-/** 一行放得下几个字。数字、字母连着的不从中间断开。 */
-function cutAt(list, limit) {
-  const over = Math.max(1,list.findIndex(c => c.x+c.wide > limit)), joined = i => i > 0 && /[\dA-Za-z]/.test(list[i].ch) && /[\dA-Za-z]/.test(list[i-1].ch) && list[i].at === list[i-1].at+1;
+/** 从第 from 个字起，一行排到第几个字之前。数字、字母连着的不从中间断开；一个字也放不下的照样放一个。 */
+function cutAt(list, from, limit) {
+  let over = from+1;
+  while (over < list.length && list[over].x+list[over].wide <= limit) over++;
+  const joined = i => i > from && i < list.length && /[\dA-Za-z]/.test(list[i].ch) && /[\dA-Za-z]/.test(list[i-1].ch) && list[i].at === list[i-1].at+1;
   let i = over;
   while (joined(i)) i--;
-  return i || over;
+  return i > from ? i : over;
 }
 /**
  * 一段字实际排成几行、每行从哪到哪，单位是二十分之一磅，从版心左边量起。字号、字距、空格各按自己那一截算。
@@ -56,17 +58,19 @@ export function linesOf(p, { paragraph, styleSize, spaceWidth, setting }, width,
   }
   const limit = width-f.right, first = Math.max(0,f.left+f.first);
   rows.forEach((row,i) => {
-    let origin = i ? Math.max(0,f.left) : first, rest = row.filter(c => c.ch.trim());
+    const rest = row.filter(c => c.ch.trim());
+    // 排到第几个字，这一行的字往左挪了多少。字的位置不改，几万字的一段才不用一遍遍复制。
+    let origin = i ? Math.max(0,f.left) : first, head = 0, back = 0;
     // 靠右的一行，Word 把行尾的空格也算进宽度，字被往左顶；空格多宽是估的，超出两个字以内当顶满一行，再多就说不准，不算。居中的只有不间断空格这一类确定要算。
     const ends = [rest.at(-1),row.findLast(c => f.align === 'right' && !hang || !/[ \u3000]/.test(c.ch))].map(c => c ? c.x+c.wide : 0), after = ends[1]-ends[0];
-    while (rest.length) {
-      const last = rest.at(-1), over = last.x+last.wide-limit, lead = rest[0].x-origin;
+    while (head < rest.length) {
+      const last = rest.at(-1), over = last.x-back+last.wide-limit, lead = rest[head].x-back-origin;
       // 空格实际多宽要看用户的字体，估不准。前面空着、字也不多的一行，来样原来放得下，正好顶到右边。
-      const slip = over > 0 && lead > 0 && last.x+last.wide-rest[0].x < limit*0.8 ? over : 0, part = rest.slice(0,over > slip+last.size*0.3 ? cutAt(rest,limit) : rest.length), end = part.at(-1), stop = part.length;
-      const from = part[0].x-slip, to = end.x+end.wide-slip, spare = limit-to, room = spare-(stop < rest.length || after > spare+last.size*2 ? 0 : Math.min(after,Math.max(0,spare))), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
-      lines.push({slip,from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-slip+shift,to:c.x+c.wide-slip+shift}))});
-      rest = rest.slice(stop);
-      if (rest.length) { const back = rest[0].x-(origin = Math.max(0,f.left)); rest = rest.map(c => ({...c,x:c.x-back})); }
+      const slip = over > 0 && lead > 0 && last.x+last.wide-rest[head].x < limit*0.8 ? over : 0, stop = over > slip+last.size*0.3 ? cutAt(rest,head,limit+back) : rest.length, part = rest.slice(head,stop), end = part.at(-1), by = back+slip;
+      const from = part[0].x-by, to = end.x+end.wide-by, spare = limit-to, room = spare-(stop < rest.length || after > spare+last.size*2 ? 0 : Math.min(after,Math.max(0,spare))), shift = f.align === 'right' ? room : f.align === 'center' ? room/2 : 0;
+      lines.push({slip,from:from+shift,to:to+shift,text:part.map(c => c.ch).join(''),chars:part.map(c => ({at:c.at,from:c.x-by+shift,to:c.x+c.wide-by+shift}))});
+      head = stop;
+      if (head < rest.length) back = rest[head].x-(origin = Math.max(0,f.left));
     }
   });
   // 写着从右往左排的，左右是反的。
@@ -82,9 +86,9 @@ export function rowsOf(p, formatter, area, split = list => list.length) {
   return { f, u, align:f.align, lines, hung:f.align === 'right' && /[ \u3000]$/.test(f.text) && linesOf(p,formatter,area,0.5,true) };
 }
 const sides = { left:l => l.from, mid:l => (l.from+l.to)/2, right:l => l.to };
-/** 行尾的空格也有软件不算。算上以后挨着的几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。 */
+/** 行尾的空格也有软件不算。算上以后挨着的几行是散的，就不算；几行摆法不一样的，不算才对得齐也不算。靠右的「年　月　日」年份空着，前面留着两个字的地方，敲了几个空格都从那里算起。 */
 export function skipsTails(rows) {
-  const u = Math.max(...rows.map(r => r.u)), apart = key => { const list = rows.flatMap(r => r[key] || r.lines); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
+  const u = Math.max(...rows.map(r => r.u)), apart = key => { const list = rows.flatMap(r => (r[key] || r.lines).map(l => r.align === 'right' && /^年/.test(l.text) ? {...l,from:l.from-u*2} : l)); return Math.min(...Object.values(sides).map(side => Math.max(...list.map(side))-Math.min(...list.map(side)))); };
   return rows.some(r => r.hung) && (rows.every(r => r.align === 'right' && r.lines.length) ? apart('lines') >= u*2.5 : apart('hung') < apart('lines')-u/2);
 }
 
@@ -132,7 +136,7 @@ export function readClosing(main, blocks, formatter) {
     const plain = !b.cell && simple(b), dated = !b.cell && b.disposition === 'FIELD' && b.slots.find(isDate);
     if (!plain && !dated) { open = null; continue; }
     const area = width(b.node), { f, u, lines, hung } = rowsOf(b.node,formatter,area,list => b.slots.reduce((n,s) => n+list.filter(l => l.chars.some(c => c.at >= s.start && c.at < s.end)).length,0));
-    const spots = (s, lines) => lines.map(l => l.chars.filter(c => c.at >= s.start && c.at < s.end)).filter(list => list.length).map(list => ({from:list[0].from,to:list.at(-1).to})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
+    const spots = (s, lines) => lines.map(l => ({ l, list:l.chars.filter(c => c.at >= s.start && c.at < s.end) })).filter(({list}) => list.length).map(({l,list}) => ({from:list[0].from,to:list.at(-1).to,text:l.text})), on = s => lines.findIndex(l => l.chars.some(c => c.at >= s.start && c.at < s.end)), gap = (a, c) => b.text.slice(a.end,c.start).length, breaks = all(b.node,'w:br').some(isBreak);
     // 单位和日期写在一段里的，拆成两行；日期开头还挤在单位那一行上的，看不出准位置，跟着单位。中间空得多、又排得进一行的，是并排的两栏。
     if (b.slots.length > 1 && (!b.slots.some(isDate) || b.slots.every(isDate) || b.slots.some((s,i) => i && !breaks && gap(b.slots[i-1],s) >= 4 && on(s) === on(b.slots[i-1])))) { open = null; continue; }
     // 前面写着别的栏目的日期，自己不动，给没有准位置的单位作参照。
