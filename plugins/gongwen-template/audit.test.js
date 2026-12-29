@@ -415,3 +415,13 @@ test('a sentence the person agreed to keep beside a mark can be saved, dates and
   // 同意的只是这一段，别处不同的旧句子留在母版里还是不行。
   const other='经研究决定由办公室牵头负责此项工作', two=change(parse(left('{{标题}}'),left('{{正文}}'),left(long),left(other+'{{备注}}')),[]); const mixed=change(two,[{id:at(two,long).id,disposition:'FIELD'}]); mixed.blocks=mixed.blocks.map(b=>b.disposition==='REVIEW'?{...b,disposition:'FIELD'}:b); assert.throws(()=>compileTemplate(mixed),{code:'RESIDUE',message:new RegExp(other)});
 });
+test('a line the person chose to keep, a table title or a column name, is not taken for old words at the last check',()=>{
+  const save=q=>{const c=compileTemplate(q); return {text:master(q).text,notes:c.notes.join(),stops:checkTemplate(q,c).stops};};
+  const keep=line=>{const q=parse(left('{{标题}}'),left('{{正文}}'),left(line),left('{{落款}}')), b=at(q,line); assert.equal(b.disposition,'REVIEW',line); return change(q,[{id:b.id,disposition:'KEEP'}]);};
+  for(const line of ['2026年度专业技术人员考核情况登记表','专业技术人员年度考核情况统计表']){ const {text,notes,stops}=save(keep(line)); assert.deepEqual(stops,[],line); assert.match(text,new RegExp(line)); assert.match(notes,new RegExp('请核对[^]*「'+line+'」')); }
+  // 点头的是表名，普通的话、带号码的照旧留不下来。
+  for(const line of ['请各部门于本周五前报送预算调整文件','专业技术人员考核登记表13800001111表']) assert.throws(()=>compileTemplate(keep(line)),{code:'RESIDUE'},line);
+  // 红头、栏目名在别处又写了一遍的，也不算旧原句。
+  const head='示例市青禾区人民政府办公室文件', twice=parse(para(head,'center',36,0,'<w:color w:val="FF0000"/>'),left('{{标题}}'),left('{{正文}}'),left(head+'。请查收。')); assert.equal(at(twice,head).disposition,'KEEP'); assert.ok(twice.historical.has(head));
+  assert.deepEqual(save(change(twice,twice.blocks.filter(b=>b.disposition==='REVIEW').map(b=>({id:b.id,disposition:'REMOVE'})))).stops,[]);
+});
