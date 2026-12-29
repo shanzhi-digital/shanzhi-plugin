@@ -2,12 +2,12 @@ import { check, humanOnly } from './common.js';
 import { flowEligible, inPlace } from './blocks.js';
 import { cellKey, dropStray, harmonize, leaveBlank, markNames, nameField, settingKeys, spaces } from './structure.js';
 import { reconcile } from './review.js';
-import { brief, whole } from './sight.js';
+import { brief, copied, whole } from './sight.js';
 
 const settable = ['label','required','policy','kind'];
 /** 用户逐段修改归属、字段名称和限制。改过的段落记在 manual，改过的设置记在 edits，重新识别后照样放回去。 */
 export function change(parsed, changes) {
-  const blocks = brief(parsed.blocks.map(b => ({...b,slots:b.slots.map(s => ({...s}))}))), at = new Map(blocks.map((b,i) => [b.id,i]));
+  const blocks = brief(parsed.blocks.map(copied)), at = new Map(blocks.map((b,i) => [b.id,i]));
   const manual = new Map(parsed.manual), edits = new Map(parsed.edits), edited = [];
   // 改的是文本框旧画法那一份的，算在正本上。
   changes = changes.map(x => { const twin = blocks[at.get(x.id)]?.twin; return twin ? {...x,id:twin} : x; });

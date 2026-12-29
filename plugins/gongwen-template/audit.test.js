@@ -11,6 +11,7 @@ import {judge,plainHead,plainName,unsure} from './lib/kept.js';
 import {unsaid} from './lib/ledger.js';
 import {checkTemplate} from './lib/verify.js';
 import {blankClosing,contentNotes} from './lib/content.js';
+import {harmonize} from './lib/structure.js';
 const para=(t,align='left',size=16,indent=0,extra='')=>'<w:p><w:pPr>'+(indent?'<w:ind w:firstLine="'+indent+'"/>':'')+'<w:jc w:val="'+align+'"/></w:pPr><w:r><w:rPr>'+extra+'<w:sz w:val="'+size*2+'"/></w:rPr><w:t xml:space="preserve">'+t+'</w:t></w:r></w:p>';
 const title=(t,size=22)=>para(t,'center',size), body=t=>para(t,'left',16,640), left=t=>para(t), right=t=>para(t,'right'), blank='<w:p/>';
 const table=(...rows)=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map(t=>'<w:tc>'+para(t)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
@@ -354,5 +355,44 @@ test('numbers given to fields of the same name stay clear of the names written i
   for(const [name,rows] of [['联系人2',two],['附注2',notes],['签发人2',[left('签发人：陈晴'),left('签发人：梁光')]]]){
     const odd='备用说明一行', q=parse(notice(),closing,rows,left(odd)), next=change(q,[{id:at(q,odd).id,disposition:'FIELD',label:name}]);
     for(const x of [next,put(next,'date','2026年11月8日')]){ const list=all(x); assert.equal(new Set(list).size,list.length,list.join()); assert.equal(slot(x,odd).label,name); }
+  }
+});
+test('changing one line never renumbers the units and people elsewhere, and what was first keeps its own settings',()=>{
+  const base=(...rows)=>parse(left('{{标题}}'),left('{{正文}}'),...rows), told=q=>q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots.map(s=>s.label+(s.required?'':'?')):[]);
+  const q=base(left('青禾发展局'),left('2026年4月3日'),left('原稿限本次使用{{备注}}')); assert.deepEqual(told(q),['公文标题','落款机关','成文日期']);
+  // 只改了必填、没有改名称，也不把名称占住。
+  const next=change(q,[{id:at(q,'原稿限本次使用{{备注}}').id,disposition:'FIELD',policy:'user_only',required:false}]); assert.deepEqual(told(next),['公文标题','落款机关','成文日期','备注?']); assert.equal(slot(next,'青禾发展局').key,'signer');
+  // 前一位清掉以后，后一位排回第一，必填照它自己的来。
+  const two=parse(left('签发人：马强'),left('签发人：陈澄'),left('{{标题}}'),left('{{正文}}')); assert.deepEqual(told(two),['签发人','签发人2','公文标题']);
+  const one=change(two,[{id:at(two,'签发人：马强').id,disposition:'REMOVE'}]); assert.deepEqual([slot(one,'签发人：陈澄').key,slot(one,'签发人：陈澄').required],['issuer_person',true]);
+  const units=['示例市教育局','示例市财政局'].map((text,i)=>({id:'b'+(i+1),part:'word/document.xml',text,node:{name:'w:p',children:[]},disposition:'FIELD',role:'signer',slots:[{key:'signer',label:'落款机关',start:0,end:6,required:true,policy:'user_only'}]})), seen=()=>units.filter(b=>b.disposition==='FIELD').map(b=>b.slots[0].label+(b.slots[0].required?'':'?'));
+  harmonize(units); assert.deepEqual(seen(),['落款机关','落款机关2?']); units[0].disposition='REMOVE'; harmonize(units); assert.deepEqual(seen(),['落款机关']);
+});
+test('a number given to a field also stays clear of the name of a mark in the sample',()=>{
+  const q=parse(left('签发人：马强'),left('签发人：陈澄'),left('{{标题}}'),left('{{正文}}'),left('{{签发人2}}')), all=q.blocks.flatMap(b=>b.disposition==='FIELD'?b.slots:[]);
+  assert.deepEqual(all.map(s=>s.label),['签发人','签发人3','公文标题','签发人2']); assert.equal(new Set(all.map(s=>s.key)).size,4); assert.equal(slot(q,'签发人：陈澄').policy,'user_only');
+});
+test('two people or two columns on the line of the one who signs are each filled in their own place',()=>{
+  const row=(a,gap,b)=>'<w:p>'+[a,gap,b].map(x=>'<w:r>'+(x.startsWith('<')?x:'<w:t xml:space="preserve">'+x+'</w:t>')+'</w:r>').join('')+'</w:p>', made=(...x)=>{const q=parse(row(...x),left('{{标题}}'),left('{{正文}}')), b=q.blocks[0]; assert.equal(b.spare,undefined); assert.doesNotMatch(q.warnings.join(),/超过 12 处/); return b.slots.map(s=>[s.label+(s.required?'':'?'),b.text.slice(0,s.start).split(/[\t\n]|\s{2,}/).length,b.text.slice(s.start,s.end)].join(' ').trim());};
+  for(const gap of ['<w:tab/>','<w:br/>','　　　']){
+    assert.deepEqual(made('签发人：郑方',gap,'会签人：陈骁'),['签发人 1 郑方','会签人? 2 陈骁'],gap); assert.deepEqual(made('签发人：郑方',gap,'签发人：钱航'),['签发人 1 郑方','签发人2 2 钱航'],gap);
+    assert.deepEqual(made('会签人：陈骁',gap,'签发人：郑方'),['会签人? 1 陈骁','签发人 2 郑方'],gap); assert.deepEqual(made('签发人：郑方',gap,'联系电话：0000-1234567'),['签发人 1 郑方','联系电话? 2 0000-1234567'],gap);
+    // 前面还写着文号的，也一样分开。
+    for(const [next,label] of [['会签人：陈骁','会签人?'],['签发人：钱航','签发人2']]){ const q=parse(row('示字〔2026〕1号　　签发人：郑方',gap,next),left('{{标题}}'),left('{{正文}}')), b=q.blocks[0]; assert.deepEqual(b.slots.map(s=>s.label+(s.required?'':'?')+' '+b.text.slice(s.start,s.end)),['发文字号 示字〔2026〕1号','签发人 郑方',label+' '+next.slice(4)],gap+next); }
+    // 空着的留在自己的栏目名后面，不会填到下一栏去。
+    assert.deepEqual(made('签发人：',gap,'会签人：陈骁'),['签发人? 1','会签人? 2 陈骁'],gap); assert.deepEqual(made('签发人：郑方',gap,'签发人：'),['签发人 1 郑方','签发人2? 2'],gap);
+  }
+});
+test('one person who signs in two places keeps the name and limits given, after either place is cleared',()=>{
+  const q=parse(Array(49).fill(blank),left('签发人：胡森'),left('签发人：胡森'),left('{{标题}}'),left('{{正文}}'),left('南府发展局'),left('2026年5月7日')), both=x=>x.blocks.filter(b=>b.text==='签发人：胡森'), told=x=>both(x).filter(b=>b.disposition==='FIELD').map(b=>b.slots[0].label+(b.slots[0].required?'':'?')), body=q.blocks.find(b=>b.text==='{{正文}}').id;
+  for(const [edited,cleared] of [[1,1],[0,1],[1,0]]){
+    const named=change(q,[{id:both(q)[edited].id,disposition:'FIELD',label:'联发签发人',required:false}]); assert.deepEqual(told(named),['联发签发人?','联发签发人?']);
+    const next=change(named,[{id:both(q)[cleared].id,disposition:'REMOVE'}]); assert.deepEqual(told(next),['联发签发人?']); assert.deepEqual(told(on(next,pick(next,'body_start',[body]))),['联发签发人?']);
+  }
+});
+test('a line of marks alone that waits for the person is listed, cleared ones are not',()=>{
+  for(const x of ['☐☐','√','……','×××']){
+    const q=parse(left('{{标题}}'),left('{{正文}}'),left(x)), b=at(q,x); assert.equal(b.disposition,'REVIEW',x); assert.throws(()=>compileTemplate(q),{code:'REVIEW'}); const told=unsaid(q); assert.deepEqual([told.total,told.open,told.lines[0].text],[1,1,x]);
+    const done=change(q,[{id:b.id,disposition:'REMOVE'}]); assert.equal(unsaid(done).total,0); compileTemplate(done);
   }
 });
