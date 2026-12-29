@@ -108,11 +108,14 @@ function describe(item, ids, byId) {
   if (item === 'body_start' || item === 'appendix') return text ? '从'+text+'开始' : item === 'appendix' ? '没有附件' : '没有正文';
   return item === 'body_end' ? text ? '到'+text+'为止' : '没有正文' : text || '来样里没有';
 }
+const moved = b => /^(?:head|tail)$/.test(b?.column) && b.disposition !== 'FLOW';
 /** 识别时排在第二位的那一种，写给用户比一比。没有记下具体位置时返回空，本身就说不通时返回 null。 */
 function otherwise(parsed, item) {
   const byId = new Map(parsed.blocks.map(b => [b.id,b])), now = current(parsed,item);
   const at = parsed.structure.doubts.find(d => d.item === item)?.alternatives.find(a => a.at && a.at.join() !== now.join())?.at;
   if (!at) return '';
+  // 「地点：」那一行已经当栏目移出去了，正文不会从它开始。
+  if (item.startsWith('body_') && at.some(id => moved(byId.get(id)))) return null;
   // 不像单位也不像签字栏的一句话当不了落款，附件里的日期也不是成文日期。
   const added = at.filter(id => !now.includes(id)).map(id => byId.get(id));
   if (added.length && (item === 'signer' && !added.some(b => signable(b.text)) || item === 'date' && added.every(b => b.old === 'appendix'))) return null;
@@ -132,11 +135,16 @@ function explain(parsed, next, picks, item, byId) {
   return [...(picks[item].length || !sides.length ? [describe(item,picks[item],byId)] : []),...sides].join('，');
 }
 const bulk = list => { const text = list.filter(b => !b.cell && b.text.trim()).length; return [text && text+' 段文字',list.some(b => b.cell) && '表格'].filter(Boolean).join('和'); };
+// 短的一行一行列全，用户才看得出里面有没有要留的；大段的旧文字只写开头和有几段。
+function listing(list) {
+  const short = list.filter(b => normal(b.text).length < 40), long = list.length-short.length, named = short.slice(0,30).map(b => '「'+clip(b.text,40)+'」').join('');
+  return (short.length ? '短的有 '+short.length+' 段：'+named+(short.length > 30 ? '等' : '')+'。' : '')+(long ? '长的有 '+long+' 段，从「'+clip(list.find(b => normal(b.text).length >= 40).text)+'」开始。' : '');
+}
 // 没有归入正文、又说不清是什么的大段文字，识别可能有误，整批问一次要不要。
 function leftovers(blocks) {
   const other = blocks.filter(b => b.part === MAIN && !b.box && !b.readOnly && b.disposition === 'REVIEW' && !b.old && !b.apart && !b.cell);
   return other.some(b => normal(b.text).length >= 40) ? [{ item:'other_text', lines:other.map(b => b.id), clear:other.map(b => b.id), text:'清除这些文字',
-    reason:'还有 '+other.length+' 段文字没有归入正文，从「'+clip(other[0].text)+'」开始，要不要清除？' }] : [];
+    reason:'还有 '+other.length+' 段文字没有归入正文，要不要清除？'+listing(other) }] : [];
 }
 // 旧附件、旧正文里的表格每次都要重写，默认已经清除，只告诉用户一声。选了逐段处理以后还可以改回来。
 const olds = { contents_text:['contents','旧目录'], body_text:['body','旧正文里的表格'], appendix_text:['appendix','旧附件'] };
@@ -229,6 +237,9 @@ export function hints(parsed, doubts = openDoubts(parsed)) {
       if (!found.has(item)) found.set(item,d.reason);
     }
   }
+  // 留在正文里的几栏，写新公文时要写进正文里。
+  const kept = parsed.blocks.filter(b => b.column && b.disposition === 'FLOW');
+  if (kept.length && !over('body_start') && !over('body_end')) found.set('body_start',(found.has('body_start') ? found.get('body_start')+'；' : '')+'正文里的'+kept.slice(0,3).map(b => '「'+clip(b.text.replace(/[:：][^]*$/,''),12)+'」').join('')+(kept.length > 3 ? '等 '+kept.length+' 行' : '')+'会跟着正文一起重写，写新公文时请把这几栏写进要求里'+(kept[0].column === 'head' ? '。每次都要单独填的，请把正文开头改到它们下面一段' : ''));
   return order.filter(item => found.has(item)).map(item => ({ item, reason:found.get(item) }));
 }
 /** 已经放进提问里、等用户一次决定的段落，核对卡不再逐段列出。 */

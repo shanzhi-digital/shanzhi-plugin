@@ -61,7 +61,9 @@ export function columnTitle(text) {
 // 用来说明是谁的几个词，认姓名栏时也用。
 export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限';
 // 识别时多认的：联系方式多几种写法，名称可以停在一类人（「申请者」「监理员」）、一个步骤或者栏目词上。全部由通用词拼成，拼不出人名和单位名。
-const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords].join('|'),sign:word.sign+'|印(?:指印|手印)'};
+// 正文开头结尾那几栏常用的词，会议、课题、作品、案件各一批。每个都是说一种事的普通词，凑不成人名和单位名；单字一律不收。
+const matters = '成员|议题|议程|主审|指导|案由|住所地?|领域|年份|年限|年度|品牌|规格|型号|版本号?|经费号?|产品|作品|参赛|书稿|研究|课题|编写|审稿|责任编辑|听证员?|听证组|陈述人|书记员|住址|主体资格|证照|毕业|团队|汇报人|列席人|承担|联络员|被?行政处罚人|被?处罚|会议|现场|专职|兼职|出访';
+const contact = '(?:统一社会信用代码|固定电话|座机(?:号码?)?|(?:电子|邮政)信箱|'+contactName+')', wide = {end:[ending,'部室','(?:'+word.kind+'|'+steps+')(?:人|者|员)',personName,contact,steps,columnWords,matters].join('|'),sign:word.sign+'|印(?:指印|手印)|签[字名章]处'};
 const wideWords = new RegExp('^(?!'+word.link+')(?:'+[wide.end,word.kind,wide.sign,word.link,roleWords].join('|')+')+$'), wideEnd = new RegExp('(?:'+wide.end+')$'), wideTail = new RegExp('(?:'+wide.sign+'|'+word.link+')+$');
 /**
  * 识别时认不认作栏目名，比 columnTitle 宽一些。只有 columnTitle 不认得的才算多认，要写进 names，编译时才放行，保存前照样列给用户核对。
@@ -108,8 +110,9 @@ function ownLabels(text, titled) {
   return onlyLabels(rest) || rest.length <= 2000 && rest.split(/[:：_]/).every(x => is(x) || x.split(/\s{2,}|\t|(?=[（(][^（()）]*[）)]\s*$)/).every(is));
 }
 // 「时　间：」「参会人员：」一类短名称带着冒号的一行，和用制表位、一大段空格隔开的「时间　　　上午9点」。名称是什么都行，只看排法；能不能留在母版里另由 onlyLabels 定。
-const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：]\s*(.*?)\s*$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(\S.*?)?\s*$/s;
-const vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]〔〕【】]*$/, leads = /(?:如下|下列|以下|包括|分别(?:为|是)|其中|名单)[^。]{0,12}[:：。]?$|[:：]$/, sentence = /[。；;!！?？]$/;
+// 冒号后面整段取下来再去掉两头的空白，不在正则里去：中间隔着一长串空格的会越算越慢。
+const shaped = /^\s*(?![（(]?(?:\d|[一二三四五六七八九十]+[、.．）)]|第[一二三四五六七八九十\d]+(?:[条章节项]|部分)))([\u4e00-\u9fa5][^:：。，；;,!！?？《》“”]{0,18}?)\s*[:：](.*)$/s, tabbed = /^\s*([\u4e00-\u9fa5](?:[\u4e00-\u9fa5]| (?=[\u4e00-\u9fa5])){1,10})(?:\t|\s{3,})(.*)$/s;
+const toWhom = /(?:局|厅|委|办|部|处|室|院|校|会|中心|公司|政府|单位|机关|组织|同志|先生|女士|们)(?:\([^()]*\))?$/, vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]〔〕【】]*$/, leads = /(?:如下|下列|以下|包括|分别(?:为|是)|其中|名单)[^。]{0,12}[:：。]?$|[:：]$/, sentence = /[。；;!！?？]$/;
 /**
  * 正文区里成组的栏目：连着两行以上都是「短名称：内容」，名称不相同，后面和叙述分得开；或者有空着等人填的。
  * rows 是正文区里有字的每一段，按先后排：text、heading（标题或编了号的一条）、listed（附件条目）、gap（上面空了一行）。返回每一段的 'head'、'tail'、'mid' 或空。
@@ -117,22 +120,29 @@ const vacant = /^[_\s\-—XＸx×〇○Oo*＊.．…年月日时分（）()\[\]�
  */
 export function columnGroups(rows) {
   const place = rows.map(() => ''), texts = rows.map(r => r.text.trim()), numbered = rows.findIndex(r => r.heading), read = i => {
-    const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]);
-    return name && name.length <= 14 && !/如下|下列|以下/.test(name) && (shaped.test(r.text) || readsAsTitle(name)) ? {name,value:m[2] || ''} : null;
+    const r = rows[i], m = r && !r.heading && !r.listed && (shaped.exec(r.text) || tabbed.exec(r.text)), name = m && normal(m[1]), value = m && m[2].trim();
+    // 「示例市教育局：」「各示例单位：」冒号后面空着的，是写给谁的，不是栏目。
+    const to = name && !value && toWhom.test(name) && !readsAsTitle(name);
+    return name && !to && name.length <= 14 && !/如下|下列|以下/.test(name) && (shaped.test(r.text) || readsAsTitle(name)) ? {name,value} : null;
   };
   // 名单、说明写不下，折到下面的几行，跟着上一栏。再往下还要有别的栏目。
   const folded = i => { let j = i; while (j < i+4 && rows[j] && !rows[j].heading && !rows[j].listed && texts[j].length <= 60 && !/[:：。]/.test(texts[j])) j++; return j > i && !!read(j); };
   // 「陈某某　　吕某某」一排姓名接着一排，后面没有别的栏目也是同一栏的。
   const roll = t => /^[\u4e00-\u9fa5、\s]+$/.test(t) && /[\u4e00-\u9fa5]\s+[\u4e00-\u9fa5]/.test(t);
+  // 最后一行只剩一个人的，紧跟着才算。
+  const rolls = i => !!rows[i] && !rows[i].heading && !rows[i].listed && (roll(texts[i]) || !rows[i].gap && /^[\u4e00-\u9fa5]{2,3}$/.test(texts[i]));
+  const long = x => sentence.test(x.value) && x.value.length >= 15;
   for (let i = 0; i < rows.length; i++) {
     const own = [];
     let k = i;
-    for (let x, last = ''; (x = read(k)) || own.length >= 2 && (folded(k) || roll(last) && roll(texts[k] || '')); k++) { if (x) own.push(x); last = x ? x.value : texts[k]; }
+    for (let x, rolled = false; (x = read(k)) || own.length >= 2 && (folded(k) || rolled && rolls(k)); k++) { if (x) own.push(x); rolled = x ? roll(x.value) : true; }
+    // 开头几栏下面紧接着「认定的事实：经调查，……。」写成整句的，从那一行起是正文。
+    while (!i && own.length > 2 && long(own.at(-1)) && k > 1 && read(k-1)) { own.pop(); k--; }
     const names = new Set(own.map(x => x.name)).size;
     if (names < 2) continue;
     // 分得开：后面空了一行，是标题、附件，或者一段写完整的话。
     const below = rows[k], apart = !below || below.heading || below.listed || below.gap || texts[k].length >= 25 || sentence.test(texts[k]), blank = own.some(x => vacant.test(x.value));
-    const told = own.filter(x => sentence.test(x.value) && x.value.length >= 15).length*2 >= own.length, inside = i > 0 && (leads.test(texts[i-1]) || rows[i-1].heading || k < rows.length && numbered >= 0 && numbered < i);
+    const told = own.filter(long).length*2 >= own.length, inside = i > 0 && (leads.test(texts[i-1]) || rows[i-1].heading || k < rows.length && numbered >= 0 && numbered < i);
     if (names*2 >= own.length && !told && !inside && (blank || apart) && (i > 0 || rows.slice(k).some(r => !r.listed))) place.fill(i ? k < rows.length ? 'mid' : 'tail' : 'head',i,k);
     i = k-1;
   }
