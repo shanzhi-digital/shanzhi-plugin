@@ -183,7 +183,7 @@ export function describeLines(blocks,docs,mainPart = 'word/document.xml') {
       continue;
     }
     const f = formatter.paragraph(b.node), newPage = child(child(b.node,'w:pPr'),'w:pageBreakBefore');
-    lines.push({ id:b.id, text:b.text, align:visualAlign({...f,text:b.text},width), size:f.size, bold:f.bold, red:f.red, font:f.font,
+    lines.push({ id:b.id, text:b.text, align:visualAlign(f,width), size:f.size, bold:f.bold, red:f.red, font:f.font,
       indent:Math.round(f.indent), gap, rule, newPage:broken || !!newPage && !off(val(newPage)), cell:!!b.cell, ...(b.cell ? {row:b.row} : {}) });
     gap = 0;
     rule = hasRule;

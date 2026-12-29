@@ -10,6 +10,7 @@ import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
 import { startsWithSurname } from './person.js';
 import { plainName } from './kept.js';
 import { spelled } from './carry.js';
+import { seen, sighted } from './sight.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
 
 export { MAIN, fieldBlock, normal };
@@ -93,11 +94,17 @@ function dropDeleted(n) {
   const erased = c => c.name === 'w:p' ? !!child(child(c,'w:pPr'),'w:rPr')?.children.some(gone) && !remains(c)
     : c.name === 'w:tr' ? !!child(c,'w:trPr')?.children.some(gone) && !remains(c) : c.emptied;
   if (!n.children.some(erased)) return;
-  const blocks = n.children.filter(c => ['w:p','w:tbl','w:sdt'].includes(c.name)), out = new Set();
+  const blocks = n.children.filter(c => ['w:p','w:tbl','w:sdt'].includes(c.name)), out = new Set(), lost = blocks.map(erased), below = [], heirs = [];
+  // 每一段下面第一段没删的、第一处分节，从后往前先记好，删了几千段也只走一遍。
+  for (let i = blocks.length-1, next, heir = child(n,'w:sectPr'); i >= 0; i--) {
+    below[i] = next; heirs[i] = heir;
+    if (!lost[i]) next = blocks[i];
+    heir = child(child(blocks[i],'w:pPr'),'w:sectPr') || heir;
+  }
   let last, filled = false;
   for (const [i,c] of blocks.entries()) {
-    if (!erased(c)) { last = c; filled = !child(child(c,'w:pPr'),'w:sectPr'); continue; }
-    const props = child(c,'w:pPr'), section = child(props,'w:sectPr'), next = blocks.slice(i+1).find(x => !erased(x));
+    if (!lost[i]) { last = c; filled = !child(child(c,'w:pPr'),'w:sectPr'); continue; }
+    const props = child(c,'w:pPr'), section = child(props,'w:sectPr'), next = below[i];
     if (c.name === 'w:p' && (section ? filled : next ? last?.name === 'w:tbl' && next.name === 'w:tbl' : last?.name !== 'w:p')) {
       // 单元格和文本框里至少要有一段，两张表格之间也要隔一段。这一节还有内容的，分节也要留。
       props.children = props.children.filter(x => x.name !== 'w:numPr');
@@ -106,7 +113,7 @@ function dropDeleted(n) {
     }
     // 整节都删掉的，分节跟着去掉。下一节没有自己的页眉页脚时用的是这一节的，交给它。
     if (section) {
-      const heir = blocks.slice(i+1).map(x => child(child(x,'w:pPr'),'w:sectPr')).find(Boolean) || child(n,'w:sectPr'), key = x => x.name+x.attrs['w:type'];
+      const heir = heirs[i], key = x => x.name+x.attrs['w:type'];
       if (heir) heir.children.unshift(...section.children.filter(x => /^w:(?:header|footer)Reference$/.test(x.name) && !heir.children.some(y => key(y) === key(x))));
     }
     out.add(c);
@@ -274,11 +281,22 @@ function approvalLines(group) {
   if (name.length <= 16 && isApprovalLabel(name) && !first.slots.some(s=>s.start<prefix.length)) return 1;
   return 0;
 }
-// 签批栏里写在末尾、没有数字的「年　月　日」是印好的，等人手写。一句话中间的不算。中文数字连着两个才算年份，「张三」不算。
-const blankDay = /(?<!(?:\d|[〇○零一二三四五六七八九十]{2})[\s_＿]*)(?:^|[\s_＿]+|(?<=[:：)）]))年[\s_＿]*月[\s_＿]*日(?=[\s_＿]*$)/;
+/**
+ * 签批栏里写在末尾、没有数字的「年　月　日」是印好的，等人手写，返回从第几个字到第几个字。一句话中间的不算。中文数字连着两个才算年份，「张三」不算。
+ * 从末尾往前一个字一个字认，前面隔着多长的空白都只走一遍。
+ */
+function blankDay(text) {
+  let at = text.length;
+  const skip = () => { while (at && /[\s_＿]/.test(text[at-1])) at--; }, ends = [];
+  for (const ch of '日月年') { skip(); if (text[at-1] !== ch) return null; ends.push(at--); }
+  const year = at;
+  skip();
+  if (at && at === year && !/[:：)）]/.test(text[at-1]) || /(?:\d|[〇○零一二三四五六七八九十]{2})$/.test(text.slice(Math.max(0,at-2),at))) return null;
+  return [at,ends[0]];
+}
 /** 清空签批栏的一段，只清填过的内容：栏目名（前 end 个字）和空白的日期留下，手写签名、勾选符号一律去掉。整段都没填过的原样留着。 */
 function clearFilled(b, end = 0) {
-  const { text } = b, day = blankDay.exec(text.slice(end)), [from,to] = titleRow(text) ? [0,text.length] : day ? [end+day.index,end+day.index+day[0].length] : [0,end];
+  const { text } = b, day = blankDay(text.slice(end)), [from,to] = titleRow(text) ? [0,text.length] : day ? day.map(i => end+i) : [0,end];
   if (!to || !text.trim()) return clearApproval(b);
   let at = 0;
   const kept = i => i < end || i >= from && i < to;
@@ -391,10 +409,11 @@ function formRows(doc, byNode) {
     const rowText = groups.flat().map(b=>b.text).join('').replace(/\s/g,'');
     // 写明「抄送：」的是版记。印发机关和日期那一行要看它在全文的什么位置，由 printRows 认。
     if (!approvals.some(Boolean) && /^(?:抄送|分送|送)[:：]/.test(rowText)) {
-      for (const b of groups.flat()) {
+      const own = groups.flat(), host = own.find(b => b.text.trim());
+      for (const b of own) {
         b.role = 'banji';
         // 抄送的机关写在旁边几格、下面几段的，跟着那一栏一起换。
-        if (!b.slots.length) Object.assign(b,{disposition:'REMOVE',gone:'joined'});
+        if (!b.slots.length) Object.assign(b,{disposition:'REMOVE',gone:'joined',into:host.id});
       }
       continue;
     }
@@ -540,7 +559,7 @@ export function parseDocx(bytes) {
           if (at >= 0) block.twin = list.splice(at,1)[0].id;
         }
         blocks.push(block);
-        originalTexts.push(text);
+        originalTexts.push(seen(n));
         size += text.length;
         // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一万段、一百万字，一超过就不再往下读。
         check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
@@ -579,7 +598,7 @@ export function parseDocx(bytes) {
   check(all(docs.get(MAIN),'w:body').length === 1 && child(child(docs.get(MAIN),'w:document'),'w:body') && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
   matchControls(blocks);
   // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
-  const base = blocks.map((b,i) => ({...b,original:originalTexts[i]}));
+  const base = blocks.map((b,i) => ({...sighted(b),original:originalTexts[i]}));
   const found = recognize(base,docs);
   if (found.blocks.some(b => b.headed && b.disposition === 'KEEP')) warnings.add('页眉里的大红字当作红头留在了模板里，请在预览中核对单位名称，不需要的请改为清除。');
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');

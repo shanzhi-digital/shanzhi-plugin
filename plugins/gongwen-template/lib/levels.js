@@ -53,19 +53,27 @@ function marksOf(flow, docs) {
  * 自动编号的算接着数。章在每一部分里、节在每一章里、条在每一章里都可以从头数。
  */
 function linked(main, flow, marks) {
-  const seen = {}, last = {}, fresh = {}, place = new Map(main.map((b,i) => [b,i]));
+  const seen = {}, last = {}, fresh = {}, place = new Map(main.map((b,i) => [b,i])), told = new Map();
   const list = flow.map(b => ({b,m:marks.get(b)})).filter(x => big.includes(x.m?.kind));
-  for (const [i,{b,m}] of list.entries()) {
+  // 一段里写到的「第几章」「第几条」，全文都看，只看一遍。front 是写在这一段最前面的。
+  const mentions = x => {
+    if (!told.has(x)) { const t = (x.full ?? x.text).normalize('NFKC'), first = t.search(/\S/); told.set(x,[...t.matchAll(within)].map(y => ({kind:kindOf(y[2]),at:ordinal(y[1]),front:y.index <= first}))); }
+    return told.get(x);
+  };
+  // 同一种编号的下一个是谁。
+  for (let i = list.length-1, after = {}; i >= 0; i--) { list[i].next = after[list[i].m.kind]; after[list[i].m.kind] = list[i].m; }
+  for (const {b,m,next} of list) {
     const rank = big.indexOf(m.kind), was = seen[m.kind] || 0;
     let at = m.auto ? was+1 : m.at;
     if (at !== was+1 && !(at === 1 && fresh[m.kind])) {
-      const next = list.slice(i+1).find(x => x.m.kind === m.kind)?.m;
       if (at > 1 && was && (next ? next.at === was+2 : at < was)) at = was+1;
       else if (at < was) return false;
-      const gap = main.slice(last[m.kind] ?? 0,place.get(b)).filter(x => x.role !== 'contents' && !x.cell), inside = new Set(), front = new Set();
-      for (const x of gap) for (const y of x.text.normalize('NFKC').matchAll(within)) if (kindOf(y[2]) === m.kind) (x.text.normalize('NFKC').slice(0,y.index).trim() ? inside : front).add(ordinal(y[1]));
-      const missing = Array.from({length:Math.min(at-was-1,99)},(_,i) => was+1+i);
-      if (missing.some(n => front.has(n)) || missing.filter(n => !inside.has(n)).length > (was ? 3 : 1)) return false;
+      const lost = Math.min(at-was-1,99), inside = new Set();
+      for (const x of lost > 0 ? main.slice(last[m.kind] ?? 0,place.get(b)) : []) if (x.role !== 'contents' && !x.cell) for (const y of mentions(x)) if (y.kind === m.kind && y.at > was && y.at <= was+lost) {
+        if (y.front) return false;
+        inside.add(y.at);
+      }
+      if (lost-inside.size > (was ? 3 : 1)) return false;
     }
     Object.assign(fresh,{[m.kind]:false},...big.slice(rank+1).map(k => ({[k]:true})));
     seen[m.kind] = at; last[m.kind] = place.get(b);
@@ -82,7 +90,10 @@ export function numberLevels(main, docs) {
   const steady = kind => { const list = own(kind); return list.length >= 2 && list.some((m,i) => m.auto || i && m.at === list[i-1].at+1); };
   const whole = linked(main,flow,marks), parted = whole ? big.filter(steady) : [], articles = parted.includes('条');
   // 「一、」「二、」下面才写着「第一章……。第二章……。」的，是逐章介绍另一份文件，不是这一篇在分章。
-  const top = all.findIndex(m => m && parted.includes(m.kind)), told = !articles && all.slice(0,Math.max(top,0)).some(m => m?.kind === '一、');
+  // 写条的要看得再准一些，附在后面的办法也是这个样子：条都写在同一个「二、」下面，写完又接着编「三、」的，才是逐条介绍。
+  const seat = m => m && parted.includes(m.kind), top = all.findIndex(seat), end = all.findLastIndex(seat), item = m => m?.kind === '一、';
+  const upper = all.slice(0,Math.max(top,0)).findLast(item), next = all.slice(end+1).find(item);
+  const told = !!upper && (!articles || !!next && !all.slice(top,end).some(item) && (next.auto || next.at === upper.at+1));
   // 「3.1」上面要有「3.」。
   let last;
   const split = steady('1.1') && all.some(m => { if (m?.kind === '1.') last = m; return m?.kind === '1.1' && last && (last.auto || last.at === m.under); });

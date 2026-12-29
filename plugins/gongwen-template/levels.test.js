@@ -109,3 +109,11 @@ test('a sentence that introduces a part is no heading, whatever outline level th
   const outlined=t=>para(t,'left',640,'<w:outlineLvl w:val="0"/>');
   assert.deepEqual(levels(read(['一、起草背景',rest,'二、主要内容',outlined('第一部分为总体要求。'+rest),'第二部分为重点任务。'+rest,'第三部分为保障措施。'+rest])),['h1','body','h1','body','body','body']);
 });
+test('a few sentences that go through the articles of another document leave the levels of this one alone',()=>{
+  const own=['一、起草背景','（一）政策依据','1.立项情况',rest,'二、主要内容','（一）逐条说明'], after=['三、工作建议',rest], plain=levels(read([...own,...after]));
+  assert.deepEqual(plain,['h1','h2','h3','body','h1','h2','h1','body']);
+  for(const say of ['是对实施范围的界定。','主要明确了实施范围。','原文为各单位应当认真落实。','解释了机构的职责。']) assert.deepEqual(levels(read([...own,'第一条'+say,'第二条'+say,...after])),[...plain.slice(0,6),'body','body',...plain.slice(6)],say);
+  // 条贯穿几个「一、」的，附在后面自成一份的，照旧按条分。
+  assert.deepEqual(levels(read(['一、总体约定','第一条　'+rest,'第二条　'+rest,'二、双方职责','第三条　'+rest,'三、其他事项','第四条　'+rest])),['body','h1','h1','body','h1','body','h1']);
+  assert.deepEqual(levels(read(['一、工作要求',rest,'二、有关附件',rest,'第一条　'+rest,'第二条　'+rest])).slice(-2),['h1','h1']);
+});
