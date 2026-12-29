@@ -309,11 +309,6 @@ test('联合落款和分行的主送，每行都和第一行同样缩进',()=>{
   // 主送只在最后补冒号。
   assert.deepEqual(texts.slice(1,3),['各镇人民政府：','区直各部门：']);
 });
-test('附注认成几段时，成品里只写一次',()=>{
-  const parsed = parseDocx(sample(head+closing+para('（联系人电话另行通知）',first)+para('（此件公开发布）',first)+para('说明：另行通知',first)));
-  for (const b of parsed.blocks) if (/通知）$|公开|^说明/.test(b.text)) Object.assign(b,{disposition:'FIELD',role:'note',given:false,slots:[{key:'note',label:'附注',start:0,end:b.text.length,kind:'single',required:false,policy:'user_only'}]});
-  assert.equal(write(parsed,{note:'（此件公开发布）'}).texts.filter(t => t.includes('公开发布')).length,1);
-});
 test('印发机关靠左、日期靠右，两样分在两格的并成一格',()=>{
   const line = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr><w:ind w:left="320"/></w:pPr>'+run('示例市教育局办公室　　　　　　2026年10月7日印发','<w:rPr><w:sz w:val="28"/></w:rPr>')+'</w:p>';
   const p = all(write(parseDocx(sample(head+closing+line))).body.findLast(n => n.name === 'w:tbl'),'w:p')[0], stop = all(propsOf(p),'w:tab')[0].attrs;

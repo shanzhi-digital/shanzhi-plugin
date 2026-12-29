@@ -354,12 +354,6 @@ function titleLines(blocks) {
   const end = rest.findIndex(b => continued(b) !== 'title');
   return at < 0 ? [] : [own[at],...rest.slice(0,end < 0 ? rest.length : end)];
 }
-/** 附注认成好几段时只留一处填写，否则同一句话会在成品里重复出现。用户自己写的标记不动。 */
-function singleNote(blocks) {
-  const own = blocks.filter(b => b.part === MAIN && !b.cell && !b.given && b.disposition === 'FIELD' && b.slots.length === 1 && b.slots[0].key === 'note');
-  const best = own.find(b => /公开/.test(b.text)) || own[0];
-  for (const b of own) if (b !== best) Object.assign(b,{disposition:'REMOVE',slots:[]});
-}
 /** 栏目名留着、内容留空的：识别时已经把旧内容换成了空白，文件里的字照着改。 */
 function blankOut({ node, text }) {
   let at = 0;
@@ -472,7 +466,6 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const quoted = quoter((parsed.base || []).map(b => b.original ?? b.text).join('\n'));
   plainStyles(docs,quoted);
   plainTheme(docs);
-  singleNote(blocks);
   for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
   // 标题以上打出来的一串横线就是版头的线，字符原样留下，位置、粗细都和来样一样。
