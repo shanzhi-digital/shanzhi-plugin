@@ -2,8 +2,8 @@ import { all, child } from './xml.js';
 
 const val = n => n?.attrs['w:val'];
 const cn = '[一二三四五六七八九十百零〇]{1,5}', n = '(?:'+cn+'|\\d{1,3})';
-// 手写的编号。「1.5万元」「2026年」「3.12」这样的数字不是。
-const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*(?:部分\\s*[：:、]?|[篇编章节条款])|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[^\\S\\n]*');
+// 手写的编号。「1.5万元」「2026年」「3.12」这样的数字不是。「第一部分是……」「第一部分，……」是正文里的话，后面空着、跟冒号或顿号的才是编号。
+const hand = new RegExp('^\\s*(?:第\\s*'+n+'\\s*(?:部分(?=[\\s：:、]|$)(?:[^\\S\\n]*[：:、])?|[篇编章节条款])|[（(]\\s*'+n+'\\s*[）)]|\\d{1,2}(?:[.．]\\d{1,2})+(?![\\d年月万亿元%])[.．、]?|'+cn+'\\s*[、.．]|\\d{1,2}(?:[、)）]|[.．](?!\\d)|(?=\\s)))[^\\S\\n]*');
 const NONE = '无';
 /** 编号的写法：数字换成「一」或「1」，别的照抄，后面隔开的空格留着，如「第一章　」「（一）」「1.1 」。没有编号的是「无」。 */
 function shapeOf(text) {
@@ -84,13 +84,13 @@ function chinese(i) {
 }
 const known = /^(?:第[一1](?:部分[：:、]?|[篇编章节条款])|[（(][一1][）)]|1(?:[.．]1)+[.．、]?|一[、.．]|1[、.．)）]?)[ \u3000]*$/;
 const shaped = (level, mark = '') => mark === '()' ? '(一)' : /^[.．、] ?$/.test(mark) ? '1'+mark : mark === NONE || known.test(mark) ? mark : usual[level];
-/** 这一级分的是章、节还是条，别的写法返回空。 */
+/** 这一级分的是部分、章、节还是条，别的写法返回空。 */
 export const countOf = shape => /^第.(部分|[篇编章节条])/.exec(shape || '')?.[1] || '';
 /** 告诉助手分章、分条的模板每一级写什么。只有通用说法。不分章条的不用说。 */
 export function levelGuide(styles) {
   const own = [1,2,3].filter(level => styles?.['h'+level]), unit = level => /^(?:部分|[篇编章节条])$/.exec(styles['h'+level].count)?.[0];
   if (!own.some(unit)) return;
-  return Object.fromEntries(own.map(level => ['#'.repeat(level),!unit(level) ? '写标题，编号自动加' : (unit(level) === '条' && styles['h'+level].long ? '一段写一条的全文' : '写'+unit(level)+'名')+'，编号自动加「第几'+unit(level)+'」']));
+  return Object.fromEntries(own.map(level => ['#'.repeat(level),!unit(level) ? '写标题，编号自动加' : (styles['h'+level].full ? '一段写一'+unit(level)+'的全文' : '写这一'+unit(level)+'的名称')+'，编号自动加「第几'+unit(level)+'」']));
 }
 /** 「第×条」全篇连着数，换了章也不从头。 */
 export const runsOn = mark => /^第.条/.test(mark || '');
@@ -105,7 +105,7 @@ export function numberText(level, mark, counters) {
 // 助手自己写了编号的去掉，免得重复。「1.1」后面有空格、或者模板就是这样写的才算。「第三章　……」「第三条　……」在不分章条的模板里是内容，不动。
 const written = /^(?:[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．](?!\d)))\s*/, wide = new RegExp('^(?:第\\s*'+n+'\\s*(?:部分\\s*[：:、]?|[篇编章节条款])|\\d{1,2}(?:[.．]\\d{1,2})+[.．、]?)');
 export function dropNumber(value, mark) {
-  const own = wide.exec(value)?.[0];
+  const own = mark !== undefined && wide.exec(value)?.[0];
   const same = /^第/.test(own) ? /^第/.test(mark || '') : /^1[.．]1/.test(mark || '') || /^\s/.test(value.slice(own?.length));
   return own && same ? value.slice(own.length).trimStart() : value.replace(written,'');
 }

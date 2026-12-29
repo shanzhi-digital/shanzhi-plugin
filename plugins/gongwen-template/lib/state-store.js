@@ -66,7 +66,7 @@ function readable(sample) {
   }
 }
 // 生成时会去掉标题里手写的编号，只有编号的标题去掉后什么都不剩。
-const bareNumber = /^(?:第[一二三四五六七八九十百\d]+(?:部分|[篇编章节条])|[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．]))\s*$/;
+const bareNumber = /^(?:第[一二三四五六七八九十百\d]+(?:部分|[篇编章节条款])|[一二三四五六七八九十百]+、|[（(][一二三四五六七八九十百\d]+[）)]|\d+(?:、|[.．]))\s*$/;
 // 模板本身坏了时报错都是内部说法，用户能做的只有重新导入。
 const broken = error => ['INVALID_XML','INVALID_ZIP','INVALID_ARGUMENT','BAD_BINDINGS','BAD_SCHEMA'].includes(error.code) ?
   new TemplateError('BAD_TEMPLATE','这份模板的内容有问题，没法生成公文。请重新导入单位的文件，并选择升级这份模板。') : error;

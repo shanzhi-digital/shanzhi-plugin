@@ -107,8 +107,8 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
     !Object.keys(beside).every(key => keys.has(key)) || !numbers(Object.values(beside)) || !Object.entries(boxes).every(([part,list]) => files.has(part) && numbers(list))) odd('填写位置的登记');
   const shell = xml => parseXml('<w:body '+Object.entries(spaces).map(([prefix,uri]) => 'xmlns:'+prefix+'="'+uri+'"').join(' ')+'>'+xml+'</w:body>');
   for (const [role,s] of Object.entries(JSON.parse(prototypes))) {
-    const { xml, numbering, mark = '', count = '', blank = [0,0], gap = false, long, was = {}, closing = true, ...more } = s;
-    if (!/^(?:body|h[1-3])$/.test(role) || Object.keys(more).length || !['auto','manual'].includes(numbering) || !/^(?:部分|[篇编章节条])?$/.test(count) || blank.some(x => x !== 0 && x !== 1) || blank.length !== 2 || gap !== false || closing !== true || !numbers(Object.values(was)) || !Object.keys(was).every(key => keys.has(key) || keyed.test(key)) || long && !(Object.keys(long).every(key => ['xml','cut','only'].includes(key)) && (long.cut ?? '：') === '：' && (long.only ?? true) === true)) odd('正文样子的登记');
+    const { xml, numbering, mark = '', count = '', blank = [0,0], gap = false, full = true, long, was = {}, closing = true, ...more } = s;
+    if (!/^(?:body|h[1-3])$/.test(role) || Object.keys(more).length || !['auto','manual'].includes(numbering) || !/^(?:部分|[篇编章节条])?$/.test(count) || blank.some(x => x !== 0 && x !== 1) || blank.length !== 2 || gap !== false || closing !== true || full !== true || !numbers(Object.values(was)) || !Object.keys(was).every(key => keys.has(key) || keyed.test(key)) || long && !(Object.keys(long).every(key => ['xml','cut','number'].includes(key)) && (long.cut ?? '：') === '：' && (long.number ?? true) === true)) odd('正文样子的登记');
     if (mark && !/^(?:\(\)|[.．、] ?)$/.test(mark) && !isMark(mark)) odd('自动编号里的文字');
     for (const part of [xml,long?.xml]) if (part) inspect(shell(part),{styles,links:none},odd,[]);
   }
