@@ -64,6 +64,13 @@ test('关系、样式、列表、书签、图形的编号都是我们自己起�
   assert.equal(strays(r.q,r.c).length,0);
 });
 
+test('不认得的字体名，来样的字体表里写着用哪种字体代替的，换成那一种；代替的也不认得就去掉',()=>{
+  const face = names => '<w:rPr><w:rFonts '+Object.entries(names).map(([k,v]) => 'w:'+k+'="'+v+'"').join(' ')+'/></w:rPr>', table = '<w:fonts '+ns+'>'+[['NEW','Times New Roman'],['孙丙专用字体','孙丙二号字体'],['宋体','SimSun']].map(([name,other]) => '<w:font w:name="'+name+'"><w:altName w:val="'+other+'"/></w:font>').join('')+'</w:fonts>';
+  const sheet = parse(p('{{标题二}}').replace('<w:r>','<w:r>'+face({ascii:'NEW',hAnsi:'new',eastAsia:'宋体',cs:'孙丙专用字体'}))+p('{{正文}}'),{'word/fontTable.xml':table},link('ff','fontTable','fontTable.xml')), c = compileTemplate(sheet), files = readZip(c.cleanDocx), main = String(files.get('word/document.xml'));
+  assert.match(main,/w:ascii="Times New Roman"/); assert.match(main,/w:hAnsi="Times New Roman"/); assert.match(main,/w:eastAsia="宋体"/);
+  assert.doesNotMatch([...files.values()].map(String).join(),/NEW|new"|孙丙/);
+  assert.deepEqual(checkTemplate(sheet,c).stops,[]);
+});
 test('样式名、字体名只留认识的：别的样式叫「模板样式」，别的字体去掉这一项',()=>{
   const r = build('<w:p><w:pPr><w:pStyle w:val="a"/></w:pPr>'+run('{{事项}}','<w:rPr><w:rFonts w:ascii="Kotonabe Sans" w:hAnsi="Times New Roman" w:eastAsia="王磊体"/></w:rPr>')+'</w:p>'+p('{{正文}}'),{'word/styles.xml':styles(style('a','王磊的正文')+style('b','heading 1')+style('c','Kotonabe')+style('d','公文正文'))});
   const names = all(parseXml(r.part('word/styles.xml')),'w:name').map(n => n.attrs['w:val']);

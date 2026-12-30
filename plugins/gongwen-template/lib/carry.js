@@ -129,6 +129,9 @@ const unwrap = (n, parent) => (n.children || []).flatMap(c => lasting.test(c.nam
 // 少了就会变样的几样尺寸。正常都换算得出来，这里只是兜底：真去掉了要告诉用户。
 const vital = {'w:pgSz':'纸张大小','w:pgMar':'页边距','w:sz':'字号'};
 const declared = 'xml version="1.0" encoding="UTF-8" standalone="yes"';
+/** 字体名不认得、来样的字体表里写着用哪种字体代替的，换成那一种：来样打开时显示的就是它。删掉的话，数字会变成主题里的字体。 */
+const standIns = docs => new Map(all(docs.get('word/fontTable.xml') || {children:[]},'w:font').map(n => [n.attrs['w:name']?.trim().toLowerCase(),knownFont(val(child(n,'w:altName')) || '')]).filter(([name,other]) => name && other));
+const fontOf = (name, {standIn}) => knownFont(name) || standIn?.get(name.trim().toLowerCase()) || '';
 /** 一个元素一个元素、一个值一个值地看，说不清是什么的去掉。只有一个取值、里面没有别的东西的元素，取值去掉了，整个也去掉。 */
 function settle(node, context) {
   const kept = [];
@@ -143,10 +146,10 @@ function settle(node, context) {
       if (knownValue(n.name,key,value,context)) continue;
       if (key === 'style') n.attrs[key] = value.split(';').filter(item => knownValue(n.name,key,item,context)).join(';');
       else if (key === 'mc:Ignorable') n.attrs[key] = value.split(/\s+/).filter(prefix => knownValue(n.name,key,prefix,context)).join(' ');
-      else if (key === 'typeface') n.attrs[key] = knownFont(value);
+      else if (key === 'typeface') n.attrs[key] = fontOf(value,context);
       // 元素名认得，声明的网址对不上的，照规定的写。
       else if (Object.hasOwn(spaces,key.slice(6)) && key.startsWith('xmlns:')) n.attrs[key] = spaces[key.slice(6)];
-      else if (/^w:rFonts$/.test(n.name) && knownFont(value)) n.attrs[key] = knownFont(value);
+      else if (/^w:(?:rFonts|sym)$/.test(n.name) && fontOf(value,context)) n.attrs[key] = fontOf(value,context);
       else { delete n.attrs[key]; if (value.trim() && vital[n.name]) context.lost?.add(vital[n.name]); if (key === 'w:val' && !n.children.length && n.name !== 'w:lvlText' || key === 'Requires') whole = false; }
     }
     if (!whole) continue;
@@ -162,9 +165,9 @@ function settle(node, context) {
 }
 /** 各部件里的名字、编号、取值一次清好。以后取样板、量样子都照清过的来。返回去掉了哪几样要紧的尺寸。 */
 export function plainNames(docs) {
-  const styles = plainStyles(docs), lost = new Set();
+  const styles = plainStyles(docs), standIn = standIns(docs), lost = new Set();
   plainNumbers(docs);
-  for (const doc of docs.values()) { plainIds(doc); settle(doc,{styles,lost}); }
+  for (const doc of docs.values()) { plainIds(doc); settle(doc,{styles,standIn,lost}); }
   return [...lost];
 }
 /** 文档设置只有排版开关，也照同一套看一遍。 */
