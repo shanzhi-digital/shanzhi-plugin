@@ -7,7 +7,7 @@ import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge, plainHead, unsure } from './kept.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
-import { guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
+import { dateIn, guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
 import { onFile, onRuns } from './sight.js';
 import { layoutSettings, oddEven, sectionsOf, shownParts, shownRefs } from './settings.js';
 import { alike, countOf, markOf, numberLength, numberShape, relevel } from './numbers.js';
@@ -485,7 +485,6 @@ function closeSections(main) {
     structuredClone(own('w:pgMar')) || el('w:pgMar',{'w:top':'1440','w:right':'1800','w:bottom':'1440','w:left':'1800','w:header':'851','w:footer':'992','w:gutter':'0'})
   ]));
 }
-const dateIn = /[\d〇○零一二三四五六七八九]{2,4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}[日号]/;
 /** imprintAtBottom 是把来样画出来才知道的：版记在页底。没量成就不传，照文件里写的走。 */
 export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const { docs, blocks } = structuredClone({ docs:parsed.docs, blocks:parsed.blocks });
@@ -602,9 +601,9 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
       if (b.role === 'page' && !live.has(b.part)) livePageNumber(p);
       const column = personIn(b.text);
       check(!column,'RESIDUE','固定保留的「'+column+'」后面还有具体姓名，请改为字段或清除。');
-      // 签批栏已经清空，页码和红头在识别时逐一核对过。红头看不出是单位名的，仍然列给用户。
+      // 签批栏已经清空，页码、红头和表名在识别时逐一核对过。红头看不出是单位名的、表名说不清的，仍然列给用户。
       if (!b.readOnly && b.role !== 'page' && !(b.role === 'red_head' && b.text.trim().length <= 40 && !/[。；;！!？?]/.test(b.text))) {
-        const {problem,ask} = judge(b.text,b.role === 'label');
+        const {problem,ask} = judge(b.text,['label','form_name'].includes(b.role));
         check(!problem,'RESIDUE','固定保留的文字不能留在模板里：'+problem+'。请改为字段或清除。固定保留只适合红头、栏目名和单位名称。');
         beside.push(...ask);
       } else if (b.role === 'red_head' && !plainHead(b.text)) beside.push(b.text.trim().replace(/\s+/g,' '));

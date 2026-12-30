@@ -146,10 +146,13 @@ const formUse = new RegExp('^(?:[^\\d]{2,24}(?:[局厅部委会院校处科室�
 const nearDept = /^.{2,4}(?:科室|处室|院系|学院|学校|部门?|办公室|中心|支部|党支部|党委|委员会|公司)/;
 // 「某某某赴某某大学出差审批表」写的是一个人的事，后面的机构名称不是他的单位。
 const going = /^[\u4e00-\u9fa5]{2,4}(?:赴|到|去|往|参加|参与|出席|列席|前往|调入|调离|调往|调任|调至|借调|入职|离职|报考)/;
+export const dateIn = /[\d〇○零一二三四五六七八九]{2,4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}[日号]/;
 function bindForm(b, t) {
   const use = t.replace(formTitle,''), own = formUse.test(use) && !(startsWithSurname(use) && nearDept.test(use));
   // 编了号的是正文里的小标题。
   if (/^(?:\d+[.、．]|[一二三四五六七八九十]+、|[（(])|关于/.test(use) || startsWithSurname(use) && going.test(use) || !own && startsWithSurname(use) && !/[局厅委院校]|大学|中心|公司|政府|机关|集团/.test(use)) return;
+  // 自动留下的，保存时一定留得了。写着日期、号码、一句话的由用户定。
+  if (t.length > 40 || /[:：。；;！!？?]/.test(t) || fingerprints(t).length || dateIn.test(normal(t)) || personIn(t) || judge(t,true).problem) return;
   Object.assign(b,{disposition:'KEEP',role:own ? 'red_head' : 'form_name'});
 }
 // 「某某会议纪要」这样的红字大标题，要看下面有没有别的标题才知道是刊头还是标题，留给整篇识别。
@@ -474,6 +477,7 @@ export function nameField(b, label) {
   Object.assign(made.slots[0],{required:false,policy:'user_only'});
   leaveNames(made);
   if (!made.slots.length) Object.assign(made,{disposition:'FIELD',slots:[columnSlot(list[0].label,list[0].start,b.text.length)]});
+  if (!label) for (const s of made.slots) s.later = true;
   // 名称起成「附注」的，仍用这一栏自己的名称：附注全篇只有一处，和别的附注并在一起，这一行就没了。
   const [first] = made.slots, named = label ? slot(label,first.start,first.end) : null;
   if (named) Object.assign(first,named.key === 'note' ? {key:noteKey(first.key,b.text,list)} : named);
@@ -688,7 +692,7 @@ function separate(blocks, edits) {
   const outside = new Set(blocks.filter(b => b.part !== MAIN && b.disposition === 'FIELD').flatMap(b => b.slots.map(s => s.key)));
   for (const b of main) for (const s of [...b.disposition === 'FIELD' ? b.slots : [],...left(b)]) {
     // 来样里自己写的标记，同名的照来样的意思填一样的内容。
-    const auto = b.cell ? b.role === 'cell' && !b.text.includes('{{') : !b.given && !s.family && ['aux','note','pre'].includes(b.role) && /^(?:field|note)_/.test(s.origin?.key || s.key);
+    const auto = b.cell ? b.role === 'cell' && !b.text.includes('{{') : !b.given && !s.family && (s.later || ['aux','note','pre'].includes(b.role)) && /^(?:field|note)_/.test(s.origin?.key || s.key);
     if (auto) { s.origin ||= {key:s.key,label:s.label,required:s.required}; Object.assign(s,s.origin); }
     delete s.apart;
     const key = s.origin?.key || s.key, text = b.text.slice(s.start,s.end).trim();
@@ -696,7 +700,8 @@ function separate(blocks, edits) {
   }
   const busy = inUse([...groups.values()].flat().filter(x => !x.auto).map(x => x.s),edits), clash = label => busy(slot(label,0,0));
   for (const [key,list] of groups) {
-    const cells = list.filter(x => x.auto), fixed = list.filter(x => !x.auto);
+    // 用户后设的、名称照栏目名来的排在最后，原来认出来的名称不变。
+    const cells = list.filter(x => x.auto).sort((x,y) => !!x.s.later-!!y.s.later), fixed = list.filter(x => !x.auto);
     if (!cells.length) continue;
     const origin = cells[0].s.origin.label, placed = cells.map(x => x.b.table), whole = (wholeDocument.test(key) || wholeLabel.test(normal(origin))) && new Set(placed).size === placed.length;
     const single = trait.test(normal(origin));
