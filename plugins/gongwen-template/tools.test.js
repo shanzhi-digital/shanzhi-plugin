@@ -4,8 +4,11 @@ import {readFile,symlink,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness,assertLossless} from './test-support.js';
 import {toToolOutput} from './tool-output.js';
-import {readZip} from './lib/zip.js';
-import {fixture,run,p} from './fixtures.js';
+import {readZip,writeZip} from './lib/zip.js';
+import {parseDocx} from './lib/ooxml-parser.js';
+import {compileTemplate} from './lib/ooxml-compiler.js';
+import {sha256} from './lib/common.js';
+import {fixture,ns,run,p} from './fixtures.js';
 
 test('exact surface, import summary without sample, realpath guard, unknown parameters and online errors',async t=>{
   const {call,filePath,tools,server,dir}=await harness(t);
@@ -27,8 +30,8 @@ test('exact-name resolution, real candidates and no prose or samples in schema',
   server.detail.manifest.fields[0].sampleValue='旧文件';
   const job=await call('gwt_prepare',{templateName:'通知模板'});
   assert.equal(job.jobRevision,1);
-  assert.equal(job.fields.length,5);
-  assert.deepEqual(job.fields.filter(s=>s.policy==='user_only').map(s=>s.key),['doc_no','signer','date']);
+  assert.equal(job.fields.length,6);
+  assert.deepEqual(job.fields.filter(s=>s.policy==='user_only').map(s=>s.key),['doc_no','signer','date','print_info']);
   assert.doesNotMatch(JSON.stringify(job),/sampleValue|旧|cleanDocx|prototypes/);
   assert.equal((await call('gwt_prepare',{templateName:'找不到'})).candidates[0].id,server.item.id);
   server.items.push({...server.item,id:'other'});
@@ -64,7 +67,8 @@ test('draft preservation, protected fields, revision conflict, human confirmatio
   assert.equal((await call('gwt_render',update)).code,'HASH_MISMATCH');
   server.badHash=false;
   const output=await call('gwt_render',update);
-  assert.equal(output.jobRevision,4);
+  // 校验失败的那次已把新内容收进任务，占了修订 4。
+  assert.equal(output.jobRevision,5);
   assert.equal(output.version,1);
   assert.match(readZip(await readFile(output.outputPath)).get('word/document.xml').toString(),/人工标题.*全体同事.*请办理/);
   assert.equal(server.calls.filter(c=>c.pathname.endsWith('/versions/1/clean-docx')).length,3);
@@ -109,6 +113,68 @@ test('restricted SDT keeps an overlapping explicit tag human-only through review
   const result=assertLossless(await rpc.submitSupplementAndRender(jobId,waiting.jobRevision,{[key]:'新发〔2026〕1号'},'','s'));
   assert.equal(result.status,'GENERATED');
   assert.match(readZip(await readFile(result.outputPath)).get('word/document.xml').toString(),/新发〔2026〕1号/);
+});
+
+test('a lost column name shows on the local card and never in what the model reads or what is uploaded',async t=>{
+  // 名称里可能带着具体的单位或项目。
+  const secret='示例开发区二期项目部负责人签字',{call,filePath,rpc,server,records}=await harness(t),seen=[],ask=async(...a)=>{const value=await call(...a);seen.push(value);return value;};
+  await writeFile(filePath,fixture([p('关于开展示例工作的通知','<w:pPr><w:jc w:val="center"/></w:pPr>'),p('各示例单位：'),p('为做好示例工作，现将有关事项通知如下，请各示例单位结合实际认真执行，并按时报送落实情况。'),p('示例市教育局'),p('2023年11月8日'),p(secret+'：')].join('')));
+  const {draftId}=await ask('gwt_import',{filePath}),{draftRevision}=await rpc.getImportDraft(draftId,1,10);
+  const {cleanHash,layout}=await rpc.previewImportDraft(draftId,draftRevision);
+  assert.ok(layout.issues.some(x=>x.text.includes('没有放进模板') && x.text.includes(secret)));
+  await rpc.confirmImportDraft(draftId,draftRevision,cleanHash,'s');
+  const [{metadata,bytes}]=server.uploads;
+  Object.assign(server.detail,metadata); server.cleanDocx=bytes;
+  await ask('gwt_list');
+  const {jobId}=await ask('gwt_prepare',{templateId:server.item.id});
+  const made=await ask('gwt_render',{jobId,fields:{title:'关于工作的通知'},bodyMarkdown:'正文。'});
+  assert.ok(!['ERROR'].includes(made.status),JSON.stringify(made));
+  const uploaded=[...readZip(bytes)].map(([,data])=>data.toString()).join('');
+  for(const text of [JSON.stringify(seen),JSON.stringify(metadata),JSON.stringify(records),uploaded]) assert.doesNotMatch(text,/示例开发区|二期项目部/);
+});
+
+test('a label equal to another field key never blocks filling either field by key',async t=>{
+  const {call,rpc,filePath,server}=await harness(t);
+  await writeFile(filePath,fixture(p('{{标题}}')+p('{{正文}}')+p('{{日期}}')));
+  const {draftId}=await call('gwt_import',{filePath});
+  const {fieldSummary}=await rpc.getImportDraft(draftId,1,10);
+  await rpc.updateImportDraft(draftId,1,{blocks:[{id:fieldSummary.find(s=>s.key==='title').id,label:'date'}]});
+  const {cleanHash}=await rpc.previewImportDraft(draftId,2);
+  await rpc.confirmImportDraft(draftId,2,cleanHash,'s');
+  Object.assign(server.detail,server.uploads[0].metadata);
+  server.cleanDocx=server.uploads[0].bytes;
+  const {jobId,fields}=await call('gwt_prepare',{templateId:server.item.id});
+  assert.deepEqual(fields.map(s=>[s.key,s.label]),[['title','date'],['date','成文日期']]);
+  const result=await rpc.submitSupplementAndRender(jobId,1,{title:'关于工作的通知',date:'2026年8月1日',bodyMarkdown:'正文。'},'','s');
+  assert.equal(result.status,'GENERATED');
+  const {fields:filled}=await rpc.getWritingJob(jobId);
+  assert.deepEqual([filled.title,filled.date],['关于工作的通知','2026年8月1日']);
+  // 键匹配不到时仍按唯一名称认，两处同名的不猜。
+  assert.equal((await rpc.submitSupplementAndRender(jobId,2,{成文日期:'2026年8月2日'},'','s')).status,'GENERATED');
+  assert.equal((await rpc.getWritingJob(jobId)).fields.date,'2026年8月2日');
+  server.detail.manifest.fields[1].label='date';
+  const again=await call('gwt_prepare',{templateId:server.item.id});
+  await assert.rejects(rpc.submitSupplementAndRender(again.jobId,1,{成文日期:'x'},'','s'),{code:'UNKNOWN_FIELD'});
+});
+
+test('a required field that only sits in an unused header is named on the result, never reported as fine',async t=>{
+  const {call,rpc,server}=await harness(t), header='<w:hdr '+ns+'>'+p('{{登记机关}}')+'</w:hdr>', rel='<Relationship Id="hd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';
+  const made=compileTemplate(parseDocx(fixture(p('{{标题}}')+p('{{正文}}'),{'word/header1.xml':header},rel))), key=made.manifest.fields.find(f=>f.label==='登记机关').key;
+  // 旧版保存的模板：页眉还在包里，没有哪一节引用它。
+  const files=readZip(made.cleanDocx), main='word/document.xml';
+  files.set(main,Buffer.from(files.get(main).toString().replace(/<w:headerReference[^>]*>/,'')));
+  const old=writeZip(files), generate=async cleanDocx=>{
+    Object.assign(server.detail,{manifest:made.manifest,bindings:made.bindings,prototypes:made.prototypes,cleanHash:sha256(cleanDocx)});
+    server.cleanDocx=cleanDocx;
+    const {jobId}=await call('gwt_prepare',{templateId:server.item.id});
+    return (await rpc.submitSupplementAndRender(jobId,1,{title:'标题',[key]:'新办公室',bodyMarkdown:'正文。'},'','s')).audit;
+  };
+  const audit=await generate(old);
+  // 本机没有渲染引擎时照样查得出来。
+  assert.equal(audit.layout.status,'review');
+  assert.match(audit.layout.issues.map(n=>n.text).join(),/「登记机关」.*成品里看不到.*重新导入/);
+  const fine=await generate(made.cleanDocx);
+  assert.deepEqual(fine.layout,{status:'unchecked',issues:[]});
 });
 
 test('renaming an existing slot to secret_level prevents model writes through the original key',async t=>{
@@ -158,7 +224,14 @@ test('body guide mirrors field permissions and available styles and gives precis
   const {jobId,bodyGuide}=await call('gwt_prepare',{templateName:'通知模板'});
   assert.deepEqual(bodyGuide,{outline:'缘由、事项、要求',tone:'正式、准确、简洁',maxHeadingLevel:1,hasBody:true,
     availableStyles:Object.keys(JSON.parse(server.detail.prototypes)),maxParagraphs:2000,
-    modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date']});
+    modelFields:['title','addressee'],userOnlyFields:['doc_no','signer','date','print_info']});
+  // 来样分章分条的，说清每一级写什么；标题只写了编号的退回去。
+  const kept=server.detail.prototypes;
+  server.detail.prototypes=JSON.stringify({...JSON.parse(kept),h1:{...JSON.parse(kept).h1,count:'章'}});
+  const parted=await call('gwt_prepare',{templateName:'通知模板'});
+  assert.equal(parted.bodyGuide.levels['#'],'写这一章的名称，编号自动加「第几章」');
+  assert.equal((await call('gwt_render',{jobId:parted.jobId,bodyMarkdown:'# 第一章\n正文。'})).code,'BAD_BODY');
+  server.detail.prototypes=kept;
   for(const title of ['标题\n换行','字'.repeat(501),'{{标记}}']){
     const error=await call('gwt_render',{jobId,fields:{title}});
     assert.equal(error.code,'BAD_VALUE');

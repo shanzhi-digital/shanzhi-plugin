@@ -5,8 +5,11 @@ import { datePattern, normal } from './ooxml-parser.js';
 const formal = /(?:通知|请示|报告|批复|函|意见|决定|通报|公告|通告|决议|命令|公报|议案)$/;
 const closing = { signer:'落款机关', date:'成文日期' };
 
-// 旧模板的字段键可能是大写的 SIGNER、DATE。
-const canonical = s => s.key.toLowerCase();
+// 旧模板的字段键可能是大写的 SIGNER、DATE。几方各自签名、写日期的，第二处起编号是 signer_2、date_2，改了名称也认得；更早的模板靠名称认。
+const canonical = s => {
+  const key = s.key.toLowerCase();
+  return /^(signer|date)(?:_\d+)?$/.exec(key)?.[1] || (/^落款机关\d/.test(s.label) ? 'signer' : /^成文日期[\d（(]/.test(s.label) ? 'date' : key);
+};
 
 /** 模板里有落款、日期的位置却还空着的字段。须由本人补填，或在核对卡确认留空。 */
 export function blankClosing(manifest, fields) {
@@ -20,16 +23,25 @@ export function closingInBody(markdown) {
   const name = tail[at-1];
   return name && name.length <= 30 && !/[。；！？：:;!?]$/.test(name) && !name.startsWith('#') ? '落款和日期' : '日期';
 }
+/** 正文开头又写了一遍标题或主送机关。这两样由字段填写，写进正文会在成品里出现两次。 */
+function repeatedOpening(markdown, fields) {
+  const plain = text => normal(text || '').replace(/^#+/,'').replace(/[\s：:]+/g,''), opening = markdown.split(/\r?\n/).map(plain).filter(Boolean).slice(0,2);
+  return [['title','标题'],['addressee','主送机关']].filter(([key]) => plain(fields[key]) && opening.includes(plain(fields[key]))).map(([,label]) => label).join('和');
+}
+/** 正文里与字段重复的内容。只用通用说法，不带正文和字段的原话，可以直接交给助手去改。 */
+export function bodyNotes({manifest,fields,bodyMarkdown,bodyLocked}) {
+  if (!manifest.flow || bodyLocked || !bodyMarkdown) return [];
+  const repeated = repeatedOpening(bodyMarkdown,fields), written = closingInBody(bodyMarkdown);
+  return [repeated && '正文开头重复了'+repeated+'，请核对',written && '正文末尾疑似由助手写了'+written+'，请核对'].filter(Boolean);
+}
 /** 生成后给用户看的内容提醒。只陈述事实，不替用户判断对错。 */
 export function contentNotes({docType,manifest,fields,bodyMarkdown,bodyLocked}) {
-  const notes = [], blank = blankClosing(manifest,fields).map(s => closing[canonical(s)]);
+  const notes = [], blank = blankClosing(manifest,fields).map(s => closing[s.key.toLowerCase()] || s.label);
   if (blank.length) notes.push('成品里'+blank.join('、')+'是空的');
   if (formal.test(String(docType || '').trim())) {
     const keys = new Set(schema(manifest).map(canonical));
     const absent = Object.keys(closing).filter(key => !keys.has(key)).map(key => closing[key]);
     if (absent.length) notes.push('模板里没有'+absent.join('、')+'的填写位置，请确认版式中已有固定文字或另行补充');
   }
-  const written = manifest.flow && !bodyLocked && closingInBody(bodyMarkdown);
-  if (written) notes.push('正文末尾疑似由助手写了'+written+'，请核对');
-  return notes;
+  return [...notes,...bodyNotes({manifest,fields,bodyMarkdown,bodyLocked})];
 }

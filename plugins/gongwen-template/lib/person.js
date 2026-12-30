@@ -12,3 +12,5 @@ export function personIn(text) {
   return (separate.exec(plain) || joined.exec(plain))?.[1] || '';
 }
 export const isSurname = char => new RegExp('^'+surname+'$').test(char || '');
+/** 开头是不是常见姓氏，含复姓。 */
+export const startsWithSurname = text => new RegExp('^(?:'+surname+'|欧阳|司马|上官|诸葛|皇甫|尉迟|公孙|慕容|令狐|司徒|夏侯)').test(text || '');

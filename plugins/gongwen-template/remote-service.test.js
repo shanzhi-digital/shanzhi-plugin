@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {readFile,stat,access,writeFile,realpath,rename,symlink} from 'node:fs/promises';
 import {harness,assertLossless} from './test-support.js';
-import {hiddenSample,fixture,p} from './fixtures.js';
+import {hiddenSample,fixture,p,run} from './fixtures.js';
 import {createStore} from './lib/state-store.js';
 import {readZip} from './lib/zip.js';
 
@@ -15,7 +15,7 @@ async function rpcHarness(t,options={}){
     Remote(fn,context){assert.equal(fn.name,context.name);methods.push(fn.name);context.addInitializer(()=>{});},
     RemoteError:class extends Error { constructor(code,message){super(message);this.code=code;} }};
   const host=await harness(t,{typert,...options});
-  assert.equal(methods.length,13);
+  assert.equal(methods.length,15);
   return {...host,ctx};
 }
 test('draft summary includes all pages, all slots and only active fields',async t=>{
@@ -151,7 +151,7 @@ test('RPC binary decoration, page and image decisions, preview bound to hash, re
   assert.equal(metadata.cleanHash,preview.cleanHash);
   assert.match(metadata.clientRequestId,/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
   assert.doesNotMatch(JSON.stringify(metadata),/historical|旧|原文|sampleValue|accountId|userId|13800001111/);
-  assert.ok(readZip(bytes).has('word/media/logo.png'));
+  assert.ok(readZip(bytes).has('word/media/image1.png'));
   assert.equal(records.length,1);
   assert.deepEqual(await readFile(filePath),source);
 });
@@ -261,7 +261,7 @@ test('preview modes share one clean master and repeated field keys share one bad
   const titles=page.fieldSummary.filter(f=>f.key==='title');
   assert.equal(titles.length,3);
   assert.ok(titles.every(f=>f.index===2 && f.sample==='关于开展重点工作专项督查的通知'));
-  assert.deepEqual(page.fieldSummary.map(f=>f.index),[1,2,3,4,5,2,2]);
+  assert.deepEqual(page.fieldSummary.map(f=>f.index),[1,2,3,4,5,6,2,2]);
   const preview=async mode=>assertLossless(await rpc.previewImportDraft(draftId,1,mode));
   const initial=await preview(null);
   assert.equal(initial.mode,'annotated');
@@ -270,7 +270,7 @@ test('preview modes share one clean master and repeated field keys share one bad
   assert.equal(marked.draftRevision,1);
   const parts=readZip(await readFile(marked.previewPath));
   for(const f of page.fieldSummary) assert.ok(parts.get(f.id===titles[1].id||f.id===titles[2].id?'word/header1.xml':'word/document.xml')
-    .toString().includes('①②③④⑤'[f.index-1]+' '+f.sample));
+    .toString().includes('①②③④⑤⑥'[f.index-1]+' '+f.sample));
   const clean=await preview('clean');
   assert.equal(clean.mode,'clean');
   assert.equal(clean.cleanHash,marked.cleanHash);
@@ -353,7 +353,7 @@ test('repeated fields share edits across pages, keeping cell kind and manual res
   assert.deepEqual(server.uploads[0].metadata.manifest.fields,[{key:'title',...attributes,label:'发　文 单 位 ：'}]);
 });
 
-test('template names prefer a sanitized stem, clean fixed masthead, type then default',async t=>{
+test('template names come from the unit and the type, never from the file name',async t=>{
   const {call,rpc,dir}=await rpcHarness(t);
   async function name(filename,content){
     const filePath=dir+'/'+filename;
@@ -362,17 +362,39 @@ test('template names prefer a sanitized stem, clean fixed masthead, type then de
     return (await rpc.getImportDraft(draftId,1,10)).name;
   }
   const notice=p('有关事项的通知')+p('安排如下。');
-  assert.equal(await name('工作安排（2026版）-V2.1（1）.docx',notice),'工作安排');
-  assert.equal(await name('【工作安排】_2026年5月1日_〔2026〕12号_13900002222_50万元_v2.1.DOCX',notice),'工作安排');
+  assert.equal(await name('王小明同志处分通知（2026版）-V2.1（1）.docx',notice),'通知模板');
   assert.equal(await name('20261219.docx',p('滨海市人民政府文件')+notice),'滨海市人民政府通知模板');
+  // 单位那一行带着手机号的，不用。
   assert.equal(await name('〔2026〕1号.docx',p('13900002222文件')+notice),'通知模板');
-  assert.equal(await name('很'.repeat(41)+'.docx',p('{{标题}}')),'新公文模板');
+  assert.equal(await name('工作安排.docx',p('{{标题}}')),'新公文模板');
+});
+test('a red heading that does not read as a unit is left out of the template name',async t=>{
+  const {call,rpc,dir}=await rpcHarness(t);
+  async function name(filename,content){
+    const filePath=dir+'/'+filename;
+    await writeFile(filePath,fixture(content));
+    return (await rpc.getImportDraft((await call('gwt_import',{filePath})).draftId,1,10)).name;
+  }
+  // 版头的大红字可能是谁的名字。
+  const red=text=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'+run(text,'<w:rPr><w:color w:val="FF0000"/><w:sz w:val="72"/></w:rPr>')+'</w:p>',rest=p('关于开展示例检查的通知','<w:pPr><w:jc w:val="center"/></w:pPr>')+p('各有关单位：')+p('为做好示例工作，请各单位认真对照要求开展检查，并于月底前报送情况。')+p('示例市教育局')+p('2023年11月8日');
+  assert.equal(await name('红头一.docx',red('郄雯曦')+rest),'通知模板');
+  assert.equal(await name('红头二.docx',red('示例市教育局')+rest),'示例市教育局通知模板');
+});
+
+test('a typed name is kept as it is, and flagged when it carries a person or a number',async t=>{
+  const {call,rpc,filePath}=await rpcHarness(t);
+  await writeFile(filePath,fixture(p('关于开展工作的通知')+p('安排如下。')));
+  const {draftId}=await call('gwt_import',{filePath});
+  assert.deepEqual((await rpc.getImportDraft(draftId,1,10)).metaNotes,[]);
+  const {draftRevision}=await rpc.updateImportDraft(draftId,1,{name:'王小明同志任职通知13900002222'}),draft=await rpc.getImportDraft(draftId,1,10);
+  assert.deepEqual([draft.draftRevision,draft.name],[draftRevision,'王小明同志任职通知13900002222']);
+  assert.match(draft.metaNotes[0],/模板名称里.*王小明/);
 });
 
 test('editing a signer leaves its unchanged optional date and a separate required date intact',async t=>{
   const {call,rpc,filePath}=await rpcHarness(t);
   const center='<w:pPr><w:jc w:val="center"/></w:pPr>';
-  await writeFile(filePath,fixture(p('示例机关 2026年5月1日',center)+p('工作通知')+p('{{日期}}')));
+  await writeFile(filePath,fixture(p('示例机关 2026年5月1日',center)+p('工作通知')+p('请各单位按时办理。')+p('{{日期}}')));
   const {draftId}=await call('gwt_import',{filePath});
   const [pair]=(await rpc.getImportDraft(draftId,1,10)).blocks;
   assert.deepEqual(pair.slots.map(s=>s.key),['signer','date']);

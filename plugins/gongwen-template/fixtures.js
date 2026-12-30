@@ -5,15 +5,29 @@ export const p = (t,props='') => '<w:p>'+props+run(t)+'</w:p>';
 const rel = (id,type,target) => '<Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'+type+'" Target="'+target+'"/>';
 const links = body => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+body+'</Relationships>';
 const types = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
+// 页眉页脚要有一节引用才会显示。用例只给了内容的，补上关系和引用，和真实文件一样。
+function furniture(body,extra,rels) {
+  const refs = [];
+  let more = '';
+  for (const kind of ['header','footer']) {
+    const part = Object.keys(extra).find(name => name.startsWith('word/'+kind) && name.endsWith('.xml'));
+    if (!part) continue;
+    let id = [...rels.matchAll(/<Relationship\b[^>]*>/g)].map(m => m[0]).find(r => new RegExp('Target="(?:\\/?word\\/)?'+part.slice(5).replace('.','\\.')+'"').test(r))?.match(/ Id="([^"]*)"/)?.[1];
+    if (!id) more += rel(id = kind === 'header' ? 'hd' : 'ft',kind,part.slice(5));
+    if (!body.includes('<w:'+kind+'Reference')) refs.push('<w:'+kind+'Reference w:type="default" r:id="'+id+'"/>');
+  }
+  return { refs:refs.join(''), more };
+}
 export function fixture(body,extra={},rels='') {
+  const { refs, more } = furniture(body,extra,rels);
   return writeZip({
     '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>' +
       Object.entries({document:'document.main',styles:'styles',...Object.fromEntries(Object.keys(extra).filter(k=>/^word\/(header|footer|comments)/.test(k)).map(k=>[k.slice(5,-4),k.slice(5).split(/[.\d]/)[0]]))})
         .map(([file,type]) => '<Override PartName="/word/'+file+'.xml" ContentType="'+types+type+'+xml"/>').join('')+'</Types>',
     '_rels/.rels':links(rel('rId1','officeDocument','word/document.xml')),
-    'word/document.xml':'<w:document '+ns+'><w:body>'+body+'<w:sectPr>'+(extra['word/header1.xml'] ? '<w:headerReference w:type="default" r:id="hd"/>' : '')+'<w:pgMar w:top="2222"/></w:sectPr></w:body></w:document>',
+    'word/document.xml':'<w:document '+ns+'><w:body>'+body+'<w:sectPr>'+refs+'<w:pgMar w:top="2222"/></w:sectPr></w:body></w:document>',
     'word/styles.xml':'<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="Local"><w:name w:val="Local"/><w:rPr><w:sz w:val="36"/></w:rPr></w:style></w:styles>',
-    'word/_rels/document.xml.rels':links(rel('styles','styles','styles.xml')+rels),...extra
+    'word/_rels/document.xml.rels':links(rel('styles','styles','styles.xml')+rels+more),...extra
   });
 }
 export const trackA = () => fixture(
@@ -49,3 +63,7 @@ export const hiddenSample = () => fixture(
   '<pic:cNvPr id="2" name="旧图片" descr="旧图注" pic:title="旧图题"/></w:drawing></w:r></w:p>',
   {'word/styles.xml':'<w:styles '+ns+'><w:style w:type="paragraph" w:styleId="Private"><w:rPr><w:vanish/></w:rPr></w:style>'+
     '<w:style w:type="paragraph" w:styleId="Nested"><w:basedOn w:val="Private"/></w:style></w:styles>'});
+/** 这个进程用掉的处理器时间，毫秒。判断一步快不快用它，不用墙上时间，机器忙的时候不误报。 */
+export const cpu = () => { const {user,system} = process.cpuUsage(); return (user+system)/1000; };
+/** 标记旁边说不清的字，识别时先放着等用户看。这里替用户点「字段」，照原样留下。 */
+export const agree = q => ({...q,blocks:q.blocks.map(b => b.disposition === 'REVIEW' && b.slots.length ? {...b,disposition:'FIELD'} : b)});

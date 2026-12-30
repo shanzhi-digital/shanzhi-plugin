@@ -1,103 +1,70 @@
 import { posix } from 'node:path';
-import { check, humanOnly, validKey, sha256 } from './common.js';
-import { readZip } from './zip.js';
+import { check, humanOnly } from './common.js';
+import { expandFields, formValue } from './fields.js';
+import { convertWordArt } from './wordart.js';
+import { linksOf, loosen, openPackage, TYPES } from './package.js';
 import { parseXml, child, all, walk, textOf, el, txt, lift } from './xml.js';
 import { layoutSettings } from './settings.js';
+import { MAIN, aliases, fieldBlock, fingerprints, inPlace, normal, optionalHead, slot } from './blocks.js';
+import { noteSpare, pageNumber, recognize, titleRow } from './structure.js';
+import { startsWithSurname } from './person.js';
+import { formFields, knownColumn } from './columns.js';
+import { spelled } from './carry.js';
+import { seen, sighted } from './sight.js';
 import { containers, graphics, isFreehand, isSignature, lostGraphics, missingPosition, positionValue } from './graphics.js';
+
+export { MAIN, fieldBlock, normal };
+export { datePattern, fingerprints, flowSpacer } from './blocks.js';
+export { pageNumber };
+export { relPath, TYPES } from './package.js';
 
 export const LEGACY_MESSAGE = '该文件为旧版 .doc/.wps 格式，暂不支持直接导入，请先用 Word 或 WPS 另存为 .docx 后重试。';
 const ole2 = Buffer.from('d0cf11e0a1b11ae1', 'hex');
-export const MAIN = 'word/document.xml';
-export const TYPES = '[Content_Types].xml';
-const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+// 设了打开密码的 .docx 和旧版 .doc 用同一种外壳，靠里面的条目名区分。
+const encrypted = Buffer.from('EncryptedPackage', 'utf16le');
 export const story = /^word\/(?:document|header\d*|footer\d*)\.xml$/;
 export const supported = /^word\/(?:document|header\d*|footer\d*|styles|numbering|fontTable|theme\/theme\d+)\.xml$/;
-export const relPath = part => posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
 export const token = key => '⟦GWT:' + key + '⟧';
 const val = n => n?.attrs?.['w:val'];
-const labels = { title: '公文标题', date: '成文日期', doc_no: '发文字号', signer: '落款机关', addressee: '主送机关', body: '正文',
-  copy_no: '份号', secret_level: '密级和保密期限', urgency: '紧急程度',
-  red_head: '发文机关标志', issuer_person: '签发人', note: '附注', cc: '抄送机关', print_info: '印发机关及日期' };
-const aliases = new Map(Object.entries(labels).flatMap(([key, label]) => [[key, key], [label, key]]));
-for (const [a, b] of Object.entries({ 标题:'title', 文号:'doc_no', 署名:'signer', 落款:'signer', 落款单位:'signer',
-  密级:'secret_level', 密级与保密期限:'secret_level', 保密期限:'secret_level', 缓急:'urgency', 缓急程度:'urgency',
-  发文机关:'signer', 发文单位:'signer', 日期:'date', 成文时间:'date', 签发:'issuer_person', 签署人:'issuer_person',
-  主送:'addressee', 正文区:'body', BODY_FLOW:'body' })) aliases.set(a, b);
-const optionalHead = {
-  copy_no:/^(?:\d{6}|[X×_]{6})$/,
-  secret_level:/^(?:秘密|机密|绝密)\s*[★☆*]\s*(?:\d+[年月日]|长期|[X×_]+[年月]?)$/,
-  urgency:/^(?:特急|加急|特提|平急)$/
-};
-const optionalHeadKey = text => Object.keys(optionalHead).find(key=>optionalHead[key].test(text));
-function slot(label, start, end, kind = 'single') {
-  label = label.normalize('NFKC').trim().replace(/[:：]+$/, '').trim();
-  check(label.length > 0 && label.length <= 64, 'BAD_SLOT', '请检查字段名称，长度应在 1 至 64 字之间。');
-  const name = label.replace(/\s+/g,'');
-  const key = aliases.get(name) || aliases.get(name.toLowerCase()) || (validKey(label) ? label : 'field_' + sha256(label).slice(0, 12));
-  return { key, label: labels[key] || label, start, end, kind, required: !Object.hasOwn(optionalHead,key),
-    policy: humanOnly(key, label) ? 'user_only' : 'model' };
-}
-export function fieldBlock(block, label) {
-  return { ...block, disposition: 'FIELD', slots: [slot(label, 0, block.text.length, block.cell ? 'cell' : 'single')] };
-}
 export function runs(p) {
   const nodes = [];
-  walk(p, (n, parents) => {
+  walk(p, n => {
+    // 独立文本框段落分别处理。
     if (n !== p && n.name === 'w:p') return false;
-    if (n.name === 'w:t') {
-      // 独立文本框段落分别处理。同段内互斥的文字不能共用一组偏移。
-      check(!parents.some(a => a.name === 'mc:AlternateContent'), 'UNSUPPORTED',
-        '暂不支持同一段落内的文字兼容分支，请在 Word 中转为普通文字。');
-      nodes.push(n);
-    }
+    if (n.name === 'w:t') nodes.push(n);
   });
   return nodes;
 }
 export const logical = p => runs(p).map(textOf).join('');
 
-// 先剥离不可复用容器，再确定文本偏移。保留页码域，拒绝带外部数据的域。
+// 先剥离不可复用容器，再确定文本偏移。
 const drop = /^(?:w:(?:del|delText|delInstrText|moveFrom|move(?:From|To)Range\w+|comment\w+|annotationRef|footnoteReference|endnoteReference|object|control|altChunk|customXml\w*Range\w+|proofErr|rsids?|docVars|sdtPr|sdtEndPr|subDoc|attachedTemplate|people|embed\w*|.*PrChange|numberingChange|cellIns|cellDel|cellMerge|tblGridChange)|o:(?:OLEObject|ink|signatureline)|v:signatureline|w14:(?:conflictDel|contentPart))$/;
 export const unsafeMarkup = name => drop.test(name) || ['w:ins','w:moveTo','w:vanish','w:webHidden','w:dataBinding','w:sdt'].includes(name);
-const namedFields = new Set([
-  'TOC','PAGEREF','DATE','TIME','CREATEDATE','SAVEDATE','HYPERLINK','REF','SEQ','MERGEFIELD','DOCPROPERTY',
-  'DOCVARIABLE','INCLUDETEXT','INCLUDEPICTURE','AUTHOR','FILENAME','TITLE','IF','STYLEREF','QUOTE','ASK','FILLIN','SET'
-]);
-function unsupportedFieldMessage(instr) {
-  const key = /^\s*([A-Z]{2,20})(?=\s|$|\\)/i.exec(instr || '')?.[1].toUpperCase();
-  if (!namedFields.has(key)) return '仅支持页码域，请在 Word 中将其他域转成普通文字。';
-  const type = ['TOC','PAGEREF'].includes(key) ? '目录域（TOC/PAGEREF）' :
-    ['DATE','TIME','CREATEDATE','SAVEDATE'].includes(key) ? '自动日期域（DATE）' : '不受支持的域（'+key+'）';
-  return '检测到'+type+'，目前仅支持页码域，请在 Word 中将其他域转成普通文字后重试。';
-}
-const hidden = n => ['w:vanish','w:webHidden','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
+// webHidden 只在网页视图里不显示，打印时照样有，自动目录的页码就是这样写的。
+const hidden = n => ['w:vanish','w:specVanish'].includes(n.name) && !['0','false','off'].includes(val(n));
 function hiddenRun(n, hiddenStyles) {
   const props = n.name === 'w:r' && child(n,'w:rPr');
   return !!props && (props.children.some(hidden) || hiddenStyles.has(val(child(props,'w:rStyle'))));
 }
-// 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。
-function controlLabel(props) {
-  // 「经办人：张三」只取栏目名，字段名会随模板上传。
-  const names = ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
-    .map(name => /^[^:]*[\u4e00-\u9fa5][^:]*:/.test(name) ? name.split(':')[0].trim() : name).filter(name => name && !fingerprints(name).length);
-  return names.find(name => aliases.has(name.replace(/\s+/g,''))) || names[0];
+// 控件的标签名和标题都可能是其他软件写入的机器编号（如 xs:slot:…），不能当成字段名。「经办人：张三」只取栏目名。
+const namesOn = props => ['w:tag','w:alias'].map(key => (val(child(props,key)) || '').normalize('NFKC').trim()).filter(name => name && !/^xs:/i.test(name))
+  .map(name => { const [first,...rest] = name.split(':'); return rest.length && /[\u4e00-\u9fa5]/.test(first) ? first.trim() : name; }).filter(name => /[^\s:]/.test(name) && name.length <= 64 && !fingerprints(name).length);
+// 字段名会随模板上传，也会告诉助手，所以只有整个由认识的栏目词拼成的才用，别的一律先叫「待命名栏目」，请用户起名。
+function controlLabel(names, inside, unnamed, paged) {
+  // 控件里写着页码的，名称是机器编的。正文里的数字是金额、年份，仍是字段。
+  if (!names.length || paged && /^[—–\-\s]*\d{1,4}[—–\-\s]*$/.test(inside) && !/[\u4e00-\u9fa5]/.test(names.join(''))) return undefined;
+  // 标签和标题都认识、又不一样的，照标签。
+  return names.find(knownColumn) || '待命名栏目'+(++unnamed.count);
 }
-// 超链接域只保留看得见的文字，网址随指令一起去掉。含其他域的嵌套写法仍按原规则拒绝。
-function linkFields(doc) {
-  const removed = new Set(), stack = [];
-  walk(doc,n => {
-    if (n.name === 'w:instrText' && stack.length) stack.at(-1).nodes.push(n);
-    if (n.name !== 'w:fldChar') return;
-    const type = n.attrs['w:fldCharType'];
-    if (type === 'begin') stack.push({nodes:[n]});
-    else if (stack.length) stack.at(-1).nodes.push(n);
-    if (type !== 'end' || !stack.length) return;
-    const {nodes} = stack.pop();
-    const instruction = nodes.filter(x => x.name === 'w:instrText').map(textOf).join('');
-    if (hyperlink.test(instruction)) for (const x of nodes) removed.add(x);
+/** 这一支里有没有直接写着的文字。文本框里的不算。 */
+function written(branch) {
+  let found = false;
+  walk(branch,n => {
+    if (found || n.name === 'w:txbxContent') return false;
+    found = n.name === 'w:t';
   });
-  return removed;
+  return found;
 }
-const hyperlink = /^\s*HYPERLINK(?=[\s"\\]|$)/i;
 // 图形的编号和属性常带作者起的名字，改成统一编号。含中文或邮箱的属性只保留字体名，直接写在属性里的图片一律去掉。
 function scrubShape(n, index) {
   if (n.name.startsWith('v:') && n.name !== 'v:shapetype' && n.attrs.id) n.attrs.id = 'GwtShape'+index;
@@ -109,13 +76,57 @@ function scrubShape(n, index) {
     else delete n.attrs[key];
   }
 }
-function sanitize(doc, warnings, isStory, hiddenStyles) {
-  const fields = [], links = linkFields(doc);
-  let shapeCount = 0;
-  function validateField(instr) {
-    check(/^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+(?:MERGEFORMAT|Arabic))*\s*$/i.test(instr),
-      'UNSUPPORTED_FIELD', unsupportedFieldMessage(instr));
+const pageField = /(?<![A-Z])(?:PAGE|NUMPAGES|SECTIONPAGES)(?![A-Z])/i;
+// 指令有时断成「PA」「GE」几截，连起来也看一遍。
+const countsPages = content => {
+  const codes = all(content,'w:instrText').map(textOf);
+  return [...codes,codes.join(''),...all(content,'w:fldSimple').map(n => n.attrs['w:instr'] || '')].some(code => pageField.test(code));
+};
+const gone = n => n.name === 'w:del' || n.name === 'w:moveFrom';
+/** 除了修订里删掉的，这里面还有没有别的内容。 */
+function remains(n) {
+  if (n.name === '#text') return !!n.value.trim();
+  if (gone(n) || ['w:pPr','w:rPr','w:lastRenderedPageBreak'].includes(n.name)) return false;
+  // 图形、换页、域这些直接写在 w:r 里，没有文字也算内容。
+  return !!n.children?.some(remains) || inRun.has(n.name);
+}
+const inRun = new Set(['w:tab','w:br','w:cr','w:ptab','w:sym','w:drawing','w:pict','w:object','mc:AlternateContent','w:fldChar','w:instrText','w:fldSimple','w:pgNum','w:noBreakHyphen','w:footnoteReference','w:endnoteReference','w:ruby']);
+/** 整段、整行删除的，和接受修订一样连段落、表格行一起去掉，否则留下的空段会把标题顶到后面，还带着自动编号。段落标记删了但还有别的字的不处理。 */
+function dropDeleted(n) {
+  if (!n.children) return;
+  n.children.forEach(dropDeleted);
+  const erased = c => c.name === 'w:p' ? !!child(child(c,'w:pPr'),'w:rPr')?.children.some(gone) && !remains(c)
+    : c.name === 'w:tr' ? !!child(c,'w:trPr')?.children.some(gone) && !remains(c) : c.emptied;
+  if (!n.children.some(erased)) return;
+  const blocks = n.children.filter(c => ['w:p','w:tbl','w:sdt'].includes(c.name)), out = new Set(), lost = blocks.map(erased), below = [], heirs = [];
+  // 每一段下面第一段没删的、第一处分节，从后往前先记好，删了几千段也只走一遍。
+  for (let i = blocks.length-1, next, heir = child(n,'w:sectPr'); i >= 0; i--) {
+    below[i] = next; heirs[i] = heir;
+    if (!lost[i]) next = blocks[i];
+    heir = child(child(blocks[i],'w:pPr'),'w:sectPr') || heir;
   }
+  let last, filled = false;
+  for (const [i,c] of blocks.entries()) {
+    if (!lost[i]) { last = c; filled = !child(child(c,'w:pPr'),'w:sectPr'); continue; }
+    const props = child(c,'w:pPr'), section = child(props,'w:sectPr'), next = below[i];
+    if (c.name === 'w:p' && (section ? filled : next ? last?.name === 'w:tbl' && next.name === 'w:tbl' : last?.name !== 'w:p')) {
+      // 单元格和文本框里至少要有一段，两张表格之间也要隔一段。这一节还有内容的，分节也要留。
+      props.children = props.children.filter(x => x.name !== 'w:numPr');
+      last = c; filled = !section;
+      continue;
+    }
+    // 整节都删掉的，分节跟着去掉。下一节没有自己的页眉页脚时用的是这一节的，交给它。
+    if (section) {
+      const heir = heirs[i], key = x => x.name+x.attrs['w:type'];
+      if (heir) heir.children.unshift(...section.children.filter(x => /^w:(?:header|footer)Reference$/.test(x.name) && !heir.children.some(y => key(y) === key(x))));
+    }
+    out.add(c);
+  }
+  n.children = n.children.filter(c => !out.has(c) && !(c.name === 'w:tr' && erased(c)));
+  if (n.name === 'w:tbl' && !child(n,'w:tr')) n.emptied = true;
+}
+function sanitize(doc, warnings, isStory, hiddenStyles, unnamed, edge) {
+  let shapeCount = 0;
   function visit(parent, control, hiddenParagraph = false) {
     if (parent.name === 'w:p') {
       const props = child(parent,'w:pPr');
@@ -129,7 +140,6 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         if (isStory && n.value.trim()) warnings.add('来样中的公式或特殊图形含有无法保留的内容，请在预览中核对。');
         return [];
       }
-      if (links.has(n)) return [];
       if (isSignature(n)) {
         warnings.add('已移除来样中的手写墨迹或签名栏。');
         return [];
@@ -145,47 +155,34 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
         return [n];
       }
       if (['v:textpath','w:background','a:extLst','w:docPartObj','w:smartTagPr','w:customXmlPr'].includes(n.name)) return [];
+      // 表单域的名称和选项写在里面，只记下选中的那一项。
       if (n.name === 'w:fldChar') {
+        n.shown = formValue(n);
         n.children = [];
-        const type = n.attrs['w:fldCharType'];
-        if (type === 'begin') fields.push({parts:[]});
-        else if (type === 'separate' || type === 'end') {
-          const field = fields.at(-1);
-          if (field?.parts) {
-            validateField(field.parts.join(''));
-            field.parts = null;
-          }
-          if (type === 'end') fields.pop();
-        }
+      }
+      // 同一段内容写了新旧两种写法时只取一种，两种都留会重复。只有图形的仍按原样保留。
+      if (n.name === 'mc:AlternateContent' && n.children.some(written)) {
+        const kept = n.children.find(c => written(c) || containers.some(name => all(c,name).length));
+        visit(kept,control,hiddenParagraph);
+        return lift(n,lift(kept));
       }
       if (n.name === 'w:bookmarkStart') n.attrs['w:name'] = 'GwtMark' + String(n.attrs['w:id'] || '0').replace(/\D/g,'');
       if (n.name === 'w:dataBinding') return [];
       if (n.name === 'w:sdt') {
         const props = child(n, 'w:sdtPr'), content = child(n, 'w:sdtContent');
-        const label = controlLabel(props);
         if (!content) return [];
+        const names = namesOn(props), label = controlLabel(names,all(content,'w:t').map(textOf).join('').replace(/\{\{[^{}]*\}\}/g,''),unnamed,edge || countsPages(content));
         // 星数公文导出的控件标明了标题的位置，标题还没拟时靠它定位。
         if (/^xs:TITLE\|/.test(val(child(props,'w:alias')))) for (const p of parent.name === 'w:p' ? [parent] : all(content,'w:p')) p.titlePlace = true;
+        // Word 和 WPS 自动生成的目录外面套着一层控件。
+        if (/^Table of Contents$/i.test(val(child(child(props,'w:docPartObj'),'w:docPartGallery')))) for (const p of all(content,'w:p')) p.contents = true;
         if (label && !all(content, 'w:t').length) {
           (child(content, 'w:p') || content).children.push(el('w:r', {}, [el('w:t', {}, [txt('')])]));
         }
-        visit(content, label ? { label, parent:control } : control, hiddenParagraph);
+        visit(content, label ? { label, names, parent:control } : control, hiddenParagraph);
         return lift(n,lift(content));
       }
       if (control && n.name === 'w:t') n.control = control;
-      if (n.name === 'w:fldSimple') {
-        if (hyperlink.test(n.attrs['w:instr'])) {
-          visit(n,control,hiddenParagraph);
-          return lift(n);
-        }
-        validateField(n.attrs['w:instr']);
-      }
-      if (n.name === 'w:instrText') {
-        // Word 可在指令中间换 run，拼接时不能自行插入空格。
-        const parts = fields.at(-1)?.parts;
-        if (parts) parts.push(textOf(n));
-        else validateField(textOf(n));
-      }
       for (const key of Object.keys(n.attrs)) {
         if (/^(?:w:rsid\w*|w:author|w:date|w:initials|w:tblDescription|w:tblCaption|alt|w:tooltip|w:anchor|w:history|w:docLocation)$/.test(key)
           || /(?:^|:)(?:descr|title|href|tooltip|gfxdata)$/.test(key)) delete n.attrs[key];
@@ -201,19 +198,19 @@ function sanitize(doc, warnings, isStory, hiddenStyles) {
   }
   if (all(doc, 'w:dataBinding').length) warnings.add('已移除数据绑定，请核对内容控件。');
   if (all(doc, 'w:object').length || all(doc,'w:altChunk').length) warnings.add('已移除不支持的嵌入对象。');
+  if (all(doc,'w:del').length || all(doc,'w:moveFrom').length) dropDeleted(doc);
   visit(doc, null);
-  for (const field of fields) if (field.parts) validateField(field.parts.join(''));
-  check(!fields.length,'UNSUPPORTED_FIELD',unsupportedFieldMessage(''));
 }
 function explicit(p, text, cell, warnings) {
   const type = cell ? 'cell' : 'single';
-  const result = [...text.matchAll(/\{\{\s*([^{}\r\n]{1,64}?)\s*\}\}/g)].map(m => slot(m[1], m.index, m.index + m[0].length, type));
+  // 先找成对的花括号，再去掉里面的空白，没有闭合的一长串不反复去试。
+  const result = [...text.matchAll(/\{\{([^{}]*)\}\}/g)].map(m => ({m,name:m[1].trim()})).filter(({name}) => name.length <= 64 && !/[\r\n]/.test(name) && /[^\s:：]/.test(name)).map(({m,name}) => slot(name, m.index, m.index + m[0].length, type));
   const controls = new Map();
   let offset = 0;
   for (const n of runs(p)) {
     const next = offset + textOf(n).length;
     for (let control = n.control; control; control = control.parent) {
-      if (!controls.has(control)) controls.set(control, slot(control.label, offset, next, type));
+      if (!controls.has(control)) controls.set(control, {...slot(control.label, offset, next, type, true),control:true,names:control.names});
       controls.get(control).end = next;
     }
     offset = next;
@@ -226,269 +223,27 @@ function explicit(p, text, cell, warnings) {
         t.policy = 'user_only';
         t.policyLocked = true;
       }
-      if (t.key !== s.key || t.label !== s.label) {
+      if (t.label !== s.label && !s.names.includes(t.label)) {
         warnings.add('内容控件「'+s.label+'」与字段「'+t.label+'」名称不一致，请人工核对字段含义。');
       }
     }
   }
-  return result.sort((a,b) => a.start - b.start);
+  return inPlace(result);
 }
-function heading(text, props, inherited, level) {
-  if (/^[一二三四五六七八九十百]+、/.test(text)) return 'h1';
-  if (/^[（(][一二三四五六七八九十百]+[）)]/.test(text)) return 'h2';
-  if (/^\d+[.．、]/.test(text)) return 'h3';
-  level = val(child(props,'w:outlineLvl')) ?? val(child(inherited,'w:outlineLvl')) ?? level;
-  if (/^[012]$/.test(level)) return 'h' + (Number(level) + 1);
-  const style = /(?:heading|标题)\s*([123])/i.exec(val(child(props,'w:pStyle')));
-  return style ? 'h' + style[1] : 'body';
-}
-function paragraphFormat(b, styles) {
-  const props = child(b.node, 'w:pPr');
-  const style = styles.get(val(child(props, 'w:pStyle')));
-  const inherited = child(style,'w:pPr');
-  const num = child(props,'w:numPr'), base = child(inherited,'w:numPr');
-  // 段落的 0 显式取消样式编号，残留的 ilvl 也不表示标题。
-  const id = val(child(num,'w:numId')) ?? val(child(base,'w:numId'));
-  const auto = /^0*[1-9]\d*$/.test(id);
-  const level = auto ? val(child(num,'w:ilvl')) ?? val(child(base,'w:ilvl')) : null;
-  b.numbering = auto ? 'auto' : 'manual';
-  if (!b.cell) b.role = heading(b.text.trim(), props, inherited, level);
-
-  const run = child(b.node.children.find(n => n.name === 'w:r' && child(n,'w:t')), 'w:rPr');
-  const font = key => val(child(run,key)) ?? val(child(child(props,'w:rPr'),key)) ?? val(child(child(style,'w:rPr'),key));
-  const align = val(child(props,'w:jc')) || val(child(inherited,'w:jc'));
-  const color = font('w:color') || '', size = Number(font('w:sz'));
-  const rgb = /^([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color)?.slice(1).map(v => parseInt(v,16));
-  const red = /^(?:red|darkRed)$/i.test(color) || (rgb && rgb[0] >= 128 && rgb[0] >= 2 * Math.max(rgb[1],rgb[2]));
-  return { align, red, size, titleLine:align === 'center' && size >= 40 && !red };
-}
-const placeholder = /X{3,}|×{3,}|_{3,}/;
-// 只用于去空白并转半角之后的文字。
-export const normal = text => text.normalize('NFKC').replace(/\s/g,'');
-export const datePattern = /^(?:20\d{2}([-./])\d{1,2}\1\d{1,2}|[\d〇○零一二三四五六七八九]{4}年[\d一二三四五六七八九十]{1,3}月[\d一二三四五六七八九十]{1,3}日|(?:20\d{2}|20[X×_]{2}|[X×_]{4})年[\dX×_]{1,2}月[\dX×_]{1,2}日)$/;
-// 年份括号常被写成方括号或圆括号，数字也常带空格或全角，都按文号识别，保留原写法。
-const headPattern = /^\s*((?:[^\s〔【][^〔【\r\n]{0,40}?)?[〔【[［(（]\s*(?:[2２][0０][\d０-９]{2}|20[X×_]{2}|[X×_]{4})\s*[〕】\]］)）]\s*第?\s*[\d０-９X×_]+\s*号)(?:\s*签发人[:：]\s*(\S.*?))?\s*$/d;
-function bind(b, role, required = true, range) {
-  Object.assign(b, fieldBlock(b,role), {role});
-  b.slots[0].required = required;
-  if (range) [b.slots[0].start,b.slots[0].end] = range;
-}
-function bindPair(b, first, second, ranges, required) {
-  b.role = first;
-  b.disposition = 'FIELD';
-  b.slots = [first,second].map((key,i) => ({
-    ...slot(key,...ranges[i],b.cell ? 'cell' : 'single'), required
-  }));
-}
-export function pageNumber(b) {
-  if (b.slots.length) return false;
-  // sanitize 已限定域类型。只忽略完整页码域的结果，独立文本框另行判定。
-  let found = false, depth = 0, outside = '', cached = '';
-  walk(b.node,n => {
-    if (n !== b.node && n.name === 'w:p') return false;
-    if (n.name === 'w:fldSimple') { found = true; cached += textOf(n); return false; }
-    if (n.name === 'w:instrText') found = true;
-    if (n.name === 'w:fldChar') {
-      const type = n.attrs['w:fldCharType'];
-      if (type === 'begin') depth++;
-      if (type === 'end' && depth) depth--;
+/** 控件和来样里的标记同名的是同一个字段，用标记的名称和编号：标记是写来样的人自己起的。名称认得的只按它自己对，认不出的才拿原来的几个名称去对，免得电话写进姓名那一栏。自动起的名称让开已有的标记。 */
+function matchControls(blocks) {
+  const slots = blocks.flatMap(b => b.slots), marks = new Map(slots.filter(s => !s.control).map(s => [s.label,s.key])), renamed = new Map();
+  let n = 0;
+  for (const s of slots) if (s.control) {
+    const same = (/^待命名栏目\d+$/.test(s.label) ? s.names : [s.label]).find(name => marks.has(name));
+    delete s.control; delete s.names;
+    if (same) Object.assign(s,{label:same,key:marks.get(same)});
+    else if (/^待命名栏目\d+$/.test(s.label)) {
+      if (!renamed.has(s.label)) { do n++; while (marks.has('待命名栏目'+n)); renamed.set(s.label,'待命名栏目'+n); }
+      Object.assign(s,(({key,label}) => ({key,label}))(slot(renamed.get(s.label),0,0)));
     }
-    if (n.name === 'w:t') { if (depth) cached += textOf(n); else outside += textOf(n); }
-  });
-  // 页码域里存着上次的显示结果，混入其他文字时交给用户核对。
-  if (found && !/^[\dIVXLCivxlc—\-–－\s]*$/.test(cached)) return false;
-  if (found) return !depth && /^[—\-–－\s第页共/\d·.]*$/.test(outside);
-  return /^[—\-–－\s]*\d+[—\-–－\s]*$/.test(b.text) || /^第?\d+页(?:共\d+页)?$/.test(b.text.replace(/\s+/g,''));
-}
-function inferType(title, lines, redHead) {
-  const type = text => /(请示|报告|批复|通知|函|纪要)$/.exec(text.replace(/\s/g,''))?.[1];
-  const fromTitle = type(title);
-  if (fromTitle) return fromTitle;
-  for (const b of lines.slice().reverse()) {
-    const t = b.text.replace(/\s/g,'');
-    if (/^(?:妥否|以上请示).*请批(?:示|复)/.test(t)) return '请示';
-    const closing = /^(?:特此|专此|此)(请示|报告|批复|通知|函)[。！]?$/.exec(t);
-    if (closing) return closing[1];
-  }
-  return type(redHead) || (redHead ? '红头文件' : '公文');
-}
-function classifyMasthead(b,{align,red,size,titleLine},opening) {
-  const t = b.box ? b.text.replace(/\s/g,'') : b.text.trim();
-  if (b.box && (!(red && (size >= 36 || align === 'center' || align === 'distribute')) ||
-      /[，,。；;！？!?:：]|^(?:请|各|根据|关于|为|经)/.test(t))) return false;
-  const masthead = red && size >= 56 && (align === 'center' || align === 'distribute');
-  const short = opening && t.length <= (b.box ? 30 : 40) && !titleLine &&
-    (/文件$/.test(t) || (red && /(?:政府|办公室|委员会|学院|大学|公司|中心|厅|局|院|办|署|部)$/.test(t)));
-  if (!masthead && !short) return false;
-  if (placeholder.test(t) || (b.box && /[X×_]/.test(t))) bind(b,'red_head');
-  else Object.assign(b,{disposition:'KEEP',role:'red_head'});
-  return true;
-}
-function classify(blocks, styles) {
-  const main = blocks.filter(b => b.part === MAIN && !b.box);
-  const content = blocks.filter(b => b.part === MAIN && b.text.trim());
-  const lines = content.filter(b => !b.cell && !b.box);
-  const formats = new Map();
-  const hasPlaceholders = main.some(b => placeholder.test(b.text));
-  let afterCc = false;
-  for (const b of blocks) {
-    const t = b.text.trim();
-    if (b.part !== MAIN) {
-      if (b.readOnly || b.role === 'label') continue;
-      const optional = b.disposition === 'REVIEW' && b.part.startsWith('word/header') && optionalHeadKey(t);
-      if (optional) bind(b,optional,false);
-      else if (!b.slots.length && pageNumber(b)) Object.assign(b,{disposition:'KEEP',role:'page'});
-      continue;
-    }
-    if (!t || b.readOnly || b.role === 'label') continue;
-    const format = paragraphFormat(b,styles);
-    formats.set(b,format);
-    if (b.box || b.slots.length || b.disposition === 'FLOW') continue;
-    const issuer = /^\s*签发人[:：]\s*(\S.*?)\s*$/d.exec(b.text);
-    if (issuer && b.disposition === 'REVIEW') bind(b,'issuer_person',true,issuer.indices[1]);
-    else if (/^[（(]\s*联系人[:：]/.test(t)) bind(b,'note',false);
-    else if (/^(?:抄送|送)[:：]/.test(t)) {
-      bind(b,'cc',false);
-      afterCc = true;
-      continue;
-    } else if (afterCc && /^[X×_、，,。\s]+$/.test(t)) {
-      b.disposition = 'REMOVE';
-      continue;
-    } else if (/印发$/.test(t)) {
-      // 旧范文表格里仅有机关名的印记仍按原规则清除。
-      if (!b.cell || afterCc || hasPlaceholders || /日\s*印发$/.test(t)) bind(b,'print_info',false);
-    } else if (/^[（(]共印[\dX×_]+份[）)]$/.test(t)) b.disposition = 'REMOVE';
-    afterCc = false;
-  }
-
-  // 控件明确标出的空标题位置，优先于按版式猜标题。
-  const place = !blocks.some(b => b.slots.some(s => s.key === 'title')) &&
-    main.find(b => b.node.titlePlace && !b.cell && !b.slots.length && !b.text.trim());
-  if (place) bind(place,'title');
-  const {title,start} = classifyTitle(place ? blocks.filter(b => b === place || content.includes(b)) : content,formats,place);
-  classifySignature(lines,formats);
-  if (start) {
-    classifyBody(main,formats,start);
-    classifyAttachmentSamples(main);
-  }
-  return inferType(title,lines,content.findLast(b=>b.role==='red_head')?.text || '');
-}
-function classifySignature(lines,formats) {
-  const date = lines.findLastIndex(b => datePattern.test(normal(b.text)));
-  if (date >= 0) {
-    const b = lines[date], prev = lines[date-1];
-    const indent = line => /^[\s\u3000]{6,}/.exec(line?.text)?.[0].length || 0;
-    const right = formats.get(prev)?.align === 'right' || indent(prev) > 0;
-    const optional = right || /[X×_]/.test(b.text);
-    if (b.disposition === 'REVIEW') bind(b,'date',!optional,[indent(b),b.text.length]);
-    if (prev?.disposition === 'REVIEW' && (right || (prev.role === 'body' && prev.text.trim().length <= 40 &&
-        !/[。；！？：:]$/.test(prev.text.trim()) && !optional))) bind(prev,'signer',!optional,[indent(prev),prev.text.length]);
   }
 }
-const formTitle = /(?:发文稿纸|发文审批单|审批单|签发单|请示报告卡片|审批表|登记表|处理单|呈批表|会签单)$/;
-function classifyTitle(lines,formats,place) {
-  let inHead = true, opening = 0;
-  for (const [i,b] of lines.entries()) {
-    const t = b.text.trim(), format = formats.get(b);
-    if (b.disposition === 'FLOW') break;
-    if (b.slots.some(s => s.key === 'title')) {
-      if (!b.cell && !b.box) return {title:t,start:b};
-      inHead = false;
-    }
-    if (b.disposition !== 'REVIEW') continue;
-    // 有的稿纸把固定表头放在表格之后，标题值格不能遮住它。
-    if (!b.box && (format.align === 'center' || (b.cell && format.align === 'distribute')) &&
-        formTitle.test(t.replace(/\s/g,'')) && !/[X×_]/.test(t)) {
-      Object.assign(b,{disposition:'KEEP',role:'red_head'});
-      continue;
-    }
-    if (!inHead || ((b.cell || b.box) && i >= 12)) continue;
-    if (b.box) {
-      classifyMasthead(b,format,true);
-      continue;
-    }
-    const optional = optionalHeadKey(t);
-    if (optional) { bind(b,optional,false); continue; }
-    const number = headPattern.exec(b.text);
-    if (number) {
-      if (number[2]) bindPair(b,'doc_no','issuer_person',number.indices.slice(1),true);
-      else bind(b,'doc_no');
-      continue;
-    }
-    if (classifyMasthead(b,format,!b.cell && ++opening <= 3)) continue;
-    if (b.cell || place) continue;
-    if (datePattern.test(normal(t))) continue;
-    // 纪要的刊头下常有同排的机关和日期，保留两者之间的排版空白。
-    const masthead = /^\s*(\S+)\s+(\S+)\s*$/d.exec(b.text);
-    if (format.align === 'center' && masthead && datePattern.test(normal(masthead[2]))) {
-      bindPair(b,'signer','date',masthead.indices.slice(1),false);
-      continue;
-    }
-    if (format.align !== 'center' && !/(?:通知|报告|请示|批复|通报|决定|意见|公告|函|纪要)$/.test(t)) continue;
-    bind(b,'title');
-    const next = lines[i+1];
-    if (format.titleLine && next?.disposition === 'REVIEW' && !next.cell && !next.box && formats.get(next).titleLine) {
-      Object.assign(next,{disposition:'REMOVE',role:'title_continuation'});
-      return {title:t+next.text.trim(),start:next};
-    }
-    return {title:t,start:b};
-  }
-  return {title:''};
-}
-export function flowSpacer(b) {
-  return !b.text.trim() && !b.slots.length && b.role === 'body' && b.disposition === 'KEEP' &&
-    !['w:drawing','w:pict','w:br','w:txbxContent'].some(key => all(b.node,key).length);
-}
-function classifyBody(main,formats,start) {
-  const region = [];
-  for (const b of main.slice(main.indexOf(start)+1)) {
-    if (b.cell || b.readOnly || (b.disposition !== 'REVIEW' && !flowSpacer(b))) break;
-    region.push(b);
-  }
-  const next = region.find(b => b.disposition === 'REVIEW');
-  if (next && formats.get(next).align !== 'center' &&
-      /^.{1,60}[:：]$/.test(next.text.trim()) && !/如下[:：]$/.test(next.text.trim())) {
-    bind(next,'addressee');
-  }
-  if (main.some(b => b.disposition === 'FLOW')) return;
-  const candidate = b => b.disposition === 'REVIEW';
-  const first = region.findIndex(candidate);
-  if (first < 0) return;
-  for (const b of region.slice(first,region.findLastIndex(candidate)+1)) b.disposition = 'FLOW';
-}
-// 识别落款后的编号附件样例。正文须有占位附件说明，整组只有编号、占位符和排版提示才可清除。
-function classifyAttachmentSamples(main) {
-  const date = main.findLastIndex(b=>b.role==='date' && /[X×_]/.test(b.text));
-  if (date < 1 || !main.some(b=>b.disposition==='FLOW' && /^\s*附件[:：]/.test(b.text) && placeholder.test(b.text))) return;
-  const examples = [];
-  let lines = 0;
-  for (const b of main.slice(date+1)) {
-    if (['cc','print_info','banji'].includes(b.role)) break;
-    if (!examples.length && b.role === 'note') continue;
-    if (b.cell || b.slots.length) return;
-    if (flowSpacer(b)) continue;
-    if (b.disposition !== 'REVIEW' || ['w:txbxContent','w:pict','w:drawing','w:sectPr'].some(k=>all(b.node,k).length)) return;
-    const t = b.text.replace(/\s/g,'');
-    if (/^附件\d+$/.test(t)) {
-      if (examples.length && lines < 2) return;
-      lines = 0;
-    } else {
-      const sample = t.replace(/^(?:关于|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.．])/,'')
-        .replace(/[一二三]级标题|[23]号小标宋|(?:黑体|楷体|仿宋)3号/g,'');
-      if (!examples.length || !placeholder.test(sample) || !/^[X×_()（） 。]+$/.test(sample)) return;
-      lines++;
-    }
-    examples.push(b);
-  }
-  if (lines >= 2) for (const b of examples) b.disposition = 'REMOVE';
-}
-const formFields = new Set([
-  '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
-  '申请日期','填表人','职务','性别','年龄','工作单位','申请事由','申请内容','联系电话','文号','发文字号','时间','地点',
-  '主送','主送机关','抄送','抄送机关','附件','文件名称','文件标题','文件编号','拟稿部门','拟稿单位','拟稿人','拟稿部门拟稿人',
-  '填报部门','填报单位','填报人','填报时间','编印时间','印发时间','校对','份数','印数','用印部门','用印时间','用印内容',
-  '处理情况','报告内容','请示事项','份号','密级','密级和保密期限','密级与保密期限','保密期限','缓急','缓急程度','紧急程度'
-]);
 const approvalLabels = new Set([
   '审核意见','领导签字','审批意见','签章','签名','签发','会签','核稿','复核','领导批示','批示意见','院长意见','书记意见',
   '校领导意见','负责人意见','分管领导意见','主要领导意见','会签意见','核稿意见','部门意见','签字','负责人',
@@ -499,6 +254,8 @@ function isApprovalLabel(name) {
   // 只允许已知栏目和机构前缀，不能把「某人签字」当成应保留的栏目名。
   return approvalLabels.has(name) || approvalLabels.has(name.replace(/^(?:办公室|党政办|党委|学院|拟稿部门|拟稿单位|移交部门|接收部门|部门(?:（系部）)?)/,''));
 }
+const approvalCore = /审核意见|领导签字|审批意见|签章|签名/;
+const approvalExtra = new Set('业务|自然人|非自然人|法人|法定|代表|代表人|本人|代理|代理人|申请|承诺|经营者|保管|起草|填报|填表|制表|经办|承办|联络员|登记|监护|家长|学生|教师|老师|导师|职工|员工|干部|领导|负责|主要|主管|分管|直接|上级|入户|人|人员|受让|出让|转让|受让方|出让方|转让方|甲方|乙方|丙方|丁方|单位|部门|项目|实施|主办|承接|推荐|申报|接收|移交|用人|所在|学校|院系|学院|大学|公司|企业|机构|机关|中心|集体|社区|街道|乡镇|村|村委|县|县级|市|市级|省|省级|区|区级|校|校级|院|院级|系|部|处|科|室|所|局|厅|司|组|小组|组长|合议|执委会|理事会|董事会|监事会|委员会|党委|党组|党支部|党总支|支部|工会|团委|纪委|人事|财务|后勤|保卫|科研|教务|资产|审计|法务|办公室|专家|评审|初审|复审|终审|名称|意见|日期|时间|盖章|公章|手印|确认|签收|及|和|与|或|、|/|(|)'.split('|'));
 function clearApproval(b) {
   Object.assign(b,{disposition:'REMOVE',readOnly:true,role:'protected',slots:[]});
 }
@@ -521,36 +278,44 @@ function approvalLines(group) {
   if (name.length <= 16 && isApprovalLabel(name) && !first.slots.some(s=>s.start<prefix.length)) return 1;
   return 0;
 }
+/**
+ * 签批栏里写在末尾、没有数字的「年　月　日」是印好的，等人手写，返回从第几个字到第几个字。一句话中间的不算。中文数字连着两个才算年份，「张三」不算。
+ * 从末尾往前一个字一个字认，前面隔着多长的空白都只走一遍。
+ */
+function blankDay(text) {
+  let at = text.length;
+  const skip = () => { while (at && /[\s_＿]/.test(text[at-1])) at--; }, ends = [];
+  for (const ch of '日月年') { skip(); if (text[at-1] !== ch) return null; ends.push(at--); }
+  const year = at;
+  skip();
+  if (at && at === year && !/[:：)）]/.test(text[at-1]) || /(?:\d|[〇○零一二三四五六七八九十]{2})$/.test(text.slice(Math.max(0,at-2),at))) return null;
+  return [at,ends[0]];
+}
+/** 清空签批栏的一段，只清填过的内容：栏目名（前 end 个字）和空白的日期留下，手写签名、勾选符号一律去掉。整段都没填过的原样留着。 */
+function clearFilled(b, end = 0) {
+  const { text } = b, day = blankDay(text.slice(end)), [from,to] = titleRow(text) ? [0,text.length] : day ? day.map(i => end+i) : [0,end];
+  if (!to || !text.trim()) return clearApproval(b);
+  let at = 0;
+  const kept = i => i < end || i >= from && i < to;
+  b.node.children = b.node.children.filter(run => {
+    if (run.name === 'w:pPr') return true;
+    if (run.name !== 'w:r') { at += logical(run).length; return false; }
+    run.children = run.children.filter(n => {
+      if (n.name !== 'w:t') return n.name === 'w:rPr' || ['w:tab','w:br'].includes(n.name) && at < to;
+      const start = at, all = textOf(n), rest = all.split('').filter((_,k) => kept(start+k)).join('');
+      at += all.length;
+      n.children = [txt(rest)];
+      return !!rest;
+    });
+    return run.children.some(n => n.name !== 'w:rPr');
+  });
+  Object.assign(b,{text:logical(b.node),disposition:'KEEP',readOnly:true,role:'label',slots:[]});
+}
 function protectApproval(group, count, merged) {
   for (const [i,b] of group.entries()) {
-    if (i >= count) {
-      clearApproval(b);
-      continue;
-    }
-    Object.assign(b,{disposition:'KEEP',role:'label',slots:[]});
-    if (merged) b.readOnly = true;
-    // 同段签批只保留冒号及其之前的文字，沿用原有各 run 的格式。
-    const end = b.text.search(/[：:]/) + 1;
-    // 没有冒号时文字全部保留，只清除签名图形。
-    if (!end) walk(b.node,n => { if (n.children) n.children = n.children.filter(c => !containers.includes(c.name)); });
-    if (end) {
-      // 即使冒号已经是最后一个字符，也要去除后面的勾选符号和图形签名。
-      let remaining = end;
-      b.node.children = b.node.children.filter(run=>{
-        if (run.name === 'w:pPr') return true;
-        if (!remaining || run.name !== 'w:r') return false;
-        run.children = run.children.filter(node=>{
-          if (node.name === 'w:rPr') return true;
-          if (!remaining || node.name !== 'w:t') return false;
-          const prefix = textOf(node).slice(0,remaining);
-          node.children = [txt(prefix)];
-          remaining -= prefix.length;
-          return true;
-        });
-        return !!child(run,'w:t');
-      });
-      b.text = b.text.slice(0,end);
-    }
+    // 没有冒号的整段都是栏目名。
+    clearFilled(b,i < count ? b.text.search(/[：:]/)+1 || b.text.length : 0);
+    if (i < count && !merged) delete b.readOnly;
   }
 }
 // 并排的独立栏目只在纯标签以冒号结尾时绑定，不能把右边的另一个栏目当作值覆盖。
@@ -570,25 +335,88 @@ function bindStandaloneCell(group,name) {
     Object.assign(last,{disposition:'FIELD',role:'cell',slots:[slot(name,end,end,'cell')]});
   }
 }
+// 单元格自己的段落。里面再套的表格另成一组，按它自己的行列去认。
+function cellBlocks(cell, byNode) {
+  const own = [], inner = [];
+  // 从单元格往里走，上层节点里不会有外面的表格。
+  walk(cell,(n,parents) => {
+    const b = n.name === 'w:p' && byNode.get(n);
+    if (b) (parents.some(a => a.name === 'w:tbl') ? inner : own).push(b);
+  });
+  return { own, inner };
+}
+// 名册的表头「姓名｜单位｜职务」每一格都是栏目名，不是「栏目｜内容」成对的。
+const headWord = /(?:姓名|称谓|名称|名单|单位|机构|主体|部门|职务|职称|岗位|电话|手机号?码?|邮箱|年龄|性别|民族|籍贯|学历|学位|专业|特长|关系|面貌|日期|年月|时间|地点|地址|内容|备注|说明|数量|规模|金额|经费|资金|单价|价格?|指导价|规格|型号|编号|序号|号码|类别|类型|情况|依据|方式|任务|要求|标准|小计|合计|期限|比例|来源|用途|进度|成果|成员|任职)$/;
+const plainHead = '(?:姓名|称谓|性别|年龄|民族|籍贯|出生年月日?|出生日期|政治面貌|学历|学位|职务|职称|职级|岗位|专业|(?:工作|所在|所属)?(?:单位|部门)|单位名称|学院|学号|工号|班级|年级|手机号?码?|联系方式|联系电话|办公电话|电话|(?:电子)?邮箱|(?:联系)?地址|地点|时间|日期|(?:工作|详细)?内容|备注|说明|小计|合计|金额|单价|报价|数量|规格|型号|负责人|联系人|主持人|签名|编号|序号|与本人关系|关系)';
+const plainHeads = new RegExp('^'+plainHead+'(?:[/、及和]?'+plainHead+')*$');
+function columnHeads(groups) {
+  const texts = groups.map(g => normal(g.map(b => b.text).join('')).replace(/(.)[(][^()]*[)]$/,'$1'));
+  if (texts.length < 2 || groups.flat().some(b => b.slots.length || b.box) || texts.every(t => !t) || texts.some(t => /[:：。]|^(?:请|填|输入)/.test(t))) return false;
+  const like = t => formFields.has(t) || plainHeads.test(t) || headWord.test(t);
+  if (texts[0] === '序号' && texts.every(t => t && t.length <= 24) && texts.filter(like).length >= texts.length/2) return true;
+  // 「姓名」右边写着「年龄」，填的不会是这两个字。同一行别的栏目右边写着人名、号码或一长串话时，是填好的一行。「职务｜负责人」也是填好的。
+  const written = t => !like(t) && (/\d{3}|[X×_]/.test(t) || t.length > 12 || t.length <= 4 && startsWithSurname(t) && !/^(?:任教|任课|余额)/.test(t));
+  const pairs = texts.flatMap((t,i) => i+1 < texts.length && formFields.has(t) && texts[i+1] ? [[t,texts[i+1],i]] : []), duty = ([a,b]) => /^(?:职务|职称)$/.test(a) && /人$/.test(b);
+  return pairs.some(p => plainHeads.test(p[1]) && !duty(p)) && !pairs.some(p => p[2]%2 === 0 && written(p[1]));
+}
+/** 记下每个表格字段在第几行、左边写着什么、上面最近的小标题是什么，同名的几栏靠这些起不同的名字。 */
+function placeCells(doc, byNode) {
+  for (const table of all(doc,'w:tbl')) {
+    const merged = new Map();
+    let above = '', row = 0;
+    for (const tr of table.children.filter(n => n.name === 'w:tr')) {
+      const cells = tr.children.filter(n => n.name === 'w:tc'), left = [];
+      let column = 0, text = '', before = '';
+      row++;
+      for (const cell of cells) {
+        const {own} = cellBlocks(cell,byNode), props = child(cell,'w:tcPr'), merge = child(props,'w:vMerge');
+        // 上一次填写的内容不能拿来命名，只取栏目名。
+        const filled = own.findIndex(b => b.role === 'cell' && b.slots.length);
+        text = (filled < 0 ? own.map(b => b.text) : [...own.slice(0,filled).map(b => b.text),own[filled].text.slice(0,own[filled].slots[0].start)]).join('').trim();
+        // 上下合并的格子，文字写在最上面一格。
+        if (!merge) merged.delete(column);
+        else if (merge.attrs?.['w:val'] === 'restart') merged.set(column,text);
+        else text ||= merged.get(column) || '';
+        // 起名字只看最近的几栏，不把整行都抄一遍。
+        for (const b of own) if (b.role === 'cell' && b.slots.length) b.spot = {row,left:left.slice(0,12),above};
+        // 「职级」右边的「副主任」是填的内容，不是栏目名。
+        const beside = normal(before).replace(/:$/,''), value = /(?:职务|职称|职级|岗位)$/.test(beside) || plainHeads.test(beside) && !plainHeads.test(normal(text));
+        if (text && !value) { left.unshift(text); left.length = Math.min(left.length,12); }
+        before = text;
+        column += Number(child(props,'w:gridSpan')?.attrs['w:val']) || 1;
+      }
+      if (cells.length === 1 && text) above = text;
+    }
+  }
+}
 function formRows(doc, byNode) {
-  for (const row of all(doc, 'w:tr')) {
-    const cells = row.children.filter(n => n.name === 'w:tc');
-    const groups = cells.map(c => all(c, 'w:p').map(p => byNode.get(p)).filter(Boolean));
+  for (const [at,row] of all(doc, 'w:tr').entries()) {
+    const cells = row.children.filter(n => n.name === 'w:tc').map(c => cellBlocks(c,byNode));
+    const groups = cells.map(c => c.own);
+    for (const b of groups.flat()) b.row = at+1;
+    // 外层是签批栏的，里面的表格已经跟着清空。
+    if (groups.flat().some(b => b.readOnly)) continue;
+    const seal = i => cells[i]?.inner.forEach(clearApproval);
     const names = groups.map(formLabel);
     const approvals = groups.map((group,i)=>{
-      // 原有双列签批词还允许部门前缀或「确认」等后缀，只对标签列沿用宽匹配。
-      if (i%2 === 0 && groups[i+1] && group.length === 1 && /审核意见|领导签字|审批意见|签章|签名/.test(names[i])) return 1;
+      // 双列签批词还允许「学校审批意见」「签名与日期」这样的前后缀，只对标签列放宽。
+      if (i%2 === 0 && groups[i+1] && group.length === 1 && approvalCore.test(names[i])) return 1;
       return approvalLines(group);
     });
     const rowText = groups.flat().map(b=>b.text).join('').replace(/\s/g,'');
-    const paired = names.some((name,i)=>i%2 === 0 && groups[i+1] && formFields.has(name));
-    const banji = !approvals.some(Boolean) &&
-      (/^(?:抄送|分送|送)[:：]/.test(rowText) || (!paired && /印发|印制/.test(rowText)));
-    if (banji) {
-      for (const b of groups.flat()) {
+    // 写明「抄送：」的是版记。印发机关和日期那一行要看它在全文的什么位置，由 printRows 认。
+    if (!approvals.some(Boolean) && /^(?:抄送|分送|送)[:：]/.test(rowText)) {
+      const own = groups.flat(), host = own.find(b => b.text.trim());
+      for (const b of own) {
         b.role = 'banji';
-        if (!b.slots.length) b.disposition = 'REMOVE';
+        // 抄送的机关写在旁边几格、下面几段的，跟着那一栏一起换。
+        if (!b.slots.length) Object.assign(b,{disposition:'REMOVE',gone:'joined',into:host.id});
       }
+      continue;
+    }
+    // 只管本来会配错的行。有签批栏的一行要格外小心，每一格都是栏目名才算表头。
+    if (names.some((t,i) => i%2 === 0 && groups[i+1] && formFields.has(t)) && columnHeads(groups) && (!approvals.some(Boolean) || groups.every(g => { const t = normal(g.map(b => b.text).join('')); return headWord.test(t) || plainHeads.test(t) || isApprovalLabel(t); }))) {
+      for (const b of groups.flat()) if (titleRow(b.text) || plainHeads.test(normal(b.text))) Object.assign(b,{disposition:'KEEP',role:'label'});
       continue;
     }
     for (let i = 0; i < groups.length; i += 2) {
@@ -596,24 +424,32 @@ function formRows(doc, byNode) {
       const adjacent = approvals[i+1] && (!approvals[i] || /[：:]/.test(group[0].text) || group.length > 1) &&
         (/[：:]/.test(values[0].text) || values.length > 1);
       if (approvals[i]) {
-        // 并排的「签发：」「会签：」各自带有意见区。
+        // 并排的「签发：」「会签：」各自带有意见区。意见区里再套的表格一并清空。
+        seal(i);
+        seal(i+1);
         protectApproval(group,approvals[i],!values || adjacent || group.length > approvals[i]);
+        // 前后缀不是通用的词，可能写着人名，由用户决定去留。
+        if (values && approvalCore.test(t) && !approvalLines(group) && !spelled(normal(t).replace(approvalCore,''),approvalExtra)) Object.assign(group[0],{disposition:'REVIEW',role:'body',readOnly:false});
         if (adjacent) protectApproval(values,approvals[i+1],true);
-        else values?.forEach(clearApproval);
+        else values?.forEach(v => clearFilled(v));
         continue;
       }
       if (!values && /^(?:审核意见|领导签字|审批意见|签章|签名)/.test(group[0]?.text.replace(/\s/g,''))) {
-        group.forEach(clearApproval);
+        group.forEach(v => clearFilled(v));
+        seal(i);
         continue;
       }
       if (!values?.length || adjacent || /^[^：:]{1,16}[：:]\s*$/.test(values[0].text)) {
         bindStandaloneCell(group,t);
-        if (adjacent) protectApproval(values,approvals[i+1],true);
-        else if (values) bindStandaloneCell(values,names[i+1]);
+        if (adjacent) {
+          protectApproval(values,approvals[i+1],true);
+          seal(i+1);
+        } else if (values) bindStandaloneCell(values,names[i+1]);
         continue;
       }
       if (!t || (!formFields.has(t) && (group.length > 1 || !values[0].slots.length))) continue;
-      for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
+      // 右边是写好的标记、控件时，左边这一格也要认得才留。「某某电话」带着人名、单位，留给用户决定。
+      if (knownColumn(t)) for (const label of group) Object.assign(label, { disposition: 'KEEP', role: 'label' });
       if (!values[0].slots.length) Object.assign(values[0],fieldBlock(values[0],t),{role:'cell'});
       // 表单标签与值格的显式字段名冲突时，沿用更严格的填写权限。
       const key = aliases.get(t);
@@ -627,70 +463,75 @@ function formRows(doc, byNode) {
     }
   }
 }
-export function fingerprints(text) {
-  return [...normal(text).matchAll(/[〔【[(]20\d\d[〕】\])]第?\d+号?|[〔【]20\d\d[〕】]|(?:19|20)\d\d[年./-]\d{1,2}[月./-]\d{1,2}日?|\d{17}[\dXx]|1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|¥?\d[\d,.]*(?:万元|亿元|元)/g)].map(m => m[0]);
-}
 export function parseDocx(bytes) {
-  check(!ole2.every((byte, i) => bytes[i] === byte), 'BAD_FILE', LEGACY_MESSAGE);
-  const files = readZip(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
-  check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '请使用未加密的标准 .docx 文件。');
+  const legacy = ole2.every((byte, i) => bytes[i] === byte);
+  check(!legacy || !Buffer.from(bytes).includes(encrypted), 'BAD_FILE', '这个文件设了打开密码，读不出来。请在 Word 或 WPS 里取消密码，另存后再导入。');
+  check(!legacy, 'BAD_FILE', LEGACY_MESSAGE);
+  const files = openPackage(bytes), docs = new Map(), rels = new Map(), warnings = new Set();
+  check(files.has(MAIN) && files.has(TYPES), 'INVALID_DOCX', '这不是 Word 文档，或者内容不完整。请确认选对了文件，或用 Word、WPS 打开后另存为 .docx 再导入。');
   parseXml(files.get(TYPES));
-  const images = [], blocks = [], lost = [], byNode = new Map(), originalTexts = [];
-  let misplaced = false;
+  const images = [], blocks = [], lost = [], byNode = new Map(), tables = new Map(), drawnTwice = new Map(), originalTexts = [];
+  const unnamed = {count:0};
+  let misplaced = false, chunked = false, size = 0;
   const hiddenStyles = new Set(), thumbnails = new Map();
-  if (files.has('word/styles.xml')) {
-    const styles = all(parseXml(files.get('word/styles.xml')),'w:style');
+  const styleDoc = files.has('word/styles.xml') ? parseXml(files.get('word/styles.xml')) : el('w:styles');
+  {
+    const styles = all(styleDoc,'w:style');
     const byId = new Map(styles.map(n=>[n.attrs['w:styleId'],n]));
+    // 样式可能一层套一层，看过的记下结果，每个样式只看一遍。
+    const known = new Map();
     for (const style of styles) {
-      let current = style;
       const seen = new Set();
-      while (current && !seen.has(current)) {
+      let current = style;
+      while (current && !known.has(current) && !seen.has(current)) {
         seen.add(current);
-        check(seen.size < 128,'BAD_STYLE','样式继承层级过深。');
-        const props = child(current,'w:rPr');
-        if (props?.children.some(c => ['w:vanish','w:webHidden','w:specVanish'].includes(c.name) && !['0','false','off'].includes(val(c)))) {
-          hiddenStyles.add(style.attrs['w:styleId']);
-          break;
-        }
+        if (child(current,'w:rPr')?.children.some(hidden)) { known.set(current,true); break; }
         current = byId.get(val(child(current,'w:basedOn')));
       }
+      const result = !!known.get(current);
+      // 从隐藏的那一层往下都隐藏。
+      for (const x of seen) {
+        known.set(x,result);
+        if (result) hiddenStyles.add(x.attrs['w:styleId']);
+      }
+      if (result) hiddenStyles.add(style.attrs['w:styleId']);
     }
   }
   for (const [part, data] of files) {
-    check(!/(?:^_xmlsignatures\/|EncryptedPackage|EncryptionInfo|vbaProject|signature\.xml)/i.test(part), 'UNSUPPORTED', '不支持数字签名、加密或宏文档。');
+    check(!/(?:^_xmlsignatures\/|EncryptedPackage|EncryptionInfo|vbaProject|signature\.xml)/i.test(part), 'UNSUPPORTED', '暂不支持带宏、数字签名或加密的文件。请在 Word 或 WPS 里另存为普通的 .docx 后再导入。');
     if (/^word\/(?:embeddings|activeX|charts|diagrams|footnotes|endnotes)/i.test(part)) warnings.add('将剥离嵌入对象、图表、脚注与尾注，请核对预览。');
     if (!supported.test(part)) continue;
     const doc = parseXml(data);
-    if (story.test(part)) walk(doc,n => {
-      for (const [key,value] of Object.entries(n.attrs || {})) check(!key.startsWith('xmlns') || key === 'xmlns:wp' || value !== WP,
-        'UNSUPPORTED','来样的图形使用了不常见的写法，红线位置可能丢失，请用 Word 或 WPS 另存为 .docx 后重试。');
-    });
+    loosen(doc);
+    const art = story.test(part) ? convertWordArt(doc) : {};
+    if (art.converted) warnings.add('来样里的艺术字已改成普通文字，请在预览中核对字体、大小和位置。');
+    if (art.dropped) warnings.add('来样里有艺术字，已去掉，需要时请在成品里补上。');
+    if (art.watermark) warnings.add('来样里有水印，已去掉，需要时请在成品里补上。');
     // 清理前后各列一次图形清单，差额就是清理时误删的线条或位置，编译时据此拒绝保存。
     const before = story.test(part) ? graphics(doc, n => hiddenRun(n,hiddenStyles) ||
       n.name === 'w:p' && hiddenStyles.has(val(child(child(n,'w:pPr'),'w:pStyle')))) : [];
-    sanitize(doc, warnings, story.test(part), hiddenStyles);
+    chunked ||= all(doc,'w:altChunk').length > 0;
+    sanitize(doc, warnings, story.test(part), hiddenStyles, unnamed, story.test(part) && part !== MAIN);
+    const expanded = story.test(part) ? expandFields(doc,styleDoc) : {};
+    if (expanded.contents) warnings.add('已去掉旧目录，需要时请在成品里重新插入。');
+    if (expanded.fixed) warnings.add('来样里有用公式算出来的页码，没法照搬，可能变成固定的数字。请核对成品里的页码，不对就重新插入。');
     if (before.length) {
       lost.push(...lostGraphics(before,graphics(doc)));
       misplaced ||= before.some(missingPosition);
     }
     if (story.test(part)) {
       const root = part === MAIN ? 'w:document' : part.includes('header') ? 'w:hdr' : 'w:ftr';
-      check(child(doc,root), 'UNSUPPORTED','仅支持常规 WordprocessingML 文档、页眉和页脚。');
+      // 有的软件页眉页脚共用一种外壳，内容照样能读。
+      const swapped = part !== MAIN && (child(doc,'w:hdr') || child(doc,'w:ftr'));
+      if (swapped) swapped.name = root;
+      check(child(doc,root), 'UNSUPPORTED','这个文件的内部写法不常见，读不出来。请用 Word 或 WPS 打开，另存为新的 .docx 后再导入。');
     }
     docs.set(part, doc);
-    const links = new Map(), raw = files.get(relPath(part));
-    if (raw) for (const n of all(parseXml(raw),'Relationship')) {
-      const { Id, Type, Target, TargetMode } = n.attrs;
-      if (TargetMode === 'External' || !Target || /[\\:#?]/.test(Target)) continue;
-      const path = posix.normalize(Target.startsWith('/') ? Target.slice(1) : posix.join(posix.dirname(part),Target));
-      check(!links.has(Id));
-      if (files.has(path)) links.set(Id, { path, type: Type?.split('/').at(-1) });
-    }
+    const links = linksOf(files,part);
     rels.set(part, links);
     if (!story.test(part)) continue;
     const placement = part === MAIN ? 'body' : part.includes('header') ? 'header' : 'footer';
     walk(doc, (n, parents) => {
-      if (n.name === 'w:tbl') check(!parents.some(a => a.name === 'w:tbl'), 'NESTED_TABLE', '请将嵌套表格改为简单表格。');
       if (n.name === 'w:p') {
         const cell = parents.some(a => a.name === 'w:tc'), box = parents.some(a => a.name === 'w:txbxContent');
         const text = logical(n), slots = explicit(n, text, cell, warnings);
@@ -698,21 +539,37 @@ export function parseDocx(bytes) {
           !text.slice(0,slots[0].start).trim() && !text.slice(slots[0].end).trim();
         const divider = all(n,'w:pBdr').length || all(n,'v:line').length;
         const disposition = flow ? 'FLOW' : slots.length ? 'FIELD' : text.trim() ? 'REVIEW' : 'KEEP';
-        const block = { id:'b' + (blocks.length+1), part, cell, box, text, node:n, slots: flow ? [] : slots,
-          disposition, role: divider ? 'divider' : 'body', numbering:'manual' };
+        const table = cell ? parents.find(a => a.name === 'w:tbl') : null;
+        if (table && !tables.has(table)) tables.set(table,tables.size+1);
+        const block = { id:'b' + (blocks.length+1), part, cell, box, ...(table ? {table:tables.get(table)} : {}), text, node:n, slots: flow ? [] : slots,
+          disposition, role: divider ? 'divider' : 'body', numbering:'manual',
+          // 旧目录的文字已经去掉，连同段落一起清除。画着图形的段落留下。
+          ...(n.toc && part === MAIN ? { toc:true, disposition:'REMOVE', gone:'contents', drop:!containers.some(name => all(n,name).length) } : {}) };
         if (box && text.trim() && parents.some(a => a.name === 'mc:AlternateContent') && !pageNumber(block)) {
           warnings.add('检测到文本框含兼容排版分支，请预览确认文字无重复显示。');
         }
+        // 同一个文本框常存着新旧两种画法，字是一样的。旧画法里的一段记下它是哪一段的副本，归属照着正本走。
+        const branch = box && text.trim() ? parents.findLast(a => /^mc:(?:Choice|Fallback)$/.test(a.name)) : null, pair = branch && parents[parents.indexOf(branch)-1];
+        if (branch?.name === 'mc:Choice') (drawnTwice.get(pair) || drawnTwice.set(pair,[]).get(pair)).push(block);
+        else if (branch) {
+          const list = drawnTwice.get(pair) || [], at = list.findIndex(b => b.text === text);
+          if (at >= 0) block.twin = list.splice(at,1)[0].id;
+        }
         blocks.push(block);
-        originalTexts.push(text);
+        originalTexts.push(seen(n));
+        size += text.length;
+        // 识别要反复比较每段文字，几千万字的异常文件会让整个软件停住。再长的公文也到不了一万段、一百万字，一超过就不再往下读。
+        check(blocks.length <= 10000, 'INVALID_DOCX', '文档超过一万段，太长了。请只留下一份公文，另存后再导入。');
+        check(size <= 1e6, 'INVALID_DOCX', '文档超过一百万字，太长了。请只留下一份公文，另存后再导入。');
         byNode.set(n, block);
       }
       for (const attr of ['r:embed','r:id','o:relid']) {
         const rid = n.attrs?.[attr], link = links.get(rid);
         if (!rid || link?.type !== 'image') continue;
+        // 没有编号的图片在编译时一律去掉。
+        if (images.length >= 500) { warnings.add('来样里的图片太多，只列出前 500 张，其余的不会保留。'); continue; }
         const buffer = files.get(link.path);
         const ext = posix.extname(link.path).slice(1).toLowerCase();
-        check(images.length < 500, 'LIMIT','图片数量过多，请精简来样。');
         const mime = /^word\/media\/[^/]+$/.test(link.path) && ({ png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',bmp:'image/bmp' })[ext];
         const image = { id:'img'+(images.length+1), part, placement, rid, path:link.path, size:buffer.length,
           format:ext, keep:false, supported:!!mime, blockId:byNode.get(parents.findLast(p => p.name === 'w:p'))?.id || null };
@@ -726,34 +583,25 @@ export function parseDocx(bytes) {
           warnings.add('有图片无法预览，默认剥离。');
         }
         n.imageId = image.id;
+        (n.imageIds ??= {})[attr] = image.id;
         images.push(image);
       }
     });
     formRows(doc, byNode);
+    placeCells(doc, byNode);
   }
-  check(all(docs.get(MAIN), 'w:body').length === 1 && blocks.length && blocks.length <= 10000, 'INVALID_DOCX', '不支持此文档结构或段落数量。');
-  const styles = new Map(all(docs.get('word/styles.xml'),'w:style').map(n => [n.attrs['w:styleId'], n]));
-  const docType = classify(blocks, styles);
-  const historical = new Set();
-  // 保留同段签批清理前的历史指纹。
-  for (const [i,b] of blocks.entries()) {
-    const text = originalTexts[i];
-    for (const item of fingerprints(text)) historical.add(item);
-    const normalized = normal(text);
-    if (datePattern.test(normalized) || headPattern.test(normalized)) historical.add(normalized);
-    if (b.role !== 'red_head') {
-      let offset = 0;
-      for (const span of [...b.slots, {start:text.length,end:text.length}]) {
-        const fixed = normal(text.slice(offset,span.start));
-        for (const sentence of fixed.split(/[。!?;]/)) if (sentence.length >= 12) historical.add(sentence);
-        offset = span.end;
-      }
-    }
-  }
+  // 有的网页导出工具只放一份网页，等 Word 打开时才转换，这里读不到文字。
+  check(!chunked || originalTexts.some(text => text.trim()), 'UNSUPPORTED', '这个文件是网页导出的，里面还不是 Word 的内容。请用 Word 打开，另存为 .docx 后再导入。');
+  check(all(docs.get(MAIN),'w:body').length === 1 && child(child(docs.get(MAIN),'w:document'),'w:body') && blocks.length, 'INVALID_DOCX', '文档里没有可以识别的内容。请确认选对了文件。');
+  matchControls(blocks);
+  // 表格栏目等确定的归属到此为止，留一份底稿，用户点选后据此整篇重新识别。
+  const base = blocks.map((b,i) => ({...sighted(b),original:originalTexts[i]}));
+  const found = recognize(base,docs);
+  if (found.blocks.some(b => b.headed && b.disposition === 'KEEP')) warnings.add('页眉里的大红字当作红头留在了模板里，请在预览中核对单位名称，不需要的请改为清除。');
   if (misplaced) warnings.add('来样中有线条或文本框缺少位置信息，可能是旧版插件生成的文件，建议改用单位原始模板。');
   let settings = '';
   // 设置不规范时只是少了排版开关，不影响导入。
-  try { if (files.has('word/settings.xml')) settings = layoutSettings(parseXml(files.get('word/settings.xml'))); }
+  try { if (files.has('word/settings.xml')) { const own = parseXml(files.get('word/settings.xml')); loosen(own); settings = layoutSettings(own); } }
   catch { warnings.add('来样的排版设置无法读取，表格位置可能有细微偏移，请在预览中核对。'); }
-  return { files, docs, rels, images, blocks, settings, lostGraphics:lost, docType, warnings:[...warnings], historical };
+  return { files, docs, rels, images, base, ...found, settings, lostGraphics:lost, warnings:noteSpare([...warnings],found.blocks) };
 }

@@ -1,18 +1,24 @@
 import { inflateSync } from 'node:zlib';
+import { areaWidths, inPoints, setIndent } from './adjust.js';
+import { MAIN } from './blocks.js';
+import { rowsOf, skipsTails } from './closing.js';
 import { sha256 } from './common.js';
-import { sampleValueForSlot, renderDocument } from './ooxml-renderer.js';
-import { packageGraphics, setText } from './ooxml-compiler.js';
-import { logical, pageNumber, story, token } from './ooxml-parser.js';
-import { missingPosition, withoutGraphics } from './graphics.js';
+import { createFormatter } from './format.js';
+import { packageGraphics } from './ooxml-compiler.js';
+import { missingPosition } from './graphics.js';
+import { logical, story } from './ooxml-parser.js';
+import { TYPES } from './package.js';
+import { lookAt } from './paint.js';
+import { all, child, el, parseXml, serializeXml, txt, walk } from './xml.js';
 import { readZip, writeZip } from './zip.js';
-import { all, child, lift, parseXml, serializeXml, textOf, walk } from './xml.js';
 
-// 用小智办公自带的 LibreOffice 引擎（ctx.officeKit）在本机渲染前两页，量出红线和页码的位置再比对。
-// 引擎的字体和分页与 Word/WPS 不完全相同，所以只比较同一台机器上的两次渲染结果，不判断绝对位置。
-const DPI = 120, MM = 25.4 / DPI, TIMEOUT = 20000;
-const LINE_TOLERANCE = 2;
-const LIMIT = { images:2, pixels:4e6, dimension:8192, bytes:16*1024*1024 };
+// 用小智办公自带的 LibreOffice 引擎（ctx.officeKit）在本机渲染，量出每样东西在哪一页的什么位置。
+// 引擎的字体和分页与 Word/WPS 不完全相同，所以只比较同一台机器上的渲染结果，不判断绝对位置。
+const DPI = 120, TIMEOUT = 20000;
+// 像素要装得下 A2 大小的纸，来样里真有比 A3 还大的。引擎自己最多给到一千六百多万。
+const LIMIT = { images:8, pixels:6e6, dimension:8192, bytes:16*1024*1024 };
 export const DAMAGED = '模板里的红线或文本框缺少位置信息，成品中可能错位。请核对单位原始文件；如果模板是用旧版插件保存的，请重新导入一次。';
+export const isDamaged = docx => packageGraphics(docx).some(missingPosition);
 
 const signature = Buffer.from('89504e470d0a1a0a','hex');
 const need = ok => { if (!ok) throw Error('PNG 无效或超出限制'); };
@@ -68,110 +74,80 @@ export function decodePng(input) {
   return { width,height,rgb };
 }
 
-/** 量出一页里的红色横线，以及页面最下方那行短文字（页码）偏左、居中还是偏右。 */
-export function measurePage({width,height,rgb}) {
-  const at = (x,y) => (y*width+x)*3;
-  const lines = [];
-  for (let y = 0; y < height; y++) {
-    let start = -1, last = -1, left = 0, right = -1;
-    for (let x = 0, i = at(0,y); x < width; x++, i += 3) {
-      const r = rgb[i];
-      if (r <= 150 || r-rgb[i+1] <= 60 || r-rgb[i+2] <= 60) continue;
-      if (last < 0 || x-last > 3) start = x;
-      last = x;
-      if (last-start > right-left) { left = start; right = last; }
-    }
-    if (right-left < width*0.35) continue;
-    const previous = lines.at(-1);
-    if (previous && y-previous.bottom <= 2) previous.bottom = y;
-    else lines.push({top:y,bottom:y,left,right});
-  }
-  const ink = (x,y) => {
-    if (y < 0 || y >= height) return false;
-    const i = at(x,y);
-    return rgb[i] < 150 || rgb[i+1] < 150 || rgb[i+2] < 150;
-  };
-  // 线的上下两侧在同一列都有笔画，说明文字被线穿过。竖向表格线只有一两列，不计入。
-  for (const line of lines) {
-    let crossed = 0;
-    for (let x = line.left; x <= line.right; x++) {
-      if ((ink(x,line.top-2) || ink(x,line.top-3)) && (ink(x,line.bottom+2) || ink(x,line.bottom+3))) crossed++;
-    }
-    line.crossed = crossed*MM >= 2;
-  }
-  let foot = null, blank = 0;
-  for (let y = height-1; y > height*0.84; y--) {
-    let left = -1, right = -1;
-    for (let x = 0, i = at(0,y); x < width; x++, i += 3) {
-      if (rgb[i] < 130 && rgb[i+1] < 130 && rgb[i+2] < 130) { if (left < 0) left = x; right = x; }
-    }
-    if (left < 0) { if (foot && ++blank*MM > 2) break; continue; }
-    blank = 0;
-    foot = foot ? {left:Math.min(foot.left,left),right:Math.max(foot.right,right)} : {left,right};
-  }
-  let number = null;
-  if (foot && foot.right-foot.left < width*0.3) {
-    const center = (foot.left+foot.right)/2/width;
-    number = center < 0.42 ? '左侧' : center > 0.58 ? '右侧' : '居中';
-  }
-  return { lines:lines.map(({top,bottom,crossed}) => ({y:Math.round((top+bottom)*5*MM)/10,crossed})), number };
-}
-// 红线自上而下按顺序配对，条数不同时跳过代价最小的，不让一条线抢走下一条的位置。
-function pairLines(expected, actual) {
-  const memo = new Map();
-  function best(i, j) {
-    if (i === expected.length) return { cost:(actual.length-j)*1000, pairs:[] };
-    if (j === actual.length) return { cost:(expected.length-i)*1000, pairs:[] };
-    const key = i+','+j;
-    if (memo.has(key)) return memo.get(key);
-    const match = best(i+1,j+1), skipExpected = best(i+1,j), skipActual = best(i,j+1);
-    const options = [
-      { cost:match.cost+Math.abs(expected[i].y-actual[j].y), pairs:[[expected[i],actual[j]],...match.pairs] },
-      { cost:skipExpected.cost+1000, pairs:skipExpected.pairs },{ cost:skipActual.cost+1000, pairs:skipActual.pairs }];
-    const result = options.reduce((a,b) => b.cost < a.cost ? b : a);
-    memo.set(key,result);
-    return result;
-  }
-  return best(0,0).pairs;
-}
+// 新一节的页码是单是双，和它落在第几张纸对不上时，引擎先补一张空白页，后面的正文只排一页就停了，转图会少画后面几页。
+// 对不对得上要排完才知道，所以后面的节只要自己定了页码就算。
+export const skipsPages = main => all(main,'w:sectPr').slice(1).some(s =>
+  child(s,'w:pgNumType')?.attrs['w:start'] != null || /^(?:odd|even)Page$/.test(child(s,'w:type')?.attrs['w:val']));
 /**
- * 比对两次渲染的结果。issues 是给用户看的问题，checked 是实际比过的项目。
- * 正文内容不同时后续页的红线会随正文移动，这时只比第一页的红线，用 firstPageLines 指明。
- * 文档本来没有页码时 numbered 为 false，免得把页底的正文当成页码。
+ * 引擎排靠右的一行时不算行尾的空格，Word 算，字被往左顶。要算的，把空格的宽度加到右缩进上，文字不动。居中的不用管，两边一样。返回有没有改动。
+ * 算不算和落款用同一条规矩，要拿挨着的几行一起看：靠右的，或者往右推过、不像正文的。表格里的格子有多宽这里不知道，不动。
  */
-export function compareLayout(expected, actual, { firstPageLines = false, numbered = true } = {}) {
-  const issues = [], checked = [];
-  for (const [i,page] of expected.entries()) {
-    const name = '第 '+(i+1)+' 页', other = actual[i];
-    if (!other) continue;
-    const comparable = i === 0 || !firstPageLines, many = page.lines.length+other.lines.length > 200;
-    if (comparable && many) issues.push(name+'红线太多，没有自动比对');
-    if (comparable && !many) {
-      const pairs = pairLines(page.lines,other.lines);
-      if (page.lines.length) checked.push(name+'红线');
-      const offsets = pairs.map(([a,b]) => b.y-a.y).filter(offset => Math.abs(offset) > LINE_TOLERANCE);
-      const crossed = pairs.filter(([a,b]) => b.crossed && !a.crossed).length;
-      if (offsets.length > 3) issues.push(name+'有 '+offsets.length+' 条红线偏移，最多约 '+Math.round(Math.max(...offsets.map(Math.abs)))+' 毫米');
-      else for (const offset of offsets) issues.push(name+'红线偏'+(offset < 0 ? '上' : '下')+'约 '+Math.round(Math.abs(offset))+' 毫米');
-      if (crossed) issues.push(name+(crossed > 1 ? '有 '+crossed+' 条红线压到文字' : '红线压到文字'));
-      if (page.lines.length > pairs.length) issues.push(name+'缺少 '+(page.lines.length-pairs.length)+' 条红线');
-      if (other.lines.length > pairs.length) issues.push(name+'多出 '+(other.lines.length-pairs.length)+' 条红线');
-    }
-    if (page.number && numbered) {
-      checked.push(name+'页码');
-      if (!other.number) issues.push(name+'没有找到页码');
-      else if (page.number !== other.number) issues.push(name+'页码应在'+page.number+'，现在在'+other.number);
+function keepTails(formatter, doc) {
+  const width = areaWidths(doc), list = [];
+  walk(doc,n => {
+    if (n.name === 'w:tbl') list.push(null);
+    else if (n.name === 'w:p') { const text = logical(n); if (text.trim()) list.push({p:n,tail:/[ \u3000]$/.test(text)}); }
+    return !/^w:(?:tbl|p)$/.test(n.name);
+  });
+  // 正文和占满一行的附注不算挨着的，看不出它摆在哪。
+  const beside = x => { if (!x) return false; const { align, lines, u } = x.row ??= rowsOf(x.p,formatter,width(x.p)); return lines.every(l => l.to-l.from < width(x.p)*0.8) && (align === 'right' || lines.length === 1 && lines[0].from >= u*2.5); };
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    if (!list[i]?.tail || !beside(list[i])) continue;
+    let from = i, to = i+1;
+    while (beside(list[from-1])) from--;
+    while (beside(list[to])) to++;
+    const near = list.slice(from,i = to).map(x => ({p:x.p,...x.row}));
+    if (!skipsTails(near)) for (const { p, f, lines, hung } of near) {
+      // 一段排成几行的，几行都空出来才算，右缩进管的是整段。
+      const more = hung && hung.length === lines.length ? Math.min(...lines.map((l,k) => hung[k].to-l.to)) : 0;
+      if (more >= 1) { setIndent(p,{right:f.right+more}); changed = true; }
     }
   }
-  return { issues,checked };
+  return changed;
+}
+// 名称里带汉字的，或者是中日韩字体的拼音、英文名。
+const eastern = /[^\x20-\x7e]|song|sun|kai|hei|fang|ming|li(?:su|ti)|yuan|deng|xinwei|hupo|caiyun|shuti|yaoti|quan|cjk|\bhan\b|unicode|gothic|mincho|hiragino|batang|gulim|dotum|malgun|^(?:st|fz|hy)[a-z]|\b(?:sc|tc|gbk?\d*)$/i;
+/** 汉字用的字体写成西文字体的（从网页复制来的常写 Arial），引擎照着找，里面没有汉字就画成方框。去掉不写，它自己会找画得出来的。返回有没有改动。 */
+function dropWestern(doc) {
+  let changed = false;
+  walk(doc,n => { const name = n.name === 'w:rFonts' && n.attrs['w:eastAsia']; if (name && !eastern.test(name)) { delete n.attrs['w:eastAsia']; changed = true; } });
+  return changed;
 }
 /**
- * 版式检查。引擎缺失、超时或出错时返回 null，表示没有检查，不影响导入和生成。
+ * 拿去画的那一份，来样、试写稿和成品都从这里过，绕开引擎和 Word 不一样的地方，两边才是同一把尺子。原文件不动。
+ * 会少画几页的，补上统计信息里的「段落数」，引擎见到这一项就会全部排完，写几都一样，不影响正文和页码；按字数写的缩进换成磅值；靠右的一行，行尾的空格换成右缩进；汉字用的字体写成西文字体的，去掉这一项。
+ */
+export function forEngine(docx) {
+  const files = readZip(docx), kind = 'extended-properties', part = 'docProps/app.xml', office = 'http://schemas.openxmlformats.org/officeDocument/2006/', chars = data => /Chars="-?[1-9]/.test(data);
+  const sheet = files.get('word/styles.xml'), indented = chars(sheet), main = parseXml(files.get(MAIN)), list = files.get('word/numbering.xml'), formatter = createFormatter(parseXml(sheet || '<w:styles xmlns:w="w"/>'),list && parseXml(list));
+  let changed = false;
+  for (const [name,data] of files) if (story.test(name) || /^word\/(?:styles|numbering)\.xml$/.test(name)) {
+    const text = story.test(name), points = text && (indented || chars(data)), tails = text && /[ \u3000]<\/w:t>/.test(data), western = [...String(data).matchAll(/<w:rFonts [^>]*w:eastAsia="([^"]+)"/g)].some(([,font]) => !eastern.test(font));
+    if (!points && !tails && !western) continue;
+    const doc = name === MAIN ? main : parseXml(data);
+    if ([points && inPoints(formatter,doc),tails && keepTails(formatter,doc),western && dropWestern(doc)].some(Boolean)) { files.set(name,serializeXml(doc)); changed = true; }
+  }
+  if (!skipsPages(main)) return changed ? writeZip(files) : docx;
+  const put = (name, root, node, old) => {
+    const doc = parseXml(files.get(name)), list = child(doc,root);
+    list.children = [...list.children.filter(n => !old(n.attrs || {})),node];
+    files.set(name,serializeXml(doc));
+  };
+  put(TYPES,'Types',el('Override',{ PartName:'/'+part, ContentType:'application/vnd.openxmlformats-officedocument.'+kind+'+xml' }),a => a.PartName === '/'+part);
+  put('_rels/.rels','Relationships',el('Relationship',{ Id:'gwtStats', Type:office+'relationships/'+kind, Target:part }),a => a.Type?.endsWith('/'+kind));
+  files.set(part,serializeXml(el('Properties',{ xmlns:office+kind },[el('Paragraphs',{},[txt('1')])])));
+  return writeZip(files);
+}
+/**
+ * 渲染并量出位置。引擎不可用、超时、几次结果不一致时返回 null，表示没查成，不影响导入和生成。
  */
 export function createLayoutChecker(ctx, options = {}) {
-  const measured = new Map(), single = new Set();
-  async function render(kit, docx, signal) {
-    const version = sha256(docx);
+  const measured = new Map();
+  let round = 0;
+  async function render(kit, docx, signal, long) {
+    // 小智办公按内容和参数留着最近几份结果。每一遍的上限差一个字节，逼它真的重画，不然「再量一遍」拿到的还是上次那张图。
+    const version = sha256(docx), maxBytes = LIMIT.bytes-(round++%4096);
     let bytes = docx;
     signal.addEventListener('abort',() => { bytes = null; },{once:true});
     const source = { key:JSON.stringify(['gongwen-template',version]), version, bytes:docx.length, async read() {
@@ -183,153 +159,68 @@ export function createLayoutChecker(ctx, options = {}) {
       if (signal.aborted) return reject(signal.reason);
       // 引擎可能不理会取消信号，到时间就不再等它。
       signal.addEventListener('abort',() => reject(signal.reason),{once:true});
-      Promise.resolve(kit.renderImages({ extension:'docx', dpi:DPI, pages, source, maxImages:LIMIT.images,
-        maxPixels:LIMIT.pixels, maxDimension:LIMIT.dimension, maxBytes:LIMIT.bytes },signal)).then(resolve,reject);
+      Promise.resolve(kit.renderImages({ extension:'docx', dpi:DPI, source, maxImages:LIMIT.images,
+        maxPixels:LIMIT.pixels, maxDimension:LIMIT.dimension, maxBytes, ...(pages ? {pages} : {}) },signal)).then(resolve,reject);
     });
-    try {
-      let result;
-      try { result = await request(single.has(version) ? [1] : [1,2]); }
-      catch (error) {
-        if (error?.code !== 'invalid-request' || single.has(version)) throw error;
-        result = await request([1]);
-        // 只有一页的文档，再量时不用先试第二页。
-        single.add(version);
-        if (single.size > 50) single.delete(single.values().next().value);
-      }
-      const pages = [];
-      if (!Array.isArray(result?.images) || !result.images.length || result.images.length > LIMIT.images) return null;
-      for (const image of result.images) {
-        // 逐页让出主线程，避免两页连续占用。
+    const measure = async (result, pages) => {
+      need(Array.isArray(result?.images) && result.images.length && result.images.length <= LIMIT.images);
+      const found = [];
+      for (const [i,image] of result.images.entries()) {
+        // 逐页让出主线程，避免几页连续占用。
         await new Promise(resolve => setImmediate(resolve));
         signal.throwIfAborted();
-        pages.push(measurePage(decodePng(image.png)));
+        found.push({page:pages ? pages[i] : i+1,...lookAt(decodePng(image.png))});
       }
-      return pages;
+      return found;
+    };
+    try {
+      // 不指定页码就画全部页，页数超过上限时引擎报错。太长的只看头两页和末两页。
+      const every = async () => { const pages = await measure(await request()); return { count:pages.length, pages }; };
+      if (!long) try { return await every(); } catch (error) { if (error?.code !== 'output-too-large') throw error; }
+      let front;
+      // 字多却只有一页的，没有第二页可画。
+      try { front = await request([1,2]); } catch (error) { if (long && error?.code === 'invalid-request') return await every(); throw error; }
+      const count = front.pageCount, tail = [count-1,count].filter(n => n > 2), pages = await measure(front,[1,2]);
+      need(Number.isSafeInteger(count) && count > 1);
+      return { count, pages:tail.length ? [...pages,...await measure(await request(tail),tail)] : pages };
     } finally { bytes = null; }
   }
-  async function once(docx, signal) {
+  async function once(docx, signal, long) {
     const kit = ctx.get('officeKit');
     if (typeof kit?.renderImages !== 'function') return null;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(Error('版式检查超时')),options.layoutTimeoutMs ?? TIMEOUT);
-    try { return await render(kit,docx,AbortSignal.any([timeout.signal,...(signal ? [signal] : [])])); }
+    try { return await render(kit,docx,AbortSignal.any([timeout.signal,...(signal ? [signal] : [])]),long); }
     catch { return timeout.signal.aborted ? 'timeout' : null; }
     finally {
       clearTimeout(timer);
       timeout.abort(Error('版式检查已结束'));
     }
   }
-  // 引擎偶尔漏画页脚，需要确认时最多量三次，取前后一致的结果。出错时稍等再试，超时说明引擎卡住，不再等。
-  async function steady(docx, signal, first) {
-    const seen = first ? [JSON.stringify(first)] : [];
-    for (let i = 0; i < 3 && !signal?.aborted; i++) {
-      const pages = await once(docx,signal);
-      if (pages === 'timeout' || typeof ctx.get('officeKit')?.renderImages !== 'function') break;
-      if (!pages) {
-        await new Promise(resolve => setTimeout(resolve,options.layoutRetryMs ?? 1000));
-        continue;
-      }
-      const text = JSON.stringify(pages);
-      if (seen.includes(text)) return pages;
+  /**
+   * 量一份文档，按内容缓存数字，与账号和模板无关。引擎偶尔漏画页脚，sure 为真时要有两次一模一样才算数，
+   * 最多量三次；一直不一样就是没查成，不能拿其中一次当结论。
+   */
+  async function measure(docx, signal, { sure = false, long = false } = {}) {
+    const key = sha256(docx), known = measured.get(key);
+    if (known && (known.sure || !sure)) return known.look;
+    if (typeof ctx.get('officeKit')?.renderImages !== 'function') return null;
+    const seen = known ? [JSON.stringify(known.look)] : [];
+    let look = null, sheet;
+    try { sheet = forEngine(docx); } catch { return null; }
+    for (let i = 0; i < 3 && !look && !signal?.aborted; i++) {
+      const now = await once(sheet,signal,long);
+      if (now === 'timeout' || typeof ctx.get('officeKit')?.renderImages !== 'function') break;
+      // 出错时稍等再试，超时说明引擎卡住，不再等。
+      if (!now) { if (!sure) break; await new Promise(resolve => setTimeout(resolve,options.layoutRetryMs ?? 1000)); continue; }
+      const text = JSON.stringify(now);
+      if (!sure || seen.includes(text)) look = now;
       seen.push(text);
     }
-    return seen.length ? JSON.parse(seen.at(-1)) : null;
+    if (!look || signal?.aborted) return null;
+    measured.set(key,{look,sure});
+    if (measured.size > 20) measured.delete(measured.keys().next().value);
+    return look;
   }
-  // 按文档内容缓存测量数字。内容相同结果就相同，与账号和模板无关。
-  async function measure(docx, signal, { cache = false, sure = false } = {}) {
-    const key = cache && sha256(docx), known = key && measured.get(key);
-    if (known && (known.sure || !sure)) return known.pages;
-    const pages = sure ? await steady(docx,signal,known?.pages) : await once(docx,signal);
-    if (!Array.isArray(pages) || signal?.aborted) return null;
-    if (key) {
-      measured.set(key,{pages,sure});
-      if (measured.size > 20) measured.delete(measured.keys().next().value);
-    }
-    return pages;
-  }
-  /** 比对两份文档。expected 和 actual 按需测量，比出问题时各自再确认一遍，避免把引擎的偶发漏画当成错位。 */
-  async function compare(expected, actual, rest = {}) {
-    let pages = await Promise.all([expected(false),actual(false)]), result = verdict(...pages,rest);
-    if (pages.every(Boolean) && compareLayout(...pages,rest).issues.length) {
-      pages = await Promise.all([expected(true),actual(true)]);
-      if (pages.every(Boolean)) result = verdict(...pages,rest);
-    }
-    return result;
-  }
-  function verdict(expected, actual, { damaged = false, notes = [], removed = false, ...rest } = {}) {
-    const compared = expected && actual ? compareLayout(expected,actual,rest) : null;
-    const issues = [...(damaged ? [DAMAGED] : []),...notes,...(compared?.issues || [])], checked = compared?.checked || [];
-    if (removed && compared?.issues.length) issues.push('有段落设为清除，后面的内容会上移，上述位置变化可能由此引起');
-    return { status:issues.length ? 'review' : !compared ? 'unchecked' : checked.length ? 'ok' : 'none', issues, checked };
-  }
-  return { measure, compare, verdict, clear:() => measured.clear() };
-}
-/** 页脚里有没有页码。只量页面底部，页眉里的页码不在比对范围内。 */
-export function hasPageNumber(bytes) {
-  for (const [part,data] of readZip(bytes)) {
-    if (!/^word\/footer\d*\.xml$/.test(part)) continue;
-    const doc = parseXml(data);
-    const simple = all(doc,'w:fldSimple').some(n => /^\s*PAGE\b/i.test(n.attrs['w:instr'] || ''));
-    // Word 可能把一条指令拆在几个 run 里。
-    const split = all(doc,'w:p').some(p => /(?:^|[^A-Z])PAGE(?![A-Z])/i.test(all(p,'w:instrText').map(textOf).join('')));
-    if (simple || split || all(doc,'w:p').some(node => pageNumber({node,text:logical(node),slots:[]}))) return true;
-  }
-  return false;
-}
-export const isDamaged = docx => packageGraphics(docx).some(missingPosition);
-
-/**
- * 去掉来样的内容控件外壳，文字和格式不变。母版本来就不带控件，而引擎会把控件旁边的浮动表格排到别处，
- * Word 和 WPS 不会，所以先去壳再比。
- */
-export function withoutControls(bytes) {
-  const files = readZip(bytes);
-  for (const [part,data] of files) {
-    if (!story.test(part) || !data.includes('<w:sdt')) continue;
-    const doc = parseXml(data);
-    const open = n => n.name === 'w:sdt' ? (child(n,'w:sdtContent') ? lift(n,lift(child(n,'w:sdtContent'))) : []).flatMap(open) : [n];
-    walk(doc,n => { if (n.children) n.children = n.children.flatMap(open); });
-    files.set(part,serializeXml({...doc,children:doc.children.filter(n => n.attrs)}));
-  }
-  return writeZip(files);
-}
-/** 用示例内容生成成稿，作为判断成品红线位置的参照。 */
-export function sampleDocument(template) {
-  const fields = Object.fromEntries(template.manifest.fields.filter(s => s.required).map(s => [s.key,sampleValueForSlot(s)]));
-  return renderDocument({...template,fields,bodyMarkdown:template.manifest.flow ? '示例正文第一段。\n示例正文第二段。' : ''}).docx;
-}
-/**
- * 把来样自己的内容按原位置填回母版，得到应与来样版式一致的文档。只在本机渲染，不保存也不上传。
- * 正文直接放回清理后的原段落，不经过标题和编号的重新排版。
- */
-export function refill(compiled, blocks) {
-  // 带分节符的空段落本来就留在母版里，不再放回一次。
-  const originals = new Map(), flow = blocks.filter(b => b.disposition === 'FLOW' && !all(b.node,'w:sectPr').length);
-  for (const b of blocks) if (b.disposition === 'FIELD') for (const s of b.slots) {
-    const key = b.part+':'+s.key;
-    originals.set(key,[...(originals.get(key) || []),b.text.slice(s.start,s.end)]);
-  }
-  const files = readZip(compiled.cleanDocx);
-  for (const [part,data] of files) {
-    if (!story.test(part)) continue;
-    const doc = parseXml(data);
-    walk(doc,n => {
-      if (!n.children) return;
-      n.children = n.children.flatMap(p => {
-        if (p.name !== 'w:p' || !p.children.some(r => r.name === 'w:r' && textOf(child(r,'w:t')) === token('BODY_FLOW'))) return [p];
-        const lines = p.children.filter(r => r.name === 'w:r' && !child(r,'w:t'));
-        return flow.map((b,i) => {
-          const copy = withoutGraphics(b.node);
-          if (!i) copy.children.splice(copy.children.findIndex(x => x.name === 'w:pPr')+1,0,...lines);
-          return copy;
-        });
-      });
-    });
-    walk(doc,n => {
-      if (n.name !== 'w:t' || !textOf(n).includes('⟦GWT:')) return;
-      setText(n,textOf(n).replace(/⟦GWT:(\w+)⟧/g,(_,key) => originals.get(part+':'+key)?.shift() ?? ''));
-    });
-    files.set(part,serializeXml(doc));
-  }
-  return writeZip(files);
+  return { measure, clear:() => measured.clear() };
 }
