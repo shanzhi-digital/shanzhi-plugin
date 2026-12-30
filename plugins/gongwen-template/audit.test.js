@@ -7,7 +7,8 @@ import {compileTemplate} from './lib/ooxml-compiler.js';
 import {change} from './lib/edit.js';
 import {answer,hints,openDoubts,overview,pick} from './lib/review.js';
 import {readZip} from './lib/zip.js';
-import {judge,plainHead,plainName,unsure} from './lib/kept.js';
+import {knownColumn} from './lib/columns.js';
+import {judge,plainHead,unsure} from './lib/kept.js';
 import {unsaid} from './lib/ledger.js';
 import {checkTemplate} from './lib/verify.js';
 import {blankClosing,contentNotes} from './lib/content.js';
@@ -159,7 +160,7 @@ test('one odd line never holds the import up',()=>{
   const beside={标记前面:'甲'+gap+'乙{{事项}}',标记后面:'{{事项}}（'+gap+'）'+gap+'x',编号和标记:'附件'+gap+'1'+gap+'：{{附件}}',一串顿号:'、'.repeat(40000)+'{{事项}}',一串括号:'（【'.repeat(20000)+'{{事项}}'};
   for(const [name,t] of Object.entries(beside)) assert.ok(spent(()=>{ const q=agree(parse(para(t),marks)); try{compileTemplate(q)}catch{} })<1000,name);
   for(const t of ['经办'+gap+'人','电话：'+gap+'x','xs'+gap+':a']) assert.ok(spent(()=>parse(control(t,'（略）'),marks))<1000,t.slice(0,3));
-  assert.ok(spent(()=>{ plainHead('示例'+gap+'局'+gap+'x'); plainName('联系'+gap+'电话'+gap+'x'); unsure('一'+gap+'、'+gap+'_'+gap+'x'); })<300);
+  assert.ok(spent(()=>{ plainHead('示例'+gap+'局'+gap+'x'); knownColumn('联系'+gap+'电话'+gap+'x'); plainHead('沈'+gap+'文件'); unsure('一'+gap+'、'+gap+'_'+gap+'x'); })<300);
   // 写法没变的照样认。
   assert.deepEqual(parse(para('{{ 事项 }}和{{\u3000部门：\u3000}}{{ }}{{甲{{乙}}'),marks).blocks[0].slots.map(s=>s.label),['事项','部门','乙']);
   for(const t of ['示政发〔2026〕5号','示政发〔2026〕第5号','示政发 〔 2026 〕 第 5 号']) assert.equal(slot(parse(para(t,'center'),notice(),closing),t).key,'doc_no',t);

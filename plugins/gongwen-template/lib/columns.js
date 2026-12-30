@@ -1,4 +1,4 @@
-import { normal } from './blocks.js';
+import { aliases, normal } from './blocks.js';
 import { isSurname } from './person.js';
 
 /** 词表里的写法列成一个个词：「联系人?」是「联系」和「联系人」。只认竖线、括号、问号、方括号和斜杠转义。 */
@@ -86,15 +86,23 @@ const ending = word.who+'|'+word.unit+'|'+word.name, linking = speller(word.link
 const endsWell = new RegExp('(?:'+ending+')$');
 // 括号不看。不能从「或」「及」这样的连接词写起。
 const made = (list, t) => { const own = t.replace(/[()]/g,''); return !linking.starts(own) && list.test(own); }, trimmed = (list, t) => { const own = t.replace(/\([^()]*\)/g,''); return own.slice(0,own.length-list.tail(own)); };
+// 「建设」「联合」「技术」「证券」都是普通词，拼在单位词前面就成了一家具体的单位：「建设银行联系人」「技术学院电话」。
+// 单位词前面什么都没有，或者只写着它是哪一方、谁所在的（「申报学院」「申请人所在公司」「学院党委」），才说得清不是哪一家。
+const agencies = /公司|集团|银行|学校|学院(?!长)|大学|中学|小学|医院|办公室|委员会|理事会|董事会|工会|团委|党委|党组|党支部|党总支|支部|政府|中心/g;
+const whose = speller(word.who,word.unit,personName,'所在|所属|所有|上级|下级|主管|分管|直属|主体|主要|第[一二三]|全体|共同|授权|委托|受托|报价|投标|招标|采购|供货|供应|申报|申请|推荐|承诺|承办|主办|协办|承担|承接|报送|报名|报考|填报|用人|用工|聘用|录用|应聘|实习|培养|派遣|派出|牵头|参与|参加|开户|毕业|就读|会签|收款|付款|校内|校外|项目|课题|机关|院校|学生|导师|被?(?:行政)?处罚|学术|学位|评审|评标|劳务派遣|是否|校|院|系|本|该|各|原|现|及|或|和|与|[、/]');
+/** 名称里说的是不是具体哪一家单位。括号里面、外面各看各的。 */
+export const particular = name => name.split(/[()]/).some(t => [...t.matchAll(agencies)].some(m => m.index && !whose.test(t.slice(0,m.index))));
 /** 是不是栏目名。识别时决定留不留、编译时核对留下的字，都只问这一个函数。 */
 export function columnTitle(text) {
   const t = normal(text).replace(/_/g,'').replace(/\(章\)/g,'(盖章)');
   // 名称断成两行，只剩半个括号的，不算。
   if (t.split('(').length !== t.split(')').length) return false;
-  if (labelName.test(t) && t.length <= 30 || columnName.test(t) || signLine.test(t)) return true;
-  if (t.length < 2 || t.length > 40 || !made(plainWords,t)) return false;
-  const core = trimmed(signTail,t);
-  return endsWell.test(core) || !core;
+  if (!(labelName.test(t) && t.length <= 30 || columnName.test(t) || signLine.test(t))) {
+    if (t.length < 2 || t.length > 40 || !made(plainWords,t)) return false;
+    const core = trimmed(signTail,t);
+    if (core && !endsWell.test(core)) return false;
+  }
+  return !particular(t);
 }
 // 用来说明是谁的几个词，认姓名栏时也用。
 export const roleWords = '校方|企业方|用人|课程|登记|注册|联络|参会|交流|收件|收货|班长|班主任|辅导员|团长|领队|队长|组长|主任|配偶|父亲|母亲|子女|监护|家长|合伙|法人|团队|成员|核心|其他|基本|信息|情况|保密|期限';
@@ -114,7 +122,8 @@ export function readsAsTitle(text) {
   if (!made(wideWords,t)) return false;
   const core = trimmed(wideTail,t);
   // 「机构编制委员会办公室」说的是一个单位。
-  return !core || wideEnd.test(core) && !/(?:委员会|办公室|党委|党组|工会|团委|理事会|董事会|银行)$/.test(core);
+  if (core && !(wideEnd.test(core) && !/(?:委员会|办公室|党委|党组|工会|团委|理事会|董事会|银行)$/.test(core))) return false;
+  return !particular(t);
 }
 /** 开头「承诺日期：」一类栏目名的长度，没有时为 0。 */
 export function dayLabel(text) {
@@ -384,6 +393,26 @@ const plain = t => {
 };
 /** 不全是通用词、靠分词才认出来的，要列给用户核对。 */
 export const guessed = t => /^[\u4e00-\u9fa5]+$/.test(t) && !readsAsTitle(t) && restOf(t)?.length !== 0;
+/** 表单里常见的栏目，识别时一格一格照着认。 */
+export const formFields = new Set([
+  '姓名','部门','单位','申请人','事项','事由','标题','电话','联系方式','日期','金额','地址','编号','备注','内容','项目名称',
+  '申请日期','填表人','职务','性别','年龄','工作单位','申请事由','申请内容','联系电话','文号','发文字号','时间','地点',
+  '主送','主送机关','抄送','抄送机关','附件','文件名称','文件标题','文件编号','拟稿部门','拟稿单位','拟稿人','拟稿部门拟稿人',
+  '填报部门','填报单位','填报人','填报时间','编印时间','印发时间','校对','份数','印数','用印部门','用印时间','用印内容',
+  '处理情况','报告内容','请示事项','份号','密级','密级和保密期限','密级与保密期限','保密期限','缓急','缓急程度','紧急程度'
+]);
+// 识别时自己起的几个名称，不写在来样里。
+const given = new Set(['附件序号','副标题','题注','说明','联系信息','文件登记号']), roles = new RegExp('^(?:'+roleWords+')+$');
+/**
+ * 认不认识这个栏目名：列明的栏目，或者整个由通用的栏目词拼成、又不是说具体哪一家单位的。
+ * 控件叫什么、标记左边一格和旁边的字留不留、保存前名称放不放行，都只问这一个函数，免得识别时认、保存时又拦下。
+ */
+export function knownColumn(name) {
+  const t = normal(name).replace(/:$/,'');
+  if (!t) return false;
+  if (aliases.has(t) || aliases.has(t.toLowerCase()) || formFields.has(t) || given.has(t)) return true;
+  return onlyLabels(t) || readsAsTitle(t) || roles.test(t) || /^[\u4e00-\u9fa5]{2,}$/.test(t) && !particular(t) && !guessed(t);
+}
 const lookHead = /(^\s*[（(]?|\s{2,}|\t|[，,；;。)）])\s*(?:\d{1,2}[.、．]\s*)?([^\s:：，,。；;]{2,20}(?:\s[^\s:：，,。；;]{1,6}){0,3}|[\u4e00-\u9fa5](\s{1,6})[\u4e00-\u9fa5](?:\3[\u4e00-\u9fa5]){0,3})\s*[:：]/g;
 const lookSign = /(?:^|\s{2,}|\t)\s*([^\s:：，,。；;]{2,20}(?:签字|签名|签章|盖章|公章|[（(][^（()）]{0,4}(?:签字|签名|签章|盖章|公章|章)[^（()）]{0,4}[）)]))(?=\s*$|\s{2,}|\s*[:：])/g;
 /**

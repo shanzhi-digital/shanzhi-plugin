@@ -1,6 +1,5 @@
 import { aliases, MAIN } from './blocks.js';
-import { onlyLabels, roleWords } from './columns.js';
-import { plainName } from './kept.js';
+import { knownColumn } from './columns.js';
 import { cleanImage, imageKind } from './media.js';
 import { relPath, TYPES } from './package.js';
 import { isMark, knownElement, knownText, knownValue, ours, spaces } from './vouch.js';
@@ -16,29 +15,39 @@ const types = new RegExp('^application/(?:xml|vnd\\.openxmlformats-package\\.rel
 const letters = text => text.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'');
 const placeholder = /⟦GWT:(\w+)⟧/g;
 const keyed = new RegExp('^(?:(?:'+[...new Set(aliases.values())].join('|')+')(?:_\\d{1,3})?|(?:field|note)_[\\da-f]{12}(?:_\\d{1,3})?)$');
-const roles = new RegExp('^(?:'+roleWords+')+$');
-// 识别时起的几个名称，不写在来样里。
-const usual = new Set(['附件序号','副标题','题注','说明','联系信息','文件登记号']);
 const printed = /^[\s_＿年月日时分至到:：—\-~～]*$/;
 // 同名的几栏，名称后面写着在第几张表、第几行，或者第几处，也可能是上面一格的栏目名。
 const counted = /表 \d{1,3}|第 \d{1,3} [行处]|等 \d{1,3} 处|人员\d{1,3}|——/g;
-/** 字段名是不是栏目词。told 是来样里用户自己写的标记、在核对卡上改过的名称；kept 是用户同意留下的字，栏目名多半就写在旁边。 */
+/** 字段名是不是栏目词。told 是来样里用户自己写的标记、在核对卡上改过的名称；kept 是用户同意留下的字，栏目名多半就写在旁边，要正好是其中的一截。 */
 function named(label, told, kept) {
-  const fine = text => { const t = letters(text); return !t || told.has(text) || /^待命名栏目\d{1,3}$/.test(text) || aliases.has(text) || usual.has(text) || onlyLabels(text) || plainName(text) || roles.test(text) || kept.some(x => x.includes(t)); };
+  const fine = text => { const t = letters(text); return !t || told.has(text) || /^待命名栏目\d{1,3}$/.test(text) || knownColumn(text) || kept.has(t); };
   const [,base,where = ''] = /^(.*?)(?:（([^（）]*)）)?$/.exec(label);
   return fine(label) || [base,base.replace(/\d{1,2}$/,''),base.replace(/[前后]的内容\d{0,2}$/,'')].some(fine) && fine(where.replace(counted,' ').trim());
 }
-/** 用户同意留下的字：固定保留的几段，字段旁边的字。只比字母、汉字和数字。 */
+/** 一段写成一截一截的，字和填写位置隔开：「\n联系人\n⟦signer⟧\n」。两头都有隔开的记号，找的时候只会从一截的开头找到一截的末尾。 */
+const cutUp = bits => { const own = bits.filter(Boolean); return own.length ? '\n'+own.join('\n')+'\n' : ''; }, slotOf = key => '⟦'+key+'⟧';
+/**
+ * 用户同意留下的字：lines 是每个部件里各段应该写成的样子，words 是一截一截的字。只比字母、汉字和数字。
+ * whole 是整段，一查就有；一段在母版里可能从填写位置那里断成几行，查不到整段的再到 parted 里找它是哪一段的哪几截。
+ */
 function agreed(blocks) {
-  return blocks.flatMap(b => {
-    if (b.disposition === 'KEEP') return [b.text];
-    if (b.disposition !== 'FIELD') return [];
+  const lines = new Map(), words = new Set();
+  for (const b of blocks) {
+    if (!['KEEP','FIELD'].includes(b.disposition)) continue;
+    // 说是页码的那一段没有请用户看过，去掉页码和标点以后还有别的字的，不算同意留下。
+    if (b.role === 'page' && b.disposition === 'KEEP' && /[^\d第页共ivxlc]/i.test(letters(b.text))) continue;
+    const bits = [], slots = b.disposition === 'FIELD' ? [...b.slots].sort((x,y) => x.start-y.start || x.end-y.end) : [];
     let at = 0;
-    const beside = [];
-    for (const s of [...b.slots].sort((x,y) => x.start-y.start)) { beside.push(b.text.slice(at,s.start)); at = Math.max(at,s.end); }
-    return [...beside,b.text.slice(at)];
-  }).map(letters).filter(Boolean);
+    for (const s of slots) { bits.push(letters(b.text.slice(at,s.start)),slotOf(s.key)); at = Math.max(at,s.end); }
+    bits.push(letters(b.text.slice(at)));
+    for (const x of bits) if (x && x[0] !== '⟦') words.add(x);
+    const own = lines.get(b.part) || lines.set(b.part,{whole:new Set(),parted:new Set()}).get(b.part), line = cutUp(bits);
+    own.whole.add(line);
+    if (slots.length) own.parted.add(line);
+  }
+  return { lines, words };
 }
+const allowed = (line, kept) => !!kept && (kept.whole.has(line) || [...kept.parted].some(x => x.includes(line)));
 /** 查一棵标记。odd 收下说不清的是哪一类。 */
 function inspect(doc, context, odd, kept) {
   walk(doc,(n,parents) => {
@@ -53,11 +62,12 @@ function inspect(doc, context, odd, kept) {
     if (!n.attrs || !knownElement(n.name)) { odd('认不出的标记',n.name); return; }
     for (const [key,value] of Object.entries(n.attrs)) if (!knownValue(n.name,key,value,context)) odd(kindOf(n.name,key),n.name+'@'+key+'='+value);
     if (n.name !== 'w:p') return;
-    // 一段一段地看：两个填写位置之间的字，都要在用户同意留下的字里找得到。文本框里的段落另算。
+    // 一段一段地看：整段要正好是用户同意留下的某一段，或者那一段从填写位置断开的一截，多一个字、少一个字都不行。文本框里的段落另算。
     let text = '', paged = false;
     walk(n,c => { if (c !== n && c.name === 'w:p') return false; if (c.name === 'w:t') text += textOf(c); paged ||= /^w:(?:instrText|fldSimple)$/.test(c.name); });
+    const bits = text.split(placeholder).map((x,i) => i%2 ? slotOf(x) : letters(x)), line = cutUp(bits);
     // 会变的页码，里面写着的数是我们填的样子。
-    for (const piece of text.replace(placeholder,'\n').split('\n')) { const t = letters(piece); if (t && !(paged && /^第?\d{1,3}页?(?:共\d{1,3}页)?$/.test(t)) && !kept?.some(x => x.includes(t))) odd('没有经过确认的文字',piece); }
+    if (line && line !== cutUp([slotOf('BODY_FLOW')]) && !(paged && /^第?\d{1,3}页?(?:共\d{1,3}页)?$/.test(bits.join(''))) && !allowed(line,kept)) odd('没有经过确认的文字',text);
   });
 }
 const kindOf = (name, key) => /^w:(?:pStyle|rStyle|tblStyle|basedOn|next|link|style|numStyleLink|styleLink)$/.test(name) && /^w:(?:val|styleId)$/.test(key) ? '样式编号' : name === 'w:name' || name === 'w:lsdException' ? '样式名' :
@@ -92,14 +102,15 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
       continue;
     }
     const rels = docs.get(relPath(part)), links = new Set(all(rels,'Relationship').map(n => n.attrs.Id));
-    inspect(doc,{styles,links},odd,story.test(part) ? kept : []);
+    inspect(doc,{styles,links},odd,story.test(part) && kept.lines.get(part));
   }
   // 填写位置和字段。名称是栏目词，或者是用户自己起的。
   const told = new Set([...parsed.edits?.values() || []].map(x => x.label).concat(parsed.blocks.flatMap(b => [...(b.original ?? b.text).matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1].normalize('NFKC').trim().replace(/[:：]+$/,'').trim()))).filter(Boolean)), keys = new Set(['BODY_FLOW']);
   for (const f of manifest.fields) {
     keys.add(f.key);
-    if (!named(f.label,told,kept)) odd('栏目名',f.label);
-    if (!keyed.test(f.key) && !(f.key === f.label && told.has(f.label)) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
+    if (!named(f.label,told,kept.words)) odd('栏目名',f.label);
+    // 来样里的标记写成英文的，编号就是标记自己的名字，后来改了栏目名编号也不变。
+    if (!keyed.test(f.key) && !told.has(f.key.replace(/_\d{1,3}$/,'')) && !told.has(f.key) || !['user_only','model'].includes(f.policy) || !['single','multi','cell'].includes(f.kind) || typeof f.required !== 'boolean' || !same(f,['key','label','required','policy','kind'])) odd('字段的设置');
   }
   if (!same(manifest,['fields','flow','maxHeadingLevel']) || typeof manifest.flow !== 'boolean' || ![0,2,3].includes(manifest.maxHeadingLevel)) odd('字段的设置');
   const { anchors, blanks = {}, beside = {}, boxes = {}, imprint, ...rest } = bindings, numbers = list => list.every(x => typeof x === 'number');
@@ -110,6 +121,6 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
     const { xml, numbering, mark = '', auto = '', count = '', blank = [0,0], gap = false, full = true, long, was = {}, closing = true, ...more } = s;
     if (!/^(?:body|h[1-3])$/.test(role) || Object.keys(more).length || !['auto','manual'].includes(numbering) || !/^(?:部分|[篇编章节条])?$/.test(count) || blank.some(x => x !== 0 && x !== 1) || blank.length !== 2 || gap !== false || closing !== true || full !== true || !numbers(Object.values(was)) || !Object.keys(was).every(key => keys.has(key) || keyed.test(key)) || long && !(Object.keys(long).every(key => ['xml','cut','number'].includes(key)) && (long.cut ?? '：') === '：' && (long.number ?? true) === true)) odd('正文样子的登记');
     for (const text of [mark,auto]) if (text && !isMark(text)) odd('自动编号里的文字');
-    for (const part of [xml,long?.xml]) if (part) inspect(shell(part),{styles,links:none},odd,[]);
+    for (const part of [xml,long?.xml]) if (part) inspect(shell(part),{styles,links:none},odd);
   }
 }

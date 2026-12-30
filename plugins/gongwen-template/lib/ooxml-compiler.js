@@ -494,7 +494,8 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
     // 识别时说是页码、整段原样留下的，这里照全文再认一遍。
     check(b.role !== 'page' || b.disposition !== 'KEEP' || pageOnly(b),'RESIDUE','页眉页脚里有一段不只是页码。请把这一段清除，或者在来样里改好再导入。');
     onRuns(b,byId.get(b.twin)?.node);
-    if (onFile(b) || !b.slots.length && !b.wiped) continue;
+    // 清掉的、归进正文区的不按位置改，不用对。
+    if (onFile(b) || !['KEEP','FIELD'].includes(b.disposition) && !b.wiped) continue;
     // 文本框旧画法那一份对不上正本的，整段不要，不照正本的位置去改。
     check(b.twin,'BAD_SLOT','字段定位失败，请重新检查段落。');
     Object.assign(b,{disposition:'REMOVE',slots:[],wiped:false});
@@ -504,7 +505,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   const media = keptMedia(parsed), wanted = parsed.images.filter(i => i.keep === true && i.supported), approved = new Set(wanted.filter(i => media.has(i.path)).map(i => i.id));
   grantImages(docs,parsed,approved);
   // 先把名字、编号、取值清好，再取样板：样板里记的编号写法、样式和字体都从清过的来。
-  plainNames(docs);
+  const unread = plainNames(docs);
   for (const b of blocks) if (b.wiped) blankOut(b);
   const look = createFormatter(docs.get('word/styles.xml'),docs.get('word/numbering.xml'));
   // 标题以上打出来的一串横线就是版头的线，字符原样留下，位置、粗细都和来样一样。
@@ -566,6 +567,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   if (styles.body && listing > 0 && blocks[listing-1].text.trim()) styles.body.gap = false;
   // 签批栏里的图形按规定清空，正文首段只保留排版线条，其余图形都要在母版里原样找到。
   const exempt = new Set(blocks.filter(b => b.readOnly).map(b => b.node)), expected = [], notes = [];
+  if (unread.length) notes.push('来样里有'+unread.join('、')+'的写法认不出来，没有带进模板。请核对预览里的版面，不对的话用 Word 打开来样另存一份再导入');
   if (wanted.length > approved.size) notes.push('有 '+(wanted.length-approved.size)+' 张图片的内容读不出来，没法去掉里面的附带信息，所以没有保留。需要时请在 Word 里另存成 PNG 再插入');
   const byNode = new Map(blocks.map(b => [b.node,b])), main = docs.get(MAIN), blank = blankTest(stylesDoc), leads = leadTest(stylesDoc);
   const beside = [], agreed = [], settled = new Set([...parsed.manual?.keys() || [],...Object.values(parsed.picks || {}).flat()]), live = new Set([...docs].filter(([,doc]) => ['w:fldSimple','w:instrText'].some(name => all(doc,name).length)).map(([part]) => part));

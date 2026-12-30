@@ -56,7 +56,9 @@ function scan(root, found) {
   const add = (node,paragraph) => { homes.push(paragraph); return items.push(node)-1; };
   function open(node, paragraph) {
     const parent = stack.at(-1), at = add(node,paragraph);
-    const f = { node, parent, coded:!!parent && parent.ready === undefined, begin:at, row:Math.max(rows.length-1,0), codes:[], home:paragraph };
+    const f = { node, parent, coded:!!parent && parent.ready === undefined, begin:at, row:Math.max(rows.length-1,0), codes:[], groups:[], home:paragraph };
+    // 指令中间套着别的域的，前后分成两截。
+    if (f.coded) parent.apart = true;
     stack.push(f);
     return f;
   }
@@ -96,6 +98,9 @@ function scan(root, found) {
         if (!f || f.ready !== undefined) gone.add(n);
         else {
           f.codes.push(n);
+          if (f.apart || !f.groups.length) f.groups.push([]);
+          f.groups.at(-1).push(n);
+          f.apart = false;
           f.run = parent;
           f.split ||= paragraph !== f.home;
         }
@@ -133,6 +138,10 @@ function scan(root, found) {
       else if (kept !== code) {
         f.codes[0].children = [txt(kept)];
         for (const n of f.codes.slice(1)) gone.add(n);
+      // 「PA」「GE」这样断成几截的合成一截，后面看指令的地方才看得全。
+      } else for (const [first,...more] of f.groups) if (more.length) {
+        first.children = [txt([first,...more].map(textOf).join(''))];
+        for (const n of more) gone.add(n);
       }
       continue;
     }
