@@ -442,3 +442,10 @@ test('a line set to be filled later takes the next number, the columns already r
     assert.equal(names(fill(q,bare,{label:'经办联系人'})).find(x=>x[0]===bare)[1],'经办联系人');
   }
 });
+test('words in a box anchored to a body paragraph are offered for clearing only, every button on the card can be saved',()=>{
+  const boxed=(line,...words)=>para(line,'left',16,640).replace('</w:p>','<w:r><w:pict><v:shape><v:textbox><w:txbxContent>'+words.map(w=>left(w)).join('')+'</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>');
+  const word='示例市人力资源和社会保障局办公室', sheet='示例市第一人民医院医务人员外出进修申请审批表', q=parse(boxed('',sheet),title('关于开展示例工作的通知'),blank,left('各有关单位：'),body(long),boxed(more,word),body(long),closing), [inside,apart]=[word,sheet].map(t=>unsaid(q).lines.find(x=>x.text===t)), save=x=>master(change(q,[x])).c;
+  assert.deepEqual([inside.locked,inside.keep,apart.locked,apart.keep],[true,undefined,undefined,true]);
+  assert.ok(save({id:inside.id,disposition:'REMOVE'})); assert.ok(save({id:apart.id,disposition:'KEEP'})); assert.ok(save({id:apart.id,disposition:'FIELD',policy:'user_only',required:false}));
+  assert.throws(()=>save({id:inside.id,disposition:'KEEP'}),{code:'BAD_FLOW'});
+});

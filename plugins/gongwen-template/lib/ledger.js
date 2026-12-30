@@ -4,6 +4,7 @@ import { judge } from './kept.js';
 import { personIn } from './person.js';
 import { slimLines } from './regions.js';
 import { shownParts } from './settings.js';
+import { all } from './xml.js';
 
 /** 又细又长的图片、标题以上打出来的一串横线，成品里照样是一条线。返回在哪一段、什么线。 */
 export const redrawn = ({ blocks, images, docs }) => slimLines(blocks,new Set(images.filter(i => i.keep && i.supported).map(i => i.id)),createFormatter(docs.get('word/styles.xml')));
@@ -31,13 +32,13 @@ export function ledger(parsed) {
 const wheres = { head:'标题上面', title:'标题下面', body:'正文中间', closing:'正文后面', imprint:'版记', header:'页眉', footer:'页脚' }, unread = /^(?:body|h[1-3]|divider)$/;
 /**
  * 要让用户一行一行看见的两种：还没归类、不处理就存不了的（open）；已经清掉、不会出现在新公文里，又说不清是什么的——没有理由就清掉的、跟着旧正文的表格一起清掉的（old）、用户一次清掉的没归类的几段。
- * keep 是原样留进模板也不带着来样的内容，可以固定保留；locked 是签批栏里的，只能空着。一行最多写 120 字，最多列 200 行，还没定的排在前面；total 是一共几行，open 是其中几行还没定。文字只在本机的核对卡上显示。
+ * keep 是原样留进模板也不带着来样的内容，可以固定保留；locked 是签批栏里的、挂在正文段落上的文本框里的，留不下也填不了，只能空着。一行最多写 120 字，最多列 200 行，还没定的排在前面；total 是一共几行，open 是其中几行还没定。文字只在本机的核对卡上显示。
  */
 export function unsaid(parsed) {
-  const by = new Map(parsed.blocks.map(b => [b.id,b])), rows = ledger(parsed).filter(({id,use,why}) => {
+  const by = new Map(parsed.blocks.map(b => [b.id,b])), inBody = new Set(parsed.blocks.filter(b => b.disposition === 'FLOW').flatMap(b => all(b.node,'w:txbxContent').flatMap(n => all(n,'w:p')))), rows = ledger(parsed).filter(({id,use,why}) => {
     const b = by.get(id);
     // 还没定的不处理就存不了，只写着「☐☐」「……」的也要列；清掉的只列有字的。
     return use === 'open' || use === 'gone' && /[\p{L}\p{N}]/u.test(b.text) && (!why || why === 'user' && unread.test(b.role) || why === 'body' && !b.cell);
   }), open = rows.filter(x => x.use === 'open');
-  return { total:rows.length, open:open.length, lines:[...open,...rows.filter(x => x.use !== 'open')].slice(0,200).map(({id,place,use,why}) => { const b = by.get(id), text = b.text.replace(/\s+/g,' ').trim(); return { id, where:wheres[place], text:text.length > 120 ? text.slice(0,120)+'…' : text, ...(use === 'open' ? {open:true} : {}), ...(why === 'body' ? {old:true} : {}), ...(b.readOnly ? {locked:true} : !judge(b.text).problem && !personIn(b.text) && !fingerprints(b.text).length ? {keep:true} : {}) }; }) };
+  return { total:rows.length, open:open.length, lines:[...open,...rows.filter(x => x.use !== 'open')].slice(0,200).map(({id,place,use,why}) => { const b = by.get(id), text = b.text.replace(/\s+/g,' ').trim(); return { id, where:wheres[place], text:text.length > 120 ? text.slice(0,120)+'…' : text, ...(use === 'open' ? {open:true} : {}), ...(why === 'body' ? {old:true} : {}), ...(b.readOnly || inBody.has(b.node) ? {locked:true} : !judge(b.text).problem && !personIn(b.text) && !fingerprints(b.text).length ? {keep:true} : {}) }; }) };
 }
