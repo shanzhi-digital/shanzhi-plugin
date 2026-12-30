@@ -1,7 +1,7 @@
 // 版记：不管来样用哪种办法画线，成品里都是行的边框，字到哪里线就到哪里；没填的那一行和它的线一起去掉。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,ns,run} from './fixtures.js';
+import {agree,fixture,ns,p,run} from './fixtures.js';
 import {parseDocx,MAIN} from './lib/ooxml-parser.js';
 import {compileTemplate} from './lib/ooxml-compiler.js';
 import {renderDocument,sampleValueForSlot} from './lib/ooxml-renderer.js';
@@ -10,6 +10,8 @@ import {strokes} from './lib/graphics.js';
 import {readZip,writeZip} from './lib/zip.js';
 import {all,child,parseXml,textOf} from './lib/xml.js';
 import {imprintOf,sunk} from './test-support.js';
+import {change} from './lib/edit.js';
+import {checkTemplate} from './lib/verify.js';
 
 const size = n => '<w:rPr><w:sz w:val="'+n+'"/></w:rPr>', para = (text,{props='',fmt=size(32),inner=''}={}) => '<w:p><w:pPr>'+props+'</w:pPr>'+(text ? run(text,fmt) : '')+inner+'</w:p>';
 const right = '<w:jc w:val="right"/>', page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>';
@@ -271,4 +273,20 @@ test('抄送分几行填写时每行单独成段，和第一行对齐',()=>{
   const list = write(para(cc,{props:'<w:ind w:left="1120" w:hanging="840"/>',inner:anchor('paragraph',12700)}),{cc:'抄送：区委办公室，\n区政协办公室。'}), rows = all(list.findLast(n => n.name === 'w:tbl'),'w:p');
   assert.deepEqual(rows.map(textOf),['抄送：区委办公室，','区政协办公室。']);
   assert.deepEqual(...rows.map(p => child(child(p,'w:pPr'),'w:ind').attrs));
+});
+
+test('版记上下是打出来的横线：横线不当成附注；量到版记在页底照样存得了，用户把那一行改成每次填写也存得了',()=>{
+  const line = '─'.repeat(32), read = agree(parseDocx(fixture(p('关于印发示例工作要点的通知')+p('各镇人民政府，各部门：')+p('现将《示例工作要点》印发给你们，请结合工作实际，认真贯彻落实。')+p('')+p('示例市人民政府')+p('2026年5月30日')+p('')+p(line)+p('示例市人民政府办公室                       2026年5月30日印发')+p(line+'                    （共印120份）'))));
+  const q = change(read,read.blocks.filter(b => b.disposition === 'REVIEW').map(b => ({id:b.id,disposition:'REMOVE'}))), row = q.blocks.find(b => b.text === line);
+  assert.equal(row.disposition,'REMOVE');
+  assert.ok(!q.blocks.some(b => b.slots.some(s => s.key === 'note')));
+  for (const [parsed,own] of [[q,0],[change(q,[{id:row.id,disposition:'FIELD'}]),1]]) for (const facts of [undefined,{imprintAtBottom:true}]) {
+    const c = compileTemplate(parsed,facts);
+    assert.deepEqual(checkTemplate(parsed,c).stops,[]);
+    assert.equal(c.manifest.fields.filter(f => f.key.startsWith('field_')).length,own);
+    const out = renderDocument({...c,fields:Object.fromEntries(c.manifest.fields.map(f => [f.key,f.key === 'print_info' ? '示例市示例局办公室          2027年3月5日印发' : f.type === 'date' ? '2027年3月5日' : '示例内容'])),bodyMarkdown:'新的正文。'}).docx;
+    const list = all(parseXml(readZip(out).get('word/document.xml')),'w:body')[0].children;
+    assert.match(imprintOf(list),/示例市示例局办公室/);
+    if (!own) assert.match(imprintOf(list),/^—/);
+  }
 });

@@ -5,7 +5,7 @@ import { MAIN, bind, bindPair, continued, copiesOf, datePattern, dateShape, fiel
 import { createFormatter, describeLines } from './format.js';
 import { checkStructure } from './checks.js';
 import { dateIndex, outline, printRows } from './outline.js';
-import { blankColumns, besideSign, cardSide, columnGroups, columnName, groupAbove, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
+import { blankColumns, besideSign, cardSide, columnGroups, columnName, groupAbove, columnWords, columnsIn, extraNames, namesOf, copyName, dayLabel, emptySpot, guessed, namesByLayout, namesByLook, onlyLabels, parties, roleWords, pastePlace, sealed, signSpots, signLine, signMark, titlesOnly } from './columns.js';
 import { personIn, startsWithSurname } from './person.js';
 import { judge, unsure } from './kept.js';
 import { numberLevels } from './levels.js';
@@ -761,7 +761,7 @@ function namesFor(list, tables, label) {
   });
 }
 // 「乙方（盖章）：」「受托单位：」写明是哪一方签的。
-const signingParty = /^([甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收|承诺|申请|推荐|担保|见证)(?:人|方|单位))(?:\([^()]*\))*(?::|$)/;
+const signingParty = new RegExp('^('+parties+')(?:\\([^()]*\\))*(?::|$)');
 const dayText = (b,s) => { const t = normal(b.text.slice(s.start,s.end)); return /[\d〇○零一二三四五六七八九十]/.test(t) ? t : ''; };
 /**
  * 表格外的几处日期，写的不是同一天，或者各在不同的签字方下面，就各填各的。
@@ -1022,6 +1022,8 @@ function apply(blocks, lines, result, itemised, picked, picking, manual) {
     } else if (role === 'contents') b.role = 'contents';
     else if (role === 'date') bindDay(b,line,true);
     else if (role === 'signer') bindSigner(b,line,false);
+    // 版记上面打出来的一整行横线是线，不是附注。画的下划线留着等人填，照旧。
+    else if (role === 'note' && typedLine.test(b.text) && !/[_＿]/.test(b.text)) Object.assign(b,{disposition:'REMOVE',gone:'line',role:'divider'});
     else if (role === 'aux' || role === 'note' && drawn(b.text) && !columnsIn(b.text,b.names)) rows.set(b,'aux');
     else if (role === 'pre') bindMark(b,rows);
     else if (role === 'note' && /^[(〔【\[](?:此处)?请?(?:加盖|盖)?(?:红色|本?单位|公司|部门|机关|学校|业务)*(?:公章|印章|盖章|签章|章):?[)〕】\]]$/.test(normal(t))) {

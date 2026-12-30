@@ -403,6 +403,9 @@ export const formFields = new Set([
 ]);
 // 识别时自己起的几个名称，不写在来样里。
 const given = new Set(['附件序号','副标题','题注','说明','联系信息','文件登记号']), roles = new RegExp('^(?:'+roleWords+')+$');
+/** 「乙方」「受托单位」：写明是哪一方签的。识别时拿来给各方的日期起名，保存时也要认得，所以只有这一份。 */
+export const parties = '[甲乙丙丁]方|(?:出让|受让|竞得|挂牌|委托|受托|发包|承包|出租|承租|出借|借用|采购|供应|建设|施工|移交|接收|承诺|申请|推荐|担保|见证)(?:人|方|单位)';
+const party = new RegExp('^(?:'+parties+')$');
 /**
  * 认不认识这个栏目名：列明的栏目，或者整个由通用的栏目词拼成、又不是说具体哪一家单位的。
  * 控件叫什么、标记左边一格和旁边的字留不留、保存前名称放不放行，都只问这一个函数，免得识别时认、保存时又拦下。
@@ -410,7 +413,7 @@ const given = new Set(['附件序号','副标题','题注','说明','联系信�
 export function knownColumn(name) {
   const t = normal(name).replace(/:$/,'');
   if (!t) return false;
-  if (aliases.has(t) || aliases.has(t.toLowerCase()) || formFields.has(t) || given.has(t)) return true;
+  if (aliases.has(t) || aliases.has(t.toLowerCase()) || formFields.has(t) || given.has(t) || party.test(t)) return true;
   return onlyLabels(t) || readsAsTitle(t) || roles.test(t) || /^[\u4e00-\u9fa5]{2,}$/.test(t) && !particular(t) && !guessed(t);
 }
 const lookHead = /(^\s*[（(]?|\s{2,}|\t|[，,；;。)）])\s*(?:\d{1,2}[.、．]\s*)?([^\s:：，,。；;]{2,20}(?:\s[^\s:：，,。；;]{1,6}){0,3}|[\u4e00-\u9fa5](\s{1,6})[\u4e00-\u9fa5](?:\3[\u4e00-\u9fa5]){0,3})\s*[:：]/g;

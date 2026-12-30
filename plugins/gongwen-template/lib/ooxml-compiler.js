@@ -6,6 +6,7 @@ import { writeZip, readZip } from './zip.js';
 import { personIn } from './person.js';
 import { continued } from './blocks.js';
 import { judge, plainHead, unsure } from './kept.js';
+import { plainLabels } from './gate.js';
 import { dropMarks, grantImages, keptMedia, linked, personal, plainFonts, plainNames, plainNumbering, plainSettings } from './carry.js';
 import { dateIn, guessed, lostNames, onlyLabels, pageOnly } from './structure.js';
 import { onFile, onRuns } from './sight.js';
@@ -722,6 +723,7 @@ export function compileTemplate(parsed, { imprintAtBottom } = {}) {
   check(docs.has('word/numbering.xml') || !Object.values(styles).some(s => s.numbering === 'auto'),
     'BAD_NUMBERING','自动编号定义缺失，请用 Word 重新保存来样。');
   if (flow) Object.assign(styles.body ??= prototype(el('w:p'), 'manual'),{was,closing:true});
+  plainLabels([...fields.values()],parsed);
   const manifest = { fields:[...fields.values()], flow, maxHeadingLevel:flow ? (styles.h3 ? 3 : 2) : 0 };
   const boxes = told.map(([part,doc]) => [part,docs.has(part) ? textBoxes(doc,look,p => logical(p).includes('⟦GWT:')).map(b => tall.get(b.node) ?? b.tall) : []]).filter(([,list]) => list.length);
   const rowed = besideOf(closing), signed = all(docs.get(MAIN),'w:tbl').findIndex(rebuilt), bindings = { anchors, ...(Object.keys(blanks).length && { blanks }), ...(Object.keys(rowed).length && { beside:rowed }), ...(boxes.length && { boxes:Object.fromEntries(boxes) }), ...(signed >= 0 && { imprint:signed }) }, prototypes = JSON.stringify(styles);

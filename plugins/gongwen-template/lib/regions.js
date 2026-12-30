@@ -70,8 +70,8 @@ export function readImprint(main, blocks, formatter, stylesDoc, atBottom) {
   let below = to+1;
   while (spare(list[below])) below++;
   const begin = flow < 0 ? list.slice(0,from).findLastIndex(n => written(n).length) : top(blocks[flow].node)+1, { lines, talls, marks, paged, sides, lost } = readLines(list.slice(Math.max(0,begin),below),rows,blocks.filter(b => b.disposition === 'FLOW').map(b => b.node),formatter,section,stylesDoc);
-  // 前面的空行。画着线的那几段，线归版记以后也是空行。
-  const empty = n => !solid(n) || n.name === 'w:p' && !turns(n) && (idle(n,hollow) || marks.has(n) || spare(n) && all(n,'w:r').flatMap(r => r.children).some(c => marks.has(c)));
+  // 前面的空行。画着线的那几段，线归版记以后也是空行。用户要在那一行填内容的不是。
+  const empty = n => !solid(n) || n.name === 'w:p' && !turns(n) && !written(n).some(b => b.disposition === 'FIELD') && (idle(n,hollow) || marks.has(n) || spare(n) && all(n,'w:r').flatMap(r => r.children).some(c => marks.has(c)));
   let above = from;
   while (above > 0 && empty(list[above-1])) above--;
   while (below > to+1 && !empty(list[below-1])) below--;

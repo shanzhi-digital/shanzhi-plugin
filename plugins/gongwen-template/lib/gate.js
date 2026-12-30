@@ -24,6 +24,22 @@ function named(label, told, kept) {
   const [,base,where = ''] = /^(.*?)(?:（([^（）]*)）)?$/.exec(label);
   return fine(label) || [base,base.replace(/\d{1,2}$/,''),base.replace(/[前后]的内容\d{0,2}$/,'')].some(fine) && fine(where.replace(counted,' ').trim());
 }
+/** 用户自己写在来样标记里的、在核对卡上改过的名称。 */
+const toldBy = parsed => new Set([...parsed.edits?.values() || []].map(x => x.label).concat(parsed.blocks.flatMap(b => [...(b.original ?? b.text).matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1].normalize('NFKC').trim().replace(/[:：]+$/,'').trim()))).filter(Boolean));
+/**
+ * 我们给同名的几栏起名时，括号里写着是哪一方、上面一格叫什么。写的字保存时认不出的，换成「（第几处）」，不为自己起的名字把模板拦下，来样的字也不带走。
+ * 名称本身认不出的不动，照样拦。
+ */
+export function plainLabels(fields, parsed) {
+  const told = toldBy(parsed), { words } = agreed(parsed.blocks), taken = new Set(fields.map(f => f.label));
+  for (const f of fields) {
+    const [,base,where] = /^(.+)（([^（）]*)）$/.exec(f.label) || [];
+    if (!where || named(f.label,told,words) || !named(base,told,words)) continue;
+    let n = 2;
+    while (taken.has(base+'（第 '+n+' 处）')) n++;
+    taken.add(f.label = base+'（第 '+n+' 处）');
+  }
+}
 /** 一段写成一截一截的，字和填写位置隔开：「\n联系人\n⟦signer⟧\n」。两头都有隔开的记号，找的时候只会从一截的开头找到一截的末尾。 */
 const cutUp = bits => { const own = bits.filter(Boolean); return own.length ? '\n'+own.join('\n')+'\n' : ''; }, slotOf = key => '⟦'+key+'⟧';
 /**
@@ -105,7 +121,7 @@ function review(parsed, { cleanDocx, manifest, bindings, prototypes }, odd) {
     inspect(doc,{styles,links},odd,story.test(part) && kept.lines.get(part));
   }
   // 填写位置和字段。名称是栏目词，或者是用户自己起的。
-  const told = new Set([...parsed.edits?.values() || []].map(x => x.label).concat(parsed.blocks.flatMap(b => [...(b.original ?? b.text).matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1].normalize('NFKC').trim().replace(/[:：]+$/,'').trim()))).filter(Boolean)), keys = new Set(['BODY_FLOW']);
+  const told = toldBy(parsed), keys = new Set(['BODY_FLOW']);
   for (const f of manifest.fields) {
     keys.add(f.key);
     if (!named(f.label,told,kept.words)) odd('栏目名',f.label);

@@ -64,6 +64,24 @@ test('关系、样式、列表、书签、图形的编号都是我们自己起�
   assert.equal(strays(r.q,r.c).length,0);
 });
 
+test('各方分别签日期的协议都存得了：识别时用来起名的签字方，保存时都认得',()=>{
+  const names = [...'甲乙丙丁'].map(x => x+'方').concat('出让 受让 竞得 挂牌 委托 受托 发包 承包 出租 承租 出借 借用 采购 供应 建设 施工 移交 接收 承诺 申请 推荐 担保 见证'.split(' ').flatMap(x => ['人','方','单位'].map(y => x+y)));
+  assert.deepEqual(names.filter(x => !knownColumn(x)),[]);
+  for (const [a,b] of [['出让方','受让方'],['发包单位','承包单位'],['甲方','见证方']]) {
+    const day = '<w:p>'+run('签订日期：____年__月__日')+'</w:p>', q = agree(parseDocx(fixture(p('示例场地使用协议书')+p(long)+p(long)+p(a+'（盖章）：____________')+day+p(b+'（盖章）：____________')+day))), c = compileTemplate(q);
+    assert.ok(c.manifest.fields.some(f => f.label === '成文日期（'+b+'）'),c.manifest.fields.map(f => f.label).join());
+    assert.deepEqual(checkTemplate(q,c).stops,[]);
+  }
+});
+test('我们自己起的名字，括号里的字保存时认不出的换成「第几处」，照样存得了；用户没定的名称照样拦',()=>{
+  const day = '<w:p>'+run('签订日期：____年__月__日')+'</w:p>', q = agree(parseDocx(fixture(p('示例场地使用协议书')+p(long)+p(long)+p('甲方（盖章）：____________')+day+p('乙方（盖章）：____________')+day))), rename = name => ({...q,blocks:q.blocks.map(b => ({...b,slots:b.slots.map(s => s.label === '成文日期（乙方）' ? {...s,label:name} : s)}))});
+  const odd = rename('成文日期（孙丙专用方）'), c = compileTemplate(odd);
+  assert.ok(c.manifest.fields.some(f => f.label === '成文日期（第 2 处）'),c.manifest.fields.map(f => f.label).join());
+  assert.doesNotMatch(JSON.stringify(c.manifest),/孙丙/);
+  assert.deepEqual(checkTemplate(odd,c).stops,[]);
+  const wrong = rename('孙丙的私事（乙方）');
+  assert.match(checkTemplate(wrong,compileTemplate(wrong)).stops.map(s => s.text).join(),/栏目名/);
+});
 test('不认得的字体名，来样的字体表里写着用哪种字体代替的，换成那一种；代替的也不认得就去掉',()=>{
   const face = names => '<w:rPr><w:rFonts '+Object.entries(names).map(([k,v]) => 'w:'+k+'="'+v+'"').join(' ')+'/></w:rPr>', table = '<w:fonts '+ns+'>'+[['NEW','Times New Roman'],['孙丙专用字体','孙丙二号字体'],['宋体','SimSun']].map(([name,other]) => '<w:font w:name="'+name+'"><w:altName w:val="'+other+'"/></w:font>').join('')+'</w:fonts>';
   const sheet = parse(p('{{标题二}}').replace('<w:r>','<w:r>'+face({ascii:'NEW',hAnsi:'new',eastAsia:'宋体',cs:'孙丙专用字体'}))+p('{{正文}}'),{'word/fontTable.xml':table},link('ff','fontTable','fontTable.xml')), c = compileTemplate(sheet), files = readZip(c.cleanDocx), main = String(files.get('word/document.xml'));
