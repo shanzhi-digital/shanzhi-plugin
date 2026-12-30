@@ -331,6 +331,9 @@ test('闸：说是页码的一段，去掉页码和标点还有别的字的，�
   const foot = t => ({'word/footer1.xml':'<w:ftr '+ns+'>'+p(t)+'</w:ftr>'}), made = t => { const q = parseDocx(fixture(p('{{标题}}')+p('{{正文}}'),foot(t))); return {...q,blocks:q.blocks.map(b => /footer/.test(b.part) ? {...b,disposition:'KEEP',role:'page'} : b)}; };
   for (const t of ['— 3 —','第3页','第 3 页 共 10 页']) { const q = made(t); assert.deepEqual(strays(q,compileTemplate(q)),[],t); }
   // 编译会先停下来；编译没拦住的，闸也拦。
-  const q = made('第3页'), c = compileTemplate(q), r = {q,c,files:readZip(c.cleanDocx)}, bad = {...q,blocks:q.blocks.map(b => b.role === 'page' ? {...b,text:'第3页陈晴'} : b)}, part = [...r.files.keys()].find(x => /footer\d*\.xml$/.test(x));
-  assert.equal(strays(bad,touched(r,part,t => t.replace('</w:p>',run('陈晴')+'</w:p>'))).length,1);
+  // 「第1页」和换成会变的页码以后写着的一样，整段对得上，只能靠「页码里不该有别的字」这一条拦。
+  for (const page of ['第3页','第1页']) {
+    const q = made(page), c = compileTemplate(q), r = {q,c,files:readZip(c.cleanDocx)}, bad = {...q,blocks:q.blocks.map(b => b.role === 'page' ? {...b,text:page+'陈晴'} : b)}, part = [...r.files.keys()].find(x => /footer\d*\.xml$/.test(x));
+    assert.equal(strays(bad,touched(r,part,t => t.replace('</w:p>',run('陈晴')+'</w:p>'))).length,1,page);
+  }
 });
