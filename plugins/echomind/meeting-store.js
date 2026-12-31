@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, rmSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, lstatSync, rmSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { dateParts, dayLabel, timeOfDay } from './lib/minutes-engine.mjs';
 import { validMeetingId } from './workspace-paths.js';
@@ -97,16 +97,21 @@ function editText(value, label, max, clean) {
 const POINT_KEYS = Object.freeze(['conclusions', 'decisions', 'openQuestions']);
 
 /**
- * 纪要版本号：生成时间 + 最后一次人工修订时间。前端编辑时带上打开编辑器那一刻的版本，
+ * 纪要版本号：生成时间 + 最后一次人工修订时间 + 正文指纹（说话人改名不写修订时间）。前端编辑时带上打开编辑器那一刻的版本，
  * 保存时对不上就说明这期间纪要被重新生成或在别处改过，拒绝保存，避免用旧草稿盖掉新内容。
  */
 export function minutesRevision(minutes) {
   if (!minutes || typeof minutes !== 'object') return '';
-  return `${minutes.generation?.generatedAt || ''}|${minutes.editedAt || ''}`;
+  const body = ['title', 'overview', 'chapters', ...POINT_KEYS];
+  const hash = listRevision(body, (key) => JSON.stringify(minutes[key]));
+  return `${minutes.generation?.generatedAt || ''}|${minutes.editedAt || ''}|${hash}`;
 }
 
 export function manualEditsRevision(meeting) {
-  const revision = minutesRevision(meeting?.minutes);
+  let revision = minutesRevision(meeting?.minutes);
+  if (revision && meeting.title !== meeting.minutes.title) {
+    revision += '|title:' + listRevision([meeting.title], JSON.stringify);
+  }
   return meeting?.todosEditedAt ? `${revision}|todos:${meeting.todosEditedAt}` : revision;
 }
 
@@ -376,7 +381,87 @@ export function directoryCacheKey(owner) {
   return owner?.accountId && owner.serverOrigin ? owner.serverOrigin + '|' + owner.accountId : '';
 }
 
-export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
+/** 只同步结构化正文和本地待办。原话、出处、手工修订时间和已推送的任务保持原样。 */
+export function syncSpeakerNameInMeeting(meeting, { speakerId, oldLabel, oldPersonName, oldPersonId, otherPersonNames = [], newLabel, personId }) {
+  if (!newLabel) return meeting;
+  const others = (meeting.transcript?.speakers || []).filter((sp) => sp.id !== speakerId)
+    .map((sp) => sp.label).concat(otherPersonNames).map((name) => String(name || '').trim()).filter(Boolean);
+  const label = String(oldLabel || '').trim();
+  const patterns = new Set();
+  const chinese = /^说话人\s*(\d+)$/u;
+  const english = /^Speaker\s*(\d+)$/iu;
+  const idNumber = /^(?:S_?|sp|spk_?|speaker_?)(\d+)$/iu.exec(speakerId)?.[1];
+  // 旧版曾经只改了说话人标签，正文还可能留着编号。另一个人占用该编号时不能推断。
+  for (const n of [chinese.exec(label)?.[1], idNumber]) {
+    if (n && !others.some((name) => chinese.exec(name)?.[1] === n)) {
+      patterns.add('说话人\\s*' + n + '(?!\\p{Nd})');
+    }
+  }
+  const englishId = /^(?:speaker_?|S_)(\d+)$/iu.exec(speakerId)?.[1];
+  for (const n of [english.exec(label)?.[1], englishId]) {
+    if (n && !others.some((name) => english.exec(name)?.[1] === n)) {
+      patterns.add('\\b[Ss][Pp][Ee][Aa][Kk][Ee][Rr]\\s*' + n + '(?!\\p{Nd})');
+    }
+  }
+  const numberedMention = patterns.size && new RegExp('^(?:' + [...patterns].join('|') + ')$', 'u');
+  const previous = [label, String(oldPersonName || '').trim()].sort((a, b) => b.length - a.length);
+  const aliases = new Set();
+  for (const name of previous) {
+    if (!name || chinese.test(name) || english.test(name)) continue;
+    if (others.some((other) => name.includes(other) || other.includes(name))) continue;
+    // 单字姓名可精确匹配负责人，代词和泛称不能跨说话人认领，单字均不替换正文。
+    if (!/^(?:我|俺|本人|我们|咱们|咱|你|他|她|大家)$/u.test(name)) aliases.add(name);
+    if ([...name].length < 2 || name === newLabel) continue;
+    const literal = name.replace(/[.*+?^$()|[\]{}\\]/gu, '\\$&');
+    patterns.add(/^[A-Za-z0-9_]+$/u.test(name)
+      ? '(?<![A-Za-z0-9_])' + literal + '(?![A-Za-z0-9_])' : literal);
+  }
+
+  // 一次替换，避免新名字中的旧名或 $& 被二次展开。负责人只按完整称呼匹配。
+  const source = [...patterns].join('|');
+  const protectedLabel = newLabel.replace(/[.*+?^$()|[\]{}\\]/gu, '\\$&');
+  const protect = source && new RegExp(source, 'u').test(newLabel);
+  const pattern = source && new RegExp(protect ? '(?:' + protectedLabel + ')|(?:' + source + ')' : source, 'gu');
+  function replaceFields(record, fields) {
+    if (!record || !pattern) return record;
+    const next = { ...record };
+    for (const field of fields) {
+      if (typeof record[field] === 'string') next[field] = record[field].replace(pattern, () => newLabel);
+    }
+    return next;
+  }
+
+  const updated = { ...replaceFields(meeting, ['title']) };
+  if (meeting.minutes && pattern) {
+    const minutes = replaceFields(meeting.minutes, ['title', 'overview']);
+    for (const key of ['chapters', ...POINT_KEYS]) {
+      const fields = key === 'chapters' ? ['title', 'summary'] : ['text'];
+      if (Array.isArray(minutes[key])) minutes[key] = minutes[key].map((row) => replaceFields(row, fields));
+    }
+    updated.minutes = minutes;
+  }
+  if (Array.isArray(meeting.todos)) {
+    updated.todos = meeting.todos.map((t) => {
+      if (t.feishuTaskId) return t;
+      const todo = replaceFields(t, ['title', 'detail']);
+      if (t.external) return todo;
+      // ownerSpeakerId 也可能指派活人。已关联的负责人优先，不能覆盖手动改派。
+      const bound = oldPersonId && t.ownerPersonId === oldPersonId;
+      const owner = String(t.ownerMention || '').trim();
+      const self = t.ownerSpeakerId === speakerId && (!owner || /^(我|俺|本人|我们|咱们|咱)/u.test(owner) || t.ownerBasis === 'speaker');
+      const named = aliases.has(owner) || (numberedMention && numberedMention.test(owner));
+      if (!bound && (t.ownerPersonId || (!self && !named))) return todo;
+      if (personId) return { ...todo, ownerPersonId: personId, ownerMention: newLabel, ownerBasis: 'assigned', ownerConfidence: 1 };
+      if (bound) return { ...todo, ownerPersonId: null, ownerMention: newLabel, ownerBasis: 'unresolved', ownerConfidence: 0 };
+      return { ...todo, ownerMention: newLabel };
+    });
+  }
+  return updated;
+}
+
+export function createMeetingStore({ paths, now = () => Date.now(), onDeleted } = {}) {
+  const deleting = new Map();
+
   function readJsonIfExists(filePath) {
     try {
       return JSON.parse(readFileSync(filePath, 'utf8'));
@@ -412,7 +497,8 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
         continue;
       }
       for (const entry of entries) {
-        if (!entry.isDirectory() || !validMeetingId(entry.name) || seen.has(entry.name)) continue;
+        // 撤回知识库期间不能让后台扫描把等待中的会议再次排入续跑队列。
+        if (!entry.isDirectory() || !validMeetingId(entry.name) || seen.has(entry.name) || deleting.has(entry.name)) continue;
         const dir = join(root, entry.name);
         const meeting = loadMeetingFromDir(entry.name, dir, { includeTranscript });
         if (!meeting) continue;
@@ -472,7 +558,61 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     if (!validMeetingId(meetingId)) return null;
     const dir = paths.resolveMeetingDir(meetingId, { workspaceDir, mustExist: true });
     if (!dir) return null;
+    const expected = deleting.get(meetingId);
+    if (expected) {
+      const stat = lstatSync(dir);
+      if (realpathSync(dir) !== expected.realDir || stat.dev !== expected.dev || stat.ino !== expected.ino) return null;
+    }
     return loadMeetingFromDir(meetingId, dir, { includeTranscript });
+  }
+
+  function resolveDeletionDir(meetingId) {
+    if (!validMeetingId(meetingId)) throw invalidEdit('会议编号不合法。');
+    const dir = paths.resolveMeetingDir(meetingId, { mustExist: true });
+    if (!dir) return null;
+    const absDir = resolve(dir);
+    const roots = paths.listRecordingsRoots({ onlyExisting: true }).map((root) => resolve(root));
+    // 必须是已登记根目录的直接子目录，不能删掉根目录本身、嵌套的其他录音根或软链目标。
+    if (basename(absDir) !== meetingId || !roots.some((root) => absDir.startsWith(root + sep) && dirname(absDir) === root)) {
+      throw invalidEdit('会议目录路径不安全，已拒绝删除。');
+    }
+    const stat = lstatSync(absDir);
+    if (!stat.isDirectory()) throw invalidEdit('会议目录路径不安全，已拒绝删除。');
+    const realDir = realpathSync(absDir);
+    if (roots.some((root) => {
+      const realRoot = realpathSync(root);
+      return realRoot === realDir || realRoot.startsWith(realDir + sep);
+    })) throw invalidEdit('不能删除录音根目录。');
+    const file = join(absDir, 'meeting.json');
+    const raw = lstatSync(file, { throwIfNoEntry: false })?.isFile() && readJsonIfExists(file);
+    const hasStart = typeof raw?.startedAt === 'string' && raw.startedAt.trim();
+    const hasStatus = ['recording', 'transcribing', 'waiting_auth', 'waiting_binary', 'waiting_models',
+      'review', 'ready', 'pushed', 'failed'].includes(raw?.status);
+    if (!raw || Object.getPrototypeOf(raw) !== Object.prototype || raw.id !== meetingId || (!hasStart && !hasStatus)) {
+      throw invalidEdit('会议文件身份不符，已拒绝删除。');
+    }
+    return { absDir, realDir, dev: stat.dev, ino: stat.ino };
+  }
+
+  function beginDeletion(meetingId) {
+    if (deleting.has(meetingId)) throw new ApiError('正在删除这场会议。', { code: 'MEETING_BUSY' });
+    const target = resolveDeletionDir(meetingId);
+    if (!target) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+    deleting.set(meetingId, target);
+    return () => deleting.delete(meetingId);
+  }
+
+  function deleteMeeting(meetingId) {
+    const target = resolveDeletionDir(meetingId);
+    if (!target) return null;
+    const { absDir, realDir, dev, ino } = target;
+    const expected = deleting.get(meetingId);
+    if (expected && (realDir !== expected.realDir || dev !== expected.dev || ino !== expected.ino)) {
+      throw invalidEdit('会议目录已变更，请刷新会议列表后重新确认。');
+    }
+    rmSync(absDir, { recursive: true, force: true });
+    onDeleted?.(realDir);
+    return { deleted: true, meetingId };
   }
 
   function saveMeeting(meeting, { workspaceDir = '', writeTranscript = true } = {}) {
@@ -538,26 +678,20 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     return meeting;
   }
 
-  function renameSpeaker(meetingId, speakerId, { personId = null, label = '', source = 'manual' } = {}) {
+  function renameSpeaker(meetingId, speakerId, { personId = null, label = '', source = 'manual', oldPersonName, otherPersonNames } = {}) {
     const meeting = getMeeting(meetingId, { includeTranscript: true });
     if (!meeting || !meeting.transcript) return null;
-    let found = false;
-    const speakers = (meeting.transcript.speakers || []).map((sp) => {
-      if (sp.id !== speakerId) return sp;
-      found = true;
-      return {
-        ...sp,
-        personId: personId || null,
-        label: String(label || '').trim() || sp.label,
-        source,
-      };
-    });
-    if (!found) return null;
+    const previous = (meeting.transcript.speakers || []).find((sp) => sp.id === speakerId);
+    if (!previous) return null;
+    const newLabel = String(label || '').trim() || previous.label;
+    const updated = syncSpeakerNameInMeeting(meeting, { speakerId, oldLabel: previous.label, oldPersonName, oldPersonId: previous.personId, otherPersonNames, newLabel, personId });
+    const speakers = meeting.transcript.speakers.map((sp) => sp.id === speakerId
+      ? { ...sp, personId: personId || null, label: newLabel, source } : sp);
     const nextTranscript = { ...meeting.transcript, speakers };
     const participantIds = personId
       ? [...new Set([...(meeting.participantIds || []), personId])]
       : (meeting.participantIds || []);
-    return saveMeeting({ ...meeting, participantIds, transcript: nextTranscript });
+    return saveMeeting({ ...updated, participantIds, transcript: nextTranscript });
   }
 
   /**
@@ -744,6 +878,8 @@ export function createMeetingStore({ paths, now = () => Date.now() } = {}) {
     listAllMeetings,
     listMeetings,
     getMeeting,
+    beginDeletion,
+    deleteMeeting,
     saveMeeting,
     patchMeeting,
     ensureMeetingSkeleton,

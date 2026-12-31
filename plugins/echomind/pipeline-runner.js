@@ -681,7 +681,9 @@ export function createPipelineRunner({
   }
 
   function dismissJob(meetingId) {
-    if (running.has(meetingId) || !jobs.delete(meetingId)) return false;
+    if (running.has(meetingId)) return false;
+    retryOptions.delete(meetingId);
+    if (!jobs.delete(meetingId)) return false;
     onJobChange(listJobs());
     return true;
   }

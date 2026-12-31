@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -120,7 +120,10 @@ export function createWorkspacePaths(options = {}) {
     for (const root of listRecordingsRoots({ workspaceDir, onlyExisting: true })) {
       const candidate = resolve(join(root, meetingId));
       if (!candidate.startsWith(root + sep)) continue;
-      if (existsSync(candidate)) return candidate;
+      if (!existsSync(candidate)) continue;
+      // APFS 等不区分大小写的卷上，读写都必须使用真实目录名，避免同一会议绕过锁。
+      if (readdirSync(root).includes(meetingId)) return candidate;
+      if (!mustExist) throw new RangeError('会议编号与目录名大小写不一致。');
     }
     if (mustExist) return null;
     const base = resolveRecordingsDir({ workspaceDir, ensure: false });

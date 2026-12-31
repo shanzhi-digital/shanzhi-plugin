@@ -98,6 +98,13 @@ test('registers exactly 8 tools, validates lossless JSON, enforces RPC-only todo
     assert.equal(host.registeredTools.size, 8);
     assert.equal(host.remoteClasses.length, 1);
     assert.equal(host.promptSections.length, 1);
+    assert.deepEqual([...host.registeredTools.keys()].sort(), [
+      'echomind_get_meeting', 'echomind_import_audio', 'echomind_list_meetings', 'echomind_process_meeting',
+      'echomind_recording_control', 'echomind_search_transcript', 'echomind_stage_todo_push', 'echomind_status',
+    ]);
+    const service = new host.remoteClasses[0](host.ctx);
+    await assert.rejects(service.pushMeetingTodos('missing', ['t1'], 'revision'), { code: 'NOT_FOUND' });
+    await assert.rejects(service.deleteMeeting('missing'), { code: 'NOT_FOUND' });
 
     // 2. Seed a local meeting with transcript & 2 draft todos
     const recDir = join(inst.paths.resolveRecordingsDir({ ensure: true }), 'rec-demo1');
