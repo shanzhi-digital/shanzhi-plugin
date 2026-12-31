@@ -1,6 +1,6 @@
 import { ApiError, safeErrorMessage } from './api-client.js';
 import { matchesOwner } from './accounts.js';
-import { describeMarks, manualEditsRevision, todosRevision, transcriptRevision } from './meeting-store.js';
+import { describeMarks, directoryCacheKey, manualEditsRevision, todosRevision, transcriptRevision } from './meeting-store.js';
 
 // 宿主 RPC 服务「echomind」：
 // 设置页、插件页、悬浮录音条、右侧栏会议详情播放器、待办确认卡片等前端 UI
@@ -51,9 +51,11 @@ export const RPC_METHOD_NAMES = Object.freeze([
   'controlRecording',
   'listMeetings',
   'getMeetingDetail',
+  'deleteMeeting',
   'getTranscriptPage',
   'updateMeetingMinutes',
   'updateMeetingTodos',
+  'pushMeetingTodos',
   'getPlaybackInfo',
   'getAudioSlice',
   'listDirectory',
@@ -89,6 +91,9 @@ export function createEchoMindRemoteHandlers(deps = {}) {
     playbackServer,
     apiClient,
     confirmPushTodosFn,
+    pushMeetingTodosFn,
+    clearMeetingTodoDrafts,
+    todoLookalikes,
     cancelTodoDraftFn,
     paths,
   } = deps;
@@ -120,13 +125,20 @@ export function createEchoMindRemoteHandlers(deps = {}) {
     return Boolean(job && !job.error);
   };
 
-  const requireNotRunning = (meetingId) => {
-    pipelineRunner?.assertNotRecording?.(meetingId);
-    if (captureManager?.getSnapshot?.()?.meetingId === meetingId) {
-      throw new EchoMindRemoteError('RECORDING_ACTIVE', '正在录音，请先结束录音。');
+  const requireNotRunning = (meetingId, deleting = false) => {
+    try {
+      if (captureManager?.getSnapshot?.()?.meetingId === meetingId) {
+        throw new EchoMindRemoteError('RECORDING_ACTIVE', '正在录音，请先结束录音。');
+      }
+      pipelineRunner?.assertNotRecording?.(meetingId);
+    } catch (error) {
+      if (!deleting || error.code !== 'RECORDING_ACTIVE') throw error;
+      throw new EchoMindRemoteError('RECORDING_ACTIVE', '正在录音，请先结束录音后再删除。');
     }
     if (pipelineRunner?.isRunning?.(meetingId) || pipelineRunner?.isPushing?.(meetingId)) {
-      throw new EchoMindRemoteError('MEETING_BUSY', '这场会议正在处理或推送待办，请等完成后再操作。');
+      throw new EchoMindRemoteError('MEETING_BUSY', deleting
+        ? '这场会议正在处理或推送待办，请等完成后再删除。'
+        : '这场会议正在处理或推送待办，请等完成后再操作。');
     }
   };
 
@@ -153,6 +165,21 @@ export function createEchoMindRemoteHandlers(deps = {}) {
     }
     requireNotRunning(meetingId);
     return current;
+  };
+
+  // 通讯录请求前后都核对账户，落盘前再次检查会议与流水线。
+  const requireMembership = (meeting, owner, people, ids) => {
+    const active = accounts.currentOwner?.();
+    if (!owner || !matchesOwner(meeting, active) || active.accountId !== owner.accountId
+      || active.serverOrigin !== owner.serverOrigin) {
+      throw new EchoMindRemoteError('ACCOUNT_MISMATCH', '请切换回会议所属账户后再关联通讯录成员。');
+    }
+    if (ids) {
+      const members = new Set(people.filter((p) => p?.id && !p.external).map((p) => p.id));
+      if (ids.some((id) => !members.has(id))) {
+        throw new EchoMindRemoteError('INVALID_REQUEST', '所选负责人不在当前账户的通讯录中，请刷新通讯录后重新选择。');
+      }
+    }
   };
 
   /** 覆盖许可连同确认时的纪要版本交给流水线，等模型下载后续跑时再核对一次。 */
@@ -291,8 +318,13 @@ export function createEchoMindRemoteHandlers(deps = {}) {
       return guard(() => captureManager.startRecording({ ...(options && typeof options === 'object' ? options : {}), signal }));
     },
 
-    controlRecording(command) {
-      return guard(() => captureManager.sendCommand(command));
+    controlRecording(command, meetingId) {
+      return guard(() => {
+        if (meetingId != null && captureManager.getSnapshot()?.meetingId !== meetingId) {
+          throw new EchoMindRemoteError('RECORDING_CHANGED', '当前录音已切换或已结束，请刷新后再操作。');
+        }
+        return captureManager.sendCommand(command);
+      });
     },
 
     listMeetings(query) {
@@ -339,6 +371,7 @@ export function createEchoMindRemoteHandlers(deps = {}) {
             minutesRevision: manualEditsRevision(meeting),
             todosEditedAt: meeting.todosEditedAt || null,
             todos: meeting.todos || [],
+            todoLookalikes: todoLookalikes?.(meeting.todos) || {},
             todosRevision: todosRevision(meeting.todos),
             knowledge: meeting.knowledge || { off: false },
             scene: meeting.transcript?.scene || 'online',
@@ -352,6 +385,40 @@ export function createEchoMindRemoteHandlers(deps = {}) {
           job: pipelineRunner.getJob(meetingId),
           knowledgeStatus,
         };
+      });
+    },
+
+    deleteMeeting(meetingId, signal) {
+      return guard(async () => {
+        const current = meetingStore.getMeeting(meetingId, { includeTranscript: false });
+        if (!current) throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议记录。');
+        requireNotRunning(meetingId, true);
+        // 撤回前先检查目录，实际删除时仓储会重新校验。等待下载或失败的任务可以删除。
+        const finishDeletion = meetingStore.beginDeletion?.(meetingId);
+        let release, result;
+        try {
+          release = pipelineRunner?.beginPush?.(meetingId);
+          result = await knowledgeSync?.withdrawBeforeDelete?.(meetingId, signal);
+          pipelineRunner?.dismissJob?.(meetingId);
+          clearMeetingTodoDrafts?.(meetingId);
+          voiceprintManager?.clearMeetingPending?.(meetingId);
+          if (!meetingStore.deleteMeeting(meetingId)) {
+            throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议记录。');
+          }
+          return { ok: true, meetingId, ...(result?.warning ? { warning: result.warning } : {}) };
+        } catch (error) {
+          if (result?.withdrawn) {
+            const surviving = meetingStore.getMeeting(meetingId, { includeTranscript: false });
+            if (surviving?.knowledge?.sentHash) {
+              const { sentHash, ...knowledge } = surviving.knowledge;
+              meetingStore.patchMeeting(meetingId, { knowledge });
+            }
+          }
+          throw error;
+        } finally {
+          finishDeletion?.();
+          release?.();
+        }
       });
     },
 
@@ -402,26 +469,28 @@ export function createEchoMindRemoteHandlers(deps = {}) {
         });
         if (assignments.length) {
           const currentOwner = accounts.currentOwner?.();
-          const mismatch = () => new EchoMindRemoteError('ACCOUNT_MISMATCH', '请切换回会议所属账户后再关联通讯录成员。');
-          if (!currentOwner || !matchesOwner(current, currentOwner)) throw mismatch();
+          requireMembership(current, currentOwner);
           const people = await pipelineRunner.loadDirectory(false, signal, currentOwner);
-          // 等通讯录期间可能切换账户、开始推送或进入自动处理，落盘前重新检查。
-          const latest = editableTodoMeeting(meetingId);
-          const active = accounts.currentOwner?.();
-          if (!matchesOwner(latest, active) || active.accountId !== currentOwner.accountId
-            || active.serverOrigin !== currentOwner.serverOrigin) throw mismatch();
-          const members = new Set(people.filter((p) => p?.id && !p.external).map((p) => p.id));
-          if (assignments.some((t) => !members.has(t.ownerPersonId))) {
-            throw new EchoMindRemoteError('INVALID_REQUEST', '所选负责人不在当前账户的通讯录中，请刷新通讯录后重新选择。');
-          }
+          requireMembership(editableTodoMeeting(meetingId), currentOwner, people, assignments.map((t) => t.ownerPersonId));
         }
         const saved = meetingStore.updateTodos(meetingId, todos, baseRevision);
         if (!saved) throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议记录。');
         if (knowledgeSync) knowledgeSync.scheduleSync(meetingId);
         return {
+          title: saved.title, minutes: saved.minutes || null, todoLookalikes: todoLookalikes?.(saved.todos) || {},
           meetingId, todos: saved.todos, todosRevision: todosRevision(saved.todos), status: saved.status,
           todosEditedAt: saved.todosEditedAt, minutesRevision: manualEditsRevision(saved),
         };
+      });
+    },
+
+    pushMeetingTodos(meetingId, todoIds, baseRevision, expectedAccountId, signal) {
+      return guard(() => {
+        editableTodoMeeting(meetingId);
+        if (typeof pushMeetingTodosFn !== 'function') {
+          throw new EchoMindRemoteError('NOT_CONFIGURED', '待办推送服务未初始化。');
+        }
+        return pushMeetingTodosFn({ meetingId, todoIds, baseRevision, expectedAccountId, signal });
       });
     },
 
@@ -443,28 +512,54 @@ export function createEchoMindRemoteHandlers(deps = {}) {
     renameSpeaker(meetingId, speakerId, personId, label, rememberVoice, revision, signal) {
       return guard(async () => {
         // 生成纪要时按当时的说话人认定待办负责人：处理中改名会让逐字稿和待办负责人对不上。
-        if (pipelineRunner?.isRunning?.(meetingId)) {
+        if (pipelineRunner?.isRunning?.(meetingId) || pipelineRunner?.isPushing?.(meetingId)) {
           throw new EchoMindRemoteError('MEETING_BUSY', '这场会议正在处理，请等处理完再修改说话人。');
         }
         // 说话人编号只在同一版逐字稿里有意义：命名表单打开后重新分离过，同一个编号可能已经是另一个人。
         if (typeof revision !== 'string' || !revision) {
           throw new EchoMindRemoteError('INVALID_REQUEST', '缺少逐字稿版本号，请刷新会议详情后再命名。');
         }
-        const current = meetingStore.getMeeting(meetingId, { includeTranscript: true });
-        if (current && revision !== transcriptRevision(current.transcript)) {
-          throw new EchoMindRemoteError('TRANSCRIPT_CHANGED', '逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，请重新选择要命名的说话人。');
-        }
+        const readSpeakerMeeting = () => {
+          const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+          if (!meeting) throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议记录。');
+          if (revision !== transcriptRevision(meeting.transcript)) {
+            throw new EchoMindRemoteError('TRANSCRIPT_CHANGED', '逐字稿已经更新（可能重新区分过说话人），说话人编号可能变了，请重新选择要命名的说话人。');
+          }
+          return meeting;
+        };
+        let current = readSpeakerMeeting();
         const currentOwner = accounts.currentOwner?.();
-        if (personId && currentOwner && !matchesOwner(current, currentOwner)) {
-          throw new EchoMindRemoteError('ACCOUNT_MISMATCH', '请切换回会议所属账户后再关联通讯录成员。');
+        const accountKey = directoryCacheKey(currentOwner);
+        const cached = accountKey && matchesOwner(current, currentOwner)
+          ? meetingStore.loadDirectoryCache?.({ allowStale: true, accountKey })?.people || [] : [];
+        let people = cached;
+        if (personId) {
+          requireMembership(current, currentOwner);
+          people = await pipelineRunner.loadDirectory(false, signal, currentOwner);
+          requireNotRunning(meetingId);
+          current = readSpeakerMeeting();
+          requireMembership(current, currentOwner, people, [personId]);
         }
+        const speakers = current.transcript?.speakers || [];
+        const previous = speakers.find((sp) => sp.id === speakerId);
+        const names = new Map([...people, ...cached].map((p) => [p.id, p.name]));
+        const oldPersonName = names.get(previous?.personId);
+        const otherIds = new Set(speakers.filter((sp) => sp.id !== speakerId && sp.personId).map((sp) => sp.personId));
+        const otherPersonNames = [...cached, ...people].filter((p) => otherIds.has(p.id)).map((p) => p.name);
         const updated = meetingStore.renameSpeaker(meetingId, speakerId, {
           personId: personId || null,
           label: label || '',
+          oldPersonName, otherPersonNames,
           source: 'manual',
         });
         if (!updated) throw new EchoMindRemoteError('NOT_FOUND', '找不到指定的会议或说话人。');
-        const renamed = { meetingId, speakers: updated.transcript?.speakers || [], voiceprint: null };
+        if (updated.minutes) knowledgeSync?.scheduleSync(meetingId);
+        const renamed = {
+          meetingId, speakers: updated.transcript?.speakers || [], voiceprint: null,
+          title: updated.title, minutes: updated.minutes || null, todos: updated.todos || [],
+          todoLookalikes: todoLookalikes?.(updated.todos) || {}, todosEditedAt: updated.todosEditedAt || null,
+          todosRevision: todosRevision(updated.todos), minutesRevision: manualEditsRevision(updated),
+        };
         if (rememberVoice && personId && voiceprintManager) {
           try {
             const owner = updated.owner || currentOwner;
@@ -684,13 +779,15 @@ export function registerEchoMindRemote(ctx, deps = {}) {
 
     async getLiveSnapshot(signal) { try { return await handlers.getLiveSnapshot(); } catch (e) { throw toRemoteError(e); } }
     async startRecording(options, signal) { try { return await handlers.startRecording(options, signal); } catch (e) { throw toRemoteError(e); } }
-    async controlRecording(command, signal) { try { return await handlers.controlRecording(command); } catch (e) { throw toRemoteError(e); } }
+    async controlRecording(command, meetingId, signal) { try { return await handlers.controlRecording(command, meetingId); } catch (e) { throw toRemoteError(e); } }
 
-    async listMeetings(query) { try { return await handlers.listMeetings(query); } catch (e) { throw toRemoteError(e); } }
+    async listMeetings(query, signal) { try { return await handlers.listMeetings(query); } catch (e) { throw toRemoteError(e); } }
     async getMeetingDetail(meetingId, signal) { try { return await handlers.getMeetingDetail(meetingId); } catch (e) { throw toRemoteError(e); } }
+    async deleteMeeting(meetingId, signal) { try { return await handlers.deleteMeeting(meetingId, signal); } catch (e) { throw toRemoteError(e); } }
     async getTranscriptPage(meetingId, offset, limit, speakerId, keyword, aroundSegmentId, signal) { try { return await handlers.getTranscriptPage(meetingId, offset, limit, speakerId, keyword, aroundSegmentId); } catch (e) { throw toRemoteError(e); } }
     async updateMeetingMinutes(meetingId, minutes, baseRevision, signal) { try { return await handlers.updateMeetingMinutes(meetingId, minutes, baseRevision); } catch (e) { throw toRemoteError(e); } }
     async updateMeetingTodos(meetingId, todos, baseRevision, signal) { try { return await handlers.updateMeetingTodos(meetingId, todos, baseRevision, signal); } catch (e) { throw toRemoteError(e); } }
+    async pushMeetingTodos(meetingId, todoIds, baseRevision, expectedAccountId, signal) { try { return await handlers.pushMeetingTodos(meetingId, todoIds, baseRevision, expectedAccountId, signal); } catch (e) { throw toRemoteError(e); } }
     async getPlaybackInfo(meetingId, signal) { try { return await handlers.getPlaybackInfo(meetingId); } catch (e) { throw toRemoteError(e); } }
     async getAudioSlice(meetingId, startMs, durationMs, signal) { try { return await handlers.getAudioSlice(meetingId, startMs, durationMs); } catch (e) { throw toRemoteError(e); } }
     async listDirectory(refresh, signal) { try { return await handlers.listDirectory(refresh, signal); } catch (e) { throw toRemoteError(e); } }

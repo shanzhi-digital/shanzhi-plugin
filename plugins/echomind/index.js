@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +11,7 @@ import { createBinaryManager } from './binary-manager.js';
 import { createCaptureManager } from './capture-manager.js';
 import { createTranscriberManager } from './transcriber-manager.js';
 import { createAudioImporter } from './audio-importer.js';
-import { directoryCacheKey, buildFeishuTaskPayload, createMeetingStore, describeMarks, manualEditsRevision, normalizeMarks, todosRevision } from './meeting-store.js';
+import { directoryCacheKey, buildFeishuTaskPayload, createMeetingStore, describeMarks, manualEditsRevision, normalizeMarks, todosRevision, transcriptRevision } from './meeting-store.js';
 import { createVoiceprintManager } from './voiceprints.js';
 import { createKnowledgeSync } from './knowledge-sync.js';
 import { createPipelineRunner, isTrackedPush, pushedTitleScore, statusForTodos } from './pipeline-runner.js';
@@ -156,6 +157,14 @@ export function findPushedLookalike(todo, pushedTodos, threshold = LOOKALIKE_THR
   }
   if (!best) return null;
   return { title: String(best.title || ''), url: String(best.feishuTaskUrl || '') };
+}
+
+// 详情和确认卡共用相似度算法，提示与待办分开返回，避免作为编辑字段写回。
+function todoLookalikes(todos) {
+  if (!Array.isArray(todos)) return {};
+  const sent = todos.filter((t) => t.feishuTaskId);
+  return Object.fromEntries(todos.filter((t) => !t.feishuTaskId)
+    .map((t) => [t.id, findPushedLookalike(t, sent)]).filter(([, hit]) => hit));
 }
 
 export function parseSkillFile(raw, path) {
@@ -345,7 +354,10 @@ export function setupEchoMind(ctx, deps = {}) {
   }
 
   function ownerAtConfirmation(meeting, active) {
-    if (!ownsMeeting(meeting, active.account, active.cfg.serverUrl)) {
+    const owner = meeting.owner;
+    if (!ownsMeeting(meeting, active.account, active.cfg.serverUrl)
+      || (owner?.openId && owner.openId !== active.account.openId)
+      || (owner?.joinCode && owner.joinCode.toUpperCase() !== active.account.joinCode)) {
       throw new ApiError('该会议属于其他账户，请切换回原账户后重新核对。', { code: 'ACCOUNT_MISMATCH' });
     }
     return meeting.owner || ownerFor(active.account, active.cfg.serverUrl);
@@ -366,7 +378,11 @@ export function setupEchoMind(ctx, deps = {}) {
       downloader: deps.downloader,
     });
 
-  const meetingStore = deps.meetingStore || createMeetingStore({ paths, now });
+  // 飞书已建单但本机未能保存时，两个推送入口共享回执。只有本机目录删除成功才清掉回执。
+  const unsavedTasks = new Map();
+  const meetingStore = deps.meetingStore || createMeetingStore({
+    paths, now, onDeleted: (realDir) => unsavedTasks.delete(realDir),
+  });
 
   const transcriberManager =
     deps.transcriberManager ||
@@ -509,6 +525,35 @@ export function setupEchoMind(ctx, deps = {}) {
     stagedTodoDrafts.set(entry.draftId, entry);
   }
 
+  function clearMeetingTodoDrafts(meetingId) {
+    for (const [id, draft] of stagedTodoDrafts) {
+      if (draft.meetingId !== meetingId) continue;
+      if (draft.status === 'pushed') stagedTodoDrafts.delete(id);
+      else cancelTodoDraft({ draftId: id });
+    }
+  }
+
+  function pushTarget(meetingId) {
+    const resolveDir = () => {
+      const dir = paths.resolveMeetingDir(meetingId, { mustExist: true });
+      return dir && realpathSync(dir);
+    };
+    const original = resolveDir();
+    const check = () => {
+      if (!original || resolveDir() !== original) {
+        throw new ApiError('录音目录已切换，请切回原目录后重新核对待办。', { code: 'MEETING_CHANGED' });
+      }
+    };
+    return {
+      check,
+      receipt: (id) => unsavedTasks.get(original)?.get(id),
+      remember(failed) {
+        if (!unsavedTasks.has(original)) unsavedTasks.set(original, new Map());
+        unsavedTasks.get(original).set(failed.id, failed);
+      },
+    };
+  }
+
   /** 确认卡上用户能改的字段。 */
   const EDITABLE_DRAFT_FIELDS = Object.freeze(['title', 'detail', 'ownerPersonId', 'external', 'due']);
 
@@ -529,6 +574,7 @@ export function setupEchoMind(ctx, deps = {}) {
       throw new ApiError('找不到对应的会议记录。', { code: 'NOT_FOUND' });
     }
 
+    const target = pushTarget(meeting.id);
     const active = await accounts.getActiveBackend();
     if (!active.ok) {
       throw new ApiError(active.authRequired.message, { code: 'UNAUTHORIZED' });
@@ -563,32 +609,78 @@ export function setupEchoMind(ctx, deps = {}) {
     const releasePush = typeof pipelineRunner.beginPush === 'function' ? pipelineRunner.beginPush(meeting.id) : () => {};
     try {
       if (stagedTodoDrafts.get(draftId) !== draft) throw new ApiError('待办草稿已取消。', { code: 'DRAFT_NOT_FOUND' });
-      if (!meeting.owner) {
-        const bound = meetingStore.patchMeeting(meeting.id, { owner });
-        ownerAtConfirmation(bound, active);
-      }
-      return await pushSelectedTodos({ draft, meeting, active, owner, selected, signal });
+      if (draft.status === 'pushed') return { draftId, status: 'pushed', pushed: draft.pushed || [], failed: null };
+      target.check();
+      return await pushSelectedTodos({ draft, meeting, active, owner, selected, signal, target });
     } finally {
       releasePush();
     }
   }
 
-  /** 逐条创建飞书任务；每成功一条就按最新待办合并落盘，会议状态跟着全量待办算。 */
-  async function pushSelectedTodos({ draft, meeting, active, owner, selected, signal }) {
-    const { draftId } = draft;
-    const readTodos = () => {
-      const latest = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
-      return Array.isArray(latest?.todos) ? [...latest.todos] : [];
-    };
-    // 在创建任何飞书任务之前核对整批。已推送行允许断点重试，下面会跳过。
-    const currentById = new Map(readTodos().map((t) => [t.id, t]));
-    for (const item of selected) {
-      const current = currentById.get(item.id);
-      if (!current || (!current.feishuTaskId && todosRevision([current]) !== item.sourceRevision)) {
-        throw new ApiError('这张确认卡生成之后，会议待办已经更新，请重新核对待办后再推送。', { code: 'DRAFT_STALE' });
+  /** 仅由会议详情 RPC 调用。editableTodoMeeting 检查后，在任何异步操作前占住同一把推送锁。 */
+  async function pushMeetingTodos({ meetingId, todoIds, baseRevision, expectedAccountId, signal }) {
+    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    if (!meeting) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+    if (typeof baseRevision !== 'string' || !baseRevision.trim()) {
+      throw new ApiError('缺少待办版本号，请刷新会议详情后再确认推送。', { code: 'INVALID_REQUEST' });
+    }
+    if (baseRevision !== todosRevision(meeting.todos)) {
+      throw new ApiError('待办在你操作期间更新过，请刷新会议详情后再确认推送。', { code: 'TODOS_CHANGED' });
+    }
+    const byId = new Map((meeting.todos || []).map((todo) => [todo.id, todo]));
+    const ids = Array.isArray(todoIds) ? [...new Set(todoIds)] : [];
+    const selected = ids.map((id) => {
+      const todo = typeof id === 'string' && id.trim() && byId.get(id);
+      if (!todo || typeof todo.title !== 'string' || !todo.title.trim()) {
+        throw new ApiError('所选待办不存在或标题为空，请刷新会议详情后重新选择。', { code: 'INVALID_REQUEST' });
       }
+      return todo;
+    });
+    if (!selected.some((todo) => !todo.feishuTaskId)) {
+      throw new ApiError('请至少勾选一条尚未推送的有效待办。', { code: 'INVALID_REQUEST' });
     }
 
+    const target = pushTarget(meeting.id);
+    const releasePush = pipelineRunner.beginPush(meeting.id);
+    try {
+      const active = await accounts.getActiveBackend();
+      if (!active.ok || active.account.feishuAuthExpired) {
+        throw new ApiError(active.authRequired?.message || '飞书授权已失效，请重新连接飞书账户。', { code: 'UNAUTHORIZED' });
+      }
+      if (expectedAccountId != null && active.account.id !== expectedAccountId) {
+        throw new ApiError('当前账户已切换，请重新核对待办后再推送。', { code: 'ACCOUNT_SWITCHED' });
+      }
+      const owner = ownerAtConfirmation(meeting, active);
+      const { pushed, failed, latest } = await pushTodoBatch({ meeting, active, owner, selected, signal, target });
+      return {
+        meetingId, status: failed ? 'partial' : 'pushed', pushed, failed,
+        title: latest.title, minutes: latest.minutes || null, todosEditedAt: latest.todosEditedAt || null,
+        todoLookalikes: todoLookalikes(latest.todos),
+        todos: latest.todos, todosRevision: todosRevision(latest.todos), meetingStatus: latest.status,
+        minutesRevision: manualEditsRevision(latest), ...(failed ? { error: failed.message } : {}),
+      };
+    } finally {
+      releasePush();
+    }
+  }
+
+  /** 详情页和对话确认卡共用。每成功一条就按最新待办合并落盘，会议状态跟着全量待办算。 */
+  async function pushTodoBatch({ meeting, active, owner, selected, signal, draft, target }) {
+    target.check();
+    let latest = meeting;
+    if (!meeting.owner) {
+      const bound = meetingStore.patchMeeting(meeting.id, { owner });
+      if (!bound) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+      ownerAtConfirmation(bound, active);
+      latest = bound;
+    }
+    const readTodos = () => {
+      target.check();
+      const current = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
+      if (!current) throw new ApiError('找不到指定的会议记录。', { code: 'NOT_FOUND' });
+      latest = current;
+      return current.todos || [];
+    };
     const people = await pipelineRunner.loadDirectory(false, signal, owner);
     const nameOf = (pid) => people.find((p) => p.id === pid)?.name;
     const meOpenId = active.account.openId;
@@ -604,6 +696,12 @@ export function setupEchoMind(ctx, deps = {}) {
         continue;
       }
 
+      const receipt = target.receipt(item.id);
+      if (receipt) {
+        failed = receipt;
+        break;
+      }
+
       // 记下原来提取出的标题（没改过就和标题相同）：用户在卡上改了标题，重新生成时也能据此认出同一件事；
       // 有这个字段也表示是 0.2.1 起推送的记录（见 isTrackedPush）。
       const title = String(item.title || '').trim();
@@ -612,7 +710,7 @@ export function setupEchoMind(ctx, deps = {}) {
         id: item.id,
         title,
         sourceTitle: extractedTitle,
-        detail: String(item.detail || '').trim() || undefined,
+        detail: String(item.detail || '').trim(),
         ownerMention: item.ownerMention ?? null,
         ownerSpeakerId: item.ownerSpeakerId ?? null,
         ownerPersonId: item.ownerPersonId || null,
@@ -627,25 +725,33 @@ export function setupEchoMind(ctx, deps = {}) {
 
       const payload = buildFeishuTaskPayload(todoObj, meeting, meOpenId, nameOf);
       try {
-        if (draft.status === 'cancelled') throw new ApiError('推送已取消，尚未推送的待办保留为草稿。', { code: 'CANCELLED' });
-        const res = await accounts.runBackend((cfg) => apiClient.createFeishuTask(cfg, payload, { signal }), expectedOwner(owner));
+        if (draft?.status === 'cancelled') throw new ApiError('推送已取消，尚未推送的待办保留为草稿。', { code: 'CANCELLED' });
+        const res = await accounts.runBackend((cfg) => {
+          target.check();
+          return apiClient.createFeishuTask(cfg, payload, { signal });
+        }, expectedOwner(owner));
         if (!res.ok) {
           failed = { id: todoObj.id, title: todoObj.title, message: res.mismatch ? '账户已切换，推送已停止。请切换回原账户后继续。' : res.authRequired.message };
           break;
         }
         const created = res.value || {};
+        if (typeof created.guid !== 'string' || !created.guid.trim()) {
+          throw new ApiError('未收到飞书任务编号，请先在飞书核对任务是否已创建。', { code: 'INVALID_RESPONSE' });
+        }
         todoObj.status = 'pushed';
-        todoObj.feishuTaskId = created.guid || '';
+        todoObj.feishuTaskId = created.guid;
         todoObj.feishuTaskUrl = created.url || '';
-        const meetingTodos = readTodos();
+        const meetingTodos = [...readTodos()];
         const idx = meetingTodos.findIndex((t) => t.id === todoObj.id);
-        if (idx >= 0) meetingTodos[idx] = { ...meetingTodos[idx], ...todoObj };
-        else meetingTodos.push(todoObj);
+        if (idx < 0) throw new Error('Todo disappeared');
+        meetingTodos[idx] = { ...meetingTodos[idx], ...todoObj };
+        if (!todoObj.detail) delete meetingTodos[idx].detail;
 
-        meetingStore.patchMeeting(meeting.id, {
-          todos: meetingTodos,
-          status: statusForTodos(meetingTodos),
+        const saved = meetingStore.patchMeeting(meeting.id, {
+          todos: meetingTodos, status: statusForTodos(meetingTodos),
         });
+        if (!saved) throw new Error('Meeting disappeared');
+        latest = saved;
         pushed.push({
           id: todoObj.id,
           title: todoObj.title,
@@ -653,6 +759,15 @@ export function setupEchoMind(ctx, deps = {}) {
           url: todoObj.feishuTaskUrl,
         });
       } catch (error) {
+        if (todoObj.feishuTaskId) {
+          failed = {
+            meetingId: meeting.id, id: todoObj.id, title: todoObj.title, guid: todoObj.feishuTaskId, retryable: false,
+            message: '任务已在飞书创建（编号 ' + todoObj.feishuTaskId + '），但本机保存失败。请先核对飞书任务，切勿重复推送。',
+          };
+          target.remember(failed);
+          break;
+        }
+        if (error?.code === 'MEETING_CHANGED') throw error;
         failed = {
           id: todoObj.id,
           title: todoObj.title,
@@ -662,13 +777,28 @@ export function setupEchoMind(ctx, deps = {}) {
       }
     }
 
-    if (failed) {
-      const todos = readTodos().map((todo) => todo.feishuTaskId ? todo : { ...todo, status: 'draft' });
-      meetingStore.patchMeeting(meeting.id, { todos, status: 'review' });
+    if (failed && failed.retryable !== false) {
+      const selectedIds = new Set(selected.map((item) => item.id));
+      const todos = readTodos().map((todo) => todo.feishuTaskId || !selectedIds.has(todo.id)
+        ? todo : { ...todo, status: 'draft' });
+      latest = meetingStore.patchMeeting(meeting.id, { todos, status: 'review' }) || latest;
     }
-    if (pushed.length > 0 && knowledgeSync) {
-      knowledgeSync.scheduleSync(meeting.id);
+    if (pushed.length && knowledgeSync && failed?.retryable !== false) knowledgeSync.scheduleSync(meeting.id);
+    return { pushed, failed, latest };
+  }
+
+  async function pushSelectedTodos({ draft, meeting, active, owner, selected, signal, target }) {
+    const { draftId } = draft;
+    // 在创建任何飞书任务之前核对整批。已推送行允许断点重试。
+    const latest = meetingStore.getMeeting(meeting.id, { includeTranscript: false });
+    const currentById = new Map((latest?.todos || []).map((t) => [t.id, t]));
+    for (const item of selected) {
+      const current = currentById.get(item.id);
+      if (!current || (!current.feishuTaskId && todosRevision([current]) !== item.sourceRevision)) {
+        throw new ApiError('这张确认卡生成之后，会议待办已经更新，请重新核对待办后再推送。', { code: 'DRAFT_STALE' });
+      }
     }
+    const { pushed, failed } = await pushTodoBatch({ draft, meeting, active, owner, selected, signal, target });
 
     if (!failed) {
       draft.status = 'pushed';
@@ -1232,7 +1362,7 @@ export function setupEchoMind(ctx, deps = {}) {
   registerTool({
     name: 'echomind_process_meeting',
     description:
-      '对已有会议执行本地重处理：rediarize（切换面对面/线上场景或指定说话人数重新分离并更新纪要）、regenerate_minutes（基于最新说话人重新调用 DeepSeek 生成纪要）、rename_speaker（仅修改本地会议里的说话人名称，不自动上传声纹）。已推送飞书的待办在重新生成后会保留，不会重复列出。纪要被人工修订过时，rediarize 和 regenerate_minutes 会先返回 needsConfirmation 和 minutesRevision，须征得用户同意后带 overwriteEdits: true 和这个 minutesRevision 再调用。会议正在处理时不能改说话人名称。',
+      '对已有会议执行本地重处理：rediarize（切换面对面/线上场景或指定说话人数重新分离并更新纪要）、regenerate_minutes（基于最新说话人重新调用 DeepSeek 生成纪要）、rename_speaker（同步更新纪要和未推送待办中的对应称呼，开启同步时更新知识库，不自动上传声纹）。已推送飞书的待办在重新生成后会保留，不会重复列出。纪要被人工修订过时，rediarize 和 regenerate_minutes 会先返回 needsConfirmation 和 minutesRevision，须征得用户同意后带 overwriteEdits: true 和这个 minutesRevision 再调用。会议正在处理时不能改说话人名称。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1271,7 +1401,7 @@ export function setupEchoMind(ctx, deps = {}) {
           throw new ApiError('rename_speaker 必须提供 speakerId 和 speakerName。', { code: 'INVALID_ARGUMENT' });
         }
         // 生成纪要时按当时的说话人认定待办负责人：处理中改名会让逐字稿和待办负责人对不上。
-        if (pipelineRunner.isRunning?.(args.meetingId)) {
+        if (pipelineRunner.isRunning?.(args.meetingId) || pipelineRunner.isPushing?.(args.meetingId)) {
           return {
             action: args.action,
             busy: true,
@@ -1279,24 +1409,11 @@ export function setupEchoMind(ctx, deps = {}) {
             message: '这场会议正在处理，请等处理完再修改说话人名称。',
           };
         }
-        const activeOwner = accounts.currentOwner();
-        if (args.personId && activeOwner && !matchesOwner(meeting, activeOwner)) {
-          throw new ApiError('请切换回会议所属账户后再关联通讯录成员。', { code: 'ACCOUNT_MISMATCH' });
-        }
-        let resolvedPersonId = args.personId || null;
-        if (!resolvedPersonId) {
-          const people = cachedPeople(meeting);
-          const exact = people.filter((p) => p.name === args.speakerName.trim());
-          if (exact.length === 1) resolvedPersonId = exact[0].id;
-        }
-        const updated = meetingStore.renameSpeaker(args.meetingId, args.speakerId, {
-          personId: resolvedPersonId,
-          label: args.speakerName.trim(),
-          source: 'manual',
-        });
-        if (!updated) {
-          throw new ApiError(`会议中找不到说话人「${args.speakerId}」。`, { code: 'NOT_FOUND' });
-        }
+        const exact = cachedPeople(meeting).filter((p) => !p.external && p.name === args.speakerName.trim());
+        const resolvedPersonId = args.personId || (exact.length === 1 ? exact[0].id : null);
+        // 复用详情页的企业成员、版本和并发检查。模型不能发起声纹操作。
+        await remote.handlers.renameSpeaker(args.meetingId, args.speakerId, resolvedPersonId,
+          args.speakerName.trim(), false, transcriptRevision(meeting.transcript), exec.signal);
         return {
           action: 'rename_speaker',
           ok: true,
@@ -1416,6 +1533,9 @@ export function setupEchoMind(ctx, deps = {}) {
 
       const owner = ownerAtConfirmation(meeting, active);
       const people = await pipelineRunner.loadDirectory(false, exec.signal, owner);
+      if (!meetingStore.getMeeting(meeting.id, { workspaceDir, includeTranscript: false })) {
+        throw new ApiError('会议已删除，无法暂存待办。', { code: 'NOT_FOUND' });
+      }
       const nameOf = (pid) => people.find((p) => p.id === pid)?.name || null;
 
       const draftId = `em_draft_${randomUUID().slice(0, 12)}`;
@@ -1502,6 +1622,9 @@ export function setupEchoMind(ctx, deps = {}) {
     playbackServer,
     apiClient,
     confirmPushTodosFn: confirmPushTodos,
+    pushMeetingTodosFn: pushMeetingTodos,
+    clearMeetingTodoDrafts,
+    todoLookalikes,
     cancelTodoDraftFn: cancelTodoDraft,
     paths,
   });

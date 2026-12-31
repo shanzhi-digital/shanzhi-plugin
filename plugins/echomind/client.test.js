@@ -575,13 +575,13 @@ test('stale directory results cannot populate another account’s todo owner lis
   ui.unmount();
 });
 
-async function mountTodoDetail(t, todos, overrides = {}) {
+async function mountTodoDetail(t, todos, overrides = {}, { liveStore, people } = {}) {
   const ui = mountClient();
   t.after(() => ui.unmount());
   const store = ui.mod.createAccountStore(() => null);
   store.applyState({ activeAccountId: 'a', activeAccount: { openId: 'ou_a' } });
   const view = {
-    store, saves: [], loads: 0, requests: [],
+    store, people, saves: [], loads: 0, requests: [],
     meeting: {
       id: 'm', ownerAccountId: 'a', title: '例会', status: 'review', speakers: [{ id: 'S1', label: '甲' }],
       minutes: { overview: '会上讨论了回款计划。', editedAt: '2026-12-01T00:00:00Z' },
@@ -589,9 +589,13 @@ async function mountTodoDetail(t, todos, overrides = {}) {
     },
   };
   const props = {
-    store, meetingId: 'm',
+    store, liveStore, meetingId: 'm',
+    onDeleted(id, res) { view.deleted = [id, res]; },
+    onClose() { view.closed = true; },
     services: mockServices(async (method, args) => {
       view.requests.push([method, args]);
+      if (method === 'pushMeetingTodos') return view.push(args);
+      if (method === 'deleteMeeting') return view.remove(args);
       if (method === 'listDirectory') {
         const people = store.getSnapshot().state.activeAccountId === 'a'
           ? [{ id: 'a1', name: '李四' }, { id: 'a2', name: '王五' }] : [{ id: 'b1', name: '其他公司成员' }];
@@ -611,7 +615,7 @@ async function mountTodoDetail(t, todos, overrides = {}) {
         view.saves.push(request);
         if (view.saveGate) await view.saveGate;
         const result = applyTodosEdit(view.meeting, request.todos, 'now', request.baseRevision);
-        const saved = { ...result, meetingId: args.meetingId, todosRevision: todosRevision(result.todos),
+        const saved = { ...result, title: view.meeting.title, minutes: view.meeting.minutes, meetingId: args.meetingId, todosRevision: todosRevision(result.todos),
           todosEditedAt: 'now', minutesRevision: 'rev|todos:now' };
         view.meeting = { ...view.meeting, ...saved };
         return saved;
@@ -967,4 +971,459 @@ test('launcher warns before recording and lists all recoverable meetings with re
   await flush();
   assert.equal(published, started);
   ui.unmount();
+});
+
+test('FloatingRecorderBar has local expanded, minimized and fully hidden modes with a legacy live store', (t) => {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  const snapshot = { recording: { meetingId: 'm', paused: true, elapsedMs: 64000, warnings: ['系统声音不可用'] }, jobs: [] };
+  const props = { liveStore: { getSnapshot: () => snapshot, subscribe: () => () => {} }, services: mockServices(() => {}) };
+  const render = () => ui.render(ui.mod.FloatingRecorderBar, props);
+  const minimize = button(render(), '−');
+  assert.equal(minimize['aria-label'], '最小化录音条');
+  assert.equal(minimize.title, '最小化录音条');
+  minimize.onClick();
+  const pill = render();
+  assert.ok(elements(pill).some((el) => el.props.className?.includes('emu-floating-pill')));
+  assert.ok(elements(pill).some((el) => el.children.includes('已暂停 · 01:04')));
+  assert.ok(elements(pill).some((el) => el.props['aria-label'] === '录音有警告'));
+  assert.equal(button(pill, '展开')['aria-label'], '展开录音条');
+  button(pill, '展开').onClick();
+  const hide = button(render(), '✕');
+  assert.equal(hide['aria-label'], '隐藏悬浮录音条');
+  assert.equal(hide.title, '隐藏悬浮录音条（可在左下角会议记录重新展开）');
+  hide.onClick();
+  assert.equal(render(), null);
+});
+
+test('sidebar restores the live recorder, controls recording while hidden, and new recordings expand automatically', async (t) => {
+  const overlay = mountClient();
+  const sidebar = mountClient();
+  t.after(() => { overlay.unmount(); sidebar.unmount(); });
+  const commands = [];
+  let rec = { meetingId: 'one', elapsedMs: 12000 };
+  const services = mockServices((method, args) => {
+    if (method === 'getLiveSnapshot') return { recording: { ...rec }, jobs: [] };
+    if (method === 'controlRecording') {
+      commands.push([args.command, args.meetingId]);
+      if (args.command === 'pause' || args.command === 'resume') rec.paused = args.command === 'pause';
+    }
+    if (method === 'listMeetings') return { meetings: [] };
+    return {};
+  });
+  const liveStore = overlay.mod.createLiveStore(services.connection);
+  const props = { liveStore, services };
+  const bar = () => overlay.render(overlay.mod.FloatingRecorderBar, props);
+  const launcher = () => sidebar.render(sidebar.mod.SidebarRecorderTrigger, props);
+  bar();
+  elements(launcher()).find((el) => el.props.className === 'emu-footer-btn').props.onClick();
+  launcher();
+  await flush();
+  assert.equal(liveStore.getSnapshot().recorderBarMode, 'expanded');
+  button(bar(), '−').onClick();
+  rec.elapsedMs = 15000;
+  liveStore.poke();
+  await flush();
+  assert.ok(elements(bar()).some((el) => el.children.includes('00:15')));
+  button(launcher(), '显示悬浮录音条').onClick();
+  assert.ok(button(bar(), '暂停'));
+  button(launcher(), '最小化录音条').onClick();
+  button(bar(), '隐藏').onClick();
+  assert.equal(bar(), null);
+  for (const action of ['标记', '暂停', '继续', '结束记录']) {
+    button(launcher(), action).onClick();
+    await flush();
+    assert.equal(bar(), null);
+  }
+  assert.deepEqual(commands, ['mark', 'pause', 'resume', 'stop'].map((cmd) => [cmd, 'one']));
+  button(launcher(), '显示悬浮录音条').onClick();
+  button(launcher(), '隐藏悬浮录音条').onClick();
+  assert.equal(bar(), null);
+  rec = { meetingId: 'two', elapsedMs: 0 };
+  liveStore.poke();
+  await flush();
+  assert.ok(button(bar(), '−'));
+  liveStore.setRecorderBarMode('hidden');
+  liveStore.started(rec);
+  assert.equal(liveStore.getSnapshot().recorderBarMode, 'expanded');
+  liveStore.setRecorderBarMode('invalid');
+  assert.ok(button(bar(), '−'));
+});
+
+test('hiding the recorder does not dismiss a meeting detail dialog', (t) => {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  let notify;
+  let state = { jobs: [{ meetingId: 'old', error: '处理失败' }] };
+  const liveStore = { getSnapshot: () => state, subscribe(fn) { notify = fn; return () => {}; } };
+  const render = () => ui.render(ui.mod.FloatingRecorderBar, { liveStore, services: mockServices(() => {}) });
+  button(render(), '查看详情').onClick();
+  state = { recording: { meetingId: 'new' }, jobs: [] };
+  notify();
+  button(render(), '✕').onClick();
+  const detail = elements(render()).find((el) => el.type === ui.mod.MeetingDetailModal);
+  assert.equal(detail.props.meetingId, 'old');
+  detail.props.onClose();
+  assert.equal(render(), null);
+});
+
+test('detail checkboxes push only the chosen rows, report partial failures and keep the selection for retry', async (t) => {
+  const sent = { id: 'sent', title: '已推送项', feishuTaskId: 'existing' };
+  const todos = [sent, { id: 'a', title: '取件' }, { id: 'b', title: '验收' }, { id: 'c', title: '对账' }];
+  const view = await mountTodoDetail(t, todos);
+  const { click, render, hasText } = view;
+  const boxes = () => elements(render()).filter((el) => el.props.type === 'checkbox').map((el) => el.props);
+  assert.deepEqual(boxes().map((box) => box.checked), [true, true, true]);
+  assert.ok(button(render(), '确认并推送到飞书（3）'));
+  click('取消全选');
+  assert.deepEqual(boxes().map((box) => box.checked), [false, false, false]);
+  assert.ok(!hasText('确认并推送到飞书（3）'));
+  click('全选');
+  boxes()[1].onChange({ target: { checked: false } });
+  assert.deepEqual(boxes().map((box) => box.checked), [true, false, true]);
+  const first = Promise.withResolvers();
+  const slowReload = Promise.withResolvers();
+  view.push = () => first.promise;
+  view.refreshGate = slowReload.promise;
+  click('确认并推送到飞书（2）');
+  await flush();
+  const requests = () => view.requests.filter(([method]) => method === 'pushMeetingTodos').map(([, args]) => structuredClone(args));
+  assert.deepEqual(requests(), [{ meetingId: 'm', expectedAccountId: 'a', todoIds: ['a', 'c'], baseRevision: todosRevision(todos) }]);
+  assert.equal(render().props.dismissOnBackdrop, false);
+  assert.equal(render().props.onClose, undefined);
+  for (const label of ['正在推送…', '编辑待办', '编辑纪要', '重新生成纪要', '甲', '删除会议']) {
+    assert.equal(button(render(), label).disabled, true, label);
+  }
+  assert.ok(boxes().every((box) => box.disabled));
+  const partial = todos.map((todo) => todo.id === 'a' ? { ...todo, feishuTaskId: 'task-a' } : todo);
+  first.resolve({ failed: { id: 'c', title: '对账', message: '连接中断' }, pushed: [{ id: 'a' }], todos: partial,
+    todosRevision: 'partial', minutesRevision: 'after-partial', meetingStatus: 'review' });
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.ok(hasText('推送到「对账」时出错：连接中断（已推送的条目已保存，可继续点击确认从断点重试）'));
+  assert.deepEqual(boxes().map((box) => box.checked), [false, true]);
+  assert.equal(elements(render()).filter((el) => el.children.includes('已推送飞书')).length, 2);
+  view.refreshGate = null;
+  view.push = () => {
+    const updated = partial.map((todo) => todo.id === 'c' ? { ...todo, feishuTaskId: 'task-c' } : todo);
+    view.meeting = { ...view.meeting, todos: updated, todosRevision: 'after-retry', minutesRevision: 'after' };
+    return { ...view.meeting, meetingStatus: 'review', pushed: [{ id: 'c' }], failed: null };
+  };
+  click('确认并推送到飞书（1）');
+  await flush();
+  assert.deepEqual(requests()[1], { meetingId: 'm', expectedAccountId: 'a', todoIds: ['c'], baseRevision: 'partial' });
+  assert.ok(hasText('已推送 1 条待办到飞书。'));
+  assert.equal(view.loads, 3);
+  slowReload.resolve();
+  await flush();
+  assert.deepEqual(boxes().map((box) => box.checked), [false]);
+  assert.equal(elements(render()).filter((el) => el.children.includes('已推送飞书')).length, 3);
+});
+
+test('detail push blocks other accounts and reloads on TODOS_CHANGED without sending again', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 't', title: '发报告' }]);
+  const label = '确认并推送到飞书（1）';
+  view.store.applyState({ activeAccountId: 'b', activeAccount: { openId: 'ou_b' } });
+  assert.equal(button(view.render(), label).disabled, true);
+  assert.ok(view.hasText('当前账户与会议所属账户不同，请切回原账户后再推送飞书待办。'));
+  view.click(label);
+  await flush();
+  assert.ok(!view.requests.some(([method]) => method === 'pushMeetingTodos'));
+  view.store.applyState({ activeAccountId: 'a', activeAccount: { openId: 'ou_a' } });
+  view.push = () => {
+    view.meeting = { ...view.meeting, todos: [{ id: 't', title: '改发合同' }], todosRevision: 'changed' };
+    throw Object.assign(new Error('changed'), { code: 'TODOS_CHANGED' });
+  };
+  view.click(label);
+  await flush();
+  assert.ok(view.hasText('待办在你操作期间更新过，请刷新会议详情后再确认推送。'));
+  assert.ok(view.hasText('改发合同'));
+  assert.equal(view.loads, 2);
+  assert.equal(view.requests.filter(([method]) => method === 'pushMeetingTodos').length, 1);
+});
+
+test('detail deletion requires inline confirmation, blocks conflicting edits and closes only after success', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'a', title: '取件' }]);
+  const { click, render, hasText } = view;
+  for (const action of ['编辑待办', '编辑纪要']) {
+    click(action);
+    assert.equal(button(render(), '删除会议').disabled, true);
+    assert.equal(button(render(), '甲').disabled, true);
+    click('取消');
+  }
+  click('删除会议');
+  assert.ok(hasText('确定删除这场会议吗？将永久删除本机录音、逐字稿与纪要（已推送到飞书的任务不受影响）。'));
+  click('取消');
+  assert.ok(!hasText('确认删除'));
+  assert.ok(!view.requests.some(([method]) => method === 'deleteMeeting'));
+  click('删除会议');
+  view.remove = () => { throw new Error('会议正在处理'); };
+  click('确认删除');
+  await flush();
+  assert.ok(hasText('会议正在处理'));
+  assert.ok(!view.closed && !view.deleted);
+  const gate = Promise.withResolvers();
+  view.remove = () => gate.promise;
+  click('确认删除');
+  await flush();
+  assert.deepEqual(structuredClone(view.requests.at(-1)), ['deleteMeeting', { meetingId: 'm' }]);
+  assert.equal(render().props.dismissOnBackdrop, false);
+  for (const label of ['正在删除…', '取消', '编辑纪要', '编辑待办', '甲', '确认并推送到飞书（1）']) {
+    assert.equal(button(render(), label).disabled, true);
+  }
+  const res = { ok: true, meetingId: 'm', warning: '本地已删除，未能撤回' };
+  gate.resolve(res);
+  await flush();
+  assert.deepEqual(view.deleted, ['m', res]);
+  assert.equal(view.closed, true);
+});
+
+test('sidebar confirms per row, protects active jobs and refreshes when a detail dialog deletes a meeting', async (t) => {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  const removed = [];
+  let loads = 0;
+  const meetings = ['recording', 'transcribing', 'review', 'waiting_models', 'failed', 'ready'].map((status) => ({
+    id: status, title: '会议-' + status, status,
+  }));
+  const snapshot = { recording: { meetingId: 'recording' }, jobs: [
+    { meetingId: 'review', step: 'prepare' }, { meetingId: 'failed', error: '失败' },
+    { meetingId: 'waiting_models', step: 'models' },
+  ] };
+  const props = {
+    liveStore: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+    services: mockServices((method, args) => {
+      if (method === 'listMeetings') {
+        loads++;
+        return { meetings: meetings.filter((m) => !removed.includes(m.id)) };
+      }
+      if (method === 'deleteMeeting') {
+        removed.push(args.meetingId);
+        return { ok: true, meetingId: args.meetingId, warning: '未能撤回' };
+      }
+      return {};
+    }),
+  };
+  const render = () => ui.render(ui.mod.SidebarRecorderTrigger, props);
+  const row = (id) => elements(render()).find((el) => el.type === 'li' && el.props.key === id);
+  elements(render()).find((el) => el.props.className === 'emu-footer-btn').props.onClick();
+  render();
+  await flush();
+  for (const id of ['recording', 'review']) assert.equal(button(row(id), '删除').disabled, true);
+  for (const id of ['transcribing', 'waiting_models', 'failed', 'ready']) assert.equal(button(row(id), '删除').disabled, false);
+  button(row('failed'), '删除').onClick();
+  button(row('failed'), '取消').onClick();
+  button(row('waiting_models'), '删除').onClick();
+  assert.deepEqual(removed, []);
+  assert.equal(button(row('waiting_models'), '继续处理').disabled, true);
+  button(row('waiting_models'), '确认删除').onClick();
+  await flush();
+  assert.deepEqual(removed, ['waiting_models']);
+  assert.equal(row('waiting_models'), undefined);
+  assert.ok(elements(render()).some((el) => el.props.role === 'alert' && el.children.includes('未能撤回')));
+  button(row('ready'), '查看与回放').onClick();
+  const detail = elements(render()).find((el) => el.type === ui.mod.MeetingDetailModal);
+  assert.equal(detail.props.meetingId, 'ready');
+  removed.push('ready');
+  detail.props.onDeleted('ready', { ok: true, meetingId: 'ready' });
+  detail.props.onClose();
+  render();
+  await flush();
+  assert.equal(loads, 2);
+  assert.equal(row('ready'), undefined);
+  assert.ok(row('failed'));
+  assert.ok(elements(render()).some((el) => el.children.includes('本机会议已删除。')));
+});
+
+test('speaker rename applies the new title, minutes, todo text and revisions while the refresh is pending', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'a', title: '甲确认' }]);
+  const refresh = Promise.withResolvers();
+  view.refreshGate = refresh.promise;
+  view.renameGate = {
+    title: '刘良的会议', speakers: [{ id: 'S1', label: '刘良', source: 'manual' }],
+    minutes: { overview: '刘良讨论回款', editedAt: 'old' }, minutesRevision: 'after-rename',
+    todos: [{ id: 'a', title: '刘良确认' }], todosRevision: 'new-revision',
+  };
+  view.click('甲');
+  const field = elements(view.render()).find((el) => el.props.placeholder === '说话人姓名');
+  field.props.onChange({ target: { value: '刘良' } });
+  view.click('保存');
+  await flush();
+  assert.equal(view.loads, 2);
+  assert.equal(view.render().props.title, '刘良的会议');
+  assert.ok(view.hasText('刘良') && view.hasText('刘良讨论回款') && view.hasText('刘良确认'));
+  assert.ok(view.hasText('已更新说话人名称，并同步更新纪要与待办中的对应称呼。'));
+  view.click('重新生成纪要');
+  view.click('仍然重新生成');
+  await flush();
+  assert.equal(view.requests.at(-1)[1].baseRevision, 'after-rename');
+  view.push = () => ({ ...view.renameGate, meetingStatus: 'pushed', pushed: [{ id: 'a' }], failed: null,
+    todos: [{ ...view.renameGate.todos[0], feishuTaskId: 'sent' }] });
+  view.click('确认并推送到飞书（1）');
+  await flush();
+  assert.equal(view.requests.find(([method]) => method === 'pushMeetingTodos')[1].baseRevision, 'new-revision');
+  refresh.resolve();
+});
+
+test('deleting from a conversation card or failed job keeps the withdrawal warning visible after closing detail', (t) => {
+  for (const [component, action] of [
+    ['MeetingMinutesCard', '逐字稿与音频回放'], ['RecordingProgressCard', '打开会议详情与回放'], ['FloatingRecorderBar', '查看详情'],
+  ]) {
+    const ui = mountClient();
+    t.after(() => ui.unmount());
+    const snapshot = { jobs: [{ meetingId: 'm', error: '处理失败' }] };
+    const props = {
+      item: { meetingId: 'm' }, services: mockServices(() => ({})),
+      liveStore: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+    };
+    const render = () => ui.render(ui.mod[component], props);
+    button(render(), action).onClick();
+    const detail = elements(render()).find((el) => el.type === ui.mod.MeetingDetailModal);
+    detail.props.onDeleted('m', { ok: true, meetingId: 'm', warning: '未能撤回' });
+    detail.props.onClose();
+    assert.ok(elements(render()).some((el) => el.props.role === 'alert' && el.children.includes('未能撤回')));
+    assert.ok(!elements(render()).some((el) => el.children.includes(action)));
+  }
+});
+
+test('detail filters external speaker choices and distinguishes signed out users from switched accounts', async (t) => {
+  const view = await mountTodoDetail(t, [{ id: 'a', title: '发报告' }], {}, {
+    people: [{ id: 'internal', name: '内部成员' }, { id: 'guest', name: '外部成员', external: true }],
+  });
+  view.click('甲');
+  const ids = elements(view.render()).filter((el) => el.type === 'option').map((el) => el.props.value);
+  assert.ok(ids.includes('internal') && !ids.includes('guest'));
+  view.click('取消');
+  view.store.applyState({ activeAccountId: '', activeAccount: null });
+  assert.ok(view.hasText('请先连接飞书账户后再推送待办到飞书'));
+  assert.ok(!view.hasText('当前账户与会议所属账户不同，请切回原账户后再推送飞书待办。'));
+  assert.ok(button(view.render(), '确认并推送到飞书（1）').disabled);
+});
+
+test('push applies a new minutes revision only alongside its complete text while refresh is slow', async (t) => {
+  for (const complete of [true, false]) {
+    const todo = { id: 'a', title: '开会' };
+    const view = await mountTodoDetail(t, [todo], { minutesRevision: 'previous' });
+    const refresh = Promise.withResolvers();
+    view.refreshGate = refresh.promise;
+    view.push = () => ({
+      ...(complete ? { title: '改名后', minutes: { overview: '新正文', editedAt: 'now' } } : {}),
+      minutesRevision: 'next', todos: [{ ...todo, feishuTaskId: 'sent' }], todosRevision: 'sent',
+      meetingStatus: 'pushed', pushed: [{ id: 'a' }],
+    });
+    view.click('确认并推送到飞书（1）');
+    await flush();
+    assert.equal(view.render().props.title, complete ? '改名后' : '例会');
+    assert.ok(view.hasText(complete ? '新正文' : '会上讨论了回款计划。'));
+    view.click('重新生成纪要');
+    view.click('仍然重新生成');
+    await flush();
+    assert.equal(view.requests.at(-1)[1].baseRevision, complete ? 'next' : 'previous');
+    refresh.resolve();
+  }
+});
+
+test('detail initially skips suspected duplicates and warns without a retry prompt after a remote-only success', async (t) => {
+  const todos = [{ id: 'a', title: '发报告' }, { id: 'b', title: '看报告' }];
+  const view = await mountTodoDetail(t, todos, { todoLookalikes: { a: { title: '发送报告' } } });
+  const boxes = () => elements(view.render()).filter((el) => el.props.type === 'checkbox').map((el) => el.props.checked);
+  assert.deepEqual(boxes(), [false, true]);
+  assert.ok(view.hasText('和已推送的飞书任务「发送报告」很像，已默认不勾选；确认是新事项再勾上。'));
+  view.push = () => ({
+    ...view.meeting, meetingStatus: 'review', failed: { id: 'b', title: '看报告', retryable: false,
+      message: '任务已在飞书创建（编号 guid-1），但本机保存失败。' },
+  });
+  view.click('确认并推送到飞书（1）');
+  await flush();
+  assert.ok(view.hasText('推送到「看报告」时出错：任务已在飞书创建（编号 guid-1），但本机保存失败。'));
+  assert.deepEqual(boxes(), [false, false]);
+  assert.deepEqual(structuredClone(view.requests.find(([name]) => name === 'pushMeetingTodos')[1].todoIds), ['b']);
+});
+
+test('detail deletion uses live recording and job activity even for a stale recording status', async (t) => {
+  const snapshot = { jobs: [] };
+  const liveStore = { getSnapshot: () => snapshot, subscribe: () => () => {} };
+  const view = await mountTodoDetail(t, [], { status: 'recording' }, { liveStore });
+  const blocked = () => button(view.render(), '删除会议').disabled;
+  assert.equal(blocked(), false);
+  snapshot.recording = { meetingId: 'm' };
+  assert.equal(blocked(), true);
+  snapshot.recording = { meetingId: 'another' };
+  snapshot.jobs = [{ meetingId: 'm', step: 'transcribe' }];
+  assert.equal(blocked(), true);
+  snapshot.jobs[0].error = '已失败';
+  assert.equal(blocked(), false);
+  snapshot.jobs = [{ meetingId: 'm', step: 'models' }];
+  assert.equal(blocked(), false);
+});
+
+test('sidebar keeps deletion errors visible when a refresh removes the affected row', async (t) => {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  const gate = Promise.withResolvers();
+  const snapshot = { jobs: [] };
+  let meetings = [{ id: 'old', title: '旧会议', status: 'transcribing' }];
+  const props = {
+    liveStore: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+    services: mockServices((name) => {
+      if (name === 'listMeetings') return { meetings };
+      if (name === 'deleteMeeting') return gate.promise;
+      return {};
+    }),
+  };
+  const render = () => ui.render(ui.mod.SidebarRecorderTrigger, props);
+  elements(render()).find((el) => el.props.className === 'emu-footer-btn').props.onClick();
+  render();
+  await flush();
+  button(render(), '删除').onClick();
+  button(render(), '确认删除').onClick();
+  meetings = [];
+  snapshot.jobs.push({ meetingId: 'another', step: 'prepare' });
+  render();
+  await flush();
+  assert.ok(!elements(render()).some((el) => el.props.key === 'old'));
+  gate.reject(new Error('录音目录已切换'));
+  await flush();
+  assert.ok(elements(render()).some((el) => el.props.role === 'alert' && el.children.includes('录音目录已切换')));
+});
+
+test('legacy store shares bar visibility and ignores delayed errors and controls from an older recording', async (t) => {
+  const ui = mountClient();
+  t.after(() => ui.unmount());
+  const snapshot = { recording: { meetingId: 'first' }, jobs: [] };
+  const commands = [];
+  const gate = Promise.withResolvers();
+  const props = {
+    liveStore: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+    services: mockServices((name, args) => {
+      if (name === 'listMeetings') return { meetings: [] };
+      if (name === 'controlRecording') {
+        commands.push([args.meetingId, args.command]);
+        return gate.promise;
+      }
+      return {};
+    }),
+  };
+  const pair = () => ui.render(() => [ui.mod.FloatingRecorderBar(props), ui.mod.SidebarRecorderTrigger(props)], {});
+  elements(pair()[1]).find((el) => el.props.className === 'emu-footer-btn').props.onClick();
+  pair();
+  await flush();
+  button(pair()[0], '✕').onClick();
+  assert.equal(pair()[0], null);
+  button(pair()[1], '显示悬浮录音条').onClick();
+  const staleStop = button(pair()[0], '结束记录').onClick;
+  button(pair()[1], '暂停').onClick();
+  button(pair()[0], '−').onClick();
+  snapshot.recording = { meetingId: 'second' };
+  pair();
+  staleStop();
+  gate.reject(new Error('上一场录音已结束'));
+  await flush();
+  assert.deepEqual(commands, [['first', 'pause']]);
+  const [bar, sidebar] = pair();
+  assert.ok(button(bar, '−'));
+  for (const node of [bar, sidebar]) {
+    assert.ok(!elements(node).some((el) => el.children.includes('上一场录音已结束')));
+    assert.ok(!button(node, '暂停').disabled);
+  }
 });

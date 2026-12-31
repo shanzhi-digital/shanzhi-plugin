@@ -65,6 +65,12 @@ export function createVoiceprintManager({
     renameSync(tmp, paths.voicePendingPath);
   }
 
+  function clearMeetingPending(meetingId) {
+    const pending = loadPending();
+    const next = pending.filter((item) => item.meetingId !== meetingId);
+    if (next.length !== pending.length) savePending(next);
+  }
+
   async function extractSpeakerVoice(meetingId, speakerId, signal) {
     const dir = paths.resolveMeetingDir(meetingId, { mustExist: true });
     if (!dir) throw new ApiError('找不到该会议的本地录音目录。', { code: 'NOT_FOUND' });
@@ -82,6 +88,18 @@ export function createVoiceprintManager({
   function currentTranscriptRevision(meetingId) {
     const meeting = meetingStore?.getMeeting?.(meetingId, { includeTranscript: true });
     return meeting ? transcriptRevision(meeting.transcript) : null;
+  }
+
+  function checkSpeaker(meetingId, speakerId, openId, revision) {
+    const meeting = meetingStore.getMeeting(meetingId, { includeTranscript: true });
+    if (!meeting || !stillNamed(meeting, speakerId, openId)) {
+      throw new ApiError('会议已删除或说话人关联已改变，请重新核对。', { code: 'SPEAKER_CHANGED' });
+    }
+    const current = transcriptRevision(meeting.transcript);
+    if (revision && revision !== current) {
+      throw new ApiError('逐字稿已更新，请重新核对说话人。', { code: 'TRANSCRIPT_CHANGED' });
+    }
+    return current;
   }
 
   /**
@@ -141,22 +159,19 @@ export function createVoiceprintManager({
         }
         const st = statusMap.get(item.openId);
         if (st === 'agreed') {
-          const meeting = meetingStore.getMeeting(item.meetingId, { includeTranscript: true });
-          if (meeting && stillNamed(meeting, item.speakerId, item.openId)) {
-            try {
-              const voice = await sampleSpeakerVoice(item.meetingId, item.speakerId, transcriptRevision(meeting.transcript));
-              const sendRes = await accounts.runBackend((cfg) =>
-                apiClient.addVoiceprintSample(cfg, item.openId, {
-                  vector: voice.vector,
-                  seconds: voice.seconds,
-                }),
-              );
-              if (!sendRes.ok) remaining.push(item);
-            } catch (error) {
-              // 取样期间重新分离过：留着，下次按新逐字稿重新核对这位说话人是否还叫这个名字。
-              if (error?.retryable || error?.code === 'TRANSCRIPT_CHANGED') remaining.push(item);
-              // Non-retryable refusal (e.g. not_same_person / too_short): drop.
-            }
+          try {
+            const { meetingId, speakerId, openId } = item;
+            const revision = checkSpeaker(meetingId, speakerId, openId, item.revision);
+            const voice = await sampleSpeakerVoice(meetingId, speakerId, revision);
+            const sendRes = await accounts.runBackend((cfg) => {
+              checkSpeaker(meetingId, speakerId, openId, revision);
+              if (!loadPending().some((p) => JSON.stringify(p) === JSON.stringify(item))) return null;
+              return apiClient.addVoiceprintSample(cfg, openId, { vector: voice.vector, seconds: voice.seconds });
+            });
+            if (!sendRes.ok) remaining.push(item);
+          } catch (error) {
+            // 人员或逐字稿变化后必须重新命名，旧挂起项不能沿用。
+            if (error?.retryable) remaining.push(item);
           }
           continue;
         }
@@ -165,7 +180,10 @@ export function createVoiceprintManager({
         }
         if (fresh) remaining.push(item);
       }
-      savePending(remaining);
+      // 续传期间可能已删除会议或收到新的同意请求。只从最新队列移除本轮处理完的项。
+      const keep = new Set(remaining);
+      const done = new Set(pending.filter((item) => !keep.has(item)).map((item) => JSON.stringify(item)));
+      if (done.size) savePending(loadPending().filter((item) => !done.has(JSON.stringify(item))));
     } finally {
       flushing = false;
     }
@@ -197,25 +215,15 @@ export function createVoiceprintManager({
   /** revision：命名时核对过的逐字稿版本，取样后再核对一次（见 sampleSpeakerVoice）。 */
   async function rememberSpeakerVoice({ meetingId, speakerId, openId, meetingTitle = '', revision = '' }, signal) {
     const targetOpenId = validateOpenId(openId);
+    revision = checkSpeaker(meetingId, speakerId, targetOpenId, revision);
     return accounts.runBackend(async (cfg, account) => {
-      // 给自己命名并勾选「记住我的声音」视同本人同意，直接提取上传。
-      if (targetOpenId === account.openId) {
-        const voice = await sampleSpeakerVoice(meetingId, speakerId, revision, signal);
-        const vp = await apiClient.addVoiceprintSample(cfg, targetOpenId, {
-          vector: voice.vector,
-          seconds: voice.seconds,
-        }, { signal });
-        return { status: 'saved', voiceprint: vp };
-      }
-
-      const listReply = await apiClient.listVoiceprints(cfg, { signal });
+      const self = targetOpenId === account.openId;
+      const listReply = self ? null : await apiClient.listVoiceprints(cfg, { signal });
       const existing = (listReply?.voiceprints || []).find((v) => v.openId === targetOpenId);
-
-      if (existing?.status === 'declined') {
-        return { status: 'declined', voiceprint: existing };
-      }
-      if (existing?.status === 'agreed') {
-        const voice = await sampleSpeakerVoice(meetingId, speakerId, revision, signal);
+      if (existing?.status === 'declined') return { status: 'declined', voiceprint: existing };
+      const voice = await sampleSpeakerVoice(meetingId, speakerId, revision, signal);
+      checkSpeaker(meetingId, speakerId, targetOpenId, revision);
+      if (self || existing?.status === 'agreed') {
         const vp = await apiClient.addVoiceprintSample(cfg, targetOpenId, {
           vector: voice.vector,
           seconds: voice.seconds,
@@ -223,14 +231,14 @@ export function createVoiceprintManager({
         return { status: 'saved', voiceprint: vp };
       }
 
-      // 校验这段声音够长，再发同意卡片（只记录指针，不存声音特征）。
-      await extractSpeakerVoice(meetingId, speakerId, signal);
+      // 只记录指针，不存声音特征。
       let askedEntry = existing || null;
       let status = 'waiting';
       if (!existing) {
         askedEntry = await apiClient.askVoiceprintConsent(cfg, targetOpenId, meetingTitle || null, { signal });
         status = 'asked';
       }
+      checkSpeaker(meetingId, speakerId, targetOpenId, revision);
       const pending = loadPending().filter(
         (p) => !(p.openId === targetOpenId && p.meetingId === meetingId && p.speakerId === speakerId),
       );
@@ -238,6 +246,7 @@ export function createVoiceprintManager({
         openId: targetOpenId,
         meetingId,
         speakerId,
+        revision,
         namedBy: account.openId,
         joinCode: account.joinCode || '',
         since: nowSec(),
@@ -268,6 +277,7 @@ export function createVoiceprintManager({
     askConsent,
     deleteVoiceprint,
     rememberSpeakerVoice,
+    clearMeetingPending,
     flushPending,
     dispose,
   };

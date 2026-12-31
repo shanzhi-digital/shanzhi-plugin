@@ -86,6 +86,8 @@ export function createKnowledgeSync({
   const statuses = new Map();
   const turns = new Map();
   const closing = new Set();
+  const deletingIds = new Set();
+  const blocked = (id) => closing.has(id) || deletingIds.has(id);
   const debounceTimers = new Map();
   let retryTimer = null;
   let disposed = false;
@@ -130,11 +132,11 @@ export function createKnowledgeSync({
   }
 
   async function settleOne(meetingId, signal) {
-    if (disposed) return getStatus(meetingId);
+    if (disposed || blocked(meetingId)) return getStatus(meetingId);
     const meeting = readMeeting(meetingId);
     if (!meeting) return getStatus(meetingId);
     const flags = meeting.knowledge || { off: false };
-    if (flags.off || closing.has(meetingId)) {
+    if (flags.off) {
       if (flags.sentHash) return withdrawOne(meetingId, signal);
       return getStatus(meetingId);
     }
@@ -149,19 +151,26 @@ export function createKnowledgeSync({
         setStatus(meetingId, { sync: getStatus(meetingId).sync || null });
         return;
       }
-      if (closing.has(meetingId) || readMeeting(meetingId)?.knowledge?.off) return;
+      if (blocked(meetingId) || readMeeting(meetingId)?.knowledge?.off) return;
       const reply = await apiClient.putMeetingMinutes(cfg, meetingId, upload, { signal });
-      withdraw = closing.has(meetingId) || Boolean(readMeeting(meetingId)?.knowledge?.off);
+      // 在途上传先记下 sentHash，关闭或删除操作在自己的队列位置统一撤回，避免重复调用和漏报警告。
+      withdraw = Boolean(readMeeting(meetingId)?.knowledge?.off);
       meetingStore.patchMeeting(meetingId, { knowledge: { off: withdraw, sentHash: hash } });
       setStatus(meetingId, { sync: reply?.sync || null });
     });
     return withdraw ? withdrawOne(meetingId) : getStatus(meetingId);
   }
 
-  async function withdrawOne(meetingId, signal) {
+  async function withdrawOne(meetingId, signal, deleting = false) {
     const meeting = readMeeting(meetingId);
     await withOwner(meeting, async (cfg) => {
-      const reply = await apiClient.withdrawMeetingMinutes(cfg, meetingId, { signal });
+      let reply;
+      try {
+        reply = await apiClient.withdrawMeetingMinutes(cfg, meetingId, { signal });
+      } catch (error) {
+        if (error?.status !== 404 && error?.code !== 'NOT_FOUND') throw error;
+      }
+      if (deleting) return;
       meetingStore.patchMeeting(meetingId, { knowledge: { off: true } });
       setStatus(meetingId, { sync: reply?.sync || { meetingId, state: 'removed' } });
     });
@@ -169,7 +178,7 @@ export function createKnowledgeSync({
   }
 
   function scheduleSync(meetingId) {
-    if (disposed) return;
+    if (disposed || blocked(meetingId)) return;
     const old = debounceTimers.get(meetingId);
     if (old) clearTimeout(old);
     const timer = setTimeout(() => {
@@ -180,7 +189,31 @@ export function createKnowledgeSync({
     debounceTimers.set(meetingId, timer);
   }
 
+  function cancelPendingSync(meetingId) {
+    clearTimeout(debounceTimers.get(meetingId));
+    debounceTimers.delete(meetingId);
+    statuses.delete(meetingId);
+  }
+
+  function withdrawBeforeDelete(meetingId, signal) {
+    cancelPendingSync(meetingId);
+    deletingIds.add(meetingId);
+    return inTurn(meetingId, async () => {
+      try {
+        const flags = readMeeting(meetingId)?.knowledge;
+        if (flags?.sentHash) await withdrawOne(meetingId, signal, true);
+        return { withdrawn: true, warning: '' };
+      } catch {
+        return { withdrawn: false, warning: '本地会议已删除，但未能从知识库撤回（可能未联网或已切换账户）。' };
+      } finally {
+        cancelPendingSync(meetingId);
+        deletingIds.delete(meetingId);
+      }
+    });
+  }
+
   function syncMeeting(meetingId) {
+    if (blocked(meetingId)) return Promise.resolve(getStatus(meetingId));
     return inTurn(meetingId, async () => {
       try {
         return await settleOne(meetingId);
@@ -200,6 +233,7 @@ export function createKnowledgeSync({
   }
 
   function setOff(meetingId, off, signal) {
+    if (deletingIds.has(meetingId)) return Promise.resolve(null);
     if (off) closing.add(meetingId);
     return inTurn(meetingId, async () => {
       if (off) closing.delete(meetingId);
@@ -271,6 +305,8 @@ export function createKnowledgeSync({
   return {
     getStatus,
     scheduleSync,
+    cancelPendingSync,
+    withdrawBeforeDelete,
     syncMeeting,
     setOff,
     setKnowledgeOn: (meetingId, on, signal) => setOff(meetingId, !on, signal),

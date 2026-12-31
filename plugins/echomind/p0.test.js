@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockProvider } from './lib/minutes-engine.mjs';
@@ -10,9 +10,11 @@ import {
   applyTodosEdit,
   createMeetingStore,
   describeMarks,
+  directoryCacheKey,
   manualEditsRevision,
   minutesRevision,
   normalizeMarks,
+  syncSpeakerNameInMeeting,
   todosRevision,
   transcriptRevision,
 } from './meeting-store.js';
@@ -997,7 +999,7 @@ test('minutes edits check the revision, validate types and only accept known evi
     transcript: { segments: makeSegments(3) },
   };
   const rev = minutesRevision(meeting.minutes);
-  assert.equal(rev, `${GENERATION.generatedAt}|2026-12-04T08:00:00.000Z`);
+  assert.ok(rev.startsWith(GENERATION.generatedAt + '|2026-12-04T08:00:00.000Z|'));
   assert.ok(applyMinutesEdit(meeting, { overview: '新' }, 'x', rev));
   assert.throws(() => applyMinutesEdit(meeting, { overview: '新' }, 'x', `${GENERATION.generatedAt}|`), (err) => err.code === 'MINUTES_CHANGED');
 
@@ -1564,6 +1566,7 @@ test('a voice sample taken while the speakers were re-split is not stored for th
   const paths = createWorkspacePaths({ dataRoot: join(dir, 'vp-guard') });
   const store = createMeetingStore({ paths });
   seedMeeting(store, 'rec-vp');
+  store.renameSpeaker('rec-vp', 'S2', { personId: 'ou_jia', label: '甲' });
   const revisionNow = () => transcriptRevision(store.getMeeting('rec-vp', { includeTranscript: true }).transcript);
   let resplitWhileSampling = false;
   const samples = [];
@@ -1952,7 +1955,8 @@ test('runtime reports both probe failures, rename survives optional voiceprint f
   const original = seedMeeting(env.meetingStore, id);
   const rpc = createEchoMindRemoteHandlers({
     ...env,
-    pipelineRunner: { resumeWaitingJobs: () => assert.fail('unverified models') },
+    accounts: { ...env.accounts, currentOwner: () => ({ accountId: 'em_1', openId: 'ou_me', serverOrigin: 'https://mock.local' }) },
+    pipelineRunner: { loadDirectory: env.runner.loadDirectory, resumeWaitingJobs: () => assert.fail('unverified models') },
     binaryManager: { getStatus: () => ({ ready: true, supported: true, capture: { ready: true }, transcribe: { ready: true } }) },
     captureManager: { async checkPermissions() { throw new ApiError('权限探测失败。'); } },
     transcriberManager: {
@@ -2013,4 +2017,704 @@ test('binary wait is durable outside import and retry can advance a dismissed jo
   assert.equal(response.ok, true);
   await settle(() => !runner.isRunning(id));
   assert.equal(env.meetingStore.getMeeting(id).status, 'waiting_models');
+});
+
+test('pushMeetingTodos validates the entire selection and current revision before binding or sending', async (t) => {
+  const inst = companyFixture(t, 'detail-push-validation');
+  const { remoteHandlers: rpc, meetingStore, accounts } = inst;
+  const id = 'rec-owned';
+  const { meeting } = await rpc.getMeetingDetail(id);
+  const rev = meeting.todosRevision;
+  await assert.rejects(rpc.pushMeetingTodos('missing', ['t1'], rev), { code: 'NOT_FOUND' });
+  for (const ids of [null, 't1', [], ['t1', ''], ['t1', 1], ['t1', 'missing']]) {
+    await assert.rejects(rpc.pushMeetingTodos(id, ids, rev), { code: 'INVALID_REQUEST' });
+  }
+  for (const version of ['', '  ', 42, undefined]) {
+    await assert.rejects(rpc.pushMeetingTodos(id, ['t1'], version), { code: 'INVALID_REQUEST' });
+  }
+  await assert.rejects(rpc.pushMeetingTodos(id, ['t1'], 'stale'), {
+    code: 'TODOS_CHANGED', message: '待办在你操作期间更新过，请刷新会议详情后再确认推送。',
+  });
+  for (const status of ['recording', 'transcribing', 'waiting_models', 'waiting_auth', 'waiting_binary']) {
+    meetingStore.patchMeeting(id, { status });
+    await assert.rejects(rpc.pushMeetingTodos(id, ['t1'], rev), { code: 'MEETING_BUSY' });
+  }
+  const invalid = [...meeting.todos, { id: 't3', title: '   ' }];
+  meetingStore.patchMeeting(id, { status: 'review', todos: invalid });
+  await assert.rejects(rpc.pushMeetingTodos(id, ['t1', 't3'], todosRevision(invalid)), { code: 'INVALID_REQUEST' });
+  await accounts.setActiveAccount('em_b');
+  const legacy = seedMeeting(meetingStore, 'old', { recorderId: 'ou_a', todos: invalid });
+  for (const target of [id, legacy.id]) {
+    await assert.rejects(rpc.pushMeetingTodos(target, ['t1'], todosRevision(invalid)), { code: 'ACCOUNT_MISMATCH' });
+  }
+  assert.equal(meetingStore.getMeeting(legacy.id).owner, null);
+  assert.equal(inst.pipelineRunner.isPushing(id), false);
+  assert.deepEqual(inst.calls, []);
+});
+
+test('pushMeetingTodos binds the recorder, persists each success, stops at first error and retries only missing tasks', async (t) => {
+  const id = 'detail-legacy';
+  const calls = [];
+  const syncs = [];
+  const inst = companyFixture(t, 'detail-push', {
+    async createFeishuTask(cfg, task) {
+      const current = inst.meetingStore.getMeeting(id);
+      calls.push([cfg.token, task.title, task.assigneeId, current.owner.accountId, current.todos[0].feishuTaskId]);
+      if (calls.length === 2) throw new Error('sensitive network error');
+      return { guid: 'task-' + calls.length, url: 'https://example.com/' + calls.length };
+    },
+  });
+  inst.knowledgeSync.scheduleSync = (meetingId) => syncs.push(meetingId);
+  const { remoteHandlers: rpc, meetingStore } = inst;
+  const initial = seedMeeting(meetingStore, id, { recorderId: 'ou_a', todos: [
+    { id: 'a', title: '发送报告', ownerPersonId: 'ou_li', status: 'draft', evidence: ['seg-0001'] },
+    { id: 'b', title: '核对账单', status: 'draft' }, { id: 'c', title: '复盘', status: 'draft' },
+  ] });
+  const ids = ['a', 'a', 'b', 'c'];
+  const first = await rpc.pushMeetingTodos(id, ids, todosRevision(initial.todos));
+  assertLossless(first);
+  assert.equal(first.status, 'partial');
+  assert.equal(first.error, '创建飞书任务失败，请稍后重试。');
+  assert.equal(first.failed.id, 'b');
+  assert.deepEqual(first.pushed.map((row) => row.id), ['a']);
+  assert.equal(first.meetingStatus, 'review');
+  assert.deepEqual(first.todos, meetingStore.getMeeting(id).todos);
+  assert.equal(first.todosRevision, todosRevision(first.todos));
+  assert.deepEqual(calls, [['a', '发送报告', 'ou_li', 'em_a', undefined], ['a', '核对账单', 'ou_a', 'em_a', 'task-1']]);
+  await assert.rejects(rpc.pushMeetingTodos(id, ids, todosRevision(initial.todos)), { code: 'TODOS_CHANGED' });
+  const second = await rpc.pushMeetingTodos(id, ids, first.todosRevision);
+  assertLossless(second);
+  assert.equal(second.status, 'pushed');
+  assert.equal(second.meetingStatus, 'pushed');
+  assert.equal(second.failed, null);
+  assert.equal(second.minutesRevision, manualEditsRevision(initial));
+  assert.deepEqual(second.pushed.map((row) => row.guid), ['task-1', 'task-3', 'task-4']);
+  assert.deepEqual(calls.map((row) => row[1]), ['发送报告', '核对账单', '核对账单', '复盘']);
+  assert.deepEqual(syncs, [id, id]);
+  await assert.rejects(rpc.pushMeetingTodos(id, ids, second.todosRevision), { code: 'INVALID_REQUEST' });
+});
+
+test('the detail push lock prevents deletion, editing, renaming and duplicate pushes, including from a card', async (t) => {
+  const gate = deferred();
+  const inst = companyFixture(t, 'detail-lock', { createFeishuTask: () => gate.promise });
+  const id = 'rec-owned';
+  const rpc = inst.remoteHandlers;
+  const { meeting } = await rpc.getMeetingDetail(id);
+  const card = await inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId: id }, {});
+  const push = rpc.pushMeetingTodos(id, ['t2'], meeting.todosRevision);
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'MEETING_BUSY' });
+  await assert.rejects(rpc.pushMeetingTodos(id, ['t2'], meeting.todosRevision), { code: 'MEETING_BUSY' });
+  await assert.rejects(rpc.confirmPushTodos(card.draftId, card.todos), { code: 'MEETING_BUSY' });
+  await assert.rejects(rpc.updateMeetingTodos(id, [], meeting.todosRevision), { code: 'MEETING_BUSY' });
+  await assert.rejects(rpc.renameSpeaker(id, 'S2', null, '刘良', false, meeting.transcriptRevision), { code: 'MEETING_BUSY' });
+  gate.resolve({ guid: 'second' });
+  const pushed = await push;
+  assert.equal(pushed.meetingStatus, 'review');
+  assert.deepEqual(pushed.todos.map((t) => t.feishuTaskId), [undefined, 'second']);
+  assert.equal(inst.pipelineRunner.isPushing(id), false);
+});
+
+test('deleteMeeting rejects traversal, forged directories, another recordings root and symlinks', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'delete-path') });
+  const store = createMeetingStore({ paths });
+  const root = paths.resolveRecordingsDir({ ensure: true });
+  const other = root + '-outside';
+  const outside = join(other, 'rec-safe');
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(root, 'link'), 'dir');
+  assert.throws(() => store.deleteMeeting('link'), /不安全/u);
+  for (const id of ['.', '..', '../rec-safe', '', 'a/b']) assert.throws(() => store.deleteMeeting(id));
+  assert.equal(store.deleteMeeting('missing'), null);
+  for (const candidate of [outside, root, join(root, 'not-the-id')]) {
+    const forged = createMeetingStore({ paths: { ...paths, resolveMeetingDir: () => candidate } });
+    assert.throws(() => forged.deleteMeeting('rec-safe'), /不安全/u);
+  }
+  const nested = join(root, 'recordings');
+  mkdirSync(nested);
+  paths.registerRecordingsRoot(nested);
+  assert.throws(() => store.deleteMeeting('recordings'), /根目录/u);
+  for (const path of [root, nested, outside]) assert.ok(existsSync(path));
+});
+
+test('deleteMeeting refuses recording and running jobs, then deletes failed and waiting meetings with all local side effects', async (t) => {
+  const inst = companyFixture(t, 'delete-guards');
+  const { paths, remoteHandlers: rpc, pipelineRunner, meetingStore, captureManager, stagedTodoDrafts } = inst;
+  const id = 'rec-owned';
+  const folder = paths.resolveMeetingDir(id);
+  for (const file of ['manifest.json', 'mic-0001.wav', 'system-0001.wav']) writeFileSync(join(folder, file), 'test');
+  const stage = inst.host.tools.get('echomind_stage_todo_push');
+  const card = await stage.execute({ meetingId: id }, { agent: { id: 'session' }, callId: 'c1' });
+  await stage.execute({ meetingId: id }, { agent: { id: 'session' }, callId: 'c2' });
+  stagedTodoDrafts.set('other-card', { meetingId: 'other' });
+  const beforeDelete = [...inst.calls];
+  const pending = [{ meetingId: id, speakerId: 'S1' }, { meetingId: 'other' }, { meetingId: id, speakerId: 'S2' }];
+  writeFileSync(paths.voicePendingPath, JSON.stringify(pending));
+  captureManager.getSnapshot = () => ({ meetingId: id });
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'RECORDING_ACTIVE', message: '正在录音，请先结束录音后再删除。' });
+  captureManager.getSnapshot = () => null;
+  pipelineRunner.isRunning = () => true;
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'MEETING_BUSY' });
+  assert.equal(stagedTodoDrafts.size, 3);
+  assert.ok(existsSync(folder));
+  pipelineRunner.isRunning = () => false;
+  meetingStore.patchMeeting(id, { status: 'waiting_models', pendingProcess: { reason: 'models' } });
+  pipelineRunner.restorePendingJobs(id);
+  assert.equal(pipelineRunner.isBusy(id), true);
+  assert.deepEqual(await rpc.deleteMeeting(id), { ok: true, meetingId: id });
+  assert.equal(existsSync(folder), false);
+  assert.equal(meetingStore.getMeeting(id), null);
+  assert.equal(pipelineRunner.getJob(id), null);
+  assert.deepEqual([...stagedTodoDrafts.keys()], ['other-card']);
+  assert.equal(inst.events.filter((e) => e.type === TODO_CANCELLED_RECORD_TYPE && e.data.meetingId === id).length, 2);
+  assert.deepEqual(JSON.parse(readFileSync(paths.voicePendingPath, 'utf8')), [pending[1]]);
+  await assert.rejects(rpc.confirmPushTodos(card.draftId, card.todos), { code: 'DRAFT_NOT_FOUND' });
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'NOT_FOUND' });
+  seedMeeting(meetingStore, 'failed', { status: 'failed' });
+  assert.equal((await rpc.deleteMeeting('failed')).ok, true);
+  assert.deepEqual(inst.calls, beforeDelete);
+});
+
+test('deletion serializes withdrawal after an in-flight upload, cancels later syncs and excludes concurrent pushes', async (t) => {
+  const started = deferred();
+  const gate = deferred();
+  const inst = companyFixture(t, 'delete-running-sync', {
+    async putMeetingMinutes() { started.resolve(); await gate.promise; return { sync: { state: 'queued' } }; },
+  });
+  const { knowledgeSync, remoteHandlers: rpc } = inst;
+  const id = 'rec-owned';
+  const { meeting } = await rpc.getMeetingDetail(id);
+  const upload = knowledgeSync.syncMeeting(id);
+  await started.promise;
+  knowledgeSync.scheduleSync(id);
+  const queued = knowledgeSync.syncMeeting(id);
+  const deletion = rpc.deleteMeeting(id);
+  await assert.rejects(rpc.pushMeetingTodos(id, ['t1'], meeting.todosRevision), { code: 'MEETING_BUSY' });
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'MEETING_BUSY' });
+  gate.resolve();
+  await Promise.all([upload, queued]);
+  assert.deepEqual(await deletion, { ok: true, meetingId: id });
+  assert.deepEqual(inst.calls, ['withdraw-a']);
+  assert.deepEqual(knowledgeSync.getStatus(id), {});
+  assert.equal(inst.meetingStore.getMeeting(id), null);
+});
+
+test('offline or cross-company withdrawal warns without blocking local deletion, failed opt-out still needs withdrawal', async (t) => {
+  let attempts = 0;
+  const inst = companyFixture(t, 'delete-offline', {
+    async withdrawMeetingMinutes() { attempts++; throw new Error('network details'); },
+  });
+  for (const state of ['off', 'offline', 'other-account']) {
+    seedMeeting(inst.meetingStore, state, { owner: inst.owner, knowledge: { sentHash: 'sent', off: state === 'off' } });
+    if (state === 'other-account') await inst.accounts.setActiveAccount('em_b');
+    const res = await inst.remoteHandlers.deleteMeeting(state);
+    assertLossless(res);
+    assert.equal(res.ok, true);
+    assert.equal(res.warning, '本地会议已删除，但未能从知识库撤回（可能未联网或已切换账户）。');
+    assert.equal(inst.meetingStore.getMeeting(state), null);
+    assert.deepEqual(inst.knowledgeSync.getStatus(state), {});
+  }
+  assert.equal(attempts, 2);
+});
+
+test('renameSpeaker updates all structured text, assigns only matching local todos and schedules knowledge sync', async (t) => {
+  const uploads = [];
+  const inst = companyFixture(t, 'rename-structured', {
+    async getDirectory() { return [{ id: 'ou_liu', name: '刘良' }]; },
+    async putMeetingMinutes(_cfg, _id, upload) { uploads.push(upload); return {}; },
+  });
+  const syncs = [];
+  inst.knowledgeSync.scheduleSync = (meetingId) => syncs.push(meetingId);
+  const id = 'rec-owned';
+  const pushed = { id: 'sent', title: '说话人 2 发送合同', ownerSpeakerId: 'S2', feishuTaskId: 'task', status: 'pushed' };
+  const transcript = inst.meetingStore.getMeeting(id).transcript;
+  transcript.speakers[1].personId = 'old';
+  const before = inst.meetingStore.patchMeeting(id, {
+    transcript, title: '说话人 2 的会议',
+    minutes: {
+      title: '说话人2 汇报', overview: '我与说话人2、说话人 20、说话人21讨论。',
+      chapters: [{ title: '说话人 2', summary: '说话人2总结', start: 500 }],
+      conclusions: [{ text: '说话人 2', evidence: ['seg-0001'] }],
+      decisions: [{ text: '说话人2决定' }], openQuestions: [{ text: '问说话人 2' }],
+      generation: GENERATION, editedAt: 'old-edit',
+    },
+    todosEditedAt: 'old-todo-edit',
+    todos: [
+      { id: 'a', title: '说话人2负责', detail: '找说话人 2', ownerSpeakerId: 'S2', ownerPersonId: 'old', status: 'draft' },
+      { id: 'b', title: '未认领', ownerMention: '说话人 2', status: 'draft' },
+      { id: 'c', title: '找说话人2', ownerMention: '说话人2', external: true, status: 'draft' },
+      { id: 'd', title: '其他人', ownerMention: '说话人20', status: 'draft' }, pushed,
+    ],
+  });
+  const saved = await inst.remoteHandlers.renameSpeaker(id, 'S2', 'ou_liu', '刘良', false, transcriptRevision(before.transcript));
+  assertLossless(saved);
+  assert.equal(saved.title, '刘良 的会议');
+  assert.equal(saved.speakers[1].label, '刘良');
+  assert.equal(saved.minutes.title, '刘良 汇报');
+  assert.equal(saved.minutes.overview, '我与刘良、说话人 20、说话人21讨论。');
+  assert.deepEqual(saved.minutes.chapters, [{ title: '刘良', summary: '刘良总结', start: 500 }]);
+  assert.deepEqual(saved.minutes.conclusions, [{ text: '刘良', evidence: ['seg-0001'] }]);
+  assert.equal(saved.minutes.decisions[0].text, '刘良决定');
+  assert.equal(saved.minutes.openQuestions[0].text, '问刘良');
+  assert.notEqual(saved.minutesRevision, manualEditsRevision(before));
+  assert.equal(saved.minutes.editedAt, before.minutes.editedAt);
+  assert.equal(inst.meetingStore.getMeeting(id).todosEditedAt, before.todosEditedAt);
+  await assert.rejects(inst.remoteHandlers.updateMeetingMinutes(id, { overview: '旧正文' }, manualEditsRevision(before)),
+    { code: 'MINUTES_CHANGED' });
+  assert.equal(saved.todosRevision, todosRevision(saved.todos));
+  assert.equal(saved.todos[0].title, '刘良负责');
+  assert.equal(saved.todos[0].detail, '找刘良');
+  for (const todo of saved.todos.slice(0, 2)) {
+    assert.equal(todo.ownerPersonId, 'ou_liu');
+    assert.equal(todo.ownerMention, '刘良');
+    assert.equal(todo.ownerBasis, 'assigned');
+    assert.equal(todo.ownerConfidence, 1);
+  }
+  assert.deepEqual(saved.todos[2], { ...before.todos[2], title: '找刘良' });
+  assert.deepEqual(saved.todos.slice(3), before.todos.slice(3));
+  assert.deepEqual(inst.meetingStore.getMeeting(id).transcript.segments, before.transcript.segments);
+  assert.deepEqual(syncs, [id]);
+  await inst.knowledgeSync.syncMeeting(id);
+  assert.equal(uploads[0].overview, saved.minutes.overview);
+  assert.deepEqual(uploads[0].todos.map((todo) => todo.title), [pushed.title]);
+});
+
+test('speaker replacement is pure, fixes old labels without changing pronouns, ambiguous names or other speaker numbers', () => {
+  const original = {
+    title: '我和你、他、她及说话人 2、说话人2、说话人20、说话人21',
+    transcript: { speakers: [{ id: 'S1', label: '王小明' }, { id: 'S3', label: '说话人 3' }] },
+    minutes: { overview: '小明 王小明 说话人3 SPEAKER 2 Speaker20 mySpeaker2 A+B' },
+    todos: [{ id: 'a', title: '核对', ownerSpeakerId: 'S2' }],
+  };
+  const copy = structuredClone(original);
+  for (const speakerId of ['S2', 'sp2', 'spk2', 'spk_2', 'speaker_2', 'Speaker2']) {
+    const fixed = syncSpeakerNameInMeeting(original, { speakerId, oldLabel: '刘良', newLabel: '刘良' });
+    assert.equal(fixed.title, '我和你、他、她及刘良、刘良、说话人20、说话人21');
+    if (speakerId === 'S2') assert.equal(fixed.todos[0].ownerMention, '刘良');
+    assert.equal(fixed.minutes.editedAt, undefined);
+    assert.equal(fixed.todosEditedAt, undefined);
+  }
+  for (const oldLabel of ['我', '你', '他', '她', '小明', '王小明', '王小明老师', '说话人3']) {
+    const unchanged = syncSpeakerNameInMeeting(original, { speakerId: 'S3b', oldLabel, newLabel: '李四' });
+    assert.deepEqual(unchanged, original);
+  }
+  const literal = syncSpeakerNameInMeeting(original, { speakerId: 'S4', oldLabel: 'Speaker 2', oldPersonName: 'A+B', newLabel: '$&老师' });
+  assert.equal(literal.minutes.overview, '小明 王小明 说话人3 $&老师 Speaker20 mySpeaker2 $&老师');
+  assert.deepEqual(original, copy);
+});
+
+test('RPC and model speaker renames resolve the old directory name from the owning company, with no manual edit stamps', async (t) => {
+  const inst = companyFixture(t, 'rename-directory');
+  const syncs = [];
+  inst.knowledgeSync.scheduleSync = (id) => syncs.push(id);
+  inst.meetingStore.saveDirectoryCache([{ id: 'ou_old', name: '旧姓名' }, { id: 'ou_new', name: '刘良' }],
+    { accountKey: directoryCacheKey(inst.owner) });
+  for (const id of ['rename-rpc', 'rename-tool']) {
+    const before = seedMeeting(inst.meetingStore, id, { owner: inst.owner, minutes: { overview: '旧姓名和我在会上发言。' } });
+    before.transcript.speakers[1].personId = 'ou_old';
+    inst.meetingStore.saveMeeting(before);
+    if (id === 'rename-rpc') {
+      await inst.remoteHandlers.renameSpeaker(id, 'S2', 'ou_new', '刘良', false, transcriptRevision(before.transcript));
+    } else {
+      const res = await inst.host.tools.get('echomind_process_meeting').execute({
+        action: 'rename_speaker', meetingId: id, speakerId: 'S2', speakerName: '刘良',
+      }, {});
+      assertLossless(res);
+      assert.equal(res.personId, 'ou_new');
+    }
+    const after = inst.meetingStore.getMeeting(id);
+    assert.deepEqual(after.minutes, { overview: '刘良和我在会上发言。' });
+    assert.equal(after.todosEditedAt, undefined);
+  }
+  assert.deepEqual(syncs, ['rename-rpc', 'rename-tool']);
+});
+
+test('a download completing during withdrawal cannot enqueue a deleted meeting for automatic resume', async (t) => {
+  const started = deferred();
+  const release = deferred();
+  const inst = companyFixture(t, 'delete-during-resume', {
+    async withdrawMeetingMinutes() { started.resolve(); await release.promise; },
+  });
+  const id = 'rec-owned';
+  inst.meetingStore.patchMeeting(id, {
+    knowledge: { sentHash: 'sent', off: false }, status: 'waiting_models', pendingProcess: { reason: 'models' },
+  });
+  inst.pipelineRunner.restorePendingJobs(id);
+  const deletion = inst.remoteHandlers.deleteMeeting(id);
+  await started.promise;
+  assert.deepEqual(inst.pipelineRunner.resumeWaitingJobs('models'), []);
+  release.resolve();
+  await deletion;
+  assert.deepEqual(inst.pipelineRunner.listJobs(), []);
+  assert.equal(inst.pipelineRunner.isRunning(id), false);
+  assert.equal(inst.meetingStore.getMeeting(id), null);
+});
+
+test('a recordings root switch cannot redirect a pending deletion to a different meeting with the same ID', () => {
+  const dataRoot = join(dir, 'delete-switch');
+  const rootA = join(dataRoot, 'a');
+  const rootB = join(dataRoot, 'b');
+  let configured = rootA;
+  const paths = createWorkspacePaths({ dataRoot, getConfiguredRecordingsDir: () => configured });
+  const store = createMeetingStore({ paths });
+  seedMeeting(store, 'same-id');
+  const finish = store.beginDeletion('same-id');
+  configured = rootB;
+  mkdirSync(join(rootB, 'same-id'), { recursive: true });
+  writeFileSync(join(rootB, 'same-id', 'meeting.json'), JSON.stringify({ id: 'same-id', status: 'ready' }));
+  assert.throws(() => store.deleteMeeting('same-id'), /目录已变更/u);
+  finish();
+  for (const root of [rootA, rootB]) assert.ok(existsSync(join(root, 'same-id')));
+});
+
+test('late directory and voiceprint responses do not recreate drafts or pending samples after deletion', async (t) => {
+  const directory = deferred();
+  const voices = deferred();
+  const loading = deferred();
+  const flushing = deferred();
+  const inst = companyFixture(t, 'delete-late', {
+    async getDirectory() { loading.resolve(); return directory.promise; },
+    async listVoiceprints() { flushing.resolve(); return voices.promise; },
+  });
+  const id = 'rec-owned';
+  const pending = { meetingId: id, namedBy: 'ou_a', joinCode: 'A', openId: 'ou_x', since: Math.floor(Date.now() / 1000) };
+  writeFileSync(inst.paths.voicePendingPath, JSON.stringify([pending, { ...pending, meetingId: 'old', openId: 'ou_y' }]));
+  const stage = inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId: id }, {});
+  const flush = inst.voiceprintManager.flushPending();
+  await Promise.all([loading.promise, flushing.promise]);
+  await inst.remoteHandlers.deleteMeeting(id);
+  directory.resolve([]);
+  voices.resolve({ voiceprints: [{ openId: 'ou_y', status: 'declined' }] });
+  await assert.rejects(stage, { code: 'NOT_FOUND' });
+  await flush;
+  assert.equal(inst.stagedTodoDrafts.size, 0);
+  assert.equal(existsSync(inst.paths.voicePendingPath), false);
+});
+
+test('speaker ownership distinguishes the assigner from the assignee, reassignment and unlinking', () => {
+  const others = [
+    { ownerMention: '李四' }, { ownerMention: '你' }, { ownerMention: '大家' }, { ownerMention: '小王' },
+    { ownerPersonId: 'li', ownerMention: '我', ownerBasis: 'assigned' },
+    { ownerPersonId: 'old', external: true }, { ownerPersonId: 'old', feishuTaskId: 'task' },
+  ].map((row) => ({ ownerSpeakerId: 'S2', ...row }));
+  const mine = [
+    { ownerPersonId: 'old', ownerSpeakerId: 'S1' },
+    { ownerSpeakerId: 'S2' }, { ownerSpeakerId: 'S2', ownerMention: '我来办' },
+    { ownerSpeakerId: 'S2', ownerMention: '本组', ownerBasis: 'speaker' },
+    { ownerMention: '说话人 2' }, { ownerMention: '旧名' }, { ownerMention: '旧称呼' },
+  ];
+  const shortName = syncSpeakerNameInMeeting({ title: '甲方', todos: [{ ownerMention: '甲' }, { ownerMention: '甲方' }] },
+    { speakerId: 'S2', oldLabel: '甲', newLabel: '刘良', personId: 'new' });
+  assert.equal(shortName.title, '甲方');
+  assert.deepEqual(shortName.todos.map((row) => row.ownerPersonId), ['new', undefined]);
+  const meeting = { todos: [...others, ...mine] };
+  const args = { speakerId: 'S2', oldLabel: '旧称呼', oldPersonName: '旧名', oldPersonId: 'old', newLabel: '刘良' };
+  for (const personId of ['new', null]) {
+    const { todos } = syncSpeakerNameInMeeting(meeting, { ...args, personId });
+    assert.deepEqual(todos.slice(0, others.length), others);
+    for (const [i, row] of todos.slice(others.length).entries()) {
+      assert.equal(row.ownerMention, '刘良');
+      if (personId || i === 0) {
+        assert.equal(row.ownerPersonId, personId);
+        assert.equal(row.ownerConfidence, personId ? 1 : 0);
+        assert.equal(row.ownerBasis, personId ? 'assigned' : 'unresolved');
+      } else assert.equal(row.ownerPersonId, undefined);
+    }
+  }
+});
+
+test('renaming twice protects complete labels, Unicode numbers, English words and shared directory names', () => {
+  for (const speakerId of ['S_2', 'speaker_2']) {
+    const args = { speakerId, oldLabel: 'Ann', oldPersonName: '刘良', newLabel: '刘良老师' };
+    const original = { title: '刘良老师 刘良 Ann Anna Annual _Ann Ann1 说话人2０ 说话人2 Speaker 2 Speaker2３' };
+    const once = syncSpeakerNameInMeeting(original, args);
+    assert.equal(once.title, '刘良老师 刘良老师 刘良老师 Anna Annual _Ann Ann1 说话人2０ 刘良老师 刘良老师 Speaker2３');
+    assert.deepEqual(syncSpeakerNameInMeeting(once, { ...args, oldLabel: args.newLabel }), once);
+    assert.equal(syncSpeakerNameInMeeting(once, { speakerId, oldLabel: '刘良老师', newLabel: '刘良' }).title,
+      once.title.replaceAll('刘良老师', '刘良'));
+    assert.equal(syncSpeakerNameInMeeting({ title: '刘良' }, { ...args, otherPersonNames: ['刘良'] }).title, '刘良');
+  }
+});
+
+test('RPC and model reject unknown and external members, check ownership after lookup and protect namesakes', async (t) => {
+  const inst = companyFixture(t, 'round1-members', {
+    async getDirectory() { return [{ id: 'li', name: '李四' }, { id: 'ext', name: '客户', external: true },
+      { id: 'one', name: '同姓名' }, { id: 'two', name: '同姓名' }]; },
+  });
+  const id = 'rec-owned';
+  const before = inst.meetingStore.getMeeting(id);
+  before.transcript.speakers[0].personId = 'one';
+  before.transcript.speakers[1].personId = 'two';
+  before.title = '同姓名和说话人2';
+  inst.meetingStore.saveMeeting(before);
+  const rename = (person) => inst.remoteHandlers.renameSpeaker(id, 'S2', person, '李四', false, transcriptRevision(before.transcript));
+  const tool = inst.host.tools.get('echomind_process_meeting');
+  assert.match(tool.description, /未推送待办.*知识库/u);
+  for (const personId of ['ext', 'missing']) {
+    await assert.rejects(rename(personId), { code: 'INVALID_REQUEST' });
+    await assert.rejects(tool.execute({ meetingId: id, speakerId: 'S2', speakerName: '李四', personId, action: 'rename_speaker' }, {}),
+      { code: 'INVALID_REQUEST' });
+  }
+  assert.equal(inst.meetingStore.getMeeting(id).title, before.title);
+  const saved = await rename('li');
+  assert.equal(saved.title, '同姓名和李四');
+  const gate = deferred();
+  inst.pipelineRunner.loadDirectory = () => gate.promise;
+  const pending = rename('li');
+  await inst.accounts.setActiveAccount('em_b');
+  gate.resolve([{ id: 'li' }]);
+  await assert.rejects(pending, { code: 'ACCOUNT_MISMATCH' });
+});
+
+test('minutes fingerprints cover every section and both todo operations return the matching text snapshot', async (t) => {
+  const inst = companyFixture(t, 'round1-snapshot', { async createFeishuTask() { return { guid: 'done' }; } });
+  const id = 'rec-owned';
+  const m = inst.meetingStore.getMeeting(id);
+  for (const key of ['title', 'overview', 'chapters', 'conclusions', 'decisions', 'openQuestions']) {
+    assert.notEqual(minutesRevision(m.minutes), minutesRevision({ ...m.minutes, [key]: 'changed' }), key);
+  }
+  const revision = todosRevision(m.todos);
+  const updated = inst.meetingStore.patchMeeting(id, { title: '其他端修改', minutes: { ...m.minutes, overview: '新内容' } });
+  const saved = await inst.remoteHandlers.updateMeetingTodos(id, m.todos, revision);
+  const pushed = await inst.remoteHandlers.pushMeetingTodos(id, ['t1'], saved.todosRevision, 'em_a');
+  for (const result of [saved, pushed]) {
+    assert.equal(result.title, updated.title);
+    assert.deepEqual(result.minutes, updated.minutes);
+    assert.equal(result.minutesRevision, manualEditsRevision(result));
+  }
+});
+
+test('deletion retries a failed opt-out, accepts 404 and NOT_FOUND, and clears sentHash after local failure', async (t) => {
+  let error = new Error('offline');
+  let attempts = 0;
+  const inst = companyFixture(t, 'round1-revoke', {
+    async withdrawMeetingMinutes() { attempts++; if (error) throw error; },
+  });
+  const { remoteHandlers: rpc, meetingStore, knowledgeSync } = inst;
+  const id = 'rec-owned';
+  const mark = () => meetingStore.patchMeeting(id, { knowledge: { sentHash: 'sent', off: false } });
+  mark();
+  assert.equal((await rpc.setKnowledgeSync(id, false)).ok, false);
+  assert.deepEqual(meetingStore.getMeeting(id).knowledge, { sentHash: 'sent', off: true });
+  error = { status: 404 };
+  assert.deepEqual(await rpc.deleteMeeting(id), { ok: true, meetingId: id });
+  assert.equal(attempts, 2);
+  seedMeeting(meetingStore, id, { owner: inst.owner });
+  for (error of [{ code: 'NOT_FOUND' }, { status: 404 }]) {
+    mark();
+    assert.equal((await rpc.setKnowledgeSync(id, false)).ok, true);
+    assert.deepEqual(meetingStore.getMeeting(id).knowledge, { off: true });
+  }
+  error = null;
+  mark();
+  meetingStore.deleteMeeting = () => { throw new Error('local failure'); };
+  await assert.rejects(rpc.deleteMeeting(id), { code: 'INTERNAL_ERROR' });
+  assert.deepEqual(meetingStore.getMeeting(id).knowledge, { off: false });
+  await knowledgeSync.syncMeeting(id);
+  assert.ok(inst.calls.includes('put-a'));
+});
+
+test('an earlier closing operation cannot unlock queued uploads during deletion', async (t) => {
+  const gate = deferred();
+  const started = deferred();
+  const inst = companyFixture(t, 'round1-closing', {
+    async withdrawMeetingMinutes() { started.resolve(); await gate.promise; },
+  });
+  const id = 'rec-owned';
+  const close = inst.knowledgeSync.setOff(id, true);
+  const enable = inst.knowledgeSync.setOff(id, false);
+  const del = inst.remoteHandlers.deleteMeeting(id);
+  await started.promise;
+  assert.equal(await inst.knowledgeSync.setOff(id, false), null);
+  gate.resolve();
+  await Promise.all([close, enable, del]);
+  assert.deepEqual(inst.calls, []);
+});
+
+
+test('deletion requires exact directory case and verifies raw meeting identity both before and after withdrawal', () => {
+  const paths = createWorkspacePaths({ dataRoot: join(dir, 'round1-delete') });
+  const store = createMeetingStore({ paths });
+  const id = 'rec-safe';
+  seedMeeting(store, id);
+  const file = join(paths.resolveMeetingDir(id, { mustExist: true }), 'meeting.json');
+  assert.equal(paths.resolveMeetingDir('REC-SAFE', { mustExist: true }), null);
+  assert.equal(store.deleteMeeting('REC-SAFE'), null);
+  const finish = store.beginDeletion(id);
+  for (const raw of [[], null, {}, { status: 'review' }, { id: 'rec-other', status: 'ready' },
+    { id, startedAt: ' ', status: 'unknown' }, { id, startedAt: 123 }]) {
+    writeFileSync(file, JSON.stringify(raw));
+    assert.throws(() => store.deleteMeeting(id), { code: 'INVALID_REQUEST' });
+    assert.ok(existsSync(file));
+  }
+  finish();
+  assert.throws(() => store.beginDeletion(id), { code: 'INVALID_REQUEST' });
+  writeFileSync(file, JSON.stringify({ id, status: 'failed' }));
+  assert.ok(store.deleteMeeting(id).deleted);
+});
+
+test('dismissJob discards the previous failed diarization hints for subsequent retries', async () => {
+  let transcriptions = 0;
+  const { runner, meetingStore } = regenEnv('round1-dismiss', {
+    transcribe() { transcriptions++; throw new Error('failed split'); },
+  });
+  seedMeeting(meetingStore, 'rec-dismiss');
+  await assert.rejects(runner.rediarize('rec-dismiss', { speakers: 3 }), /failed split/u);
+  assert.ok(runner.dismissJob('rec-dismiss'));
+  await runner.retry('rec-dismiss');
+  assert.equal(transcriptions, 1);
+});
+
+test('voiceprint upload and consent callbacks recheck the latest queue, speaker, meeting and transcript', async (t) => {
+  const { paths, meetingStore, accounts } = regenEnv('round1-voices');
+  const meetingId = 'rec-vp';
+  const item = { meetingId, speakerId: 'S2', openId: 'ou_jia', namedBy: 'ou_me', since: Math.floor(Date.now() / 1000) };
+  let beforeUpload, beforeQueue, beforeSample;
+  let uploads = 0;
+  const unlink = () => meetingStore.renameSpeaker(meetingId, 'S2', { label: '新人' });
+  const manager = createVoiceprintManager({
+    paths, meetingStore, accounts, enableBackgroundTimer: false,
+    apiClient: {
+      async listVoiceprints() { return { voiceprints: beforeQueue ? [] : [{ openId: item.openId, status: 'agreed' }] }; },
+      async addVoiceprintSample() { uploads++; },
+      async askVoiceprintConsent() { beforeQueue(); return {}; },
+    },
+    transcriberManager: {
+      async extractVoices() {
+        beforeSample?.();
+        return [{ speakerId: 'S2', vector: [0.2], seconds: 15 }];
+      },
+    },
+  });
+  t.after(() => manager.dispose());
+  const reset = () => {
+    seedMeeting(meetingStore, meetingId);
+    meetingStore.renameSpeaker(meetingId, 'S2', { personId: item.openId, label: '甲' });
+  };
+  const run = accounts.runBackend.bind(accounts);
+  let calls = 0;
+  accounts.runBackend = (fn) => run((...args) => {
+    if (++calls === 2) beforeUpload?.();
+    return fn(...args);
+  });
+  for (beforeUpload of [() => manager.clearMeetingPending(meetingId), unlink, () => meetingStore.deleteMeeting(meetingId), () => {
+    const m = meetingStore.getMeeting(meetingId);
+    m.transcript.segments[0].speakerId = 'S2';
+    meetingStore.saveMeeting(m);
+  }]) {
+    reset();
+    calls = 0;
+    writeFileSync(paths.voicePendingPath, JSON.stringify([item]));
+    await manager.flushPending();
+    assert.equal(calls, 2);
+    assert.equal(uploads, 0);
+    assert.ok(!existsSync(paths.voicePendingPath));
+  }
+  reset();
+  beforeSample = unlink;
+  await assert.rejects(manager.rememberSpeakerVoice(item), { code: 'SPEAKER_CHANGED' });
+  reset();
+  beforeSample = null;
+  beforeQueue = unlink;
+  await assert.rejects(manager.rememberSpeakerVoice(item), { code: 'SPEAKER_CHANGED' });
+  assert.equal(uploads, 0);
+  assert.ok(!existsSync(paths.voicePendingPath));
+});
+
+
+test('confirming the same card rechecks its result after a slower account lookup and lock acquisition', async (t) => {
+  let sends = 0;
+  const inst = companyFixture(t, 'round1-double', {
+    async createFeishuTask() { return { guid: 'guid-' + (++sends) }; },
+  });
+  const card = await inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId: 'rec-owned' }, {});
+  const active = inst.accounts.getActiveBackend;
+  const gate = deferred();
+  inst.accounts.getActiveBackend = () => gate.promise;
+  const confirm = (row) => inst.remoteHandlers.confirmPushTodos(card.draftId, [row]);
+  const delayed = confirm(card.todos[1]);
+  inst.accounts.getActiveBackend = active;
+  const first = await confirm(card.todos[0]);
+  gate.resolve(await inst.accounts.getActiveBackend());
+  assert.deepEqual((await delayed).pushed, first.pushed);
+  assert.equal(sends, 1);
+  assert.equal(inst.meetingStore.getMeeting('rec-owned').todos[1].feishuTaskId, undefined);
+});
+
+test('a remote guid survives disk errors or directory changes without writing the wrong meeting or pushing twice', async (t) => {
+  for (const mode of ['disk', 'switch']) {
+    let sends = 0;
+    let switched = false;
+    const inst = companyFixture(t, 'round1-' + mode, {
+      async createFeishuTask() { sends++; switched = mode === 'switch'; return { guid: 'created-123' }; },
+    });
+    const { paths, meetingStore, remoteHandlers: rpc } = inst;
+    const id = 'rec-owned';
+    const resolveDir = paths.resolveMeetingDir;
+    const other = join(dir, 'alternate-' + mode, id);
+    mkdirSync(other, { recursive: true });
+    const file = join(other, 'meeting.json');
+    const original = readFileSync(join(resolveDir(id), 'meeting.json'), 'utf8');
+    writeFileSync(file, original);
+    paths.resolveMeetingDir = (...args) => switched ? other : resolveDir(...args);
+    const card = await inst.host.tools.get('echomind_stage_todo_push').execute({ meetingId: id }, {});
+    const { meeting } = await rpc.getMeetingDetail(id);
+    const patch = meetingStore.patchMeeting;
+    if (mode === 'disk') meetingStore.patchMeeting = () => { throw new Error('disk error'); };
+    const push = () => rpc.pushMeetingTodos(id, ['t1'], meeting.todosRevision, 'em_a');
+    const confirm = () => rpc.confirmPushTodos(card.draftId, [card.todos[0]]);
+    const result = await (mode === 'disk' ? confirm() : push());
+    assert.equal(result.failed.retryable, false);
+    assert.equal(result.failed.guid, 'created-123');
+    assert.match(result.failed.message, /已在飞书创建.*created-123.*本机保存失败/u);
+    assert.equal(readFileSync(file, 'utf8'), original);
+    switched = false;
+    meetingStore.patchMeeting = patch;
+    assert.equal((await confirm()).failed.guid, 'created-123');
+    const remove = meetingStore.deleteMeeting;
+    meetingStore.deleteMeeting = () => { throw new Error('directory locked'); };
+    await assert.rejects(rpc.deleteMeeting(id), { code: 'INTERNAL_ERROR' });
+    meetingStore.deleteMeeting = remove;
+    assert.equal((await push()).failed.guid, 'created-123');
+    assert.equal(sends, 1);
+  }
+});
+
+test('detail push guards legacy binding and resets only selected rows, and shares card duplicate hints', async (t) => {
+  let sends = 0;
+  const inst = companyFixture(t, 'round1-bind', {
+    async createFeishuTask() { sends++; throw new Error('offline'); },
+  });
+  const { remoteHandlers: rpc, accounts, meetingStore } = inst;
+  const id = 'rec-legacy';
+  const todos = [
+    { id: 'a', title: '提交验收报告', status: 'confirmed' },
+    { id: 'b', title: '召开评审会', status: 'confirmed' },
+    { id: 'c', title: '提交验收报告', status: 'pushed', feishuTaskId: 'sent' },
+  ];
+  seedMeeting(meetingStore, id, { owner: null, recorderId: '', todos });
+  const { meeting } = await rpc.getMeetingDetail(id);
+  assert.deepEqual(meeting.todoLookalikes, { a: { title: '提交验收报告', url: '' } });
+  await accounts.setActiveAccount('em_b');
+  await assert.rejects(rpc.pushMeetingTodos(id, ['a'], meeting.todosRevision, 'em_a'), { code: 'ACCOUNT_SWITCHED' });
+  assert.equal(meetingStore.getMeeting(id).owner, null);
+  assert.equal(sends, 0);
+  const result = await rpc.pushMeetingTodos(id, ['a'], meeting.todosRevision);
+  assert.equal(sends, 1);
+  assert.equal(meetingStore.getMeeting(id).owner.accountId, 'em_b');
+  assert.deepEqual(result.todos.map((row) => row.status), ['draft', 'confirmed', 'pushed']);
+});
+
+test('recording controls reject stale snapshots before sending, with legacy command-only compatibility', async (t) => {
+  const { captureManager, remoteHandlers: rpc } = companyFixture(t, 'round1-recording');
+  const commands = [];
+  captureManager.getSnapshot = () => ({ meetingId: 'new' });
+  captureManager.sendCommand = (command) => commands.push(command);
+  await assert.rejects(rpc.controlRecording('stop', 'old'), {
+    code: 'RECORDING_CHANGED', message: '当前录音已切换或已结束，请刷新后再操作。',
+  });
+  await rpc.controlRecording('mark', 'new');
+  await rpc.controlRecording('pause');
+  captureManager.getSnapshot = () => null;
+  await assert.rejects(rpc.controlRecording('stop', 'new'), { code: 'RECORDING_CHANGED' });
+  assert.deepEqual(commands, ['mark', 'pause']);
 });

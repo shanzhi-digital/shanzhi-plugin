@@ -225,6 +225,8 @@ window.__ModuleLoader__.load({
       ".emu-modal-body{flex:1;min-height:0;overflow:auto;padding:16px 22px 20px}",
       ".emu-modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;padding:12px 22px 18px;border-top:var(--emu-hair) solid var(--emu-line)}",
       ".emu-floating-rec{position:fixed;right:20px;bottom:20px;z-index:45;width:356px;max-width:calc(100vw - 24px);padding:12px 14px;border-radius:16px;background:var(--emu-raised);box-shadow:0 12px 36px rgba(0,0,0,.18),inset 0 0 0 1px var(--emu-line-strong);color:var(--emu-text)}",
+      ".emu-floating-pill{display:inline-flex;align-items:center;gap:6px;width:auto;padding:5px 8px 5px 13px;border-radius:999px;font-size:13px;white-space:nowrap}",
+      ".emu-floating-pill .emu-btn{padding:0 7px;border-radius:999px}",
       ".emu-meters{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0}",
       ".emu-meter-bars{display:flex;height:8px;gap:2px;margin-top:4px}",
       ".emu-meter-bar{flex:1;border-radius:2px;background:var(--emu-line);transition:background .07s}",
@@ -241,6 +243,10 @@ window.__ModuleLoader__.load({
       ".emu-cite{display:inline-flex;align-items:center;padding:0 6px;margin-left:4px;border:0;border-radius:4px;background:color-mix(in srgb,var(--emu-clay) 14%,transparent);color:var(--emu-clay);font-size:11px;cursor:pointer}",
       ".emu-seg{display:flex;gap:10px;padding:8px 10px;border-radius:var(--emu-r-md);cursor:pointer}",
       ".emu-points{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}",
+      ".emu-todos{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}",
+      ".emu-todos>li{display:flex;align-items:flex-start;gap:8px;overflow-wrap:anywhere}",
+      ".emu-todos input[type=checkbox]{margin:3px 0 0;flex:none;cursor:pointer;accent-color:var(--emu-text)}",
+      ".emu-todos input[type=checkbox]:disabled{cursor:default}",
       ".emu-linklike{padding:0;border:0;background:transparent;color:var(--emu-text);font:inherit;font-weight:500;text-align:left;cursor:pointer}",
       ".emu-linklike:hover{text-decoration:underline}",
       ".emu-textarea{width:100%;min-height:44px;padding:7px 10px;border:0;border-radius:var(--emu-r-md);background:var(--emu-surface);box-shadow:inset 0 0 0 var(--emu-hair) var(--emu-line-strong);color:var(--emu-text);font:inherit;font-size:13px;line-height:20px;resize:vertical}",
@@ -455,7 +461,7 @@ window.__ModuleLoader__.load({
 
     // Live recording + pipeline snapshot store: polls at 220ms ONLY while recording/processing is active.
     function createLiveStore(getConnection) {
-      var snap = { recording: null, jobs: [], modelDownload: null, binaryInstall: null };
+      var snap = { recording: null, jobs: [], modelDownload: null, binaryInstall: null, recorderBarMode: "expanded" };
       var listeners = [];
       var timer = null;
       var activeSubscribers = 0;
@@ -499,6 +505,8 @@ window.__ModuleLoader__.load({
               (val.jobs || []).forEach(function (job) { statuses.delete(job.meetingId); });
               snap = {
                 recording: recording,
+                recorderBarMode: recording && snap.recording && recording.meetingId === snap.recording.meetingId
+                  ? snap.recorderBarMode : "expanded",
                 jobs: Array.isArray(val.jobs) ? val.jobs : [],
                 modelDownload: val.modelDownload || null,
                 binaryInstall: val.binaryInstall || null,
@@ -527,11 +535,16 @@ window.__ModuleLoader__.load({
           };
         },
         poke: pollOnce,
+        setRecorderBarMode: function (mode) {
+          if (["expanded", "minimized", "hidden"].indexOf(mode) === -1 || snap.recorderBarMode === mode) return;
+          snap = Object.assign({}, snap, { recorderBarMode: mode });
+          notify();
+        },
         started: function (rec) {
           if (rec && rec.meetingId) {
             startWarnings = Array.isArray(rec.warnings) && rec.warnings.length ? rec : null;
             statuses.delete(rec.meetingId);
-            snap = Object.assign({}, snap, { recording: rec });
+            snap = Object.assign({}, snap, { recording: rec, recorderBarMode: "expanded" });
             notify();
           }
           pollOnce();
@@ -844,7 +857,7 @@ window.__ModuleLoader__.load({
         h("style", null, UI_CSS),
         h("div", { className: "emu-modal-head" },
           h("h2", { id: idRef.current + "-title", className: "emu-modal-title" }, props.title),
-          h("button", { type: "button", className: "emu-icon-btn", "aria-label": "关闭", onClick: props.onClose }, "✕"),
+          h("button", { type: "button", className: "emu-icon-btn", "aria-label": "关闭", disabled: !props.onClose, onClick: props.onClose }, "✕"),
         ),
         h("div", { className: "emu-modal-body" }, props.body),
         props.footer ? h("div", { className: "emu-modal-foot" }, props.footer) : null,
@@ -1149,7 +1162,77 @@ window.__ModuleLoader__.load({
       return cache && cache.accountId === accountId ? cache.people : [];
     }
 
+    function deletionNotice(res) {
+      return h("p", { className: "emu-note " + (res.warning ? "emu-note-warn" : "emu-note-ok"), role: res.warning ? "alert" : "status" },
+        res.warning || "本机会议已删除。");
+    }
+
+    // 列表和详情共用同一套内联确认。切换会议或关闭页面时，旧请求不能关闭新弹窗。
+    function useMeetingDeletion(conn, onDeleted, scopeId) {
+      var [confirmId, setConfirmId] = useState("");
+      var [deleting, setDeleting] = useState(false);
+      var [failure, setFailure] = useState("");
+      var pending = useRef(null);
+      useEffect(function () {
+        setConfirmId("");
+        setDeleting(false);
+        setFailure("");
+        return function () { pending.current = null; };
+      }, [scopeId]);
+
+      function ask(id) {
+        if (pending.current) return;
+        setConfirmId(id);
+        setFailure("");
+      }
+
+      function remove(id) {
+        if (pending.current || confirmId !== id) return;
+        setDeleting(true);
+        setFailure("");
+        var request = callRpc(conn, "deleteMeeting", { meetingId: id });
+        pending.current = request;
+        request.then(function (res) {
+          if (request !== pending.current) return;
+          if (!res || !res.ok || res.meetingId !== id) throw new Error("删除会议失败，请刷新后重试。");
+          setConfirmId("");
+          onDeleted(id, res);
+        }).catch(function (err) {
+          if (request === pending.current) setFailure(errorText(err, "删除会议失败，请重试。"));
+        }).finally(function () {
+          if (request !== pending.current) return;
+          pending.current = null;
+          setDeleting(false);
+        });
+      }
+
+      function confirmation(id, disabled) {
+        if (confirmId !== id) return null;
+        return h("div", { className: "emu-note emu-note-warn", style: { width: "100%" } },
+          h("div", null, "确定删除这场会议吗？将永久删除本机录音、逐字稿与纪要（已推送到飞书的任务不受影响）。"),
+          failure && scopeId ? h("p", { className: "emu-note emu-note-err", role: "alert" }, failure) : null,
+          h("div", { className: "emu-row emu-row-end", style: { marginTop: "6px" } },
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: deleting, onClick: function () { ask(""); } }, "取消"),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline emu-btn-danger", disabled: deleting || disabled, onClick: function () { remove(id); } },
+              deleting ? "正在删除…" : "确认删除"),
+          ),
+        );
+      }
+      return { ask: ask, failure: failure, confirmId: confirmId, deleting: deleting, confirmation: confirmation };
+    }
+
+    function duplicateNotice(hit) {
+      return h("div", { className: "emu-note emu-note-warn" },
+        "和已推送的飞书任务「" + (hit.title || "") + "」很像，已默认不勾选；确认是新事项再勾上。");
+    }
+
+    function isActiveMeeting(live, id) {
+      return !!(live.recording && live.recording.meetingId === id)
+        || (live.jobs || []).some(function (job) { return job.meetingId === id && !job.error && !waitingReason(job); });
+    }
+
     function MeetingDetailModal(props) {
+      var live = useLiveSnapshot(props.liveStore);
       var conn = serviceOf(props.services, "connection");
       var meetingId = props.meetingId;
       var [detail, setDetail] = useState(null);
@@ -1170,6 +1253,7 @@ window.__ModuleLoader__.load({
       var [error, setError] = useState("");
       var [notice, setNotice] = useState("");
       var [editingSpeaker, setEditingSpeaker] = useState(null);
+      var [savingSpeaker, setSavingSpeaker] = useState(false);
       var [renamePersonId, setRenamePersonId] = useState("");
       var [renameLabel, setRenameLabel] = useState("");
       var [rememberVoice, setRememberVoice] = useState(false);
@@ -1182,7 +1266,16 @@ window.__ModuleLoader__.load({
       var [todoDraftBase, setTodoDraftBase] = useState(null);
       var [savingTodos, setSavingTodos] = useState(false);
       var [todoError, setTodoError] = useState("");
+      var [todoSelection, setTodoSelection] = useState(function () { return new Map(); });
+      var [pushingTodos, setPushingTodos] = useState(false);
+      var deletion = useMeetingDeletion(conn, function (id, res) {
+        if (props.onDeleted) props.onDeleted(id, res);
+        if (props.onClose) props.onClose();
+      }, meetingId);
+      var deleting = deletion.deleting;
       var editingTodos = todoDraft !== null;
+      var writeBusy = pushingTodos || deleting || savingSpeaker;
+      var editingBlocked = writeBusy || !!deletion.confirmId;
       var [speakerSel, setSpeakerSel] = useState(""); // 下拉框当前选的说话人（筛选结果回来前就生效）
       var audioRef = useRef(null);
       var playbackRef = useRef(null);
@@ -1304,6 +1397,9 @@ window.__ModuleLoader__.load({
         setDraftBase(null);
         setSaving(false);
         setEditingSpeaker(null);
+        setSavingSpeaker(false);
+        setPushingTodos(false);
+        setTodoSelection(new Map());
         setConfirmRegen(false);
         setNotice("");
         closeTodoEditor();
@@ -1542,12 +1638,32 @@ window.__ModuleLoader__.load({
         }, "加载逐字稿失败。");
       }
 
+      function patchDetailMeeting(patch) {
+        setDetail(function (prev) {
+          if (!prev || !prev.meeting) return prev;
+          return Object.assign({}, prev, { meeting: Object.assign({}, prev.meeting, patch) });
+        });
+      }
+
+      function patchTodoSnapshot(res, status) {
+        var patch = { todos: res.todos, todosRevision: res.todosRevision, status: status, todoLookalikes: res.todoLookalikes || {} };
+        if (res.todosEditedAt !== undefined) patch.todosEditedAt = res.todosEditedAt;
+        // 新版本号只能和同一快照的标题、正文一起应用。旧宿主缺字段时等详情刷新。
+        if (res.title !== undefined && res.minutes !== undefined && res.minutesRevision !== undefined) {
+          patch.title = res.title;
+          patch.minutes = res.minutes;
+          patch.minutesRevision = res.minutesRevision;
+        }
+        patchDetailMeeting(patch);
+      }
+
       function saveSpeakerRename() {
-        if (!editingSpeaker) return;
+        if (!editingSpeaker || editing || editingTodos || editingBlocked) return;
         var seq = loadSeqRef.current;
+        setSavingSpeaker(true);
         // 上一次保存的报错（比如「正在处理」）不再适用，由这次的结果决定提示。
         setError("");
-        var chosen = directory.find(function (p) { return p.id === renamePersonId; });
+        var chosen = members.find(function (p) { return p.id === renamePersonId; });
         var finalLabel = renameLabel.trim() || (chosen ? chosen.name : editingSpeaker.label);
         callRpc(conn, "renameSpeaker", {
           meetingId: meetingId,
@@ -1559,11 +1675,15 @@ window.__ModuleLoader__.load({
         }).then(function (res) {
           if (seq !== loadSeqRef.current) return;
           setEditingSpeaker(null);
-          setNotice(res && res.voiceprintWarning
-            ? "说话人已更新。" + res.voiceprintWarning
-            : res && res.voiceprint && res.voiceprint.status === "asked"
-            ? "已更新说话人，并向对方发送了飞书声纹同意卡片。"
-            : "已更新说话人名称。");
+          var patch = {};
+          ["speakers", "title", "minutes", "todos", "todosRevision", "todosEditedAt", "todoLookalikes"].forEach(function (key) {
+            if (res && res[key] !== undefined) patch[key] = res[key];
+          });
+          if (patch.title !== undefined && patch.minutes !== undefined && res.minutesRevision !== undefined) patch.minutesRevision = res.minutesRevision;
+          patchDetailMeeting(patch);
+          setNotice("已更新说话人名称，并同步更新纪要与待办中的对应称呼。" + (res && res.voiceprintWarning
+            ? res.voiceprintWarning
+            : res && res.voiceprint && res.voiceprint.status === "asked" ? "已向对方发送飞书声纹同意卡片。" : ""));
           reloadDetail();
         }).catch(function (err) {
           if (seq !== loadSeqRef.current) return;
@@ -1578,7 +1698,7 @@ window.__ModuleLoader__.load({
             return;
           }
           setError(errorText(err, "更新说话人失败。"));
-        });
+        }).finally(function () { if (seq === loadSeqRef.current) setSavingSpeaker(false); });
       }
 
       /** revision：确认框打开时的纪要版本。确认之后纪要又被修订过，服务端会拒绝，这里刷新后重新确认。 */
@@ -1611,7 +1731,8 @@ window.__ModuleLoader__.load({
 
       function startEditing() {
         var m = detail && detail.meeting;
-        if (!m || !m.minutes || editingTodos) return;
+        if (!m || !m.minutes || editingTodos || pushingTodos || deleting) return;
+        setEditingSpeaker(null);
         setConfirmRegen(false);
         setDraft(minutesDraftOf(m));
         setDraftBase({
@@ -1683,12 +1804,7 @@ window.__ModuleLoader__.load({
             var kbOff = !!(m && m.knowledge && m.knowledge.off);
             // 直接用保存后的结果刷新界面，不等详情重新加载，免得马上再编辑时拿到旧内容。
             if (res && res.minutes) {
-              setDetail(function (prev) {
-                if (!prev || !prev.meeting) return prev;
-                return Object.assign({}, prev, {
-                  meeting: Object.assign({}, prev.meeting, { title: res.title, minutes: res.minutes, minutesRevision: res.minutesRevision }),
-                });
-              });
+              patchDetailMeeting({ title: res.title, minutes: res.minutes, minutesRevision: res.minutesRevision });
             }
             setEditing(false);
             setDraft(null);
@@ -1714,7 +1830,8 @@ window.__ModuleLoader__.load({
       }
 
       function startEditingTodos() {
-        if (!meeting || editing) return;
+        if (!meeting || editing || pushingTodos || deleting) return;
+        setEditingSpeaker(null);
         var rows = Array.isArray(meeting.todos) ? meeting.todos : [];
         var snapshot = rows.map(todoDraftOf);
         setTodoDraftBase({
@@ -1760,15 +1877,7 @@ window.__ModuleLoader__.load({
         callRpc(conn, "updateMeetingTodos", { meetingId: meetingId, todos: payload, baseRevision: todoDraftBase.revision })
           .then(function (res) {
             if (seq !== loadSeqRef.current) return;
-            setDetail(function (prev) {
-              if (!prev || !prev.meeting) return prev;
-              return Object.assign({}, prev, {
-                  meeting: Object.assign({}, prev.meeting, {
-                    todos: res.todos, todosRevision: res.todosRevision, status: res.status,
-                    todosEditedAt: res.todosEditedAt, minutesRevision: res.minutesRevision,
-                  }),
-              });
-            });
+            patchTodoSnapshot(res, res.status);
             closeTodoEditor();
             setNotice("已保存待办修改。");
             reloadDetail();
@@ -1785,18 +1894,57 @@ window.__ModuleLoader__.load({
           .finally(function () { if (seq === loadSeqRef.current) setSavingTodos(false); });
       }
 
+      function pushTodos(todoIds) {
+        if (!meeting || !todoIds.length || editing || editingTodos || editingBlocked || otherAccount) return;
+        var seq = loadSeqRef.current;
+        setPushingTodos(true);
+        setConfirmRegen(false);
+        setEditingSpeaker(null);
+        setNotice("");
+        setError("");
+        setTodoError("");
+        callRpc(conn, "pushMeetingTodos", { meetingId: meetingId, todoIds: todoIds, baseRevision: meeting.todosRevision, expectedAccountId: activeAccountId })
+          .then(function (res) {
+            if (seq !== loadSeqRef.current) return;
+            patchTodoSnapshot(res, res.meetingStatus);
+            if (res.failed) {
+              setTodoError("推送到「" + res.failed.title + "」时出错：" + (res.failed.message || res.error || "请稍后重试。")
+                + (res.failed.retryable === false ? "" : "（已推送的条目已保存，可继续点击确认从断点重试）"));
+              if (res.failed.retryable === false) {
+                setTodoSelection(function (prev) { return new Map(prev).set(res.failed.id, false); });
+                return;
+              }
+            } else {
+              setNotice("已推送 " + res.pushed.length + " 条待办到飞书。");
+            }
+            reloadDetail();
+          })
+          .catch(function (err) {
+            if (seq !== loadSeqRef.current) return;
+            if (isErrorCode(err, "TODOS_CHANGED", /待办在你操作期间更新过/)) {
+              setTodoError("待办在你操作期间更新过，请刷新会议详情后再确认推送。");
+              reloadDetail();
+              return;
+            }
+            setTodoError(errorText(err, "推送飞书待办失败，请稍后重试。"));
+          })
+          .finally(function () { if (seq === loadSeqRef.current) setPushingTodos(false); });
+      }
+
       var meeting = detail && detail.meeting;
+      var deleteBlocked = editing || editingTodos || writeBusy || !!editingSpeaker || isActiveMeeting(live, meetingId);
       var activeAccountId = accountState && accountState.activeAccountId;
       var activeOpenId = accountState && accountState.activeAccount && accountState.activeAccount.openId;
       var otherAccount = !activeAccountId || !!(meeting && (
         (meeting.ownerAccountId && meeting.ownerAccountId !== activeAccountId) ||
         (!meeting.ownerAccountId && meeting.recorderId && activeOpenId && meeting.recorderId !== activeOpenId)
       ));
+      var members = otherAccount ? [] : directory.filter(function (p) { return p.id && !p.external; });
       var speakers = (meeting && meeting.speakers) || [];
       var speakerNameMap = {};
       speakers.forEach(function (sp) {
         var p = directory.find(function (d) { return d.id === sp.personId; });
-        speakerNameMap[sp.id] = (p && p.name) || sp.label || sp.id;
+        speakerNameMap[sp.id] = (sp.source === "manual" && sp.label) || (!otherAccount && p && p.name) || sp.label || sp.id;
       });
       var marks = (meeting && Array.isArray(meeting.marks)) ? meeting.marks : [];
       var markedSegIds = {};
@@ -1831,7 +1979,15 @@ window.__ModuleLoader__.load({
 
       function renderTodosCard() {
         var todos = editingTodos ? todoDraft : (Array.isArray(meeting.todos) ? meeting.todos : []);
-        var people = otherAccount ? [] : directory.filter(function (p) { return p.id && !p.external; });
+        var pending = editingTodos ? [] : todos.filter(function (t) { return !t.feishuTaskId; }).map(function (t) { return t.id; });
+        var lookalikes = meeting.todoLookalikes || {};
+        function checkedTodo(id) {
+          return todoSelection.has(id) ? todoSelection.get(id) : !Object.prototype.hasOwnProperty.call(lookalikes, id);
+        }
+        var selected = pending.filter(checkedTodo);
+        var allSelected = selected.length === pending.length;
+        var pushDisabled = editing || editingTodos || editingBlocked || otherAccount || !!editingSpeaker;
+        var people = members;
         var names = new Map(people.map(function (p) { return [p.id, p.name]; }));
         var options = editingTodos && people.map(function (p) {
           return h("option", { key: p.id, value: p.id }, p.name + (p.department ? " · " + p.department : ""));
@@ -1842,17 +1998,28 @@ window.__ModuleLoader__.load({
             : t.ownerPersonId ? (names.get(t.ownerPersonId) || t.ownerMention || "原负责人")
             : t.ownerMention ? t.ownerMention + "（待确认）" : "待定";
           return h(editingTodos ? "div" : "li", { key: t.id, className: editingTodos ? "emu-todo-row" : "" },
-            h("div", { className: "emu-row" },
-              h("span", null, t.title),
-              t.feishuTaskId
-                ? h("span", { className: "emu-tag emu-tag-ok" }, "已推送飞书")
-                : h("span", { className: "emu-tag emu-tag-warn" }, "待确认"),
-              t.feishuTaskId && isHttpUrl(t.feishuTaskUrl)
-                ? h("button", { type: "button", className: "emu-cite", onClick: function () { openExternal(t.feishuTaskUrl); } }, "打开飞书任务")
-                : null,
+            !editingTodos && !t.feishuTaskId ? h("input", {
+              type: "checkbox", "aria-label": "选择待办 " + t.title, checked: checkedTodo(t.id), disabled: pushDisabled,
+              onChange: function (e) {
+                var checked = e.target.checked;
+                setTodoSelection(function (prev) { return new Map(prev).set(t.id, checked); });
+              },
+            }) : null,
+            h("div", { className: "emu-grow" },
+              h("div", { className: "emu-row" },
+                h("span", null, t.title),
+                t.feishuTaskId
+                  ? h("span", { className: "emu-tag emu-tag-ok" }, "已推送飞书")
+                  : h("span", { className: "emu-tag emu-tag-warn" }, "待确认"),
+                t.feishuTaskId && isHttpUrl(t.feishuTaskUrl)
+                  ? h("button", { type: "button", className: "emu-cite", onClick: function () { openExternal(t.feishuTaskUrl); } }, "打开飞书任务")
+                  : null,
+              ),
+              h("div", { className: "emu-sub" }, "负责人：" + owner + " · 截止：" + (t.due || t.dueText || "未定"), cites(t.evidence, todoDraftBase)),
+              t.detail ? h("div", { className: "emu-sub", style: { whiteSpace: "pre-wrap" } }, t.detail) : null,
+              !t.feishuTaskId && Object.prototype.hasOwnProperty.call(lookalikes, t.id)
+                ? duplicateNotice(lookalikes[t.id]) : null,
             ),
-            h("div", { className: "emu-sub" }, "负责人：" + owner + " · 截止：" + (t.due || t.dueText || "未定"), cites(t.evidence, todoDraftBase)),
-            t.detail ? h("div", { className: "emu-sub", style: { whiteSpace: "pre-wrap" } }, t.detail) : null,
           );
         }
 
@@ -1929,7 +2096,7 @@ window.__ModuleLoader__.load({
           h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
             h("strong", null, "待办（" + todos.length + "）"),
             editingTodos ? null : h("button", {
-              type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editing, onClick: startEditingTodos,
+              type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editing || editingBlocked, onClick: startEditingTodos,
             }, "编辑待办"),
           ),
           editingTodos ? h("div", { className: "emu-sub" }, "修改仅保存到本机会议记录；已推送飞书的待办不可在本地修改或删除。") : null,
@@ -1939,8 +2106,20 @@ window.__ModuleLoader__.load({
               : "当前账户与会议所属账户不同。仅可保留原负责人、选择待定或外部跟进。",
           ) : null,
           !todos.length ? h("div", { className: "emu-sub" }, "暂无待办事项")
-            : editingTodos ? todos.map(editorRow) : h("ul", { className: "emu-points" }, todos.map(summary)),
+            : editingTodos ? todos.map(editorRow) : h("ul", { className: "emu-todos" }, todos.map(summary)),
+          otherAccount && pending.length > 0 ? h("div", { className: "emu-note emu-note-warn" },
+            !activeAccountId ? "请先连接飞书账户后再推送待办到飞书" : "当前账户与会议所属账户不同，请切回原账户后再推送飞书待办。") : null,
           todoError ? h("div", { className: "emu-note emu-note-err", role: "alert" }, todoError) : null,
+          pending.length > 0 ? h("div", { className: "emu-row emu-row-end" },
+            pending.length > 1 ? h("button", {
+              type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: pushDisabled,
+              onClick: function () { setTodoSelection(new Map(pending.map(function (id) { return [id, !allSelected]; }))); },
+            }, allSelected ? "取消全选" : "全选") : null,
+            selected.length > 0 ? h("button", {
+              type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: pushDisabled,
+              onClick: function () { pushTodos(selected); },
+            }, pushingTodos ? "正在推送…" : "确认并推送到飞书（" + selected.length + "）") : null,
+          ) : null,
           editingTodos ? h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
             h("button", {
               type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", disabled: savingTodos || todos.length >= 200,
@@ -1972,7 +2151,7 @@ window.__ModuleLoader__.load({
                 h("strong", null, "概要"),
                 minutes.editedAt ? h("span", { className: "emu-tag emu-tag-clay" }, "已人工修订 · " + formatDateTime(minutes.editedAt)) : null,
               ),
-              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editingTodos, onClick: startEditing }, "编辑纪要"),
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: editingTodos || editingBlocked, onClick: startEditing }, "编辑纪要"),
             ),
             h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, minutes.overview),
           ),
@@ -2125,9 +2304,18 @@ window.__ModuleLoader__.load({
           : h("div", { className: "emu-stack" },
               error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, error) : null,
               notice ? h("p", { className: "emu-note emu-note-ok", role: "status" }, notice) : null,
+              h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+                h("span", { className: "emu-sub" }, [formatDateTime(meeting.startedAt), MEETING_STATUS_LABELS[meeting.status]].filter(Boolean).join(" · ")),
+                h("button", {
+                  type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost emu-btn-danger", disabled: deleteBlocked || !!deletion.confirmId,
+                  onClick: function () { setConfirmRegen(false); deletion.ask(meetingId); },
+                }, "删除会议"),
+              ),
+              deletion.confirmation(meetingId, deleteBlocked),
               meeting.minutes ? h(KnowledgeToggle, {
                 conn: conn,
                 meetingId: meetingId,
+                disabled: deleting,
                 knowledge: Object.assign({}, meeting.knowledge, { status: detail.knowledgeStatus }),
                 onChange: function (kb) {
                   setDetail(function (prev) {
@@ -2178,12 +2366,12 @@ window.__ModuleLoader__.load({
                         h("button", {
                           type: "button",
                           className: "emu-btn emu-btn-sm emu-btn-outline",
-                          disabled: editing || editingTodos,
+                          disabled: editing || editingTodos || editingBlocked || !!editingSpeaker,
                           onClick: requestRegenerate,
                         }, "重新生成纪要"),
                       ),
                     ),
-                    confirmRegen && !editing && !editingTodos
+                    confirmRegen && !editing && !editingTodos && !editingBlocked && !editingSpeaker
                       ? h("div", { className: "emu-note emu-note-warn" },
                           h("div", null, "这场纪要或待办人工修订过，重新生成会覆盖这些修订（已推送飞书的待办会保留）。"),
                           h("div", { className: "emu-row emu-row-end", style: { marginTop: "6px" } },
@@ -2199,10 +2387,12 @@ window.__ModuleLoader__.load({
                           key: sp.id,
                           type: "button",
                           className: "emu-btn emu-btn-sm emu-btn-outline",
+                          disabled: editing || editingTodos || editingBlocked,
                           onClick: function () {
+                            setConfirmRegen(false);
                             // 记下打开表单时的逐字稿版本：之后重新分离过，同一个编号可能已经是另一个人。
                             setEditingSpeaker(Object.assign({}, sp, { revision: (meeting && meeting.transcriptRevision) || "" }));
-                            setRenamePersonId(sp.personId || "");
+                            setRenamePersonId(members.some(function (p) { return p.id === sp.personId; }) ? sp.personId : "");
                             setRenameLabel(speakerNameMap[sp.id] || sp.label);
                             setRememberVoice(false);
                           },
@@ -2213,19 +2403,20 @@ window.__ModuleLoader__.load({
                       ? h("div", { className: "emu-todo-row" },
                           h("div", { className: "emu-row" },
                             h("strong", null, "命名 " + editingSpeaker.id),
-                            directory.length > 0
+                            members.length > 0
                               ? h("select", {
                                   className: "emu-input",
                                   style: { width: "180px" },
                                   value: renamePersonId,
+                                  disabled: savingSpeaker,
                                   onChange: function (e) {
                                     setRenamePersonId(e.target.value);
-                                    var found = directory.find(function (p) { return p.id === e.target.value; });
+                                    var found = members.find(function (p) { return p.id === e.target.value; });
                                     if (found) setRenameLabel(found.name);
                                   },
                                 },
                                   h("option", { value: "" }, "不关联通讯录 / 自定义名称"),
-                                  directory.map(function (p) {
+                                  members.map(function (p) {
                                     return h("option", { key: p.id, value: p.id }, p.name + (p.department ? " · " + p.department : ""));
                                   }),
                                 )
@@ -2235,19 +2426,20 @@ window.__ModuleLoader__.load({
                               style: { width: "160px" },
                               placeholder: "说话人姓名",
                               value: renameLabel,
+                              disabled: savingSpeaker,
                               onChange: function (e) { setRenameLabel(e.target.value); },
                             }),
                           ),
                           h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
                             renamePersonId
                               ? h("label", { className: "emu-row", style: { fontSize: "12px", cursor: "pointer" } },
-                                  h("input", { type: "checkbox", checked: rememberVoice, onChange: function (e) { setRememberVoice(e.target.checked); } }),
+                                  h("input", { type: "checkbox", checked: rememberVoice, disabled: savingSpeaker, onChange: function (e) { setRememberVoice(e.target.checked); } }),
                                   "记住声音（需对方在飞书卡片点击同意）",
                                 )
                               : h("span", { className: "emu-sub" }, "选择通讯录同事后可勾选记住声音"),
                             h("div", { className: "emu-row" },
-                              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setEditingSpeaker(null); } }, "取消"),
-                              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", onClick: saveSpeakerRename }, "保存"),
+                              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: savingSpeaker, onClick: function () { setEditingSpeaker(null); } }, "取消"),
+                              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary", disabled: editingBlocked, onClick: saveSpeakerRename }, savingSpeaker ? "正在保存…" : "保存"),
                             ),
                           ),
                         )
@@ -2266,8 +2458,8 @@ window.__ModuleLoader__.load({
         title: (meeting && meeting.title) || "会议详情与回放",
         large: true,
         body: body,
-        dismissOnBackdrop: !editing && !editingTodos,
-        onClose: props.onClose,
+        dismissOnBackdrop: !editing && !editingTodos && !writeBusy && !deletion.confirmId,
+        onClose: pushingTodos || deleting ? undefined : props.onClose,
       });
     }
 
@@ -2999,17 +3191,83 @@ window.__ModuleLoader__.load({
     }
 
     // ---- Global Floating Recorder Bar (shell.overlay, renders null when completely idle) ----
+    // 浮条和侧栏共享显示方式与录音命令，旧版 store 仍能在组件内切换显示方式。
+    var legacyBarModes = new WeakMap();
+    function useRecorderControls(conn, liveStore, live) {
+      var rec = live.recording;
+      var id = rec && rec.meetingId;
+      var [busy, setBusy] = useState(false);
+      var [error, setError] = useState("");
+      var [, refresh] = useState(0);
+      var shared = liveStore && typeof liveStore.setRecorderBarMode === "function";
+      var legacy = !shared && liveStore && legacyBarModes.get(liveStore);
+      if (!shared && liveStore && !legacy) {
+        legacy = { listeners: new Set(), id: id, mode: "expanded" };
+        legacyBarModes.set(liveStore, legacy);
+      }
+      useEffect(function () {
+        setError("");
+        setBusy(false);
+        if (!legacy) return;
+        if (legacy.id !== id) {
+          legacy.id = id;
+          legacy.mode = "expanded";
+        }
+        legacy.listeners.add(refresh);
+        return function () { legacy.listeners.delete(refresh); };
+      }, [legacy, id]);
+
+      function current() {
+        var latest = liveStore && liveStore.getSnapshot().recording;
+        return latest && latest.meetingId === id;
+      }
+
+      function setMode(mode) {
+        if (!current()) return;
+        if (shared) liveStore.setRecorderBarMode(mode);
+        else {
+          legacy.mode = mode;
+          legacy.listeners.forEach(function (update) { update(function (n) { return n + 1; }); });
+        }
+      }
+
+      function send(command) {
+        if (busy || !rec || rec.stopping || !current()) return;
+        setBusy(true);
+        setError("");
+        callRpc(conn, "controlRecording", { command: command, meetingId: id })
+          .then(function () { if (current() && liveStore.poke) liveStore.poke(); })
+          .catch(function (err) { if (current()) setError(errorText(err)); })
+          .finally(function () { if (current()) setBusy(false); });
+      }
+
+      return {
+        mode: shared ? live.recorderBarMode || "expanded" : legacy && legacy.id === id ? legacy.mode : "expanded",
+        setMode: setMode,
+        error: error,
+        buttons: rec && h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+          h("div", { className: "emu-row", style: { gap: "6px" } },
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: busy || rec.stopping, onClick: function () { send("mark"); } }, "标记" + (rec.marks && rec.marks.length ? " (" + rec.marks.length + ")" : "")),
+            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: busy || rec.stopping, onClick: function () { send(rec.paused ? "resume" : "pause"); } }, rec.paused ? "继续" : "暂停"),
+          ),
+          h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: busy || rec.stopping, onClick: function () { send("stop"); } }, rec.stopping ? "收尾中…" : "结束记录"),
+        ),
+      };
+    }
+
     function FloatingRecorderBar(props) {
       var conn = serviceOf(props.services, "connection");
       var live = useLiveSnapshot(props.liveStore);
-      var [busy, setBusy] = useState(false);
+      var controls = useRecorderControls(conn, props.liveStore, live);
       var [cmdError, setCmdError] = useState("");
+      var [deleted, setDeleted] = useState(null);
       var [detailMeetingId, setDetailMeetingId] = useState("");
       var [dismissed, setDismissed] = useState({});
       var recovery = useMeetingRecovery(props);
       var rec = live && live.recording;
       var dl = live && (live.modelDownload || live.binaryInstall);
       var activeJob = (live.jobs || []).find(function (job) {
+        if (deleted && job.meetingId === deleted.meetingId) return false;
         return !dismissed[job.meetingId] || dismissed[job.meetingId] !== waitingReason(job);
       });
       var reason = waitingReason(activeJob);
@@ -3025,18 +3283,6 @@ window.__ModuleLoader__.load({
         });
       }, [jobKey]);
 
-      if (!rec && !dl && !activeJob && !detailMeetingId && !recovery.dialog) return null;
-
-      function sendCmd(cmd) {
-        if (busy) return;
-        setBusy(true);
-        setCmdError("");
-        callRpc(conn, "controlRecording", { command: cmd })
-          .then(function () { if (props.liveStore) props.liveStore.poke(); })
-          .catch(function (err) { setCmdError(errorText(err)); })
-          .finally(function () { setBusy(false); });
-      }
-
       function handleDismiss(meetingId) {
         recovery.clear();
         if (reason) {
@@ -3049,7 +3295,23 @@ window.__ModuleLoader__.load({
       }
 
       var cardNode = null;
-      if (rec) {
+      var hideProps = {
+        type: "button", "aria-label": "隐藏悬浮录音条", title: "隐藏悬浮录音条（可在左下角会议记录重新展开）",
+        onClick: function () { controls.setMode("hidden"); },
+      };
+      if (rec && controls.mode === "hidden") {
+        // 隐藏浮条不关闭已打开的恢复或会议详情弹窗，也不暂停录音。
+        cardNode = null;
+      } else if (rec && controls.mode === "minimized") {
+        cardNode = h("div", { className: "emu-floating-rec emu-floating-pill", role: "region", "aria-label": "EchoMind 录音条" },
+          h("span", { className: "emu-dot " + (rec.paused ? "" : "emu-dot-pulse") }),
+          h("span", { className: "emu-mono" }, (rec.paused ? "已暂停 · " : "") + formatClockMs(rec.elapsedMs)),
+          rec.lastError || (rec.warnings && rec.warnings.length)
+            ? h("span", { className: "emu-dot", style: { color: "var(--emu-warn)" }, role: "img", "aria-label": "录音有警告", title: "录音有警告，展开查看" }) : null,
+          h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", "aria-label": "展开录音条", onClick: function () { controls.setMode("expanded"); } }, "展开"),
+          h("button", Object.assign({ className: "emu-btn emu-btn-sm emu-btn-ghost" }, hideProps), "隐藏"),
+        );
+      } else if (rec) {
         cardNode = h("div", { className: "emu-floating-rec", role: "region", "aria-label": "EchoMind 正在录音" },
           h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
             h("div", { className: "emu-row", style: { gap: "6px" } },
@@ -3057,22 +3319,25 @@ window.__ModuleLoader__.load({
               h("strong", { style: { fontSize: "13px" } }, rec.paused ? "录音已暂停" : "正在记录"),
               h("span", { className: "emu-sub" }, "· " + (SOURCE_LABELS[rec.source] || "会议")),
             ),
-            h("span", { className: "emu-mono", style: { fontSize: "16px", fontWeight: 600 } }, formatClockMs(rec.elapsedMs)),
+            h("div", { className: "emu-row-actions" },
+              h("span", { className: "emu-mono", style: { fontSize: "16px", fontWeight: 600 } }, formatClockMs(rec.elapsedMs)),
+              h("button", { type: "button", className: "emu-icon-btn", "aria-label": "最小化录音条", title: "最小化录音条", onClick: function () { controls.setMode("minimized"); } }, "−"),
+              h("button", Object.assign({ className: "emu-icon-btn" }, hideProps), "✕"),
+            ),
           ),
           h(RecordingWarnings, { conn: conn, recording: rec }),
-          cmdError ? h("p", { className: "emu-note emu-note-err", role: "alert" }, cmdError) : null,
+          controls.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, controls.error) : null,
           h(DownloadProgress, { live: live }),
           h("div", { className: "emu-meters" },
             h(LevelMeter, { label: "我", db: rec.micDb }),
             h(LevelMeter, { label: "远端", db: rec.systemDb }),
           ),
-          h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
-            h("div", { className: "emu-row", style: { gap: "6px" } },
-              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: busy, onClick: function () { sendCmd("mark"); } }, "标记" + (rec.marks && rec.marks.length ? " (" + rec.marks.length + ")" : "")),
-              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: busy, onClick: function () { sendCmd(rec.paused ? "resume" : "pause"); } }, rec.paused ? "继续" : "暂停"),
-            ),
-            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-clay", disabled: busy || rec.stopping, onClick: function () { sendCmd("stop"); } }, rec.stopping ? "收尾中…" : "结束记录"),
-          ),
+          controls.buttons,
+        );
+      } else if (deleted && deleted.warning) {
+        cardNode = h("div", { className: "emu-floating-rec emu-row" },
+          h("div", { className: "emu-grow" }, deletionNotice(deleted)),
+          h("button", { type: "button", className: "emu-icon-btn", "aria-label": "关闭", onClick: function () { setDeleted(null); } }, "✕"),
         );
       } else if (dl) {
         cardNode = h("div", { className: "emu-floating-rec", role: "status" }, h(DownloadProgress, { live: live }));
@@ -3111,16 +3376,21 @@ window.__ModuleLoader__.load({
         );
       }
 
+      if (!cardNode && !detailMeetingId && !recovery.dialog) return null;
       return h("div", { className: "emu" },
         h("style", null, UI_CSS),
         cardNode,
         recovery.dialog,
         detailMeetingId
           ? h(MeetingDetailModal, {
-              key: detailMeetingId,
+              key: detailMeetingId, liveStore: props.liveStore,
               store: props.store,
               meetingId: detailMeetingId,
               services: props.services,
+              onDeleted: function (_id, res) {
+                setDeleted(res);
+                if (props.liveStore && props.liveStore.poke) props.liveStore.poke();
+              },
               onClose: function () { setDetailMeetingId(""); },
             })
           : null,
@@ -3131,8 +3401,11 @@ window.__ModuleLoader__.load({
     function SidebarRecorderTrigger(props) {
       var conn = serviceOf(props.services, "connection");
       var live = useLiveSnapshot(props.liveStore);
+      var controls = useRecorderControls(conn, props.liveStore, live);
       var [open, setOpen] = useState(false);
       var [meetings, setMeetings] = useState([]);
+      var [deleted, setDeleted] = useState(null);
+      var deletion = useMeetingDeletion(conn, meetingDeleted);
       var [detected, setDetected] = useState([]);
       var [title, setTitle] = useState("");
       var [source, setSource] = useState("other");
@@ -3147,6 +3420,15 @@ window.__ModuleLoader__.load({
       var listSeq = useRef(0);
       var jobsKey = (live.jobs || []).map(function (j) { return j.meetingId + ":" + (waitingReason(j) || j.error || "busy"); }).join(",");
       var transferring = !!(live.binaryInstall || live.modelDownload);
+
+      function meetingDeleted(id, res) {
+        listSeq.current += 1;
+        setMeetings(function (prev) { return prev.filter(function (m) { return m.id !== id; }); });
+        setDeleted(res);
+        setError("");
+        setOpen(true);
+        if (props.liveStore && props.liveStore.poke) props.liveStore.poke();
+      }
 
       function refreshMeetings() {
         var seq = ++listSeq.current;
@@ -3173,6 +3455,8 @@ window.__ModuleLoader__.load({
       }, [open, setupOpen, account && account.activeAccountId, transferring]);
 
       function openLauncher() {
+        deletion.ask("");
+        setDeleted(null);
         setOpen(true);
         setError("");
         setRuntime(null);
@@ -3218,9 +3502,11 @@ window.__ModuleLoader__.load({
         open
           ? h(Modal, {
               title: "EchoMind 会议记录",
-              dismissOnBackdrop: true,
-              onClose: function () { setOpen(false); },
+              dismissOnBackdrop: !deletion.confirmId,
+              onClose: deletion.deleting ? undefined : function () { setOpen(false); },
               body: h("div", { className: "emu-stack" },
+                deleted ? deletionNotice(deleted) : null,
+                deletion.failure ? h("p", { className: "emu-note emu-note-err", role: "alert" }, deletion.failure) : null,
                 error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, error) : null,
                 recovery.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, recovery.error) : null,
                 h(DownloadProgress, { live: live }),
@@ -3252,7 +3538,19 @@ window.__ModuleLoader__.load({
                       ),
                     )
                   : h("div", { className: "emu-card" },
-                      h("p", { style: { margin: 0 } }, "正在录音中（" + formatClockMs(rec.elapsedMs) + "），请在右下角悬浮录音条控制暂停、标记或结束。"),
+                      h("div", { className: "emu-row", style: { justifyContent: "space-between" } },
+                        h("strong", null, (rec.paused ? "已暂停 · " : "正在记录 · ") + formatClockMs(rec.elapsedMs)),
+                        h("div", { className: "emu-row" },
+                          controls.mode === "expanded"
+                            ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", onClick: function () { controls.setMode("minimized"); } }, "最小化录音条") : null,
+                          controls.mode === "expanded"
+                            ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost", onClick: function () { controls.setMode("hidden"); } }, "隐藏悬浮录音条")
+                            : h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { controls.setMode("expanded"); } }, "显示悬浮录音条"),
+                        ),
+                      ),
+                      h(RecordingWarnings, { conn: conn, recording: rec }),
+                      controls.error ? h("p", { className: "emu-note emu-note-err", role: "alert" }, controls.error) : null,
+                      controls.buttons,
                     ),
                 h("div", { className: "emu-section" },
                   h("h4", { className: "emu-section-title" }, "最近会议"),
@@ -3262,6 +3560,8 @@ window.__ModuleLoader__.load({
                         meetings.map(function (m) {
                           var reason = waitingReason(m);
                           var retryable = !!reason || m.status === "failed";
+                          var active = isActiveMeeting(live, m.id);
+                          var confirming = deletion.confirmId === m.id;
                           return h("li", { key: m.id, className: "emu-row-item", style: { flexWrap: "wrap" } },
                             h("div", { className: "emu-grow", style: { minWidth: "150px" } },
                               h("div", { className: "emu-title-line" }, m.title || m.id,
@@ -3270,9 +3570,13 @@ window.__ModuleLoader__.load({
                               reason ? h("div", { className: "emu-sub" }, WAITING_MESSAGES[reason]) : null,
                             ),
                             retryable ? h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-primary",
-                              title: WAITING_ACTIONS[reason] || "重试", disabled: recovery.busy || transferring,
+                              title: WAITING_ACTIONS[reason] || "重试", disabled: recovery.busy || transferring || confirming || deletion.deleting,
                               onClick: function () { recovery.run(m); } }, "继续处理") : null,
-                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { setOpen(false); setInspectId(m.id); } }, "查看与回放"),
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: deletion.deleting,
+                              onClick: function () { deletion.ask(""); setOpen(false); setInspectId(m.id); } }, "查看与回放"),
+                            h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-ghost emu-btn-danger",
+                              disabled: active || confirming || deletion.deleting, onClick: function () { setDeleted(null); deletion.ask(m.id); } }, "删除"),
+                            deletion.confirmation(m.id, active),
                           );
                         }),
                       ),
@@ -3287,7 +3591,8 @@ window.__ModuleLoader__.load({
           onClose: function () { setSetupOpen(false); },
         }) : null,
         inspectId
-          ? h(MeetingDetailModal, { key: inspectId, store: props.store, meetingId: inspectId, services: props.services, onClose: function () { setInspectId(""); } })
+          ? h(MeetingDetailModal, { key: inspectId, liveStore: props.liveStore, store: props.store, meetingId: inspectId, services: props.services,
+              onDeleted: meetingDeleted, onClose: function () { setInspectId(""); } })
           : null,
       );
     }
@@ -3318,6 +3623,7 @@ window.__ModuleLoader__.load({
       var item = props.item || {};
       var live = useLiveSnapshot(props.liveStore);
       var [openDetail, setOpenDetail] = useState(false);
+      var [deleted, setDeleted] = useState(null);
       var job = (live && live.jobs || []).find(function (j) { return j.meetingId === item.meetingId; });
       var rec = live.recording && live.recording.meetingId === item.meetingId ? live.recording : null;
       var conn = serviceOf(props.services, "connection");
@@ -3325,7 +3631,7 @@ window.__ModuleLoader__.load({
       var active = !!(rec || job);
 
       useEffect(function () {
-        if (active || !item.meetingId) return;
+        if (active || !item.meetingId || (deleted && deleted.meetingId === item.meetingId)) return;
         var current = true;
         var timer;
         setStatus("");
@@ -3346,7 +3652,11 @@ window.__ModuleLoader__.load({
         }
         refreshStatus();
         return function () { current = false; clearTimeout(timer); };
-      }, [item.meetingId, active, props.liveStore]);
+      }, [item.meetingId, active, props.liveStore, deleted]);
+
+      if (deleted && deleted.meetingId === item.meetingId) {
+        return h("div", { className: "emu" }, h("style", null, UI_CSS), deletionNotice(deleted));
+      }
 
       var reason = waitingReason(job);
       var label = rec ? (rec.paused ? "录音已暂停" : "录音中")
@@ -3374,7 +3684,8 @@ window.__ModuleLoader__.load({
             )
           : null,
         openDetail
-          ? h(MeetingDetailModal, { key: item.meetingId, store: props.store, meetingId: item.meetingId, services: props.services, onClose: function () { setOpenDetail(false); } })
+          ? h(MeetingDetailModal, { key: item.meetingId, liveStore: props.liveStore, store: props.store, meetingId: item.meetingId, services: props.services,
+              onDeleted: function (_id, res) { setDeleted(res); }, onClose: function () { setOpenDetail(false); } })
           : null,
       );
     }
@@ -3408,13 +3719,13 @@ window.__ModuleLoader__.load({
 
       return h("div", { className: "emu-row", style: { justifyContent: "space-between", paddingTop: "6px" } },
         h("label", { className: "emu-row", style: { fontSize: "12px", cursor: "pointer" } },
-          h("input", { type: "checkbox", disabled: busy, checked: !kb.off, onChange: function (e) { toggleKnowledge(e.target.checked); } }),
+          h("input", { type: "checkbox", disabled: busy || !!props.disabled, checked: !kb.off, onChange: function (e) { toggleKnowledge(e.target.checked); } }),
           "放进 DataHub「会议纪要」知识库",
         ),
         busy ? h("span", { className: "emu-sub" }, "正在更新…")
           : error ? h("div", { className: "emu-row emu-note emu-note-err", role: "alert" },
               error,
-              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", onClick: function () { toggleKnowledge(failure ? failure.nextOn : !kb.off); } }, "重试"),
+              h("button", { type: "button", className: "emu-btn emu-btn-sm emu-btn-outline", disabled: !!props.disabled, onClick: function () { toggleKnowledge(failure ? failure.nextOn : !kb.off); } }, "重试"),
             )
           : h("span", { className: "emu-sub" }, kb.off ? "已关闭同步" : "仅同步纪要与确认待办"),
       );
@@ -3427,6 +3738,11 @@ window.__ModuleLoader__.load({
       var [detailTab, setDetailTab] = useState("minutes");
       var [detailSegId, setDetailSegId] = useState("");
       var [knowledge, setKnowledge] = useState(item.knowledge || {});
+      var [deleted, setDeleted] = useState(null);
+
+      if (deleted && deleted.meetingId === item.meetingId) {
+        return h("div", { className: "emu" }, h("style", null, UI_CSS), deletionNotice(deleted));
+      }
 
       var minutes = item.minutes;
       return h("div", { className: "emu emu-card" },
@@ -3467,11 +3783,12 @@ window.__ModuleLoader__.load({
         h(KnowledgeToggle, { conn: conn, meetingId: item.meetingId, knowledge: knowledge, onChange: setKnowledge }),
         detailOpen
           ? h(MeetingDetailModal, {
-              key: item.meetingId,
+              key: item.meetingId, liveStore: props.liveStore,
               store: props.store,
               meetingId: item.meetingId,
               initialTab: detailTab,
               onKnowledge: setKnowledge,
+              onDeleted: function (_id, res) { setDeleted(res); },
               initialSegmentId: detailSegId,
               services: props.services,
               onClose: function () { setDetailOpen(false); },
@@ -3513,7 +3830,13 @@ window.__ModuleLoader__.load({
           .then(function (res) {
             setOutcome(res);
             if (res && res.failed) {
-              setError("推送到「" + res.failed.title + "」时出错：" + res.failed.message + "（已推送的条目已保存，可点确认从断点继续）");
+              setError("推送到「" + res.failed.title + "」时出错：" + res.failed.message
+                + (res.failed.retryable === false ? "" : "（已推送的条目已保存，可点确认从断点继续）"));
+              if (res.failed.retryable === false) {
+                setRows(function (prev) { return prev.map(function (r) {
+                  return r.id === res.failed.id ? Object.assign({}, r, { selected: false }) : r;
+                }); });
+              }
             }
           })
           .catch(function (err) { setError(errorText(err, "推送飞书任务失败，请重试。")); })
@@ -3574,9 +3897,7 @@ window.__ModuleLoader__.load({
                 disabled: locked,
                 onChange: function (e) { patchRow(idx, { detail: e.target.value }); },
               }),
-              r.possibleDuplicate
-                ? h("p", { className: "emu-note emu-note-warn" },
-                    "和已推送的飞书任务「" + (r.possibleDuplicate.title || "") + "」很像，已默认不勾选；确认是新事项再勾上。")
+              r.possibleDuplicate ? duplicateNotice(r.possibleDuplicate)
                 : null,
             );
           }),
@@ -3607,7 +3928,7 @@ window.__ModuleLoader__.load({
         cards.push(h(RecordingProgressCard, { key: "rec-" + item.callId, item: item, store: props.store, services: props.services, liveStore: props.liveStore }));
       });
       (data.minutesCards || []).forEach(function (item) {
-        cards.push(h(MeetingMinutesCard, { key: "min-" + item.meetingId + "-" + item.seq, item: item, store: props.store, services: props.services }));
+        cards.push(h(MeetingMinutesCard, { key: "min-" + item.meetingId + "-" + item.seq, item: item, liveStore: props.liveStore, store: props.store, services: props.services }));
       });
       (data.todoDrafts || []).forEach(function (item) {
         cards.push(h(TodoConfirmCard, {
